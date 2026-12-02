@@ -11,6 +11,9 @@ and see requirement against supply at interval, day, week or month.
 * **Capacity Roll-up** by business hierarchy (Business Area › Sub Business Area › LOB › Site) and by
   location, with net over/under and gross hiring need; charts of required vs supply on plans,
   roll-ups and the FTE Demand page; light/dark theme; WCAG 2.1 AA checked.
+* **Operational Dashboard hub** (one filter bar, click-to-filter charts, Capacity · Hiring · Attrition &
+  Shrinkage · Budget vs Actual · Data freshness tabs, saved views, chart export, alerts) and a **Hiring
+  Cadence** page where HR (`capacity.recruiter`) records hiring results that flow back into plan supply.
 * Security at every layer: OIDC sign-in with PKCE, per-request CSP, API role gates, and
   PostgreSQL **row-level security** by tenant and business area, with an append-only audit trail.
 

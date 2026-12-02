@@ -48,7 +48,11 @@ function OpsHub() {
     FILTER_KEYS.forEach((k) => { const v = params.get(k); if (v) f[k] = v; });
     return { ...defaults(), ...f };
   }, [params]);
-  const [data, setData] = useState<any>(null);
+  // Each response is tagged with the request it answers, so a tab never
+  // renders another tab's (or older filters') data while the next one loads.
+  const [result, setResult] = useState<{ key: string; data: any } | null>(null);
+  const reqKey = JSON.stringify([tab, filters, by]);
+  const data = result?.key === reqKey ? result.data : null;
   const [views, setViews] = useState<SavedView[]>([]);
   const [viewName, setViewName] = useState("");
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -75,10 +79,10 @@ function OpsHub() {
   useEffect(() => {
     if (tab === "hiring") return;
     let active = true;
-    setData(null);
+    const key = JSON.stringify([tab, filters, by]);
     setLoading(true);
     apiPost<{ data: any }>("/api/ops/hub", { tab, filters: { ...filters, by } })
-      .then((r) => active && setData(r.data))
+      .then((r) => active && setResult({ key, data: r.data }))
       .catch((e) => active && notify("error", e?.message || "Could not load the dashboard."))
       .finally(() => active && setLoading(false));
     return () => { active = false; };
@@ -123,7 +127,11 @@ function OpsHub() {
                 <button type="button" className="btn btn-light" onClick={() => persistViews([])} title="Remove all saved views from this browser">Clear views</button>
               ) : null}
               <button type="button" className="btn btn-light" onClick={() => {
-                void navigator.clipboard?.writeText(window.location.href).then(() => notify("success", "Link copied: it opens this exact view."));
+                const href = window.location.href;
+                Promise.resolve()
+                  .then(() => navigator.clipboard.writeText(href))
+                  .then(() => notify("success", "Link copied: it opens this exact view."))
+                  .catch(() => notify("warning", "Copy the address from the browser bar: it opens this exact view."));
               }}>Copy link</button>
             </div>
           </div>

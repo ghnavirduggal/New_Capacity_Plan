@@ -19,7 +19,7 @@ Plan types:
 | **FTE Demand Based** (new) | **Productive and/or total FTE shared by the forecasting team**, interval (voice/chat), day, week or month | given; the missing one derived: total = productive ÷ (1 − shrinkage) |
 
 Pages (Forecasting workspace intentionally excluded): Home, Planning Workspace, Plan Detail,
-BA roll-up, Budget, Operational Dashboard, New Hire Summary, Employee Roster, Planner Dataset,
+BA roll-up, Budget, Operational Dashboard (hub), Hiring Cadence, Employee Roster, Planner Dataset,
 **FTE Demand**, **Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
 
 ### Roles
@@ -30,6 +30,7 @@ area (`capacity.planner@Retail`).
 | Role | Can do |
 |---|---|
 | `capacity.viewer` | Read plans, reference data and dashboards; Staffing Calculator |
+| `capacity.recruiter` | Viewer + record hiring results (requisitions, offers, joiners, early drop-outs) for new-hire classes of plans in the business areas granted. Fails every planner check, so plans, settings and uploads stay read-only. Enforced by RLS on `app.hiring_actuals` (migration 003) |
 | `capacity.planner` | Viewer + create/edit plans and upload reference data (in the business areas granted) |
 | `capacity.admin` | Planner + delete any plan, approve/reject plans (not their own submissions), manage dimensions, read the audit log |
 
@@ -223,9 +224,23 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
+| Operational Dashboard tabs | one filter set for every tab; Attrition & Shrinkage and Budget vs Actual combine plans with the business-area roll-up rules (hours, leavers, FTE summed; percentages FTE-weighted) |
+| Hiring Cadence | planned hires = graduates of plan classes starting in the window; achievement % = joined ÷ planned over classes already started; in pipeline = accepted offers not yet joined for classes not started; class status: joined (started) or accepted (upcoming) ÷ planned — on track ≥ 95%, watch ≥ the alert threshold (Settings, default 80%), at risk below |
 | Hiring need everywhere | sum of each plan's own shortfall (gross); net over/under nets surpluses against shortfalls |
 
-### 6.2 Roll-ups (Capacity Roll-up page)
+### 6.2 Hiring results and alerts
+
+HR records results per new-hire class in `app.hiring_actuals` (FORCE RLS: tenant isolation, read with
+the plan, write as recruiter/planner/admin for the plan's business area, delete as planner; audited,
+server-stamped). Once joiners are recorded, **joined − early drop-outs** replace the class's planned
+graduates in the plan's supply, and the plan's New Hire table shows planned vs actual and recruitment
+achievement.
+
+Dashboard alerts (Operational Dashboard › Data freshness) use organisation-wide Settings:
+`alert_shortfall_fte` (gross shortfall in the next 12 weeks), `alert_achievement_pct` (hiring) and
+`alert_stale_days` (shrinkage uploads), plus FTE demand that is missing or runs out within 4 weeks.
+
+### 6.3 Roll-ups (Capacity Roll-up page)
 
 `POST /api/planning/rollup/hierarchy` sums current plans along one of two hierarchies:
 

@@ -13,8 +13,8 @@ export type Pick = (k: keyof HubFilters, v: string) => void;
 
 const fmt = (v: number | null | undefined, d = 1) =>
   v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
-const series = (rows: Row[], metric: string) => {
-  const r = rows.find((x) => x.metric === metric);
+const series = (rows: Row[] | undefined, metric: string) => {
+  const r = (rows ?? []).find((x) => x.metric === metric);
   return r ? Object.entries(r).filter(([k]) => k !== "metric").sort(([a], [b]) => a.localeCompare(b)) as Array<[string, number | null]> : [];
 };
 const lineOpt = (x: string[], lines: Array<{ name: string; data: Array<number | null>; type?: "line" | "bar"; stack?: string; yAxisIndex?: number }>,
@@ -61,7 +61,7 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
   const pie = (labels: string[], values: number[]) => ({
     tooltip: { trigger: "item", formatter: "{b}: {c} FTE ({d}%)" },
     legend: { bottom: 0, type: "scroll" },
-    series: [{ type: "pie", radius: ["40%", "68%"], top: -16, label: { show: true, position: "inside", formatter: "{d}%", fontSize: 11, color: "#fff", fontWeight: 600 },
+    series: [{ type: "pie", radius: ["40%", "68%"], top: -16, label: { show: true, position: "inside", formatter: (p: { percent?: number }) => `${Math.round(p.percent ?? 0)}%`, fontSize: 11, color: "#fff", fontWeight: 600 },
       labelLine: { show: false }, data: labels.map((l, i) => ({ name: l, value: values[i] })) }]
   });
   const byCh = useMemo(() => pie(data.pie.labels, data.pie.values), [data]);
