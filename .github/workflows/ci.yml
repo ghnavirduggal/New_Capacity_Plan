@@ -106,7 +106,9 @@ jobs:
       - run: docker build -t capacity-web:ci frontend
       - name: Image scan (Trivy)
         run: |
+          status=0
           for img in capacity-api:ci capacity-web:ci; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
-              image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img"
+              image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done
+          exit $status
