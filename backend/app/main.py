@@ -1,26 +1,19 @@
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
+from psycopg import errors as pg
 
 from .config import Settings, load_settings
-from .erlang import required_agents
-from .planning import ForecastParseError, build_plan, parse_forecast_csv, sample_forecast
-from .schemas import (
-    IntervalInput,
-    PlanRequest,
-    PlanResponse,
-    SampleForecastRequest,
-    SingleIntervalRequest,
-    SingleIntervalResponse,
-)
+from .db import create_pool
+from .routers import data, insights, planning, staffing, users
 from .security import (
-    ROLE_PLANNER,
     ROLE_VIEWER,
     BodySizeLimitMiddleware,
     Principal,
@@ -28,19 +21,26 @@ from .security import (
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
+    require_role,
 )
-from .security import require_role
 
 log = logging.getLogger("capacity")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     settings = settings or load_settings()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
+    @asynccontextmanager
+    async def lifespan(app_: FastAPI):
+        yield
+        if app_.state.pool is not None:  # pragma: no cover - lifecycle
+            app_.state.pool.close()
+
     app = FastAPI(
-        title="Capacity Plan API",
-        version="0.1.0",
+        lifespan=lifespan,
+        title="CAP-CONNECT Capacity Planning API",
+        version="0.2.0",
         # Interactive docs expose the attack surface; only serve them locally.
         docs_url="/docs" if settings.is_dev else None,
         redoc_url=None,
@@ -48,6 +48,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.verifier = None if settings.auth_disabled else TokenVerifier(settings)
+    if pool is None and settings.database_url:
+        pool = create_pool(settings.database_url, settings.db_pool_max)
+    app.state.pool = pool
 
     # Middleware runs outermost-last-added.
     app.add_middleware(SecurityHeadersMiddleware, hsts=not settings.is_dev)
@@ -58,17 +61,42 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             CORSMiddleware,
             allow_origins=settings.cors_origins,
             allow_credentials=False,  # bearer tokens, not cookies
-            allow_methods=["GET", "POST"],
+            allow_methods=["GET", "POST", "PATCH"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             max_age=600,
         )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(RequestContextMiddleware)
 
+    def _rid(request: Request) -> str:
+        return getattr(request.state, "request_id", "-")
+
+    @app.exception_handler(pg.InsufficientPrivilege)
+    async def _db_forbidden(request: Request, exc: Exception):
+        # Row-level security or a guard trigger refused the write.
+        log.info("db refused rid=%s: %s", _rid(request), type(exc).__name__)
+        msg = str(getattr(exc, "diag", None) and exc.diag.message_primary or "")
+        if "locked" in msg:
+            return JSONResponse({"detail": "Plan is locked (history)."}, status_code=409)
+        return JSONResponse({"detail": "You do not have permission to do that."}, status_code=403)
+
+    @app.exception_handler(pg.InvalidAuthorizationSpecification)
+    async def _db_identity(request: Request, exc: Exception):
+        log.info("identity refused rid=%s", _rid(request))
+        return JSONResponse({"detail": "Your account is not enabled for this application."}, status_code=403)
+
+    @app.exception_handler(pg.IntegrityError)
+    async def _db_integrity(request: Request, exc: Exception):
+        return JSONResponse({"detail": "The data conflicts with existing records or is out of range."}, status_code=409)
+
+    @app.exception_handler(pg.DataError)
+    async def _db_data(request: Request, exc: Exception):
+        return JSONResponse({"detail": "Some values are invalid."}, status_code=422)
+
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
         # Never leak stack traces or internals to clients.
-        log.exception("unhandled error rid=%s", getattr(request.state, "request_id", "-"))
+        log.exception("unhandled error rid=%s", _rid(request))
         return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
     @app.exception_handler(RequestValidationError)
@@ -77,73 +105,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         errors = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)
 
-    viewer = require_role(ROLE_VIEWER)
-    planner = require_role(ROLE_PLANNER)
-
     @app.get("/api/health")
     def health() -> dict:
         return {"status": "ok"}
 
     @app.get("/api/me")
-    def me(principal: Principal = Depends(viewer)) -> dict:
+    def me(principal: Principal = Depends(require_role(ROLE_VIEWER))) -> dict:
         return {"subject": principal.subject, "roles": sorted(principal.roles)}
 
-    @app.post("/api/erlang/interval", response_model=SingleIntervalResponse)
-    def single_interval(req: SingleIntervalRequest, _: Principal = Depends(viewer)):
-        try:
-            r = required_agents(
-                calls=req.calls,
-                aht_seconds=req.aht_seconds,
-                interval_seconds=req.interval_minutes * 60,
-                sl_target=req.sl_target,
-                sl_seconds=req.sl_seconds,
-                max_occupancy=req.max_occupancy,
-            )
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-        return SingleIntervalResponse(
-            workload_erlangs=r.traffic,
-            agents_required=r.agents,
-            agents_scheduled=r.agents / (1 - req.shrinkage),
-            service_level=r.service_level,
-            asa_seconds=r.asa_seconds,
-            occupancy=r.occupancy,
-            prob_wait=r.prob_wait,
-        )
-
-    @app.post("/api/plan", response_model=PlanResponse)
-    def plan(req: PlanRequest, _: Principal = Depends(planner)):
-        try:
-            return build_plan(req)
-        except ValueError as exc:
-            raise HTTPException(422, str(exc)) from None
-
-    @app.post("/api/forecast/sample", response_model=list[IntervalInput])
-    def forecast_sample(req: SampleForecastRequest, _: Principal = Depends(planner)):
-        return sample_forecast(req)
-
-    @app.post("/api/forecast/upload", response_model=list[IntervalInput])
-    async def forecast_upload(file: UploadFile, _: Principal = Depends(planner)):
-        if not (file.filename or "").lower().endswith(".csv"):
-            raise HTTPException(415, "Only .csv files are accepted")
-        limit = settings.max_upload_bytes
-        chunks, size = [], 0
-        while chunk := await file.read(64 * 1024):
-            size += len(chunk)
-            if size > limit:
-                raise HTTPException(413, "File too large")
-            chunks.append(chunk)
-        try:
-            text = b"".join(chunks).decode("utf-8")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "File must be UTF-8 encoded CSV") from None
-        try:
-            rows = parse_forecast_csv(text)
-        except ForecastParseError as exc:
-            raise HTTPException(422, str(exc)) from None
-        if len(rows) > 20_000:
-            raise HTTPException(422, "Too many intervals (max 20,000)")
-        return rows
+    for r in (users.router, data.router, planning.router, insights.router, staffing.router):
+        app.include_router(r)
 
     return app
 

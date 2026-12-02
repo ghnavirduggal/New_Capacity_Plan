@@ -59,7 +59,7 @@ def test_health_is_public(secured):
 
 
 def test_missing_token_401(secured):
-    r = secured.post("/api/erlang/interval", json=SINGLE)
+    r = secured.post("/api/staffing/interval", json=SINGLE)
     assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Bearer")
 
 
@@ -76,21 +76,31 @@ def test_missing_token_401(secured):
     ],
 )
 def test_bad_tokens_rejected(secured, token):
-    assert secured.post("/api/erlang/interval", json=SINGLE, headers=auth(token)).status_code == 401
+    assert secured.post("/api/staffing/interval", json=SINGLE, headers=auth(token)).status_code == 401
 
 
 def test_unsigned_alg_none_rejected(secured):
     token = jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "exp": int(time.time()) + 60, "iat": int(time.time()), "roles": ["capacity.admin"]}, None, algorithm="none")
-    assert secured.post("/api/erlang/interval", json=SINGLE, headers=auth(token)).status_code == 401
+    assert secured.post("/api/staffing/interval", json=SINGLE, headers=auth(token)).status_code == 401
 
 
 # ---- authorisation (RBAC) -------------------------------------------------
 
-def test_viewer_can_calculate_but_not_plan(secured):
+def test_viewer_can_use_staffing_calculator(secured):
     t = make_token(roles=["capacity.viewer"])
-    assert secured.post("/api/erlang/interval", json=SINGLE, headers=auth(t)).status_code == 200
-    r = secured.post("/api/forecast/sample", json={"start_date": "2026-01-05"}, headers=auth(t))
-    assert r.status_code == 403
+    assert secured.post("/api/staffing/interval", json=SINGLE, headers=auth(t)).status_code == 200
+    r = secured.post("/api/staffing/sample", json={"start_date": "2026-01-05"}, headers=auth(t))
+    assert r.status_code == 200
+
+
+def test_ba_scoped_role_passes_api_gate(secured):
+    t = make_token(roles=["capacity.planner@Retail"])
+    assert secured.get("/api/me", headers=auth(t)).status_code == 200
+
+
+def test_unknown_role_strings_are_ignored(secured):
+    t = make_token(roles=["capacity.superuser", "admin"])
+    assert secured.get("/api/me", headers=auth(t)).status_code == 403
 
 
 def test_no_roles_forbidden(secured):
@@ -99,15 +109,15 @@ def test_no_roles_forbidden(secured):
 
 def test_planner_full_flow(secured):
     h = auth(make_token())
-    rows = secured.post("/api/forecast/sample", json={"start_date": "2026-01-05", "weekly_calls": 5000}, headers=h).json()
-    plan = secured.post("/api/plan", json={"intervals": rows, "settings": {"available_fte": 30}}, headers=h)
+    rows = secured.post("/api/staffing/sample", json={"start_date": "2026-01-05", "weekly_calls": 5000}, headers=h).json()
+    plan = secured.post("/api/staffing/plan", json={"intervals": rows, "settings": {"available_fte": 30}}, headers=h)
     assert plan.status_code == 200
     body = plan.json()
     assert body["summary"]["required_fte"] > 0 and len(body["weekly"]) == 1
 
 
 def test_single_interval_values(secured):
-    r = secured.post("/api/erlang/interval", json={**SINGLE, "max_occupancy": 1}, headers=auth(make_token()))
+    r = secured.post("/api/staffing/interval", json={**SINGLE, "max_occupancy": 1}, headers=auth(make_token()))
     assert r.json()["agents_required"] == 14
 
 
@@ -130,13 +140,13 @@ def test_untrusted_host_rejected(secured):
 
 
 def test_validation_errors_do_not_echo_input(secured):
-    r = secured.post("/api/erlang/interval", json={"calls": "<script>", "aht_seconds": 1}, headers=auth(make_token()))
+    r = secured.post("/api/staffing/interval", json={"calls": "<script>", "aht_seconds": 1}, headers=auth(make_token()))
     assert r.status_code == 422 and "<script>" not in r.text
 
 
 def test_body_size_limit():
     app = create_app(Settings(env="development", auth_disabled=True, max_body_bytes=100))
-    r = TestClient(app).post("/api/erlang/interval", content=b"x" * 500, headers={"content-type": "application/json"})
+    r = TestClient(app).post("/api/staffing/interval", content=b"x" * 500, headers={"content-type": "application/json"})
     assert r.status_code == 413
 
 
@@ -148,16 +158,16 @@ def test_rate_limit():
 
 def test_upload_rules():
     c = TestClient(create_app(Settings(env="development", auth_disabled=True, max_upload_bytes=200)))
-    ok = c.post("/api/forecast/upload", files={"file": ("f.csv", b"start,calls\n2026-01-05 08:00,4\n", "text/csv")})
+    ok = c.post("/api/staffing/upload", files={"file": ("f.csv", b"start,calls\n2026-01-05 08:00,4\n", "text/csv")})
     assert ok.status_code == 200 and ok.json()[0]["calls"] == 4
-    assert c.post("/api/forecast/upload", files={"file": ("f.exe", b"MZ", "application/octet-stream")}).status_code == 415
-    assert c.post("/api/forecast/upload", files={"file": ("f.csv", b"a" * 1000, "text/csv")}).status_code == 413
-    assert c.post("/api/forecast/upload", files={"file": ("f.csv", b"\xff\xfe\x00", "text/csv")}).status_code == 422
+    assert c.post("/api/staffing/upload", files={"file": ("f.exe", b"MZ", "application/octet-stream")}).status_code == 415
+    assert c.post("/api/staffing/upload", files={"file": ("f.csv", b"a" * 1000, "text/csv")}).status_code == 413
+    assert c.post("/api/staffing/upload", files={"file": ("f.csv", b"\xff\xfe\x00", "text/csv")}).status_code == 422
 
 
 def test_cors_allowlist(dev):
-    ok = dev.options("/api/plan", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST"})
-    bad = dev.options("/api/plan", headers={"Origin": "https://evil.test", "Access-Control-Request-Method": "POST"})
+    ok = dev.options("/api/staffing/plan", headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "POST"})
+    bad = dev.options("/api/staffing/plan", headers={"Origin": "https://evil.test", "Access-Control-Request-Method": "POST"})
     assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
     assert "access-control-allow-origin" not in bad.headers
 

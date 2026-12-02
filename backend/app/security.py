@@ -35,14 +35,31 @@ _ROLE_RANK = {ROLE_VIEWER: 1, ROLE_PLANNER: 2, ROLE_ADMIN: 3}
 _ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 
 
+def _role_base(role: str) -> str:
+    """'capacity.planner@Retail' -> 'capacity.planner' (business-area scoped role)."""
+    return role.split("@", 1)[0]
+
+
 @dataclass(frozen=True)
 class Principal:
     subject: str
     roles: frozenset[str] = field(default_factory=frozenset)
+    issuer: str = ""
+    name: str = ""
+    email: str = ""
+    tenant_key: str = ""
 
     def has_at_least(self, role: str) -> bool:
+        """Coarse API gate: holds ``role`` (or higher) for at least one business area.
+
+        Fine-grained, per-business-area enforcement happens in PostgreSQL RLS.
+        """
         need = _ROLE_RANK[role]
-        return any(_ROLE_RANK.get(r, 0) >= need for r in self.roles)
+        return any(_ROLE_RANK.get(_role_base(r), 0) >= need for r in self.roles)
+
+    @property
+    def is_admin(self) -> bool:
+        return ROLE_ADMIN in self.roles  # tenant-wide admin only
 
 
 _bearer = HTTPBearer(auto_error=False)
@@ -72,7 +89,20 @@ class TokenVerifier:
         raw_roles = claims.get(self.settings.roles_claim, [])
         if isinstance(raw_roles, str):
             raw_roles = raw_roles.split()
-        return Principal(subject=str(claims["sub"]), roles=frozenset(map(str, raw_roles)))
+        if not isinstance(raw_roles, list):
+            raw_roles = []
+        roles = frozenset(str(r)[:250] for r in raw_roles if _ROLE_RANK.get(_role_base(str(r))))
+        tenant = self.settings.tenant_key
+        if self.settings.tenant_claim:
+            tenant = str(claims.get(self.settings.tenant_claim) or "")
+        return Principal(
+            subject=str(claims["sub"])[:250],
+            roles=roles,
+            issuer=str(claims["iss"])[:500],
+            name=str(claims.get(self.settings.name_claim) or "")[:200],
+            email=str(claims.get(self.settings.email_claim) or claims.get("preferred_username") or "")[:320],
+            tenant_key=tenant[:200],
+        )
 
 
 def require_role(role: str) -> Callable[..., Principal]:
@@ -84,7 +114,14 @@ def require_role(role: str) -> Callable[..., Principal]:
     ) -> Principal:
         settings: Settings = request.app.state.settings
         if settings.auth_disabled:
-            principal = Principal(subject="local-dev", roles=frozenset({ROLE_ADMIN}))
+            principal = Principal(
+                subject="local-dev",
+                roles=frozenset({ROLE_ADMIN}),
+                issuer="local-dev",
+                name="Local Developer",
+                email="dev@localhost",
+                tenant_key=settings.tenant_key,
+            )
         else:
             if creds is None or creds.scheme.lower() != "bearer":
                 raise HTTPException(

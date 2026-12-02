@@ -1,0 +1,94 @@
+/**
+ * Browser authentication: OIDC Authorization Code flow with PKCE.
+ *
+ * - Public client: no client secret ever reaches the browser.
+ * - Tokens are held in memory only (never localStorage/sessionStorage/cookies),
+ *   so an injected script cannot read them back from storage after a reload.
+ * - The access token is sent as a Bearer header; no cookies are used, so there
+ *   is no CSRF surface.
+ * - NEXT_PUBLIC_AUTH_DISABLED=true is for local development only; the API
+ *   independently refuses to run without auth outside APP_ENV=development.
+ */
+import { InMemoryWebStorage, User, UserManager, WebStorageStateStore } from "oidc-client-ts";
+
+export const authDisabled = process.env.NEXT_PUBLIC_AUTH_DISABLED === "true";
+
+let manager: UserManager | null = null;
+let currentUser: User | null = null;
+let signInPromise: Promise<boolean> | null = null;
+
+function getManager(): UserManager {
+  if (manager) return manager;
+  const authority = process.env.NEXT_PUBLIC_OIDC_AUTHORITY;
+  const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID;
+  if (!authority || !clientId) {
+    throw new Error("Sign-in is not configured (NEXT_PUBLIC_OIDC_AUTHORITY / NEXT_PUBLIC_OIDC_CLIENT_ID).");
+  }
+  manager = new UserManager({
+    authority,
+    client_id: clientId,
+    redirect_uri: `${window.location.origin}/`,
+    post_logout_redirect_uri: `${window.location.origin}/`,
+    response_type: "code",
+    scope: process.env.NEXT_PUBLIC_OIDC_SCOPE || "openid profile email",
+    automaticSilentRenew: true,
+    userStore: new WebStorageStateStore({ store: new InMemoryWebStorage() }),
+    // The PKCE verifier/state must survive the redirect round-trip, so it lives
+    // in sessionStorage briefly; it is single-use and removed on callback.
+    stateStore: new WebStorageStateStore({ store: window.sessionStorage })
+  });
+  manager.events.addUserLoaded((u) => {
+    currentUser = u;
+  });
+  manager.events.addUserSignedOut(() => {
+    currentUser = null;
+  });
+  manager.events.addSilentRenewError(() => {
+    currentUser = null;
+  });
+  return manager;
+}
+
+/** Resolves true once a valid session exists; otherwise redirects to the IdP. */
+export function ensureSignedIn(): Promise<boolean> {
+  if (authDisabled || typeof window === "undefined") return Promise.resolve(true);
+  if (currentUser && !currentUser.expired) return Promise.resolve(true);
+  if (signInPromise) return signInPromise;
+  signInPromise = (async () => {
+    const mgr = getManager();
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("code") && params.has("state")) {
+      currentUser = await mgr.signinRedirectCallback();
+      const returnTo = typeof currentUser.state === "string" && currentUser.state.startsWith("/") ? currentUser.state : "/";
+      // Remove the one-time code from the address bar and history.
+      window.history.replaceState({}, document.title, returnTo);
+    }
+    if (!currentUser || currentUser.expired) {
+      const here = window.location.pathname + window.location.search;
+      await mgr.signinRedirect({ state: here.startsWith("/") && !here.startsWith("//") ? here : "/" });
+      return false;
+    }
+    return true;
+  })().finally(() => {
+    signInPromise = null;
+  });
+  return signInPromise;
+}
+
+export function accessToken(): string | null {
+  if (authDisabled) return null;
+  return currentUser && !currentUser.expired ? currentUser.access_token : null;
+}
+
+export function forgetSession(): void {
+  currentUser = null;
+}
+
+export async function signOut(): Promise<void> {
+  currentUser = null;
+  if (authDisabled) {
+    window.location.href = "/";
+    return;
+  }
+  await getManager().signoutRedirect();
+}

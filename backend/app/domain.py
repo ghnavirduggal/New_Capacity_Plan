@@ -1,0 +1,569 @@
+"""Normalisation of uploaded reference data.
+
+Ported from the CAP-CONNECT forecast-service logic (shrinkage superstates,
+back-office activity buckets, attrition-from-leavers, roster wide→long,
+new-hire classes, budgets), rewritten without pandas/global state so it can
+run inside a request under the caller's database permissions.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections import defaultdict
+from typing import Any
+
+from fastapi import HTTPException
+
+from .calc.util import (
+    canon_channel,
+    detect_grain,
+    monday,
+    pick,
+    to_date,
+    to_float,
+    to_hhmm,
+)
+
+# ---------------------------------------------------------------------------
+# Timeseries (volume / AHT) uploads
+# ---------------------------------------------------------------------------
+
+TS_KINDS = {f"{c}_{w}" for c in ("voice", "bo", "chat", "ob") for w in ("forecast", "actual", "tactical")}
+
+
+def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
+    if kind not in TS_KINDS:
+        raise HTTPException(422, f"Unknown upload kind '{kind}'")
+    is_bo = kind.startswith("bo_")
+    out = []
+    for row in rows:
+        d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
+        if d is None:
+            continue
+        vol = to_float(pick(
+            row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
+            "forecast items", "actual items", "txns", "transactions", "billable_hours", "billable hours",
+            "billable_fte", "billable fte", "billable_txns", "billable txns",
+        ))
+        aht = to_float(pick(
+            row, "aht_sec", "sut_sec", "aht", "sut", "forecast aht", "actual aht", "tactical aht",
+            "forecast sut", "actual sut", "tactical sut", "avg aht",
+        ))
+        rec: dict[str, Any] = {"date": d.isoformat()}
+        ivl = to_hhmm(pick(row, "interval", "time", "interval start", "interval_start"))
+        if ivl and not is_bo:
+            rec["interval"] = ivl
+        rec["items" if is_bo else "volume"] = vol or 0.0
+        if aht is not None:
+            rec["sut_sec" if is_bo else "aht_sec"] = aht
+        for k in ("billable_hours", "billable_fte", "billable_txns"):
+            v = to_float(pick(row, k, k.replace("_", " ")))
+            if v is not None:
+                rec[k] = v
+        out.append(rec)
+    if not out:
+        raise HTTPException(422, "No rows with a recognisable date were found")
+    return out
+
+
+def merge_rows(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
+    index = {tuple(str(r.get(k, "")) for k in keys): r for r in existing}
+    for r in new:
+        index[tuple(str(r.get(k, "")) for k in keys)] = r
+    return sorted(index.values(), key=lambda r: tuple(str(r.get(k, "")) for k in keys))
+
+
+# ---------------------------------------------------------------------------
+# FTE demand (new plan type)
+# ---------------------------------------------------------------------------
+
+def normalize_demand(rows: list[dict], channel: str, default_shrink: float | None = None) -> tuple[list[dict], str]:
+    """Normalise an FTE demand upload.
+
+    Accepts productive FTE and/or total FTE per row; when only one is given and
+    a shrinkage % is available (row column or default), the other is derived:
+        total = productive / (1 − shrinkage),   productive = total × (1 − shrinkage)
+    Interval rows are only accepted for voice/chat (not back office).
+    """
+    ch = canon_channel(channel)
+    parsed = []
+    for row in rows:
+        d = to_date(pick(row, "date", "day", "week", "week_start", "month", "start_date"))
+        if d is None:
+            continue
+        ivl = to_hhmm(pick(row, "interval", "time", "interval_start", "interval start"))
+        prod = to_float(pick(row, "productive_fte", "productive fte", "productive", "prod_fte", "net_fte", "net fte"))
+        total = to_float(pick(row, "total_fte", "total fte", "total", "gross_fte", "gross fte", "fte_incl_shrinkage"))
+        shrink = to_float(pick(row, "shrinkage_pct", "shrinkage %", "shrinkage", "shrink"))
+        if shrink is not None and shrink > 1:
+            shrink /= 100.0
+        if shrink is None:
+            shrink = default_shrink
+        if prod is None and total is None:
+            continue
+        if prod is not None and prod < 0 or total is not None and total < 0:
+            raise HTTPException(422, "FTE values must not be negative")
+        if shrink is not None and not 0 <= shrink < 1:
+            raise HTTPException(422, "Shrinkage must be between 0% and 99%")
+        if prod is None and shrink is not None:
+            prod = total * (1 - shrink)
+        if total is None and shrink is not None:
+            total = prod / (1 - shrink)
+        parsed.append((d, ivl, prod, total, shrink, row))
+    if not parsed:
+        raise HTTPException(422, "No rows with a date and an FTE value were found")
+    has_ivl = any(p[1] for p in parsed)
+    if has_ivl and ch == "Back Office":
+        raise HTTPException(422, "Back office demand cannot be provided at interval level (use day, week or month)")
+    first = parsed[0][5]
+    hint = None
+    if pick(first, "date", "day", "start_date") is None:
+        hint = "month" if pick(first, "month") is not None else ("week" if pick(first, "week", "week_start") is not None else None)
+    grain = "interval" if has_ivl else (hint or detect_grain([p[0] for p in parsed], False))
+    out = []
+    for d, ivl, prod, total, shrink, _row in parsed:
+        start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else d.replace(day=1))
+        rec: dict[str, Any] = {"date": start.isoformat(), "_grain": grain}
+        if ivl and grain == "interval":
+            rec["interval"] = ivl
+        if prod is not None:
+            rec["productive_fte"] = round(prod, 4)
+        if total is not None:
+            rec["total_fte"] = round(total, 4)
+        if shrink is not None:
+            rec["shrinkage_pct"] = round(shrink * 100, 4)
+        out.append(rec)
+    return out, grain
+
+
+def demand_template(grain: str, channel: str, start: dt.date) -> list[dict]:
+    base = monday(start)
+    if grain == "interval":
+        return [{"date": base.isoformat(), "interval": f"{h:02d}:{m:02d}", "productive_fte": 10 + h % 3, "total_fte": "", "shrinkage_pct": 30}
+                for h in range(9, 11) for m in (0, 30)]
+    if grain == "day":
+        return [{"date": (base + dt.timedelta(days=i)).isoformat(), "productive_fte": 25, "total_fte": "", "shrinkage_pct": 30} for i in range(5)]
+    if grain == "month":
+        m = base.replace(day=1)
+        return [{"month": m.isoformat(), "productive_fte": 40, "total_fte": "", "shrinkage_pct": 30}]
+    return [{"week": (base + dt.timedelta(weeks=i)).isoformat(), "productive_fte": 40, "total_fte": "", "shrinkage_pct": 30} for i in range(4)]
+
+
+# ---------------------------------------------------------------------------
+# Budget
+# ---------------------------------------------------------------------------
+
+def normalize_budget(rows: list[dict]) -> list[dict]:
+    out: dict[str, dict] = {}
+    for row in rows:
+        w = to_date(pick(row, "week", "start_week", "monday", "date"))
+        if w is None:
+            continue
+        rec = {"week": monday(w).isoformat()}
+        for key, names in (
+            ("budget_headcount", ("budget_headcount", "headcount", "budget hc", "budget_fte", "fte")),
+            ("budget_aht_sec", ("budget_aht_sec", "aht_sec", "aht", "budget aht")),
+            ("budget_sut_sec", ("budget_sut_sec", "sut_sec", "sut", "budget sut")),
+            ("budget_volume", ("budget_volume", "volume", "items")),
+        ):
+            v = to_float(pick(row, *names))
+            if v is not None:
+                rec[key] = v
+        out[rec["week"]] = rec
+    return [out[k] for k in sorted(out)]
+
+
+# ---------------------------------------------------------------------------
+# Shrinkage
+# ---------------------------------------------------------------------------
+
+OOO_CODES = {"sc_absence_total", "sc_a_sick_long_term", "sc_holiday", "sc_vacation", "sc_leave", "sc_unpaid"}
+INO_CODES = {"sc_training_total", "sc_breaks", "sc_system_exception", "sc_meeting", "sc_coaching"}
+
+
+def _hhmm_hours(value: Any) -> float:
+    if value is None or value == "":
+        return 0.0
+    s = str(value).strip()
+    if ":" in s:
+        parts = s.split(":")
+        try:
+            return int(parts[0]) + int(parts[1]) / 60.0 + (int(parts[2]) / 3600.0 if len(parts) > 2 else 0.0)
+        except ValueError:
+            return 0.0
+    f = to_float(s, 0.0) or 0.0
+    return f * 24 if 0 < f < 1 else f
+
+
+def _bo_bucket(activity: Any) -> str:
+    t = str(activity or "").strip().lower()
+    for key, bucket in (
+        ("divert", "diverted"), ("down", "downtime"), ("staff complement", "staff_complement"), ("flex", "flextime"),
+        ("lend", "lend_staff"), ("borrow", "borrowed_staff"), ("overtime", "overtime"), ("core time", "core_time"),
+        ("time worked", "time_worked"), ("work out", "work_out"), ("workout", "work_out"),
+    ):
+        if key in t:
+            return bucket
+    return "ot" if t == "ot" else "other"
+
+
+def is_voice_like(rows: list[dict]) -> bool:
+    return bool(rows) and pick(rows[0], "superstate") is not None and pick(rows[0], "hours") is not None
+
+
+def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
+    """Raw activity rows -> normalised raw, daily summary and weekly %."""
+    channel = {"bo": "Back Office", "back office": "Back Office", "backoffice": "Back Office", "chat": "Chat",
+               "ob": "Outbound", "outbound": "Outbound"}.get(kind, "Voice")
+    raw: list[dict] = []
+    daily: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    voice = kind not in {"bo", "back office", "backoffice"} or is_voice_like(rows)
+    if not voice and rows and is_voice_like(rows):
+        voice = True
+    for row in rows:
+        d = to_date(pick(row, "date"))
+        if d is None:
+            continue
+        ba = str(pick(row, "business area", "journey") or "All").strip() or "All"
+        sba = str(pick(row, "sub business area", "level 3") or "All").strip() or "All"
+        key = (d.isoformat(), ba, sba, channel)
+        if voice:
+            state = str(pick(row, "superstate") or "").strip()
+            hours = _hhmm_hours(pick(row, "hours"))
+            raw.append({"date": d.isoformat(), "brid": str(pick(row, "brid", "agentid(brid)", "employee id") or ""),
+                        "superstate": state, "hours": round(hours, 4), "Business Area": ba, "Sub Business Area": sba, "Channel": channel})
+            code = state.lower()
+            if code == "sc_included_time":
+                daily[key]["base"] += hours
+            elif code in OOO_CODES:
+                daily[key]["ooo"] += hours
+            elif code in INO_CODES:
+                daily[key]["ino"] += hours
+        else:
+            secs = to_float(pick(row, "durationseconds", "duration (sec)", "duration_seconds"), None)
+            hours = (secs / 3600.0) if secs is not None else (to_float(pick(row, "time", "hours"), 0.0) or 0.0)
+            bucket = _bo_bucket(pick(row, "activity"))
+            raw.append({"date": d.isoformat(), "brid": str(pick(row, "agentid(brid)", "staffreferenceid", "brid") or ""),
+                        "activity": str(pick(row, "activity") or ""), "bucket": bucket, "hours": round(hours, 4),
+                        "Business Area": ba, "Sub Business Area": sba, "Channel": channel})
+            daily[key][bucket] += hours
+    daily_rows = []
+    for (d, ba, sba, ch), v in sorted(daily.items()):
+        if voice:
+            base, ooo, ino = v.get("base", 0.0), v.get("ooo", 0.0), v.get("ino", 0.0)
+            ttw = base
+        else:
+            base = v.get("staff_complement", 0.0)
+            ooo = v.get("downtime", 0.0)
+            ino = v.get("diverted", 0.0)
+            ttw = base - ooo + v.get("flextime", 0.0) + v.get("overtime", 0.0) + v.get("borrowed_staff", 0.0) - v.get("lend_staff", 0.0)
+        daily_rows.append({"date": d, "Business Area": ba, "Sub Business Area": sba, "Channel": ch,
+                           "OOO Hours": round(ooo, 4), "In Office Hours": round(ino, 4), "Base Hours": round(base, 4), "TTW Hours": round(ttw, 4)})
+    weekly = weekly_from_daily(daily_rows, voice)
+    return {"raw": raw, "daily": daily_rows, "weekly": weekly}
+
+
+def _overall(ooo: float | None, ino: float | None) -> float | None:
+    if ooo is None or ino is None:
+        return None
+    ooo, ino = min(max(ooo, 0), 100), min(max(ino, 0), 100)
+    return round((1 - (1 - ooo / 100) * (1 - ino / 100)) * 100, 4)
+
+
+def weekly_from_daily(daily_rows: list[dict], voice: bool) -> list[dict]:
+    agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in daily_rows:
+        w = monday(to_date(r["date"])).isoformat()
+        a = agg[(w, r.get("Business Area") or "All")]
+        a["ooo"] += r["OOO Hours"]
+        a["ino"] += r["In Office Hours"]
+        a["base"] += r["Base Hours"]
+        a["ttw"] += r.get("TTW Hours", r["Base Hours"])
+    out = []
+    for (w, program), a in sorted(agg.items()):
+        ooo_pct = (a["ooo"] / a["base"] * 100) if a["base"] > 0 else None
+        ino_den = a["base"] if voice else a["ttw"]
+        ino_pct = (a["ino"] / ino_den * 100) if ino_den > 0 else None
+        out.append({"week": w, "program": program, "ooo_hours": round(a["ooo"], 4), "ino_hours": round(a["ino"], 4),
+                    "base_hours": round(a["base"], 4), "ooo_pct": _r(ooo_pct), "ino_pct": _r(ino_pct),
+                    "overall_pct": _overall(ooo_pct, ino_pct)})
+    return out
+
+
+def _r(v: float | None) -> float | None:
+    return None if v is None else round(v, 4)
+
+
+def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
+    out = []
+    for row in rows:
+        w = to_date(pick(row, "week", "date"))
+        if w is None:
+            continue
+        rec = {
+            "week": monday(w).isoformat(),
+            "program": str(pick(row, "program", "business area") or "All"),
+            "ooo_hours": to_float(pick(row, "ooo_hours", "ooo hours")),
+            "ino_hours": to_float(pick(row, "ino_hours", "in office hours", "in_office_hours")),
+            "base_hours": to_float(pick(row, "base_hours", "base hours")),
+            "ooo_pct": to_float(pick(row, "ooo_pct", "ooo %", "ooo shrinkage %")),
+            "ino_pct": to_float(pick(row, "ino_pct", "ino %", "in-office shrinkage %")),
+            "overall_pct": to_float(pick(row, "overall_pct", "overall %", "overall shrinkage %")),
+        }
+        base = rec["base_hours"]
+        if rec["ooo_pct"] is None and base and rec["ooo_hours"] is not None:
+            rec["ooo_pct"] = rec["ooo_hours"] / base * 100
+        if rec["ino_pct"] is None and base and rec["ino_hours"] is not None:
+            rec["ino_pct"] = rec["ino_hours"] / base * 100
+        if rec["overall_pct"] is None:
+            rec["overall_pct"] = _overall(rec["ooo_pct"], rec["ino_pct"])
+        out.append(rec)
+    return out
+
+
+def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
+    """Combine by (week, program), weighting percentages by base hours."""
+    agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in normalize_shrink_weekly(existing) + normalize_shrink_weekly(new):
+        a = agg[(r["week"], r["program"])]
+        base = r["base_hours"] or 0.0
+        a["ooo_hours"] += r["ooo_hours"] or 0.0
+        a["ino_hours"] += r["ino_hours"] or 0.0
+        a["base_hours"] += base
+        for k in ("ooo_pct", "ino_pct"):
+            if r[k] is not None:
+                w = base if base > 0 else 1.0
+                a[f"n_{k}"] += r[k] * w
+                a[f"d_{k}"] += w
+    out = []
+    for (w, program), a in sorted(agg.items()):
+        ooo = a["n_ooo_pct"] / a["d_ooo_pct"] if a["d_ooo_pct"] else None
+        ino = a["n_ino_pct"] / a["d_ino_pct"] if a["d_ino_pct"] else None
+        out.append({"week": w, "program": program, "ooo_hours": a["ooo_hours"], "ino_hours": a["ino_hours"],
+                    "base_hours": a["base_hours"], "ooo_pct": _r(ooo), "ino_pct": _r(ino), "overall_pct": _overall(ooo, ino)})
+    return out
+
+
+def shrinkage_template(kind: str) -> list[dict]:
+    today = dt.date.today()
+    if kind in {"bo", "back office", "backoffice"}:
+        cats = ["Staff Complement", "Flextime", "Borrowed Staff", "Lend Staff", "Overtime", "Core Time", "Diverted", "Downtime", "Time Worked", "Work out"]
+        return [{"Category": "Shrinkage", "Date": today.isoformat(), "Activity": c, "AgentID(BRID)": f"IN{1000 + i}",
+                 "DurationSeconds": 1800 if c in ("Diverted", "Downtime") else 3600, "Business Area": "", "Sub Business Area": ""}
+                for i, c in enumerate(cats)]
+    states = ["SC_INCLUDED_TIME", "SC_ABSENCE_TOTAL", "SC_A_Sick_Long_Term", "SC_HOLIDAY", "SC_TRAINING_TOTAL", "SC_BREAKS", "SC_SYSTEM_EXCEPTION"]
+    return [{"BRID": f"UK{2000 + i}", "Superstate": s_, "Date": today.isoformat(), "Hours": "08:00" if s_ == "SC_INCLUDED_TIME" else "00:30",
+             "Business Area": "", "Sub Business Area": "", "Channel": "Voice"} for i, s_ in enumerate(states)]
+
+
+# ---------------------------------------------------------------------------
+# Attrition
+# ---------------------------------------------------------------------------
+
+def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | None) -> list[dict]:
+    """Leavers (one row per leaver) -> weekly leavers FTE and annualised %."""
+    leavers: dict[tuple, float] = defaultdict(float)
+    scope_ba = str((scope or {}).get("business_area") or "").strip()
+    for row in rows:
+        term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
+        if term is None:
+            continue
+        program = str(pick(row, "business area", "journey") or scope_ba or "All").strip() or "All"
+        fte = to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
+        leavers[(monday(term).isoformat(), program)] += fte
+    # Denominator: average active FTE per week from the schedule roster (people
+    # with any non-leave entry), else unknown.
+    active: dict[str, set] = defaultdict(set)
+    for r in roster_wide:
+        if scope_ba and str(pick(r, "business area") or "").strip().lower() not in ("", scope_ba.lower()):
+            continue
+        brid = str(pick(r, "brid") or "").strip()
+        for k, v in r.items():
+            d = to_date(k) if isinstance(k, str) and k[:2] in ("19", "20") else None
+            if d and str(v or "").strip() and str(v).strip().lower() not in {"leave", "l", "off", "pto"}:
+                active[monday(d).isoformat()].add(brid)
+    out = []
+    for (w, program), fte in sorted(leavers.items()):
+        den = len(active.get(w, ())) or None
+        pct = (fte / den * 52 * 100) if den else None
+        out.append({"week": w, "program": program, "leavers_fte": round(fte, 4), "avg_active_fte": den,
+                    "attrition_pct": None if pct is None else round(pct, 2)})
+    return out
+
+
+def normalize_attrition_weekly(rows: list[dict]) -> list[dict]:
+    out = []
+    for row in rows:
+        w = to_date(pick(row, "week", "date"))
+        if w is None:
+            continue
+        out.append({
+            "week": monday(w).isoformat(),
+            "program": str(pick(row, "program", "business area") or "All"),
+            "leavers_fte": to_float(pick(row, "leavers_fte", "leavers")),
+            "avg_active_fte": to_float(pick(row, "avg_active_fte", "active_fte", "headcount")),
+            "attrition_pct": to_float(pick(row, "attrition_pct", "attrition %", "attrition")),
+        })
+    return out
+
+
+def project_attrition(rows: list[dict], horizon: int = 12) -> dict:
+    """Level + damped trend projection of the weekly (annualised) attrition %."""
+    series = [(r["week"], r["attrition_pct"]) for r in sorted(rows, key=lambda r: r["week"]) if r.get("attrition_pct") is not None]
+    if not series:
+        return {"history": [], "forecast": []}
+    vals = [v for _, v in series]
+    level, trend, alpha, beta, phi = vals[0], 0.0, 0.4, 0.2, 0.9
+    resid = []
+    for v in vals[1:]:
+        prev = level
+        resid.append(v - (level + phi * trend))
+        level = alpha * v + (1 - alpha) * (level + phi * trend)
+        trend = beta * (level - prev) + (1 - beta) * phi * trend
+    sd = (sum(x * x for x in resid) / len(resid)) ** 0.5 if resid else 0.0
+    last = to_date(series[-1][0])
+    fc, damp = [], 0.0
+    for h in range(1, max(1, min(horizon, 104)) + 1):
+        damp += phi ** h
+        point = max(level + damp * trend, 0.0)
+        band = 1.2816 * sd * (h ** 0.5)
+        fc.append({"week": (last + dt.timedelta(weeks=h)).isoformat(), "attrition_pct": round(point, 2),
+                   "p10": round(max(point - band, 0.0), 2), "p90": round(point + band, 2)})
+    return {"history": [{"week": w, "attrition_pct": v} for w, v in series], "forecast": fc}
+
+
+# ---------------------------------------------------------------------------
+# Roster (shift schedule)
+# ---------------------------------------------------------------------------
+
+ROSTER_ID_COLS = ["BRID", "Name", "Team Manager", "Business Area", "Sub Business Area", "LOB", "Site", "Location", "Country"]
+LEAVE = {"leave", "l", "off", "pto"}
+
+
+def roster_template(start: dt.date, end: dt.date, sample: bool) -> list[dict]:
+    if end < start:
+        start, end = end, start
+    end = min(end, start + dt.timedelta(days=92))
+    days = [(start + dt.timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
+    blank = {c: "" for c in ROSTER_ID_COLS + days}
+    if not sample:
+        return [blank]
+    r1 = dict(blank, BRID="IN0001", Name="Asha Rao", **{"Team Manager": "Priyanka Menon", "Business Area": "Retail",
+              "Sub Business Area": "Cards", "LOB": "Back Office", "Site": "Chennai", "Location": "IN-Chennai", "Country": "India"})
+    r2 = dict(blank, BRID="UK0002", Name="Alex Doe", **{"Team Manager": "Chris Lee", "Business Area": "Retail",
+              "Sub Business Area": "Cards", "LOB": "Voice", "Site": "Glasgow", "Location": "UK-Glasgow", "Country": "UK"})
+    if days:
+        r1[days[0]] = "09:00-17:30"
+        r2[days[0]] = "Leave"
+    if len(days) > 1:
+        r1[days[1]] = "10:00-18:00"
+    return [r1, r2]
+
+
+def roster_wide_to_long(rows: list[dict]) -> list[dict]:
+    out = []
+    for row in rows:
+        ids = {c: row.get(c, "") for c in ROSTER_ID_COLS if c in row}
+        for k, v in row.items():
+            if k in ROSTER_ID_COLS:
+                continue
+            d = to_date(k)
+            entry = str(v or "").strip()
+            if d is None or not entry:
+                continue
+            out.append({**ids, "date": d.isoformat(), "entry": entry, "is_leave": entry.lower() in LEAVE})
+    return out
+
+
+# ---------------------------------------------------------------------------
+# New hire classes (org level)
+# ---------------------------------------------------------------------------
+
+NH_FIELDS = [
+    "business_area", "class_reference", "source_system_id", "emp_type", "status", "class_type", "class_level",
+    "grads_needed", "billable_hc", "training_weeks", "nesting_weeks", "induction_start", "training_start",
+    "training_end", "nesting_start", "nesting_end", "production_start",
+]
+
+
+def auto_dates(row: dict) -> dict:
+    tr_s = to_date(row.get("training_start"))
+    if not tr_s:
+        return row
+    tw = to_float(row.get("training_weeks"), 0.0) or 0.0
+    nw = to_float(row.get("nesting_weeks"), 0.0) or 0.0
+    tr_e = to_date(row.get("training_end")) or (tr_s + dt.timedelta(weeks=tw, days=-1) if tw else tr_s)
+    ne_s = to_date(row.get("nesting_start")) or (tr_e + dt.timedelta(days=1) if nw else None)
+    ne_e = to_date(row.get("nesting_end")) or (ne_s + dt.timedelta(weeks=nw, days=-1) if ne_s and nw else None)
+    prod = to_date(row.get("production_start")) or ((ne_e or tr_e) + dt.timedelta(days=1))
+    row.update({
+        "training_end": tr_e.isoformat(),
+        "nesting_start": ne_s.isoformat() if ne_s else "",
+        "nesting_end": ne_e.isoformat() if ne_e else "",
+        "production_start": prod.isoformat(),
+    })
+    return row
+
+
+def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[dict]:
+    out = []
+    for i, row in enumerate(rows):
+        rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
+        rec = {k: ("" if v is None else v) for k, v in rec.items()}
+        if not rec["business_area"] and default_ba:
+            rec["business_area"] = default_ba
+        if not rec["class_reference"]:
+            rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{i + 1:03d}"
+        for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
+            rec[k] = to_float(rec[k], 0.0) or 0.0
+        for k in ("induction_start", "training_start", "training_end", "nesting_start", "nesting_end", "production_start"):
+            d = to_date(rec[k])
+            rec[k] = d.isoformat() if d else ""
+        rec["status"] = str(rec["status"] or "tentative").lower()
+        rec["emp_type"] = str(rec["emp_type"] or "full-time").lower()
+        out.append(auto_dates(rec))
+    return out
+
+
+def new_hire_template() -> list[dict]:
+    start = monday(dt.date.today()) + dt.timedelta(weeks=2)
+    return [auto_dates({
+        "business_area": "Retail", "class_reference": "NH-SAMPLE-001", "source_system_id": "", "emp_type": "full-time",
+        "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent", "grads_needed": 12, "billable_hc": 0,
+        "training_weeks": 4, "nesting_weeks": 2, "induction_start": "", "training_start": start.isoformat(),
+        "training_end": "", "nesting_start": "", "nesting_end": "", "production_start": "",
+    })]
+
+
+# ---------------------------------------------------------------------------
+# Headcount hierarchy
+# ---------------------------------------------------------------------------
+
+HEADCOUNT_COLUMNS = [
+    "Level 0", "Level 1", "Level 2", "Level 3", "Level 4", "Level 5", "Level 6", "BRID", "Full Name",
+    "Position Description", "Headcount Operational Status Description", "Employee Group Description",
+    "Corporate Grade Description", "Line Manager BRID", "Line Manager Full Name", "Current Organisation Unit",
+    "Current Organisation Unit Description", "Position Location Country", "Position Location City",
+    "Position Location Building Description", "CCID", "CC Name", "Journey", "Position Group",
+]
+
+
+def headcount_template(rows: int = 5) -> list[dict]:
+    sample = ["BUK", "COO", "Operations", "Retail", "Cards", "Servicing", "Team A", "BR0001", "Sam Patel", "Agent",
+              "Active", "Permanent", "BA4", "BR0100", "Chris Lee", "OU1", "Cards Servicing", "UK", "Glasgow",
+              "Glasgow Campus", "CC1", "Cards Ops", "Retail", "Voice"]
+    return [dict(zip(HEADCOUNT_COLUMNS, sample))] + [{c: "" for c in HEADCOUNT_COLUMNS} for _ in range(max(rows - 1, 0))]
+
+
+def hierarchy_from_headcount(rows: list[dict]) -> list[dict]:
+    """Business area / sub BA / channel / location / site tuples from the headcount file."""
+    out = set()
+    for r in rows:
+        ba = str(pick(r, "journey", "business area", "level 3") or "").strip()
+        sba = str(pick(r, "sub business area", "level 4") or "").strip()
+        ch = str(pick(r, "position group", "channel", "lob") or "").strip()
+        loc = str(pick(r, "position location country", "location", "country") or "").strip()
+        site = str(pick(r, "position location building description", "site", "position location city") or "").strip()
+        if ba:
+            out.add((ba, sba, ch, loc, site))
+    return [dict(zip(("ba", "sba", "channel", "location", "site"), t)) for t in sorted(out)]

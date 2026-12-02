@@ -1,0 +1,243 @@
+"""Data access helpers (all queries run under the caller's RLS context)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import math
+import re
+from typing import Any, Iterable
+
+from fastapi import HTTPException
+
+from .db import Db, jsonb
+
+# ---------------------------------------------------------------------------
+# JSON hygiene
+# ---------------------------------------------------------------------------
+
+MAX_ROWS = 200_000
+
+
+def clean(value: Any) -> Any:
+    """Make values JSON-safe (no NaN/inf, dates as ISO strings)."""
+    if isinstance(value, float):
+        return None if math.isnan(value) or math.isinf(value) else value
+    if isinstance(value, (dt.date, dt.datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(k): clean(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [clean(v) for v in value]
+    if hasattr(value, "item"):  # numpy scalar
+        try:
+            return clean(value.item())
+        except Exception:
+            return str(value)
+    return value
+
+
+def as_rows(rows: Any, limit: int = MAX_ROWS) -> list[dict]:
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise HTTPException(422, "rows must be a list of objects")
+    if len(rows) > limit:
+        raise HTTPException(413, f"Too many rows (max {limit})")
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            raise HTTPException(422, "rows must be a list of objects")
+        out.append({str(k)[:200]: clean(v) for k, v in r.items()})
+    return out
+
+
+def text(value: Any, max_len: int = 200) -> str:
+    return str(value or "").strip()[:max_len]
+
+
+# ---------------------------------------------------------------------------
+# Scope keys
+# ---------------------------------------------------------------------------
+
+def scope_key(ba: Any = "", sba: Any = "", channel: Any = "", site: Any = "") -> str:
+    parts = [text(ba), text(sba), text(channel), text(site)]
+    while parts and not parts[-1]:
+        parts.pop()
+    key = "|".join(parts)
+    return key or "global"
+
+
+def norm_key(key: str) -> str:
+    return "|".join(p.strip().lower() for p in str(key or "").split("|"))
+
+
+# ---------------------------------------------------------------------------
+# Datasets
+# ---------------------------------------------------------------------------
+
+KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,60}$")
+
+
+def _kind(kind: str) -> str:
+    if not KIND_RE.match(kind or ""):
+        raise HTTPException(422, "invalid dataset kind")
+    return kind
+
+
+def ds_get(db: Db, kind: str, scope: str = "global") -> list[dict]:
+    row = db.one("SELECT rows FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope[:600]))
+    rows = row["rows"] if row else []
+    return rows if isinstance(rows, list) else []
+
+
+def ds_get_obj(db: Db, kind: str, scope: str = "global") -> dict:
+    row = db.one("SELECT rows FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope[:600]))
+    rows = row["rows"] if row else {}
+    return rows if isinstance(rows, dict) else {}
+
+
+def ds_meta(db: Db, kind: str, scope: str = "global") -> dict | None:
+    return db.one(
+        "SELECT meta, updated_at, updated_by FROM app.datasets WHERE kind=%s AND scope_key=%s",
+        (_kind(kind), scope[:600]),
+    )
+
+
+def ds_put(db: Db, kind: str, scope: str, rows: Any, meta: dict | None = None) -> None:
+    db.run(
+        "INSERT INTO app.datasets (kind, scope_key, rows, meta) VALUES (%s, %s, %s, %s)"
+        " ON CONFLICT (tenant_id, kind, scope_key) DO UPDATE SET rows = EXCLUDED.rows, meta = EXCLUDED.meta",
+        (_kind(kind), scope[:600], jsonb(clean(rows)), jsonb(clean(meta or {}))),
+    )
+
+
+def ds_scopes(db: Db, kind: str) -> list[dict]:
+    return db.all(
+        "SELECT scope_key, rows, meta, updated_at FROM app.datasets WHERE kind=%s ORDER BY scope_key",
+        (_kind(kind),),
+    )
+
+
+def ds_scope_keys(db: Db, kind: str) -> list[str]:
+    return [r["scope_key"] for r in db.all("SELECT scope_key FROM app.datasets WHERE kind=%s", (_kind(kind),))]
+
+
+# ---------------------------------------------------------------------------
+# Plans
+# ---------------------------------------------------------------------------
+
+PLAN_COLUMNS = (
+    "id, business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
+    " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta,"
+    " created_by, updated_by, created_at, updated_at"
+)
+
+PLAN_TYPES = (
+    "Volume Based",
+    "Billable Hours Based",
+    "FTE Based",
+    "FTE Based Billable Transaction",
+    "FTE Demand Based",
+)
+
+
+def _plan_out(row: dict, names: dict[str, str] | None = None) -> dict:
+    meta = row.get("meta") or {}
+    out = {k: clean(v) for k, v in row.items() if k != "meta"}
+    out["ft_weekly_hours"] = float(row["ft_weekly_hours"])
+    out["pt_weekly_hours"] = float(row["pt_weekly_hours"])
+    out["segment"] = meta.get("segment", "")
+    out["dimensions"] = meta.get("dimensions", {})
+    out["tags"] = meta.get("tags", [])
+    out["hierarchy_json"] = meta.get("hierarchy", {})
+    out["meta"] = meta
+    names = names or {}
+    out["owner"] = names.get(str(row.get("created_by")), "")
+    out["created_by"] = names.get(str(row.get("created_by")), "")
+    out["updated_by"] = names.get(str(row.get("updated_by")), "") if row.get("updated_by") else ""
+    out["created_by_id"] = str(row.get("created_by") or "")
+    out["vertical"] = row.get("business_area")
+    return out
+
+
+def user_names(db: Db, ids: Iterable[Any]) -> dict[str, str]:
+    ids = sorted({str(i) for i in ids if i})
+    if not ids:
+        return {}
+    rows = db.all(
+        "SELECT id::text AS id, COALESCE(NULLIF(display_name, ''), NULLIF(email, ''), 'user') AS name"
+        " FROM app.users WHERE id = ANY(%s::uuid[])",
+        (ids,),
+    )
+    return {r["id"]: r["name"] for r in rows}
+
+
+def plans_out(db: Db, rows: list[dict]) -> list[dict]:
+    names = user_names(db, [r.get("created_by") for r in rows] + [r.get("updated_by") for r in rows])
+    return [_plan_out(r, names) for r in rows]
+
+
+def get_plan(db: Db, plan_id: Any) -> dict:
+    try:
+        pid = int(plan_id)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "plan_id must be an integer") from None
+    # PLAN_COLUMNS is a module constant; the id is a bound parameter.
+    row = db.one(f"SELECT {PLAN_COLUMNS} FROM app.plans WHERE id=%s AND deleted_at IS NULL", (pid,))  # nosec B608
+    if not row:
+        # Same answer whether it does not exist or is not visible to the caller.
+        raise HTTPException(404, "Plan not found")
+    return plans_out(db, [row])[0]
+
+
+def list_plans(
+    db: Db,
+    ba: str | None = None,
+    sba: str | None = None,
+    channel: str | None = None,
+    location: str | None = None,
+    site: str | None = None,
+    status: str | None = None,
+    limit: int = 1000,
+) -> list[dict]:
+    where = ["deleted_at IS NULL"]
+    params: list[Any] = []
+    for col, val in (("business_area", ba), ("sub_business_area", sba), ("location", location), ("site", site)):
+        if val:
+            where.append(f"lower({col}) = lower(%s)")
+            params.append(text(val))
+    if channel:
+        where.append("lower(channel) LIKE lower(%s)")
+        params.append(f"%{text(channel)}%")
+    status_l = (status or "").strip().lower()
+    if status_l == "current":
+        where.append("status IN ('current', 'draft')")
+    elif status_l == "history":
+        where.append("status = 'history'")
+    params.append(max(1, min(int(limit), 5000)))
+    # Only hard-coded column names/operators enter the SQL text; every value is a
+    # bound parameter.
+    rows = db.all(
+        f"SELECT {PLAN_COLUMNS} FROM app.plans WHERE {' AND '.join(where)} ORDER BY updated_at DESC LIMIT %s",  # nosec B608
+        tuple(params),
+    )
+    return plans_out(db, rows)
+
+
+def load_table(db: Db, plan_id: int, name: str) -> Any:
+    row = db.one("SELECT rows FROM app.plan_tables WHERE plan_id=%s AND name=%s", (int(plan_id), name))
+    return row["rows"] if row else []
+
+
+def save_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
+    if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
+        raise HTTPException(422, "invalid table name")
+    db.run(
+        "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
+        " ON CONFLICT (plan_id, name) DO UPDATE SET rows = EXCLUDED.rows",
+        (int(plan_id), name, jsonb(clean(rows))),
+    )
+
+
+def delete_tables(db: Db, plan_id: int, prefix: str) -> None:
+    db.run("DELETE FROM app.plan_tables WHERE plan_id=%s AND name LIKE %s", (int(plan_id), prefix.replace("%", "") + "%"))

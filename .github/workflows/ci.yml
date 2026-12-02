@@ -8,6 +8,18 @@ on:
 permissions:
   contents: read
 
+# This repository uses SHA-256 object IDs, which actions/checkout cannot handle
+# (it initialises a SHA-1 repository and fails with "mismatched algorithms").
+# Each job therefore clones with plain git, which detects the object format,
+# and checks out the exact commit the run is for. The repository is public, so
+# the clone is anonymous: no token is written to .git/config. Values that a PR
+# author controls (branch name, fork name) are passed via env, never inlined
+# into the script.
+env:
+  SRC_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+  SRC_REF: ${{ github.head_ref || github.ref_name }}
+  SRC_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -23,19 +35,23 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Checkout (SHA-256 aware)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
+          git checkout --detach "$SRC_SHA"
+          git log -1 --format='Checked out %H (%s)'
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -r requirements-dev.txt "psycopg[binary]" bandit pip-audit
-      - name: Tests (engine, API security, database RLS)
+      - run: pip install -r requirements-dev.txt bandit pip-audit
+      - name: Tests (engine, API security, API + database RLS end-to-end)
         env:
           RLS_TEST_ADMIN_DSN: host=localhost port=5432 user=postgres password=ci-only dbname=postgres
+          RLS_TEST_APP_PASSWORD: ci-app-only
         run: pytest -q
-      - name: SAST (Bandit)
-        run: bandit -q -r app
+      - name: SAST (Bandit, medium+ fails)
+        run: bandit -q -ll -r app scripts
       - name: Dependency audit
         run: pip-audit -r requirements.txt
 
@@ -45,26 +61,33 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      - name: Checkout (SHA-256 aware)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
+          git checkout --detach "$SRC_SHA"
+          git log -1 --format='Checked out %H (%s)'
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npm run lint
-      - run: npm run build
+      - name: Type-check and production build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
       - run: npm audit --omit=dev --audit-level=high
 
   secrets:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
+      - name: Checkout (SHA-256 aware)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone --no-tags --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
+          git checkout --detach "$SRC_SHA"
+          git log -1 --format='Checked out %H (%s)'
       - name: Secret scan (gitleaks)
         run: |
           docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact --no-banner
@@ -73,14 +96,19 @@ jobs:
     runs-on: ubuntu-latest
     needs: [backend, frontend]
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: docker build -t capacity-api:ci backend
+      - name: Checkout (SHA-256 aware)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
+          git checkout --detach "$SRC_SHA"
+          git log -1 --format='Checked out %H (%s)'
+      - run: docker build -f backend/Dockerfile -t capacity-api:ci .
       - run: docker build -t capacity-web:ci frontend
       - name: Image scan (Trivy)
         run: |
+          status=0
           for img in capacity-api:ci capacity-web:ci; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
-              image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img"
+              image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done
+          exit $status

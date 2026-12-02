@@ -1,281 +1,282 @@
 """Database Row-Level Security tests.
 
-These connect as the real runtime role (capacity_app) and prove that tenant,
-group and role boundaries are enforced *by PostgreSQL itself*, independent of
-the API code.
-
-Uses $RLS_TEST_ADMIN_DSN (a superuser DSN, e.g. a CI service container) if set;
-otherwise spins up a throwaway local cluster if PostgreSQL binaries are found;
-otherwise the module is skipped.
+Connect as the real runtime role (capacity_app) and prove that tenant,
+business-area and role boundaries are enforced by PostgreSQL itself,
+independently of the API code.
 """
 
 from __future__ import annotations
 
-import glob
-import os
-import shutil
-import subprocess
-import tempfile
-import uuid
-from pathlib import Path
+import json
 
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
 from psycopg import errors  # noqa: E402
 
-MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"
+from tests.pg import create_database  # noqa: E402
+
 ISS = "https://idp.example.test/"
+VIEW, PLAN, ADMIN = "capacity.viewer", "capacity.planner", "capacity.admin"
 
-
-def _pg_bin() -> Path | None:
-    found = shutil.which("pg_ctl")
-    if found:
-        return Path(found).parent
-    candidates = sorted(glob.glob("/usr/lib/postgresql/*/bin/pg_ctl"))
-    return Path(candidates[-1]).parent if candidates else None
-
-
-@pytest.fixture(scope="module")
-def admin_dsn():
-    if dsn := os.environ.get("RLS_TEST_ADMIN_DSN"):
-        yield dsn
-        return
-    bindir = _pg_bin()
-    if bindir is None:
-        pytest.skip("PostgreSQL not available")
-    # Not under pytest's tmp dir: its parents are mode 0700, and the server may
-    # run as a different OS user.
-    data = Path(tempfile.mkdtemp(prefix="capacity-pg-"))
-    prefix: list[str] = []
-    if os.geteuid() == 0:  # initdb refuses to run as root
-        shutil.chown(data, "postgres", "postgres")
-        prefix = ["runuser", "-u", "postgres", "--"]
-    run = lambda *a: subprocess.run(prefix + list(a), check=True, capture_output=True)  # noqa: E731
-    run(str(bindir / "initdb"), "-D", str(data / "d"), "-U", "postgres", "--auth=trust")
-    run(
-        str(bindir / "pg_ctl"), "-D", str(data / "d"), "-w", "-l", str(data / "log"),
-        "-o", f"-c listen_addresses='' -c unix_socket_directories={data} -p 55432",
-        "start",
-    )
-    try:
-        yield f"host={data} port=55432 user=postgres dbname=postgres"
-    finally:
-        run(str(bindir / "pg_ctl"), "-D", str(data / "d"), "-m", "fast", "stop")
-        shutil.rmtree(data, ignore_errors=True)
+# subject -> (tenant, roles)
+PEOPLE = {
+    "alice": ("org-a", [f"{PLAN}@Retail", f"{VIEW}@Cards"]),
+    "bob": ("org-a", [f"{VIEW}@Retail"]),
+    "dave": ("org-a", [ADMIN]),
+    "erin": ("org-a", [PLAN]),
+    "nora": ("org-a", []),
+    "carol": ("org-b", [ADMIN]),
+}
 
 
 @pytest.fixture(scope="module")
 def db(admin_dsn):
-    """Fresh database with migrations applied and a two-tenant data set."""
-    name = f"capacity_test_{uuid.uuid4().hex[:8]}"
-    with psycopg.connect(admin_dsn, autocommit=True) as c:
-        c.execute((MIGRATIONS / "000_bootstrap.sql").read_text())
-        c.execute(f"CREATE DATABASE {name} OWNER capacity_owner")
-        c.execute(f"REVOKE ALL ON DATABASE {name} FROM PUBLIC")
-        c.execute(f"GRANT CONNECT ON DATABASE {name} TO capacity_app")
-    base = psycopg.conninfo.conninfo_to_dict(admin_dsn)
-    base["dbname"] = name
-    su_dsn = psycopg.conninfo.make_conninfo(**base)
-
-    ids = {k: str(uuid.uuid4()) for k in ("tA", "tB", "gA1", "gA2", "gB1", "alice", "bob", "dave", "carol", "eve")}
-    with psycopg.connect(su_dsn, autocommit=True) as c:
-        c.execute("SET ROLE capacity_owner")
-        c.execute((MIGRATIONS / "001_init.sql").read_text())
-        c.execute("RESET ROLE")
-        # Seed as superuser (bypasses RLS).
-        c.execute("INSERT INTO app.tenants (id, name) VALUES (%s,'Tenant A'), (%s,'Tenant B')", (ids["tA"], ids["tB"]))
-        c.execute(
-            "INSERT INTO app.planning_groups (id, tenant_id, name) VALUES (%s,%s,'A1'),(%s,%s,'A2'),(%s,%s,'B1')",
-            (ids["gA1"], ids["tA"], ids["gA2"], ids["tA"], ids["gB1"], ids["tB"]),
-        )
-        for user, tenant, active in [("alice", "tA", True), ("bob", "tA", True), ("dave", "tA", True), ("carol", "tB", True), ("eve", "tA", False)]:
-            c.execute(
-                "INSERT INTO app.users (id, tenant_id, idp_issuer, idp_subject, is_active) VALUES (%s,%s,%s,%s,%s)",
-                (ids[user], ids[tenant], ISS, user, active),
+    dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"})
+    for subject in PEOPLE:  # first sign-in provisions each user (committed)
+        with Session(dsns, subject) as s:
+            s.conn.commit()
+    # Seed one plan per tenant/BA through the app role itself (as admins).
+    ids = {}
+    for subject, ba, key in [("dave", "Retail", "retail"), ("dave", "Cards", "cards"), ("carol", "Retail", "b_retail")]:
+        with Session(dsns, subject) as s:
+            ids[key] = s.one(
+                "INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, created_by)"
+                " VALUES (%s, %s, 'FTE Demand Based', '2026-01-05', '2026-03-30', app.current_user_id()) RETURNING id",
+                (ba, key),
             )
-        for user, tenant, group, role in [
-            ("alice", "tA", "gA1", "capacity.planner"),
-            ("alice", "tA", "gA2", "capacity.viewer"),
-            ("bob", "tA", "gA1", "capacity.viewer"),
-            ("dave", "tA", "gA1", "capacity.admin"),
-            ("carol", "tB", "gB1", "capacity.admin"),
-            ("eve", "tA", "gA1", "capacity.admin"),
-        ]:
-            c.execute(
-                "INSERT INTO app.memberships (tenant_id, user_id, group_id, role) VALUES (%s,%s,%s,%s)",
-                (ids[tenant], ids[user], ids[group], role),
-            )
-        # Pre-existing plan in tenant B, and one in A2.
-        for pid, tenant, group, owner in [("pB", "tB", "gB1", "carol"), ("pA2", "tA", "gA2", "dave")]:
-            ids[pid] = str(uuid.uuid4())
-            c.execute(
-                "INSERT INTO app.plans (id, tenant_id, group_id, name, settings, created_by) VALUES (%s,%s,%s,%s,'{}',%s)",
-                (ids[pid], ids[tenant], ids[group], pid, ids[owner]),
-            )
-
-    base["user"] = "capacity_app"
-    app_dsn = psycopg.conninfo.make_conninfo(**base)
-    yield {"ids": ids, "app_dsn": app_dsn, "su_dsn": su_dsn}
+            s.conn.execute("INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, 'notes', '[]')", (ids[key],))
+            s.conn.commit()
+    with Session(dsns, "carol") as s:
+        s.conn.execute("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('roster', 'global', '[{\"brid\": \"B1\"}]')")
+        s.conn.commit()
+    dsns["ids"] = ids
+    return dsns
 
 
-class AppSession:
-    """Mimics what the API does per request: one transaction, context set first."""
+class Session:
+    """Mimics one API request: one transaction, context established first."""
 
-    def __init__(self, db, subject: str | None):
-        self.conn = psycopg.connect(db["app_dsn"])
-        self.ids = db["ids"]
+    def __init__(self, dsns, subject: str | None):
+        self.conn = psycopg.connect(dsns["app"])
         if subject:
-            self.conn.execute("SELECT * FROM app.begin_request(%s, %s)", (ISS, subject))
+            tenant, roles = PEOPLE[subject]
+            self.conn.execute(
+                "SELECT * FROM app.begin_request(%s, %s, %s, %s, %s, %s)",
+                (ISS, subject, tenant, subject.title(), f"{subject}@example.test", roles),
+            )
 
     def q(self, sql, params=()):
-        return self.conn.execute(sql, params).fetchall()
+        cur = self.conn.execute(sql, params)
+        return cur.fetchall() if cur.description else []
 
-    def close(self):
+    def one(self, sql, params=()):
+        return self.conn.execute(sql, params).fetchone()[0]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
         self.conn.rollback()
         self.conn.close()
 
 
-@pytest.fixture
-def as_user(db):
-    sessions = []
-
-    def factory(subject):
-        s = AppSession(db, subject)
-        sessions.append(s)
-        return s
-
-    yield factory
-    for s in sessions:
-        s.close()
+def plan_names(s):
+    return {r[0] for r in s.q("SELECT plan_name FROM app.plans")}
 
 
-def _insert_plan(s: AppSession, group: str, owner: str, tenant: str = "tA"):
-    return s.q(
-        "INSERT INTO app.plans (tenant_id, group_id, name, settings, created_by) VALUES (%s,%s,'p','{}',%s) RETURNING id",
-        (s.ids[tenant], s.ids[group], s.ids[owner]),
-    )[0][0]
+def insert_plan(s, ba="Retail", name="x", created_by="app.current_user_id()"):
+    return s.one(
+        "INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, created_by)"
+        f" VALUES (%s, %s, 'Volume Based', '2026-01-05', '2026-02-02', {created_by}) RETURNING id",
+        (ba, name),
+    )
 
 
 # ---------------------------------------------------------------------------
 
-def test_fail_closed_without_context(as_user):
-    s = as_user(None)
-    for table in ("tenants", "users", "planning_groups", "memberships", "plans", "forecasts"):
-        assert s.q(f"SELECT * FROM app.{table}") == [], table
+def test_fail_closed_without_context(db):
+    with Session(db, None) as s:
+        for table in ("tenants", "users", "memberships", "plans", "plan_tables", "datasets", "activity", "audit_log"):
+            assert s.q(f"SELECT * FROM app.{table}") == [], table
 
 
-def test_unknown_or_inactive_user_rejected(db):
-    for subject in ("mallory", "eve"):
-        with psycopg.connect(db["app_dsn"]) as c, pytest.raises(errors.InvalidAuthorizationSpecification):
-            c.execute("SELECT * FROM app.begin_request(%s, %s)", (ISS, subject))
+def test_unknown_tenant_rejected(db):
+    with psycopg.connect(db["app"]) as c, pytest.raises(errors.InvalidAuthorizationSpecification):
+        c.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)", (ISS, "zed", "org-zzz", "", "", [ADMIN]))
 
 
-def test_tenant_isolation(as_user):
-    s = as_user("alice")
-    ids = s.ids
-    tenants = {r[0] for r in s.q("SELECT id::text FROM app.tenants")}
-    assert tenants == {ids["tA"]}
-    plans = {r[0] for r in s.q("SELECT id::text FROM app.plans")}
-    assert ids["pB"] not in plans
-    # Even targeting the row by id does nothing.
-    assert s.q("UPDATE app.plans SET name='x' WHERE id=%s RETURNING id", (ids["pB"],)) == []
-    assert s.q("DELETE FROM app.plans WHERE id=%s RETURNING id", (ids["pB"],)) == []
+def test_user_cannot_hop_tenants(db):
+    with psycopg.connect(db["app"]) as c, pytest.raises(errors.InvalidAuthorizationSpecification):
+        c.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)", (ISS, "alice", "org-b", "", "", [ADMIN]))
 
 
-def test_cannot_insert_into_other_tenant(as_user):
-    s = as_user("alice")
-    with pytest.raises(errors.InsufficientPrivilege):
-        _insert_plan(s, "gB1", "alice", tenant="tB")
+def test_jit_provisioning_syncs_roles_from_token(db):
+    with Session(db, "alice") as s:
+        rows = set(s.q("SELECT business_area, role FROM app.memberships"))
+        assert rows == {("Retail", PLAN), ("Cards", VIEW)}
+    # Roles removed at the IdP disappear on the next request.
+    with psycopg.connect(db["app"]) as c:
+        c.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)", (ISS, "alice", "org-a", "", "", [f"{VIEW}@Retail"]))
+        assert c.execute("SELECT business_area, role FROM app.memberships").fetchall() == [("Retail", VIEW)]
+        c.rollback()
 
 
-def test_group_scoping(as_user):
-    s = as_user("bob")  # viewer of A1 only
-    assert {r[0] for r in s.q("SELECT name FROM app.planning_groups")} == {"A1"}
-    assert s.q("SELECT id FROM app.plans WHERE id=%s", (s.ids["pA2"],)) == []
+def test_tenant_isolation(db):
+    with Session(db, "carol") as s:  # admin of org-b
+        assert plan_names(s) == {"b_retail"}
+        assert s.q("SELECT kind FROM app.datasets") == [("roster",)]
+    with Session(db, "dave") as s:  # admin of org-a
+        assert plan_names(s) == {"retail", "cards"}
+        assert s.q("SELECT kind FROM app.datasets") == []
+        assert s.q("UPDATE app.plans SET plan_name='x' WHERE id=%s RETURNING id", (db["ids"]["b_retail"],)) == []
 
 
-def test_viewer_cannot_write(as_user):
-    s = as_user("bob")
-    with pytest.raises(errors.InsufficientPrivilege):
-        _insert_plan(s, "gA1", "bob")
+def test_business_area_scoping(db):
+    with Session(db, "bob") as s:  # viewer of Retail only
+        assert plan_names(s) == {"retail"}
+        assert s.q("SELECT name FROM app.plan_tables WHERE plan_id=%s", (db["ids"]["cards"],)) == []
+    with Session(db, "nora") as s:  # no roles at all
+        assert plan_names(s) == set()
+        assert s.q("SELECT * FROM app.datasets") == []
 
 
-def test_planner_writes_only_where_planner(as_user):
-    s = as_user("alice")
-    assert _insert_plan(s, "gA1", "alice")
-    s.conn.rollback()
-    s.conn.execute("SELECT * FROM app.begin_request(%s, %s)", (ISS, "alice"))
-    with pytest.raises(errors.InsufficientPrivilege):
-        _insert_plan(s, "gA2", "alice")  # only viewer there
+def test_viewer_cannot_write(db):
+    with Session(db, "bob") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            insert_plan(s)
+    with Session(db, "bob") as s:
+        assert s.q("UPDATE app.plans SET plan_name='x' WHERE id=%s RETURNING id", (db["ids"]["retail"],)) == []
+    with Session(db, "bob") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_tables (plan_id, name) VALUES (%s, 'fw')", (db["ids"]["retail"],))
+    with Session(db, "bob") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, rows) VALUES ('budget', '[]')")
 
 
-def test_cannot_impersonate_creator(as_user):
-    s = as_user("alice")
-    with pytest.raises(errors.InsufficientPrivilege):
-        _insert_plan(s, "gA1", "dave")
+def test_planner_limited_to_their_business_area(db):
+    with Session(db, "alice") as s:
+        assert insert_plan(s, "Retail")
+        s.q("INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, 'fw', '[]') ON CONFLICT DO NOTHING", (db["ids"]["retail"],))
+    with Session(db, "alice") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            insert_plan(s, "Cards")  # only viewer there
+    with Session(db, "alice") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("UPDATE app.plans SET business_area='Cards' WHERE id=%s", (db["ids"]["retail"],))
 
 
-def test_planner_can_view_but_not_delete_others_plan(as_user):
-    s = as_user("alice")
-    assert s.q("SELECT id FROM app.plans WHERE id=%s", (s.ids["pA2"],))  # viewer in A2
-    assert s.q("DELETE FROM app.plans WHERE id=%s RETURNING id", (s.ids["pA2"],)) == []
-    assert s.q("UPDATE app.plans SET name='x' WHERE id=%s RETURNING id", (s.ids["pA2"],)) == []
+def test_cannot_impersonate_creator(db):
+    with Session(db, "alice") as s:
+        dave = s.one("SELECT id FROM app.users WHERE idp_subject='dave'")
+        with pytest.raises(errors.InsufficientPrivilege):
+            insert_plan(s, created_by=f"'{dave}'::uuid")
 
 
-def test_ownership_columns_immutable(as_user):
-    s = as_user("dave")
-    pid = _insert_plan(s, "gA1", "dave")
-    with pytest.raises(errors.InsufficientPrivilege):
-        s.q("UPDATE app.plans SET created_by=%s WHERE id=%s", (s.ids["alice"], pid))
+def test_soft_delete_rules(db):
+    with Session(db, "erin") as s:  # direct soft-delete is never allowed
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("UPDATE app.plans SET deleted_at=now() WHERE id=%s", (db["ids"]["retail"],))
+    with Session(db, "erin") as s:  # tenant-wide planner, but not the creator
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("SELECT app.soft_delete_plan(%s)", (db["ids"]["retail"],))
+    with Session(db, "bob") as s:  # can't see Cards: behaves as not found
+        assert s.one("SELECT app.soft_delete_plan(%s)", (db["ids"]["cards"],)) is False
+    with Session(db, "carol") as s:  # other tenant: not found
+        assert s.one("SELECT app.soft_delete_plan(%s)", (db["ids"]["retail"],)) is False
+    with Session(db, "erin") as s:  # the creator may soft-delete their own plan
+        pid = insert_plan(s, name="mine")
+        assert s.one("SELECT app.soft_delete_plan(%s)", (pid,)) is True
+        assert pid not in {r[0] for r in s.q("SELECT id FROM app.plans")}
+    with Session(db, "erin") as s:  # hard delete is admin-only (silently no rows)
+        assert s.q("DELETE FROM app.plans WHERE id=%s RETURNING id", (db["ids"]["retail"],)) == []
 
 
-def test_cannot_move_row_to_unauthorised_group(as_user):
-    s = as_user("alice")
-    pid = _insert_plan(s, "gA1", "alice")
-    with pytest.raises(errors.InsufficientPrivilege):
-        s.q("UPDATE app.plans SET group_id=%s WHERE id=%s", (s.ids["gA2"], pid))
+def test_history_plans_are_locked(db):
+    with Session(db, "dave") as s:
+        pid = insert_plan(s, name="old")
+        s.q("INSERT INTO app.plan_tables (plan_id, name) VALUES (%s, 'fw')", (pid,))
+        s.q("UPDATE app.plans SET status='history', is_current=false WHERE id=%s", (pid,))
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("UPDATE app.plans SET plan_name='new' WHERE id=%s", (pid,))
+    with Session(db, "dave") as s:
+        pid = insert_plan(s, name="old2")
+        s.q("UPDATE app.plans SET status='history' WHERE id=%s", (pid,))
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_tables (plan_id, name) VALUES (%s, 'hc')", (pid,))
 
 
-def test_cannot_spoof_context_to_bypass(as_user):
-    """Setting GUCs directly only re-scopes to a *real* membership set; an attacker
-    still can't read another tenant unless they also hold memberships there."""
-    s = as_user("alice")
-    s.q("SELECT set_config('app.tenant_id', %s, true)", (s.ids["tB"],))
-    assert s.q("SELECT id FROM app.plans WHERE id=%s", (s.ids["pB"],)) == []
+def test_ownership_columns_immutable(db):
+    with Session(db, "dave") as s:
+        alice = s.one("SELECT id FROM app.users WHERE idp_subject='alice'")
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("UPDATE app.plans SET created_by=%s WHERE id=%s", (alice, db["ids"]["retail"]))
 
 
-def test_audit_trail_written_and_append_only(db, as_user):
-    s = as_user("dave")
-    pid = _insert_plan(s, "gA1", "dave")
-    rows = s.q("SELECT action, user_id::text FROM app.audit_log WHERE row_id=%s", (str(pid),))
-    assert rows == [("INSERT", s.ids["dave"])]
-    with pytest.raises(errors.InsufficientPrivilege):
-        s.q("DELETE FROM app.audit_log")
+def test_tenant_id_is_server_stamped(db):
+    with Session(db, "dave") as s:
+        other = s.one("SELECT %s::uuid", ("00000000-0000-0000-0000-000000000000",))
+        with pytest.raises((errors.InsufficientPrivilege, errors.ForeignKeyViolation)):
+            s.q("INSERT INTO app.plans (tenant_id, business_area, plan_name, plan_type, start_week, end_week, created_by)"
+                " VALUES (%s, 'Retail', 'x', 'FTE Based', '2026-01-05', '2026-01-12', app.current_user_id())", (other,))
 
 
-def test_app_cannot_forge_audit_or_alter_schema(as_user):
-    s = as_user("dave")
-    with pytest.raises(errors.InsufficientPrivilege):
-        s.q("INSERT INTO app.audit_log (action, table_name) VALUES ('X','Y')")
-    s.conn.rollback()
-    with pytest.raises(errors.InsufficientPrivilege):
-        s.conn.execute("ALTER TABLE app.plans DISABLE ROW LEVEL SECURITY")
+def test_registry_datasets_admin_only(db):
+    with Session(db, "erin") as s:
+        s.q("INSERT INTO app.datasets (kind, rows) VALUES ('budget', '[]')")
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
+    with Session(db, "dave") as s:
+        s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
 
 
-def test_non_admin_cannot_read_audit(as_user):
-    s = as_user("alice")
-    assert s.q("SELECT * FROM app.audit_log") == []
+def test_users_can_only_edit_own_profile(db):
+    with Session(db, "bob") as s:
+        assert s.q("UPDATE app.users SET display_name='Bobby' WHERE idp_subject='bob' RETURNING 1") == [(1,)]
+        assert s.q("UPDATE app.users SET display_name='Hacked' WHERE idp_subject='alice' RETURNING 1") == []
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("UPDATE app.users SET email='x@evil.test' WHERE idp_subject='bob'")
 
 
-def test_superuser_owner_role_flags(db):
-    with psycopg.connect(db["su_dsn"]) as c:
+def test_spoofed_context_gives_no_access(db):
+    with Session(db, "alice") as s:
+        s.q("SELECT set_config('app.tenant_id', (SELECT '00000000-0000-0000-0000-000000000001'), true)")
+        assert plan_names(s) == set()
+
+
+def test_activity_written_as_self_only(db):
+    with Session(db, "alice") as s:
+        s.q("INSERT INTO app.activity (actor_id, action, plan_id) VALUES (app.current_user_id(), 'viewed', %s)", (db["ids"]["retail"],))
+        dave = s.one("SELECT id FROM app.users WHERE idp_subject='dave'")
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.activity (actor_id, action) VALUES (%s, 'forged')", (dave,))
+
+
+def test_audit_trail_append_only_and_unforgeable(db):
+    with Session(db, "dave") as s:
+        pid = insert_plan(s, name="audited")
+        rows = s.q("SELECT action, table_name FROM app.audit_log WHERE row_id=%s", (str(pid),))
+        assert ("INSERT", "plans") in rows
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("DELETE FROM app.audit_log")
+    with Session(db, "dave") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.audit_log (action, table_name) VALUES ('X','Y')")
+    with Session(db, "dave") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.conn.execute("ALTER TABLE app.plans DISABLE ROW LEVEL SECURITY")
+    with Session(db, "alice") as s:
+        assert s.q("SELECT * FROM app.audit_log") == []  # not a tenant admin
+
+
+def test_role_flags_and_forced_rls(db):
+    with psycopg.connect(db["su"]) as c:
         rows = dict(c.execute(
             "SELECT rolname, rolbypassrls OR rolsuper FROM pg_roles WHERE rolname IN ('capacity_app','capacity_owner')"
         ).fetchall())
         assert rows == {"capacity_app": False, "capacity_owner": False}
-        forced = c.execute(
+        assert c.execute(
             "SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relkind='r'"
         ).fetchone()[0]
-        assert forced

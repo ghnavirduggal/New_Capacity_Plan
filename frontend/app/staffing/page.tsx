@@ -1,0 +1,268 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import AppShell from "../_components/AppShell";
+import DataTable from "../_components/DataTable";
+import LineChart from "../_components/LineChart";
+import { useGlobalLoader } from "../_components/GlobalLoader";
+import { useToast } from "../_components/ToastProvider";
+import { apiPost, apiPostForm } from "../../lib/api";
+import { downloadCsv } from "../../lib/csv";
+
+/** Staffing Calculator: interval-level Erlang C requirement for a call forecast. */
+
+type Settings = {
+  interval_minutes: 15 | 30 | 60;
+  aht_seconds: number;
+  sl_target: number;
+  sl_seconds: number;
+  max_occupancy: number;
+  shrinkage: number;
+  hours_per_fte_week: number;
+  available_fte: number | null;
+};
+
+type Interval = { start: string; calls: number; aht_seconds?: number | null };
+type PlanResponse = {
+  summary: {
+    total_calls: number; weighted_aht_seconds: number; total_agent_hours: number; total_scheduled_hours: number;
+    peak_agents: number; peak_interval: string | null; service_level: number; required_fte: number;
+    available_fte: number | null; gap_fte: number | null;
+  };
+  intervals: Array<{ start: string; calls: number; agents_required: number; agents_scheduled: number; service_level: number; asa_seconds: number; occupancy: number }>;
+  daily: Array<{ date: string; calls: number; workload_hours: number; agent_hours: number; scheduled_hours: number; peak_agents: number; service_level: number }>;
+  weekly: Array<{ week_start: string; days_covered: number; calls: number; scheduled_hours: number; required_fte: number; available_fte: number | null; gap_fte: number | null }>;
+};
+type Single = { workload_erlangs: number; agents_required: number; agents_scheduled: number; service_level: number; asa_seconds: number; occupancy: number };
+
+const DEFAULTS: Settings = {
+  interval_minutes: 30, aht_seconds: 300, sl_target: 0.8, sl_seconds: 20, max_occupancy: 0.85, shrinkage: 0.3,
+  hours_per_fte_week: 37.5, available_fte: null
+};
+
+const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
+const n = (v: number, d = 0) => v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+
+function nextMonday() {
+  const d = new Date();
+  d.setDate(d.getDate() + (((8 - d.getDay()) % 7) || 7));
+  return d.toISOString().slice(0, 10);
+}
+
+function Field({ label, value, onChange, step = 1, suffix }: { label: string; value: number | ""; onChange: (v: number) => void; step?: number; suffix?: string }) {
+  return (
+    <div>
+      <div className="label">{label}{suffix ? ` (${suffix})` : ""}</div>
+      <input className="input" type="number" step={step} value={value} onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))} />
+    </div>
+  );
+}
+
+export default function StaffingPage() {
+  const { setLoading } = useGlobalLoader();
+  const { notify } = useToast();
+  const [s, setS] = useState<Settings>(DEFAULTS);
+  const [sample, setSample] = useState({ start_date: nextMonday(), days: 7, weekly_calls: 12000, open_hour: 8, close_hour: 20 });
+  const [forecast, setForecast] = useState<Interval[]>([]);
+  const [plan, setPlan] = useState<PlanResponse | null>(null);
+  const [day, setDay] = useState("");
+  const [calls, setCalls] = useState(100);
+  const [aht, setAht] = useState(300);
+  const [single, setSingle] = useState<Single | null>(null);
+
+  const valid = Object.entries(s).every(([k, v]) => (k === "available_fte" && v === null) || Number.isFinite(v as number));
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((prev) => ({ ...prev, [k]: v }));
+
+  const run = useCallback(async (rows: Interval[], settings: Settings) => {
+    if (!rows.length) return;
+    setLoading(true);
+    try {
+      const res = await apiPost<PlanResponse>("/api/staffing/plan", { settings, intervals: rows });
+      setPlan(res);
+      setDay((prev) => (res.daily.some((d) => d.date === prev) ? prev : res.daily[0]?.date ?? ""));
+    } catch (e: any) {
+      notify("error", e?.message || "Could not build the plan.");
+    } finally {
+      setLoading(false);
+    }
+  }, [notify, setLoading]);
+
+  const generate = async () => {
+    setLoading(true);
+    try {
+      const rows = await apiPost<Interval[]>("/api/staffing/sample", { ...sample, interval_minutes: s.interval_minutes, aht_seconds: s.aht_seconds });
+      setForecast(rows);
+      await run(rows, s);
+    } catch (e: any) {
+      notify("error", e?.message || "Could not generate a sample.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const upload = async (file?: File | null) => {
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    setLoading(true);
+    try {
+      const rows = await apiPostForm<Interval[]>("/api/staffing/upload", form);
+      setForecast(rows);
+      await run(rows, s);
+    } catch (e: any) {
+      notify("error", e?.message || "Upload failed.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!(calls >= 0) || !(aht > 0) || !valid) return;
+    const t = setTimeout(() => {
+      apiPost<Single>("/api/staffing/interval", {
+        calls, aht_seconds: aht, interval_minutes: s.interval_minutes, sl_target: s.sl_target, sl_seconds: s.sl_seconds,
+        max_occupancy: s.max_occupancy, shrinkage: s.shrinkage
+      }).then(setSingle).catch(() => setSingle(null));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [calls, aht, s, valid]);
+
+  const chart = useMemo(() => {
+    if (!plan || !day) return null;
+    const ivl = plan.intervals.filter((i) => i.start.startsWith(day));
+    const x = ivl.map((i) => i.start.slice(11, 16));
+    return {
+      x,
+      series: [
+        { name: "Calls", points: ivl.map((i, k) => ({ x: x[k], y: i.calls })) },
+        { name: "Agents required", points: ivl.map((i, k) => ({ x: x[k], y: i.agents_required })) },
+        { name: "Agents incl. shrinkage", points: ivl.map((i, k) => ({ x: x[k], y: Math.round(i.agents_scheduled * 10) / 10 })) }
+      ]
+    };
+  }, [plan, day]);
+
+  const sm = plan?.summary;
+  const kpis = sm ? [
+    { title: "Required FTE / week", value: n(sm.required_fte, 1) },
+    ...(sm.gap_fte !== null ? [{ title: sm.gap_fte >= 0 ? "Surplus FTE" : "Shortfall FTE", value: n(Math.abs(sm.gap_fte), 1) }] : []),
+    { title: "Peak agents", value: `${sm.peak_agents}${sm.peak_interval ? ` · ${sm.peak_interval.slice(5, 16).replace("T", " ")}` : ""}` },
+    { title: "Projected service level", value: pct(sm.service_level) },
+    { title: "Total calls", value: n(sm.total_calls) },
+    { title: "Weighted AHT", value: `${sm.weighted_aht_seconds.toFixed(0)} s` },
+    { title: "Productive hours", value: n(sm.total_agent_hours, 1) },
+    { title: "Paid hours (incl. shrinkage)", value: n(sm.total_scheduled_hours, 1) }
+  ] : [];
+
+  return (
+    <AppShell crumbs="CAP-CONNECT / Staffing Calculator">
+      <div className="budget-page">
+        <h4 className="ghanii">Staffing Calculator (Erlang C)</h4>
+
+        <section className="section budget-card">
+          <div className="label" style={{ fontWeight: 600, marginBottom: 8 }}>Assumptions</div>
+          <div className="budget-scope-row">
+            <div>
+              <div className="label">Interval length</div>
+              <select className="select" value={s.interval_minutes} onChange={(e) => set("interval_minutes", Number(e.target.value) as 15 | 30 | 60)}>
+                <option value={15}>15 minutes</option><option value={30}>30 minutes</option><option value={60}>60 minutes</option>
+              </select>
+            </div>
+            <Field label="Default AHT" suffix="sec" value={s.aht_seconds} onChange={(v) => set("aht_seconds", v)} />
+            <Field label="Service level target" suffix="%" step={0.5} value={Math.round(s.sl_target * 1000) / 10} onChange={(v) => set("sl_target", v / 100)} />
+            <Field label="Answered within" suffix="sec" value={s.sl_seconds} onChange={(v) => set("sl_seconds", v)} />
+            <Field label="Max occupancy" suffix="%" value={Math.round(s.max_occupancy * 1000) / 10} onChange={(v) => set("max_occupancy", v / 100)} />
+            <Field label="Shrinkage" suffix="%" value={Math.round(s.shrinkage * 1000) / 10} onChange={(v) => set("shrinkage", v / 100)} />
+            <Field label="Hours per FTE" suffix="h/week" step={0.5} value={s.hours_per_fte_week} onChange={(v) => set("hours_per_fte_week", v)} />
+            <Field label="Current headcount" suffix="FTE" step={0.5} value={s.available_fte ?? ""} onChange={(v) => set("available_fte", Number.isNaN(v) ? null : v)} />
+          </div>
+
+          <div className="label" style={{ fontWeight: 600, margin: "16px 0 8px" }}>Call forecast</div>
+          <div className="budget-row">
+            <div>
+              <div className="label">Week starting</div>
+              <input className="input" type="date" value={sample.start_date} onChange={(e) => setSample({ ...sample, start_date: e.target.value })} />
+            </div>
+            <Field label="Days" value={sample.days} onChange={(v) => setSample({ ...sample, days: v })} />
+            <Field label="Calls per week" step={500} value={sample.weekly_calls} onChange={(v) => setSample({ ...sample, weekly_calls: v })} />
+            <Field label="Open" suffix="hour" value={sample.open_hour} onChange={(v) => setSample({ ...sample, open_hour: v })} />
+            <Field label="Close" suffix="hour" value={sample.close_hour} onChange={(v) => setSample({ ...sample, close_hour: v })} />
+            <div><button className="btn btn-primary" type="button" disabled={!valid} onClick={generate}>Generate sample</button></div>
+            <div>
+              <label className="upload-box budget-upload">
+                <input type="file" accept=".csv" style={{ display: "none" }} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+                <span>⬆️ Upload interval CSV</span>
+              </label>
+            </div>
+          </div>
+          <div className="budget-message">
+            {forecast.length ? `${forecast.length.toLocaleString()} intervals loaded.` : "CSV columns: start (e.g. 2026-01-05 08:30) or date + time, calls, optional aht (seconds)."}
+            {forecast.length ? (
+              <button className="btn btn-light" style={{ marginLeft: 12 }} type="button" disabled={!valid} onClick={() => void run(forecast, s)}>Recalculate</button>
+            ) : null}
+          </div>
+        </section>
+
+        {plan ? (
+          <>
+            <section className="section budget-card" style={{ marginTop: 16 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12 }}>
+                {kpis.map((k) => (
+                  <div key={k.title} className="kpi-card" style={{ padding: 12, border: "1px solid #e5e7eb", borderRadius: 12 }}>
+                    <div className="label">{k.title}</div>
+                    <div style={{ fontSize: 22, fontWeight: 700 }}>{k.value}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <section className="section budget-card" style={{ marginTop: 16 }}>
+              <div className="budget-row" style={{ alignItems: "center" }}>
+                <div className="label" style={{ fontWeight: 600 }}>Intraday requirement</div>
+                <select className="select" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Day">
+                  {plan.daily.map((d) => <option key={d.date} value={d.date}>{new Date(`${d.date}T00:00:00`).toDateString()}</option>)}
+                </select>
+              </div>
+              <LineChart data={chart} />
+            </section>
+
+            <section className="section budget-card" style={{ marginTop: 16 }}>
+              <div className="budget-row" style={{ alignItems: "center" }}>
+                <div className="label" style={{ fontWeight: 600 }}>Daily summary</div>
+                <button className="btn btn-light" type="button" onClick={() => downloadCsv("daily_plan.csv", plan.daily)}>Export daily CSV</button>
+                <button className="btn btn-light" type="button" onClick={() => downloadCsv("interval_plan.csv", plan.intervals)}>Export interval CSV</button>
+              </div>
+              <DataTable data={plan.daily.map((d) => ({
+                Day: d.date, Calls: Math.round(d.calls), "Workload h": d.workload_hours.toFixed(1), "Productive h": d.agent_hours.toFixed(1),
+                "Paid h": d.scheduled_hours.toFixed(1), "Peak agents": d.peak_agents, "Service level": pct(d.service_level)
+              }))} />
+            </section>
+
+            <section className="section budget-card" style={{ marginTop: 16 }}>
+              <div className="label" style={{ fontWeight: 600 }}>Weekly FTE</div>
+              <DataTable data={plan.weekly.map((w) => ({
+                "Week of": w.week_start, Days: w.days_covered, Calls: Math.round(w.calls), "Paid h": w.scheduled_hours.toFixed(1),
+                "Required FTE": w.required_fte.toFixed(1), "Available FTE": w.available_fte ?? "—",
+                Gap: w.gap_fte === null ? "—" : `${w.gap_fte >= 0 ? "+" : ""}${w.gap_fte.toFixed(1)}`
+              }))} />
+            </section>
+          </>
+        ) : null}
+
+        <section className="section budget-card" style={{ marginTop: 16 }}>
+          <div className="label" style={{ fontWeight: 600 }}>Quick Erlang calculator — one {s.interval_minutes}-minute interval</div>
+          <div className="budget-row">
+            <Field label="Calls in interval" value={calls} onChange={setCalls} />
+            <Field label="AHT" suffix="sec" value={aht} onChange={setAht} />
+          </div>
+          {single ? (
+            <DataTable data={[{
+              "Agents required": single.agents_required, "Incl. shrinkage": single.agents_scheduled.toFixed(1),
+              "Service level": pct(single.service_level), ASA: `${single.asa_seconds.toFixed(1)} s`, Occupancy: pct(single.occupancy),
+              Workload: `${single.workload_erlangs.toFixed(2)} Erl`
+            }]} />
+          ) : null}
+        </section>
+      </div>
+    </AppShell>
+  );
+}

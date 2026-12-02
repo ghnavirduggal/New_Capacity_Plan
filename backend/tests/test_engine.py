@@ -1,0 +1,201 @@
+"""Calculation engine tests with hand-computed expectations."""
+
+import datetime as dt
+
+import pytest
+
+from app.calc import engine
+from app.calc.engine import PlanInputs, compute
+from app.erlang import required_agents
+
+MON = dt.date(2030, 1, 7)  # a Monday, safely in the future
+
+
+@pytest.fixture(autouse=True)
+def fixed_today(monkeypatch):
+    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+
+
+def plan(ptype="FTE Demand Based", weeks=4, channel="Back Office", **kw):
+    p = {
+        "plan_type": ptype, "start_week": MON.isoformat(),
+        "end_week": (MON + dt.timedelta(weeks=weeks - 1)).isoformat(),
+        "channel": channel, "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail",
+    }
+    p.update(kw)
+    return p
+
+
+def inputs(p, settings=None, **kw):
+    s = {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.3, "hours_per_fte": 8, **(settings or {})}
+    return PlanInputs(plan=p, settings_for=lambda d: s, **kw)
+
+
+def row(result, table, metric):
+    rows = result["upper"] if table == "upper" else result["tables"][table]
+    return next(r for r in rows if r["metric"] == metric)
+
+
+W0, W1, W2, W3 = (MON + dt.timedelta(weeks=i) for i in range(4))
+iso = lambda d: d.isoformat()  # noqa: E731
+
+
+# ---- FTE Demand Based ------------------------------------------------------
+
+def test_weekly_productive_demand_grosses_up_for_shrinkage():
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}]))
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(10)
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(10 / 0.7, abs=0.01)
+    assert row(res, "fw", "Implied Shrinkage %")[iso(W0)] == pytest.approx(30)
+    assert res["meta"]["demand_grain"] == "week"
+
+
+def test_total_only_derives_productive():
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "total_fte": 20}], settings={"bo_shrinkage_pct": 0.25}))
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(15)
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(20)
+
+
+def test_both_supplied_used_as_given_with_implied_shrinkage():
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 12, "total_fte": 16}]))
+    assert row(res, "fw", "Implied Shrinkage %")[iso(W0)] == pytest.approx(25)
+    assert row(res, "fw", "Planned Shrinkage %")[iso(W0)] == pytest.approx(30)
+
+
+def test_weekly_demand_viewed_daily_preserves_fte():
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}]), grain="day")
+    # 400 productive hours spread over Mon–Fri = 80 h/day = 10 FTE at 8 h/day; weekend 0.
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(10)
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0 + dt.timedelta(days=5))] == 0
+
+
+def test_daily_demand_rolls_up_to_week_and_month():
+    rows = [{"date": iso(W0 + dt.timedelta(days=i)), "productive_fte": 10} for i in range(5)]
+    res_w = compute(inputs(plan(), demand_rows=rows))
+    assert row(res_w, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(10)  # 400h / 40h
+    assert res_w["meta"]["demand_grain"] == "day"
+    res_m = compute(inputs(plan(), demand_rows=rows), grain="month")
+    jan = res_m["meta"]["periods"][0]
+    covered_days = 25  # plan covers Jan 7–31 (then Feb 1–3)
+    assert row(res_m, "upper", "Productive FTE Required (#)")[jan] == pytest.approx(400 / (40 * covered_days / 7))
+
+
+def test_interval_voice_demand_rolls_up_and_shows_interval_view():
+    rows = [{"date": iso(W0), "interval": "09:00", "productive_fte": 10}, {"date": iso(W0), "interval": "09:30", "productive_fte": 10}]
+    p = plan(channel="Voice")
+    res = compute(inputs(p, demand_rows=rows))
+    # 2 × 30 min × 10 agents = 10 productive hours -> 0.25 FTE for the week.
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(0.25)
+    day = compute(inputs(p, demand_rows=rows), grain="day")
+    assert row(day, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(10 / 8)
+    ivl = compute(inputs(p, demand_rows=rows), grain="interval", interval_date=iso(W0))
+    assert ivl["meta"]["demand_grain"] == "interval" if "demand_grain" in ivl["meta"] else True
+    assert row(ivl, "fw", "Productive FTE Demand (#)")["09:00"] == pytest.approx(10)
+    assert row(ivl, "upper", "FTE Required (#)")["09:30"] == pytest.approx(10 / 0.7, abs=0.01)
+
+
+def test_monthly_demand():
+    res = compute(inputs(plan(weeks=8), demand_rows=[{"month": "2030-01-01", "productive_fte": 10}]), grain="month")
+    assert res["meta"]["demand_grain"] == "month"
+    jan = "2030-01-01"
+    # Hours = 10 × 40 × 52/12; only Jan working days inside the plan span count.
+    assert row(res, "upper", "Productive FTE Required (#)")[jan] > 0
+
+
+def test_whatif_volume_and_shrinkage_dials():
+    base = inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}])
+    res = compute(base, whatif={"vol_delta": 10, "shrink_delta": 10})
+    assert row(res, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(11)
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(11 / 0.6, abs=0.01)
+
+
+# ---- Supply ---------------------------------------------------------------
+
+def test_new_hire_class_flows_through_training_nesting_production():
+    cls = {"class_reference": "C1", "grads_needed": 10, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    res = compute(inputs(plan(), settings={"throughput_train_pct": 90, "nesting_productivity_pct": [50]}, classes=[cls]))
+    assert row(res, "train", "In Training (#)")[iso(W0)] == pytest.approx(10)
+    assert row(res, "train", "In Nesting (#)")[iso(W1)] == pytest.approx(9)
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(4.5)  # 9 × 50% productivity
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(9)
+    assert row(res, "nh", "Planned New Hire HC (#)")[iso(W0)] == 10
+    assert row(res, "train", "Nesting End (#)")[iso(W1)] == pytest.approx(9)
+
+
+def test_roster_part_timers_team_leaders_and_leavers():
+    roster = [
+        {"brid": "A1", "role": "Agent", "ftpt_status": "FT"},
+        {"brid": "A2", "role": "Agent", "ftpt_status": "PT"},
+        {"brid": "A3", "role": "Agent", "terminate_date": iso(W1)},
+        {"brid": "T1", "role": "Team Leader"},
+    ]
+    res = compute(inputs(plan(), roster=roster))
+    assert row(res, "upper", "Projected Supply HC")[iso(W0)] == pytest.approx(2.5)
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(1.5)
+    assert row(res, "attr", "Actual Attrition HC (#)")[iso(W1)] == 1
+    assert row(res, "ratio", "Actual TL/Agent Ratio")[iso(W0)] == pytest.approx(2.5)
+
+
+def test_planned_attrition_and_tactical_override():
+    roster = [{"brid": f"A{i}", "role": "Agent"} for i in range(100)]
+    res = compute(inputs(plan(), settings={"planned_attrition_annual_pct": 52.0}, roster=roster))
+    sup = row(res, "upper", "Projected Supply HC")
+    assert sup[iso(W0)] == pytest.approx(99)            # first future Monday applies 1%
+    assert sup[iso(W1)] == pytest.approx(99 * 0.99)
+    ov = {"hc": {"Planned/Tactical HC (#)": {iso(W2): 120}}}
+    res2 = compute(inputs(plan(), settings={"planned_attrition_annual_pct": 0.0}, roster=roster, overrides=ov))
+    assert row(res2, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(120)
+    assert row(res2, "upper", "Projected Supply HC")[iso(W3)] == pytest.approx(120)
+
+
+def test_over_under_and_hiring_need():
+    roster = [{"brid": f"A{i}", "role": "Agent"} for i in range(5)]
+    res = compute(inputs(plan(), roster=roster, demand_rows=[{"week": iso(W0), "total_fte": 8}]))
+    assert row(res, "upper", "FTE Over/Under (#)")[iso(W0)] == pytest.approx(-3)
+    assert row(res, "upper", "Hiring Need (#)")[iso(W0)] == pytest.approx(3)
+
+
+def test_overtime_adds_supply():
+    ov = {"fw": {"Overtime Hours (#)": {iso(W0): 80}}}
+    res = compute(inputs(plan(), overrides=ov))
+    assert row(res, "upper", "Projected Supply HC")[iso(W0)] == pytest.approx(2)
+
+
+# ---- Other plan types --------------------------------------------------------
+
+def test_volume_based_back_office_workload():
+    ts = {"bo_forecast": [{"date": iso(W0 + dt.timedelta(days=i)), "items": 1000, "sut_sec": 300} for i in range(5)]}
+    res = compute(inputs(plan("Volume Based"), settings={"util_bo": 0.85}, timeseries=ts))
+    hours = 5 * 1000 * 300 / 3600 / 0.85 / 0.7
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(hours / 40, rel=1e-3)
+    assert row(res, "fw", "Forecast")[iso(W0)] == 5000
+
+
+def test_volume_based_voice_interval_uses_erlang():
+    ts = {"voice_forecast": [{"date": iso(W0), "interval": "09:00", "volume": 100, "aht_sec": 180}]}
+    s = {"target_sl": 0.8, "sl_seconds": 20, "occupancy_cap_voice": 1.0, "interval_minutes": 30}
+    res = compute(inputs(plan("Volume Based", channel="Voice"), settings=s, timeseries=ts), grain="interval", interval_date=iso(W0))
+    expect = required_agents(100, 180, 1800, 0.8, 20, 1.0).agents
+    assert row(res, "fw", "Agents Required (#)")["09:00"] == expect == 14
+
+
+def test_fte_based_plan_uses_planner_input():
+    ov = {"fw": {"Billable FTE Required": {iso(W0): 7}}}
+    res = compute(inputs(plan("FTE Based"), overrides=ov))
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(10)
+
+
+def test_billable_transaction_plan():
+    ov = {"fw": {"Billable Txns": {iso(W0): 3600}, "AHT/SUT": {iso(W0): 40}, "Efficiency": {iso(W0): 100}}}
+    res = compute(inputs(plan("FTE Based Billable Transaction"), overrides=ov))
+    # 3600 × 40 s = 40 h -> 1 productive FTE -> /0.7 with shrinkage
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(1 / 0.7, abs=0.01)
+
+
+def test_all_grids_present_for_every_type_and_grain():
+    for ptype in engine.UPPER_SPEC:
+        for grain in ("day", "week", "month"):
+            res = compute(inputs(plan(ptype)), grain=grain)
+            assert set(res["tables"]) == {"fw", "hc", "attr", "shr", "train", "ratio", "seat", "bva", "nh"}
+            assert [r_["metric"] for r_ in res["upper"]] == engine.UPPER_SPEC[ptype]

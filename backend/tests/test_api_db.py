@@ -1,0 +1,212 @@
+"""End-to-end API tests against a real PostgreSQL with RLS.
+
+Each request goes through JWT verification -> API role gate -> RLS-scoped
+transaction, exactly as in production.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import time
+from types import SimpleNamespace
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+
+pytest.importorskip("psycopg")
+from app.config import Settings  # noqa: E402
+from app.db import create_pool  # noqa: E402
+from app.main import create_app  # noqa: E402
+from tests.pg import create_database  # noqa: E402
+
+ISSUER = "https://idp.example.test/"
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+MON = (dt.date.today() - dt.timedelta(days=dt.date.today().weekday()) + dt.timedelta(weeks=2)).isoformat()
+
+
+@pytest.fixture(scope="module")
+def client(admin_dsn):
+    dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"})
+    settings = Settings(env="production", oidc_issuer=ISSUER, oidc_audience="capacity-api",
+                        oidc_jwks_url="https://idp.example.test/jwks", allowed_hosts=["testserver"],
+                        rate_limit_per_minute=100000, tenant_claim="tid")
+    pool = create_pool(dsns["app"], 4)
+    pool.wait()
+    app = create_app(settings, pool=pool)
+    app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _t: SimpleNamespace(key=KEY.public_key()))
+    with TestClient(app) as c:
+        yield c
+    pool.close()
+
+
+def as_(sub, roles, tid="org-a"):
+    now = int(time.time())
+    tok = jwt.encode({"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+                      "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}, KEY, algorithm="RS256", headers={"kid": "k"})
+    return {"Authorization": f"Bearer {tok}"}
+
+
+ALICE = as_("alice", ["capacity.planner@Retail", "capacity.viewer@Cards"])
+BOB = as_("bob", ["capacity.viewer@Retail"])
+DAVE = as_("dave", ["capacity.admin"])
+ERIN = as_("erin", ["capacity.planner"])
+MALLORY = as_("mallory", ["capacity.admin"], tid="org-b")
+NOBODY = as_("nobody", [])
+
+
+def new_plan(c, headers, ba="Retail", name="FTE plan", ptype="FTE Demand Based", channel="Back Office"):
+    body = {"business_area": ba, "sub_business_area": "Cards", "channels": [channel], "plan_name": name, "plan_type": ptype,
+            "start_week": MON, "end_week": (dt.date.fromisoformat(MON) + dt.timedelta(weeks=7)).isoformat(),
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": True, "location": "UK", "site": "Glasgow"}
+    return c.post("/api/planning/plan", json=body, headers=headers)
+
+
+def upper(res, metric):
+    return next(r for r in res["data"]["upper"] if r["metric"] == metric)
+
+
+def test_fte_demand_plan_end_to_end(client):
+    r = new_plan(client, ALICE)
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    # Forecasting team shares weekly productive FTE demand; total is derived.
+    d = client.post("/api/demand", headers=ALICE, json={
+        "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "productive_fte": 35}], "default_shrinkage_pct": 30})
+    assert d.status_code == 200, d.text
+    assert d.json()["rows"][0]["total_fte"] == pytest.approx(50)
+    roster = [{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(40)]
+    assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
+    cls = client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {
+        "grads_needed": 10, "training_start": MON, "training_weeks": 2, "nesting_weeks": 1}})
+    assert cls.status_code == 200 and cls.json()["rows"][0]["class_reference"].startswith(f"NH-{pid}-")
+    res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).json()
+    assert upper(res, "FTE Required (#)")[MON] == pytest.approx(50)
+    assert upper(res, "Projected Supply HC")[MON] == pytest.approx(40)
+    assert upper(res, "FTE Over/Under (#)")[MON] == pytest.approx(-10)
+    # Persisted snapshot is what the plan page loads.
+    snap = client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"]
+    assert snap and snap[0]["metric"] == "FTE Required (#)"
+    # Hiring solver proposes classes for the shortfall.
+    hp = client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": {"training_weeks": 0, "nesting_weeks": 0}}).json()
+    assert hp["status"] == "ok" and hp["summary"]["total_grads"] >= 10
+
+
+def test_reference_form_payload_shape(client):
+    """The planning page sends channel as a list and may omit end_week."""
+    r = client.post("/api/planning/plan", headers=ERIN, json={
+        "business_area": "Payments", "sub_business_area": "Disputes", "channel": ["Voice", "Chat"], "plan_name": "form",
+        "plan_type": "FTE Demand Based", "start_week": MON, "end_week": "", "is_current": True,
+        "hierarchy_json": {"upper_options": ["req_queue"]}})
+    assert r.status_code == 200, r.text
+    plan = client.get(f"/api/planning/plan?plan_id={r.json()['id']}", headers=ERIN).json()["plan"]
+    assert plan["channel"] == "Voice, Chat"
+    assert plan["end_week"] == (dt.date.fromisoformat(MON) + dt.timedelta(weeks=51)).isoformat()
+
+
+def test_viewer_reads_but_cannot_write(client):
+    pid = new_plan(client, ALICE, name="viewer test").json()["id"]
+    assert client.get(f"/api/planning/plan?plan_id={pid}", headers=BOB).status_code == 200
+    assert client.post("/api/planning/plan/table", headers=BOB, json={"plan_id": pid, "name": "notes", "rows": []}).status_code == 403
+    assert new_plan(client, BOB, name="nope").status_code == 403
+    assert client.post("/api/forecast/settings", headers=BOB, json={"scope": {"scope_type": "global"}, "settings": {"shrinkage_pct": 0.2}}).status_code == 403
+
+
+def test_business_area_isolation(client):
+    pid = new_plan(client, ALICE, name="retail only").json()["id"]
+    cards_viewer = as_("carl", ["capacity.viewer@Cards"])
+    assert client.get(f"/api/planning/plan?plan_id={pid}", headers=cards_viewer).status_code == 404
+    assert pid not in [p["id"] for p in client.get("/api/planning/plan", headers=cards_viewer).json()["plans"]]
+    # Alice is only a viewer in Cards: RLS refuses the insert.
+    assert new_plan(client, ALICE, ba="Cards", name="cards plan").status_code == 403
+
+
+def test_tenant_isolation(client):
+    pid = new_plan(client, DAVE, name="org a plan").json()["id"]
+    assert client.get(f"/api/planning/plan?plan_id={pid}", headers=MALLORY).status_code == 404
+    assert client.post("/api/planning/plan/delete", headers=MALLORY, json={"plan_id": pid}).status_code == 404
+    assert client.post("/api/planning/plan/detail/compute", headers=MALLORY, json={"plan_id": pid}).status_code == 404
+    assert client.get("/api/forecast/shrinkage", headers=MALLORY).json()["rows"] == []
+
+
+def test_no_roles_is_refused(client):
+    assert client.get("/api/planning/plan", headers=NOBODY).status_code == 403
+
+
+def test_delete_rules(client):
+    pid = new_plan(client, ALICE, name="alice owns").json()["id"]
+    assert client.post("/api/planning/plan/delete", headers=ERIN, json={"plan_id": pid}).status_code == 403
+    assert client.post("/api/planning/plan/delete", headers=ALICE, json={"plan_id": pid}).status_code == 200
+    assert client.get(f"/api/planning/plan?plan_id={pid}", headers=ALICE).status_code == 404
+
+
+def test_history_plan_is_locked(client):
+    old = new_plan(client, ERIN, name="lockme", channel="Chat").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ERIN, json={"plan_id": old})
+    # A new current plan for the same scope demotes the old one to history.
+    assert new_plan(client, ERIN, name="lockme v2", channel="Chat").status_code == 200
+    assert client.get(f"/api/planning/plan?plan_id={old}", headers=ERIN).json()["plan"]["status"] == "history"
+    assert client.post("/api/planning/plan/table", headers=ERIN, json={"plan_id": old, "name": "notes", "rows": []}).status_code == 409
+    r = client.post("/api/planning/plan/detail/compute", headers=ERIN, json={"plan_id": old})
+    assert r.status_code == 200 and r.json()["job"]["locked"] is True
+
+
+def test_grid_edits_become_overrides(client):
+    pid = new_plan(client, ALICE, name="override test").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    rows = client.get(f"/api/planning/plan/table?plan_id={pid}&name=hc", headers=ALICE).json()["rows"]
+    for r in rows:
+        if r["metric"] == "Planned/Tactical HC (#)":
+            r[MON] = 25
+    assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": rows}).status_code == 200
+    res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()
+    assert upper(res, "Projected Supply HC")[MON] == pytest.approx(25)
+
+
+def test_approval_requires_admin_and_separation_of_duties(client):
+    pid = new_plan(client, ERIN, name="approve me").json()["id"]
+    st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ERIN).json()
+    assert st["available_actions"] == ["submit"]
+    assert client.post("/api/planning/plan/approval", headers=ERIN, json={"plan_id": pid, "action": "approve"}).status_code == 403
+    assert client.post("/api/planning/plan/approval", headers=ERIN, json={"plan_id": pid, "action": "submit"}).json()["status"] == "submitted"
+    r = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve", "note": "ok"})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    # Admin who submitted cannot approve their own submission.
+    pid2 = new_plan(client, DAVE, name="self approve").json()["id"]
+    client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid2, "action": "submit"})
+    assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid2, "action": "approve"}).status_code == 403
+
+
+def test_registry_admin_only(client):
+    assert client.post("/api/planning/dimensions", headers=ERIN, json={"dimensions": []}).status_code == 403
+    assert client.post("/api/planning/dimensions", headers=DAVE, json={"dimensions": [{"label": "Tenure"}]}).json()["dimensions"][0]["key"] == "tenure"
+
+
+def test_demand_validation(client):
+    scope = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office"}
+    r = client.post("/api/demand", headers=ALICE, json={"scope": scope, "rows": [{"date": MON, "interval": "09:00", "productive_fte": 3}]})
+    assert r.status_code == 422 and "interval" in r.json()["detail"]
+    r = client.post("/api/demand", headers=ALICE, json={"scope": scope, "rows": [{"week": MON, "productive_fte": -1}]})
+    assert r.status_code == 422
+
+
+def test_ops_and_dataset_views(client):
+    new_plan(client, ERIN, ba="Mortgages", name="ops plan")
+    f = {"start_date": MON, "end_date": (dt.date.fromisoformat(MON) + dt.timedelta(days=13)).isoformat(), "grain": "W"}
+    r = client.post("/api/forecast/ops/summary/part", headers=ERIN, json={**f, "part": "kpis"})
+    assert r.status_code == 200 and "kpis" in r.json()["data"]
+    assert client.post("/api/forecast/dataset", headers=ERIN, json=f).status_code == 200
+
+
+def test_profile_photo_validation(client):
+    assert client.patch("/api/user", headers=BOB, json={"name": "Bobby", "photo_url": "javascript:alert(1)"}).status_code == 422
+    me = client.patch("/api/user", headers=BOB, json={"name": "Bobby", "photo_url": ""}).json()
+    assert me["name"] == "Bobby" and me["email"] == "bob@example.test"
+
+
+def test_export_is_xlsx(client):
+    pid = new_plan(client, ALICE, name="export me").json()["id"]
+    r = client.post("/api/planning/plan/export", headers=ALICE, json={"plan_id": pid})
+    assert r.status_code == 200 and r.content[:2] == b"PK"
