@@ -20,10 +20,10 @@ const navItems: { href: string; label: string; icon: IconName }[] = [
   { href: "/help", label: "Help & Docs", icon: "info" }
 ];
 
-export default function Sidebar({ collapsed }: { collapsed: boolean }) {
+export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
-    <aside className={`sidebar ${collapsed ? "collapsed" : "expanded"}`}>
+    <aside id="app-sidebar" className={`sidebar ${collapsed ? "collapsed" : "expanded"}`} aria-label="Main navigation">
       {/* One left-anchored logo: the eagle sits hard-left and never moves; as the
           rail widens the clip reveals the "Barclays" wordmark, so it reads as the
           word sliding out of the eagle. (logo2.png = eagle + wordmark, eagle on
@@ -38,6 +38,8 @@ export default function Sidebar({ collapsed }: { collapsed: boolean }) {
             href={item.href}
             className={clsx("nav-item", pathname === item.href && "active")}
             title={item.label}
+            aria-current={pathname === item.href ? "page" : undefined}
+            onClick={onNavigate}
           >
             <span className="nav-icon" aria-hidden>
               <Icon name={item.icon} size={20} />

@@ -59,6 +59,29 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
   const pathname = usePathname();
 
+  // Phones (<= 720px): the rail becomes an off-canvas drawer that starts
+  // closed and closes again on navigation, backdrop tap or Escape.
+  const [isPhone, setIsPhone] = useState<boolean>(false);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 720px)");
+    const sync = () => setIsPhone(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
+  useEffect(() => {
+    if (isPhone) setCollapsed(true);
+  }, [pathname, isPhone]);
+  const drawerOpen = isPhone && !collapsed;
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCollapsed(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawerOpen]);
+
   useEffect(() => {
     const label = title || crumbText || pathname;
     logPageVisit(pathname, label || "Page");
@@ -166,11 +189,13 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
 
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`}>
-      <Sidebar collapsed={collapsed} />
+      <Sidebar collapsed={collapsed} onNavigate={isPhone ? () => setCollapsed(true) : undefined} />
+      {drawerOpen ? <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setCollapsed(true)} /> : null}
       <div className="main">
         <div className="topbar">
           <div className="topbar-left">
-            <button className="burger" type="button" aria-label="Toggle sidebar" onClick={toggleSidebar}>
+            <button className="burger" type="button" aria-label={isPhone ? "Open navigation menu" : "Toggle sidebar"}
+              aria-controls="app-sidebar" aria-expanded={!collapsed} onClick={toggleSidebar}>
               <Icon name="menu" size={20} />
             </button>
             <div>
