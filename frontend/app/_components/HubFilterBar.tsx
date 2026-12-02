@@ -44,7 +44,7 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
   const select = (k: keyof HubFilters, label: string, list: string[]) => (
     <label className="hub-filter">
       <span>{label}</span>
-      <select className="select" value={value[k] ?? ""} onChange={(e) => set(k, e.target.value)}>
+      <select className="select" aria-label={label} value={value[k] ?? ""} onChange={(e) => set(k, e.target.value)}>
         <option value="">All</option>
         {(value[k] && !list.includes(value[k] as string) ? [value[k] as string, ...list] : list).map((o) => <option key={o} value={o}>{o}</option>)}
       </select>
@@ -63,16 +63,16 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
         {select("plan_type", "Plan type", PLAN_TYPES)}
         <label className="hub-filter">
           <span>From</span>
-          <input className="input" type="date" value={value.start_date ?? ""} onChange={(e) => set("start_date", e.target.value)} />
+          <input className="input" type="date" aria-label="From" value={value.start_date ?? ""} onChange={(e) => set("start_date", e.target.value)} />
         </label>
         <label className="hub-filter">
           <span>To</span>
-          <input className="input" type="date" value={value.end_date ?? ""} onChange={(e) => set("end_date", e.target.value)} />
+          <input className="input" type="date" aria-label="To" value={value.end_date ?? ""} onChange={(e) => set("end_date", e.target.value)} />
         </label>
         {showGrain ? (
           <label className="hub-filter">
             <span>Grain</span>
-            <select className="select" value={value.grain ?? "W"} onChange={(e) => set("grain", e.target.value)}>
+            <select className="select" aria-label="Grain" value={value.grain ?? "W"} onChange={(e) => set("grain", e.target.value)}>
               {GRAINS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
             </select>
           </label>

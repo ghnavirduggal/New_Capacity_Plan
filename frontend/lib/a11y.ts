@@ -66,7 +66,8 @@ export function fillAccessibleNames(root: ParentNode = document) {
       }
     });
   });
-  root.querySelectorAll<HTMLElement>("[role=tab]").forEach((tab) => {
+  // Only the class-driven div tabs adopted above; real tab components manage aria-selected themselves.
+  root.querySelectorAll<HTMLElement>("[data-a11y-tab]").forEach((tab) => {
     tab.setAttribute("aria-selected", tab.classList.contains("active") ? "true" : "false");
   });
   root.querySelectorAll(".tabs").forEach((list) => {

@@ -25,7 +25,7 @@ const lineOpt = (x: string[], lines: Array<{ name: string; data: Array<number | 
   xAxis: { type: "category", data: x },
   yAxis: opts.dual
     ? [{ type: "value" }, { type: "value", axisLabel: { formatter: "{value}%" } }]
-    : { type: "value", axisLabel: opts.percent ? { formatter: "{value}%" } : undefined },
+    : { type: "value", ...(opts.percent ? { axisLabel: { formatter: "{value}%" } } : {}) },
   series: lines.map((l) => ({ ...l, type: l.type ?? "line", smooth: l.type !== "bar", symbolSize: 5, barMaxWidth: 22, connectNulls: true }))
 });
 const barOpt = (labels: string[], bars: Array<{ name: string; data: number[] }>, horizontal = false) => ({
@@ -61,7 +61,8 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
   const pie = (labels: string[], values: number[]) => ({
     tooltip: { trigger: "item", formatter: "{b}: {c} FTE ({d}%)" },
     legend: { bottom: 0, type: "scroll" },
-    series: [{ type: "pie", radius: ["42%", "70%"], top: -10, label: { formatter: "{b}\n{c}" }, data: labels.map((l, i) => ({ name: l, value: values[i] })) }]
+    series: [{ type: "pie", radius: ["40%", "68%"], top: -16, label: { show: true, position: "inside", formatter: "{d}%", fontSize: 11, color: "#fff", fontWeight: 600 },
+      labelLine: { show: false }, data: labels.map((l, i) => ({ name: l, value: values[i] })) }]
   });
   const byCh = useMemo(() => pie(data.pie.labels, data.pie.values), [data]);
   const bySite = useMemo(() => pie(data.site.labels, data.site.values), [data]);
@@ -162,18 +163,18 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
       <h4 className="ghanii" style={{ margin: "0 0 10px" }}>Compare scenarios</h4>
       <div className="hub-actions">
         <label className="hub-filter"><span>Plan</span>
-          <select className="select" value={planId} onChange={(e) => setPlanId(e.target.value ? Number(e.target.value) : "")}>
+          <select className="select" aria-label="Plan" value={planId} onChange={(e) => setPlanId(e.target.value ? Number(e.target.value) : "")}>
             <option value="">Choose a plan</option>
             {plans.map((p) => <option key={p.plan_id} value={p.plan_id}>{p.plan_name}</option>)}
           </select>
         </label>
         <label className="hub-filter"><span>Scenario A</span>
-          <select className="select" value={a} onChange={(e) => setA(e.target.value)} disabled={!planId}>
+          <select className="select" aria-label="Scenario A" value={a} onChange={(e) => setA(e.target.value)} disabled={!planId}>
             {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
           </select>
         </label>
         <label className="hub-filter"><span>Scenario B</span>
-          <select className="select" value={b} onChange={(e) => setB(e.target.value)} disabled={!planId}>
+          <select className="select" aria-label="Scenario B" value={b} onChange={(e) => setB(e.target.value)} disabled={!planId}>
             <option value="">—</option>
             {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
           </select>
@@ -221,7 +222,7 @@ export function MixTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: s
         <div className="hub-toolbar">
           <span className="echart-title">Breakdown</span>
           <label className="hub-filter hub-filter-inline"><span>By</span>
-            <select className="select" value={by} onChange={(e) => setBy(e.target.value)}>
+            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
               <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
             </select>
           </label>
@@ -259,7 +260,7 @@ export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by
         <div className="hub-toolbar">
           <span className="echart-title">Breakdown</span>
           <label className="hub-filter hub-filter-inline"><span>By</span>
-            <select className="select" value={by} onChange={(e) => setBy(e.target.value)}>
+            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
               <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
             </select>
           </label>

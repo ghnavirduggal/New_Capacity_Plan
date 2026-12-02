@@ -87,7 +87,7 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
         ...option
       }, true);
       // Axis colours follow the theme unless the option set them.
-      const axisStyle = { axisLine: { lineStyle: { color: t.grid } }, axisLabel: { color: t.muted }, splitLine: { lineStyle: { color: t.grid } } };
+      const axisStyle = { axisLine: { lineStyle: { color: t.grid } }, axisLabel: { show: true, color: t.muted }, splitLine: { lineStyle: { color: t.grid } } };
       const opt = c.getOption() as { xAxis?: unknown[]; yAxis?: unknown[] };
       if (opt.xAxis?.length) c.setOption({ xAxis: opt.xAxis.map(() => axisStyle), yAxis: (opt.yAxis ?? []).map(() => axisStyle) });
       c.on("click", (params: any) => {

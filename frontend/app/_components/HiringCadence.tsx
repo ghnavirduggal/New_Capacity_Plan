@@ -180,7 +180,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
           <div className="hub-actions">
             <label className="hub-filter hub-filter-inline">
               <span>Status</span>
-              <select className="select" value={ragFilter} onChange={(e) => setRagFilter(e.target.value)}>
+              <select className="select" aria-label="Status" value={ragFilter} onChange={(e) => setRagFilter(e.target.value)}>
                 <option value="">All</option>
                 {Object.entries(RAG_LABEL).filter(([r]) => r !== "n/a").map(([r, l]) => <option key={r} value={r}>{l}</option>)}
               </select>

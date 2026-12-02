@@ -103,7 +103,7 @@ function OpsHub() {
             <div className="hub-actions">
               <label className="hub-filter hub-filter-inline">
                 <span>Saved view</span>
-                <select className="select" value="" onChange={(e) => {
+                <select className="select" value="" aria-label="Saved view" onChange={(e) => {
                   const v = views.find((x) => x.name === e.target.value);
                   if (v) go({ tab: v.tab, filters: v.filters, by: v.by });
                 }}>
