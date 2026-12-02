@@ -26,7 +26,16 @@ type PlanRecord = {
   location?: string;
   site?: string;
   segment?: string;
+  plan_type?: string;
   dimensions?: Record<string, string>;
+};
+
+const TYPE_SHORT: Record<string, string> = {
+  "Volume Based": "Volume",
+  "Billable Hours Based": "Billable hrs",
+  "FTE Based": "FTE",
+  "FTE Based Billable Transaction": "FTE txn",
+  "FTE Demand Based": "FTE demand"
 };
 
 type DimensionDef = {
@@ -102,6 +111,7 @@ export default function PlanningClient() {
   const [selectedBa, setSelectedBa] = useState<string>("");
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [segmentFilter, setSegmentFilter] = useState<string>("All");
+  const [typeFilter, setTypeFilter] = useState<string>("All");
   const [dimRegistry, setDimRegistry] = useState<DimensionDef[]>([]);
   const [dimFilterKey, setDimFilterKey] = useState<string>("");
   const [dimFilterVal, setDimFilterVal] = useState<string>("All");
@@ -254,13 +264,14 @@ export default function PlanningClient() {
 
   const visiblePlans = useMemo(() => {
     return plans.filter((p) => {
+      if (typeFilter !== "All" && String(p.plan_type || "") !== typeFilter) return false;
       if (segmentFilter !== "All" && String(p.segment || "").trim() !== segmentFilter) return false;
       if (dimFilterKey && dimFilterVal !== "All") {
         if (String((p.dimensions || {})[dimFilterKey] || "").trim() !== dimFilterVal) return false;
       }
       return true;
     });
-  }, [plans, segmentFilter, dimFilterKey, dimFilterVal]);
+  }, [plans, typeFilter, segmentFilter, dimFilterKey, dimFilterVal]);
 
   const openDimEditor = useCallback(() => {
     setDimEditorRows(dimRegistry.map((d) => ({ ...d, values: [...(d.values || [])] })));
@@ -535,6 +546,25 @@ export default function PlanningClient() {
           <button type="button" className="btn btn-primary" onClick={openNewPlan}>
             + New Cap Plan
           </button>
+          <select
+            className="input ws-segment-filter"
+            value={typeFilter}
+            onChange={(e) => setTypeFilter(e.target.value)}
+            aria-label="Filter by plan type"
+          >
+            <option value="All">All plan types</option>
+            {PLAN_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          <Link
+            href={selectedBa ? `/rollup?dim=business&grain=week&ba=${encodeURIComponent(selectedBa)}` : "/rollup?dim=business&grain=week"}
+            className="btn btn-light"
+          >
+            Roll-up
+          </Link>
           {segmentOptions.length ? (
             <select
               className="input ws-segment-filter"
@@ -710,6 +740,14 @@ export default function PlanningClient() {
                                                   <Link href={`/plan/${plan.id}`} className="ws-plan-link">
                                                     {name}
                                                   </Link>
+                                                  {plan.plan_type ? (
+                                                    <span
+                                                      className={`type-badge ${plan.plan_type === "FTE Demand Based" ? "type-badge--demand" : ""}`}
+                                                      title={plan.plan_type}
+                                                    >
+                                                      {TYPE_SHORT[plan.plan_type] ?? plan.plan_type}
+                                                    </span>
+                                                  ) : null}
                                                   {String(plan.segment || "").trim() ? (
                                                     <span className="ws-segment-tag">{plan.segment}</span>
                                                   ) : null}

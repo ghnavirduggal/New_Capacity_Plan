@@ -1,5 +1,6 @@
 "use client";
 
+import Sparkline from "./Sparkline";
 import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
 
 type DataTableProps = {
@@ -12,7 +13,20 @@ type DataTableProps = {
   /** When "signed", colour numeric value cells green/red by sign (e.g. a delta
    *  table). The first (label) column is never toned. */
   valueTone?: "signed";
+  /** Add a small trend line after the first column, drawn from the row's date columns. */
+  rowTrend?: boolean;
 };
+
+const DATE_COL = /^\d{4}-\d{2}-\d{2}$/;
+
+function rowSeries(row: Record<string, any>, columns: string[]): number[] {
+  return columns
+    .filter((c) => DATE_COL.test(c))
+    .map((c) => row?.[c])
+    .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+    .map((v) => (typeof v === "number" ? v : Number(v)))
+    .filter((v) => Number.isFinite(v));
+}
 
 function isWholeNumberMetric(column?: string) {
   if (!column) return false;
@@ -106,7 +120,8 @@ export default function DataTable({
   className,
   dateMode = "auto",
   wrapperRef,
-  valueTone
+  valueTone,
+  rowTrend
 }: DataTableProps) {
   const rows = data ?? [];
   // Hooks must run unconditionally and in the same order every render, so they
@@ -150,7 +165,7 @@ export default function DataTable({
       <table className="table" onMouseOver={onCellOver} onMouseLeave={clearTip}>
         <thead>
           <tr>
-            {columns.map((col) => (
+            {columns.map((col, i) => (
               <th key={col} data-col={col}>{headerLabel(col, dateMode)}</th>
             ))}
           </tr>
@@ -166,6 +181,8 @@ export default function DataTable({
                     toneClass = num > 0 ? "cell-pos" : "cell-neg";
                   }
                 }
+                const content =
+                  rawNumberCols.has(col) && typeof row?.[col] === "number" ? row?.[col] : formatCell(row?.[col], col);
                 return (
                   <td
                     key={col}
@@ -173,9 +190,15 @@ export default function DataTable({
                     className={toneClass || undefined}
                     data-tip={(row as any)?.__tooltips?.[col] ?? ""}
                   >
-                    {rawNumberCols.has(col) && typeof row?.[col] === "number"
-                      ? row?.[col]
-                      : formatCell(row?.[col], col)}
+                    {rowTrend && colIdx === 0 ? (
+                      // Trend sits inside the pinned first cell so it stays visible when the table scrolls.
+                      <span className="metric-with-trend">
+                        <span>{content}</span>
+                        <Sparkline points={rowSeries(row, columns)} width={72} height={22} strokeWidth={1.6} />
+                      </span>
+                    ) : (
+                      content
+                    )}
                   </td>
                 );
               })}

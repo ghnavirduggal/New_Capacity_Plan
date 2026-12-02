@@ -15,6 +15,7 @@ const tocItems = [
   { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
+  { id: "rollup", label: "Capacity Roll-up and Charts" },
   { id: "capacity-overview", label: "Capacity Planning Overview" },
   { id: "advanced-features", label: "Advanced Capacity Features (Recent)" },
   { id: "calculations", label: "Calculations Reference" },
@@ -66,6 +67,18 @@ const sections: Section[] = [
       "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "rollup",
+    title: "Capacity Roll-up and Charts",
+    bullets: [
+      "Capacity Roll-up (sidebar) adds up current plans by Business Area › Sub Business Area › LOB › Site, or by Location › Site. Click a row to drill down; the breadcrumb takes you back up. The URL keeps your position, so a view can be bookmarked or shared.",
+      "Net over/under nets surpluses against shortfalls. Hiring need adds up each plan's own shortfall, because people cannot always move between plans, so it can be positive even when the net is a surplus.",
+      "You only see plans your role allows; a roll-up never includes plans outside your business areas.",
+      "Plan Detail: the Upper Summary has a Table / Chart switch (your choice is remembered). The chart shows required vs projected supply, the shortfall band and hiring need; hover, tap, or focus it and use the arrow keys to read each period. Each grid row also shows a small trend line.",
+      "The Interval / Day / Week / Month switch in the plan header changes the grain (Interval is for voice and chat only).",
+      "Theme: choose Light, Dark or System from the user menu (top right)."
     ]
   },
   {

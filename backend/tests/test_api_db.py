@@ -210,3 +210,52 @@ def test_export_is_xlsx(client):
     pid = new_plan(client, ALICE, name="export me").json()["id"]
     r = client.post("/api/planning/plan/export", headers=ALICE, json={"plan_id": pid})
     assert r.status_code == 200 and r.content[:2] == b"PK"
+
+
+def _plan_with(client, headers, ba, sba, channel, site, location, demand_total, agents):
+    body = {"business_area": ba, "sub_business_area": sba, "channels": [channel], "plan_name": f"{ba}-{sba}-{channel}-{site}",
+            "plan_type": "FTE Demand Based", "start_week": MON, "end_week": MON, "location": location, "site": site,
+            "is_current": True}
+    pid = client.post("/api/planning/plan", json=body, headers=headers).json()["id"]
+    client.post("/api/demand", headers=headers, json={"scope": {"business_area": ba, "sub_business_area": sba, "channel": channel, "site": site},
+                                                      "rows": [{"week": MON, "total_fte": demand_total}], "default_shrinkage_pct": 30})
+    client.post("/api/planning/plan/table", headers=headers, json={"plan_id": pid, "name": "emp",
+                                                                   "rows": [{"brid": f"{pid}-{i}", "role": "Agent"} for i in range(agents)]})
+    return pid
+
+
+def test_hierarchy_and_location_rollups(client):
+    boss = as_("rollup-admin", ["capacity.admin"], tid="org-b")  # clean tenant: only these plans
+    _plan_with(client, boss, "Retail", "Cards", "Voice", "Glasgow", "UK", 50, 40)         # short by 10
+    _plan_with(client, boss, "Retail", "Cards", "Back Office", "Chennai", "India", 60, 70)  # surplus 10
+    _plan_with(client, boss, "Retail", "Loans", "Voice", "Leeds", "UK", 20, 15)           # short by 5
+    _plan_with(client, boss, "Mortgages", "Servicing", "Back Office", "Leeds", "UK", 10, 10)
+
+    org = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "business", "path": {}}).json()
+    assert org["summary"]["plans"] == 4 and org["child_level"]["label"] == "Business Area"
+    assert org["series"]["required"][0] == pytest.approx(140)
+    assert org["series"]["supply"][0] == pytest.approx(135)
+    assert org["series"]["over_under"][0] == pytest.approx(-5)       # net: surplus offsets shortfall
+    assert org["series"]["hiring_need"][0] == pytest.approx(15)      # gross: sum of each plan's shortfall
+    assert {c["label"] for c in org["children"]} == {"Retail", "Mortgages"}
+
+    retail = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "business", "path": {"ba": "retail"}}).json()
+    assert retail["summary"]["plans"] == 3 and {c["label"] for c in retail["children"]} == {"Cards", "Loans"}
+    cards = client.post("/api/planning/rollup/hierarchy", headers=boss,
+                        json={"dimension": "business", "path": {"ba": "Retail", "sba": "Cards"}}).json()
+    assert cards["child_level"]["label"] == "LOB"
+    lob = {c["label"]: c for c in cards["children"]}
+    assert lob["Voice"]["avg_over_under"] == pytest.approx(-10) and lob["Back Office"]["avg_over_under"] == pytest.approx(10)
+    site = client.post("/api/planning/rollup/hierarchy", headers=boss,
+                       json={"dimension": "business", "path": {"ba": "Retail", "sba": "Cards", "channel": "Voice", "site": "Glasgow"}}).json()
+    assert site["child_level"] is None and site["summary"]["plans"] == 1
+
+    uk = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "location", "path": {"location": "UK"}}).json()
+    assert uk["summary"]["plans"] == 3 and {c["label"] for c in uk["children"]} == {"Glasgow", "Leeds"}
+    assert uk["series"]["required"][0] == pytest.approx(80)
+
+    # RLS: a viewer of Mortgages only sees Mortgages in the organisation roll-up.
+    mort = as_("mort-viewer", ["capacity.viewer@Mortgages"], tid="org-b")
+    seen = client.post("/api/planning/rollup/hierarchy", headers=mort, json={"dimension": "business", "path": {}}).json()
+    assert seen["summary"]["plans"] == 1 and [c["label"] for c in seen["children"]] == ["Mortgages"]
+    assert client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "galaxy"}).status_code == 422
