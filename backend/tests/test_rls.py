@@ -280,3 +280,33 @@ def test_role_flags_and_forced_rls(db):
             "SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class c "
             "JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='app' AND c.relkind='r'"
         ).fetchone()[0]
+
+
+def test_concurrent_first_sign_in_creates_one_user(db):
+    """A new user's first page load fires parallel requests; none may fail."""
+    import threading
+
+    barrier = threading.Barrier(8)
+    errors: list[Exception] = []
+    ids: set[str] = set()
+
+    def sign_in():
+        try:
+            with psycopg.connect(db["app"]) as c:
+                barrier.wait()
+                row = c.execute("SELECT user_id::text FROM app.begin_request(%s,%s,%s,%s,%s,%s)",
+                                (ISS, "newbie", "org-a", "Newbie", "newbie@example.test", [VIEW])).fetchone()
+                ids.add(row[0])
+                c.commit()
+        except Exception as exc:  # collected and asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=sign_in) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(ids) == 1
+    with Session(db, "dave") as s:
+        assert s.one("SELECT count(*) FROM app.users WHERE idp_subject = 'newbie'") == 1

@@ -1,16 +1,11 @@
+// /api/* is proxied to the API by app/api/[...path]/route.ts, which reads
+// BACKEND_URL at runtime (rewrites would fix the address at build time).
 /** @type {import('next').NextConfig} */
-const backend = process.env.BACKEND_URL || "http://127.0.0.1:8000";
-
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,
   output: "standalone",
-  async rewrites() {
-    // Single origin: the browser only ever calls /api/* on this host and the
-    // Next server forwards it to the FastAPI service on the private network.
-    return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
-  },
   async headers() {
     // CSP (with a per-request nonce) is set in proxy.ts; these are static.
     return [

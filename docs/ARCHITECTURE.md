@@ -40,7 +40,7 @@ flowchart LR
   U[Browser] -->|HTTPS| EDGE[CDN + WAF<br/>DDoS, bot & rate rules]
   U <-->|OIDC Auth Code + PKCE| IDP[Identity provider<br/>MFA, Conditional Access, role groups]
   EDGE --> WEB[Next.js server<br/>pages + /api proxy<br/>per-request CSP nonce]
-  WEB -->|private network<br/>/api/* rewrite| API[FastAPI<br/>JWT verify, RBAC, validation]
+  WEB -->|private network<br/>/api/* proxy route| API[FastAPI<br/>JWT verify, RBAC, validation]
   API -->|JWKS| IDP
   API -->|TLS verify-full<br/>role: capacity_app| DB[(PostgreSQL<br/>RLS FORCED<br/>audit triggers)]
   API --> LOG[Logs / SIEM]
@@ -55,7 +55,7 @@ flowchart LR
 | Calculation engine | Pure Python (`backend/app/calc/engine.py`), unit-tested |
 | Database | PostgreSQL 15+ with forced Row-Level Security |
 
-The browser only talks to the Next.js origin; `/api/*` is rewritten server-side to the API on
+The browser only talks to the Next.js origin; `/api/*` is forwarded by a server-side proxy route (which reads `BACKEND_URL` at runtime) to the API on
 the private network, so no CORS is needed and the API is never exposed directly.
 
 ## 3. Request lifecycle (every GET, POST, PATCH)
@@ -67,7 +67,7 @@ sequenceDiagram
   participant A as API
   participant D as PostgreSQL
   B->>N: /api/... + Bearer token + X-Request-ID
-  N->>A: rewrite (private network)
+  N->>A: proxy route (private network)
   A->>A: trusted host · body limit · rate limit · request ID
   A->>A: verify JWT (JWKS signature, iss, aud, exp, alg allow-list)
   A->>A: role gate (viewer to read, planner to write, admin for registry/approve)
