@@ -1,0 +1,254 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import EChart from "./EChart";
+import { useGlobalLoader } from "./GlobalLoader";
+import { useToast } from "./ToastProvider";
+import type { HubFilters } from "./HubFilterBar";
+import { apiPost } from "../../lib/api";
+import { downloadCsv } from "../../lib/csv";
+import { parseFile } from "../../lib/parse";
+
+type ClassRow = {
+  plan_id: number; plan_name: string; business_area: string; sub_business_area: string; channel: string; location: string; site: string;
+  class_reference: string; class_status: string; training_start: string; production_start: string; planned: number;
+  requisitions: number | null; offers: number | null; offers_accepted: number | null; joined: number | null; early_dropouts: number | null;
+  join_date: string | null; notes: string; started: boolean; achievement_pct: number | null; rag: string; updated_at: string | null;
+};
+export type Cadence = {
+  window: { start: string; end: string };
+  alerts: { alert_achievement_pct: number };
+  kpis: { planned_hires: number; further_hiring_need: number; in_pipeline: number; joined: number; achievement_pct: number | null;
+    classes: number; classes_at_risk: number };
+  funnel: Array<{ stage: string; value: number }>;
+  weekly: Array<{ week: string; planned: number; joined: number; hiring_need: number }>;
+  classes: ClassRow[];
+  can_edit: boolean;
+};
+
+const EDIT_FIELDS: Array<[keyof ClassRow, string]> = [
+  ["requisitions", "Requisitions"], ["offers", "Offers"], ["offers_accepted", "Accepted"], ["joined", "Joined"], ["early_dropouts", "Early drop-outs"]
+];
+const RAG_LABEL: Record<string, string> = { green: "On track", amber: "Watch", red: "At risk", upcoming: "Upcoming", "n/a": "—" };
+const key = (r: { plan_id: number; class_reference: string }) => `${r.plan_id}|${r.class_reference}`;
+const fmt = (v: number | null | undefined, d = 0) => (v === null || v === undefined ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: d }));
+
+export default function HiringCadence({ filters, onFilter }: { filters: HubFilters; onFilter?: (k: keyof HubFilters, v: string) => void }) {
+  const { setLoading } = useGlobalLoader();
+  const { notify } = useToast();
+  const [data, setData] = useState<Cadence | null>(null);
+  const [edits, setEdits] = useState<Record<string, Partial<ClassRow>>>({});
+  const [ragFilter, setRagFilter] = useState<string>("");
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setData(await apiPost<Cadence>("/api/hiring/cadence", filters));
+      setEdits({});
+    } catch (e: any) {
+      notify("error", e?.message || "Could not load hiring cadence.");
+    } finally {
+      setLoading(false);
+    }
+  }, [filters, notify, setLoading]);
+  useEffect(() => { void load(); }, [load]);
+
+  const save = async (rows: Array<Record<string, unknown>>) => {
+    if (!rows.length) return;
+    setLoading(true);
+    try {
+      const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows });
+      notify("success", `Saved hiring results for ${res.rows} class${res.rows === 1 ? "" : "es"}.`);
+      await load();
+    } catch (e: any) {
+      notify("error", e?.message || "Could not save hiring results.");
+    } finally {
+      setLoading(false);
+    }
+  };
+  const saveEdits = () => save(Object.entries(edits).map(([k, v]) => {
+    const [plan_id, ...ref] = k.split("|");
+    return { plan_id: Number(plan_id), class_reference: ref.join("|"), ...v };
+  }));
+  const upload = async (file: File) => {
+    try {
+      const rows = await parseFile(file);
+      const allowed = ["plan_id", "class_reference", "requisitions", "offers", "offers_accepted", "joined", "early_dropouts", "join_date", "notes"];
+      const clean = rows.filter((r) => r.plan_id && r.class_reference)
+        .map((r) => Object.fromEntries(Object.entries(r).filter(([k, v]) => allowed.includes(k) && v !== undefined)));
+      if (!clean.length) {
+        notify("error", "No rows with plan_id and class_reference were found. Start from the template.");
+        return;
+      }
+      await save(clean);
+    } catch (e: any) {
+      notify("error", e?.message || "Could not read the file.");
+    }
+  };
+
+  const funnelOption = useMemo(() => data ? {
+    tooltip: { trigger: "item", formatter: "{b}: {c}" },
+    legend: { show: false },
+    series: [{ type: "funnel", sort: "none", left: "4%", width: "52%", top: 8, bottom: 8, minSize: "18%", gap: 2,
+      label: { show: true, position: "right", formatter: "{b}  {c}", fontSize: 12 },
+      labelLine: { length: 12 },
+      data: data.funnel.map((f) => ({ name: f.stage, value: Math.round(f.value) })) }]
+  } : null, [data]);
+  const weeklyOption = useMemo(() => data ? {
+    tooltip: { trigger: "axis" },
+    legend: { top: 0 },
+    grid: { left: 44, right: 16, top: 40, bottom: 28 },
+    xAxis: { type: "category", data: data.weekly.map((w) => w.week) },
+    yAxis: { type: "value" },
+    series: [
+      { name: "Planned hires", type: "bar", data: data.weekly.map((w) => w.planned), barMaxWidth: 18 },
+      { name: "Joined", type: "bar", data: data.weekly.map((w) => w.joined), barMaxWidth: 18 },
+      { name: "Remaining hiring need (FTE)", type: "line", data: data.weekly.map((w) => w.hiring_need), smooth: true, symbolSize: 5 }
+    ]
+  } : null, [data]);
+  const ragOption = useMemo(() => {
+    if (!data) return null;
+    const bySite = new Map<string, Record<string, number>>();
+    data.classes.forEach((c) => {
+      const s = c.site || "(no site)";
+      const m = bySite.get(s) ?? {};
+      m[c.rag] = (m[c.rag] ?? 0) + 1;
+      bySite.set(s, m);
+    });
+    const sites = [...bySite.keys()].sort();
+    const colors: Record<string, string> = { green: "#16a34a", amber: "#d97706", red: "#dc2626", upcoming: "#94a3b8" };
+    return {
+      tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+      legend: { top: 0 },
+      grid: { left: 90, right: 16, top: 36, bottom: 24 },
+      xAxis: { type: "value", minInterval: 1 },
+      yAxis: { type: "category", data: sites },
+      series: ["green", "amber", "red", "upcoming"].map((r) => ({
+        name: RAG_LABEL[r], type: "bar", stack: "rag", itemStyle: { color: colors[r] }, barMaxWidth: 22,
+        data: sites.map((s) => bySite.get(s)?.[r] ?? 0)
+      }))
+    };
+  }, [data]);
+
+  if (!data) return <div className="forecast-muted">Loading hiring cadence…</div>;
+  const k = data.kpis;
+  const tiles = [
+    { label: "Planned hires", value: fmt(k.planned_hires), hint: "Graduates in plan classes starting in the window" },
+    { label: "Further hiring need", value: fmt(k.further_hiring_need, 1), hint: "Peak shortfall per plan still left after those classes (FTE)", tone: k.further_hiring_need > 0 ? "neg" : "" },
+    { label: "In pipeline", value: fmt(k.in_pipeline), hint: "Accepted offers for classes not started yet" },
+    { label: "Joined", value: fmt(k.joined) },
+    { label: "Recruitment achievement", value: k.achievement_pct === null ? "—" : `${fmt(k.achievement_pct, 1)}%`,
+      hint: "Joined ÷ planned, classes already started", tone: k.achievement_pct !== null && k.achievement_pct < data.alerts.alert_achievement_pct ? "neg" : "pos" },
+    { label: "Classes at risk", value: `${k.classes_at_risk} / ${k.classes}`, tone: k.classes_at_risk ? "neg" : "" }
+  ];
+  const rows = ragFilter ? data.classes.filter((c) => c.rag === ragFilter) : data.classes;
+  const dirty = Object.keys(edits).length;
+  const val = (r: ClassRow, f: keyof ClassRow) => (key(r) in edits && f in edits[key(r)] ? edits[key(r)][f] : r[f]) as any;
+  const edit = (r: ClassRow, f: keyof ClassRow, v: string) =>
+    setEdits((prev) => ({ ...prev, [key(r)]: { ...prev[key(r)], [f]: v === "" ? null : f === "join_date" || f === "notes" ? v : Number(v) } }));
+
+  return (
+    <div className="hiring">
+      <div className="rollup-tiles hiring-tiles">
+        {tiles.map((t) => (
+          <div key={t.label} className={`rollup-tile ${t.tone ?? ""}`} title={t.hint}>
+            <span>{t.label}</span>
+            <strong>{t.value}</strong>
+            {t.hint ? <small>{t.hint}</small> : null}
+          </div>
+        ))}
+      </div>
+      <div className="hub-grid">
+        <section className="section hub-card">
+          <EChart title="Hiring funnel" option={funnelOption!} height={280} csv={{ filename: "hiring_funnel.csv", rows: data.funnel }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="Planned vs joined by week" option={weeklyOption!} height={280} csv={{ filename: "hiring_weekly.csv", rows: data.weekly }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="Class status by site" option={ragOption!} height={280}
+            onSelect={onFilter ? (name) => onFilter("site", name === "(no site)" ? "" : name) : undefined}
+            csv={{ filename: "hiring_classes.csv", rows: data.classes as any }} />
+          {onFilter ? <p className="forecast-muted hub-hint">Click a site to filter the dashboard.</p> : null}
+        </section>
+      </div>
+
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Classes</h4>
+          <div className="hub-actions">
+            <label className="hub-filter hub-filter-inline">
+              <span>Status</span>
+              <select className="select" value={ragFilter} onChange={(e) => setRagFilter(e.target.value)}>
+                <option value="">All</option>
+                {Object.entries(RAG_LABEL).filter(([r]) => r !== "n/a").map(([r, l]) => <option key={r} value={r}>{l}</option>)}
+              </select>
+            </label>
+            <button type="button" className="btn btn-light" onClick={() => downloadCsv("hiring_results_template.csv", data.classes.map((c) => ({
+              plan_id: c.plan_id, plan_name: c.plan_name, site: c.site, class_reference: c.class_reference, training_start: c.training_start,
+              planned: c.planned, requisitions: c.requisitions ?? "", offers: c.offers ?? "", offers_accepted: c.offers_accepted ?? "",
+              joined: c.joined ?? "", early_dropouts: c.early_dropouts ?? "", join_date: c.join_date ?? "", notes: c.notes
+            })))}>Download template</button>
+            {data.can_edit ? (
+              <>
+                <label className="btn btn-light hub-upload">
+                  Upload results
+                  <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden"
+                    onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void upload(f); }} />
+                </label>
+                <button type="button" className="btn btn-primary" disabled={!dirty} onClick={() => void saveEdits()}>
+                  Save {dirty ? `${dirty} change${dirty === 1 ? "" : "s"}` : "changes"}
+                </button>
+              </>
+            ) : null}
+          </div>
+        </div>
+        <p className="forecast-muted" style={{ margin: "6px 0 10px" }}>
+          Requirement comes from the capacity plans; HR records results per class. Recorded joiners (minus early drop-outs) replace
+          the planned graduates in the plan&apos;s supply. Status: joined (started classes) or accepted offers (upcoming) against planned —
+          on track ≥ 95%, watch ≥ {data.alerts.alert_achievement_pct}%, at risk below.
+          {data.can_edit ? "" : " You have read-only access."}
+        </p>
+        <div className="table-wrap">
+          <table className="table hiring-table">
+            <thead>
+              <tr>
+                <th>Status</th><th>Plan</th><th>Site</th><th>Class</th><th>Training start</th><th>Planned</th>
+                {EDIT_FIELDS.map(([, l]) => <th key={l}>{l}</th>)}<th>Join date</th><th>Achievement</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={key(r)} className={key(r) in edits ? "hiring-dirty" : ""}>
+                  <td><span className={`rag rag--${r.rag.replace("/", "")}`}>{RAG_LABEL[r.rag] ?? r.rag}</span></td>
+                  <td><Link className="link-button" href={`/plan/${r.plan_id}`}>{r.plan_name}</Link></td>
+                  <td>{r.site}</td>
+                  <td>{r.class_reference}</td>
+                  <td>{r.training_start}</td>
+                  <td>{fmt(r.planned)}</td>
+                  {EDIT_FIELDS.map(([f, l]) => (
+                    <td key={f}>
+                      {data.can_edit ? (
+                        <input className="input input-num" type="number" min={0} step={1} value={val(r, f) ?? ""}
+                          aria-label={`${l} for ${r.class_reference}`} onChange={(e) => edit(r, f, e.target.value)} />
+                      ) : fmt(r[f] as number | null)}
+                    </td>
+                  ))}
+                  <td>
+                    {data.can_edit ? (
+                      <input className="input" type="date" value={val(r, "join_date") ?? ""} aria-label={`Join date for ${r.class_reference}`}
+                        onChange={(e) => edit(r, "join_date", e.target.value)} />
+                    ) : r.join_date ?? "—"}
+                  </td>
+                  <td>{r.achievement_pct === null ? "—" : `${fmt(r.achievement_pct, 1)}%`}</td>
+                </tr>
+              ))}
+              {!rows.length ? <tr><td colSpan={13} className="forecast-muted">No new-hire classes in this window. Classes are added inside each capacity plan (New Hire tab).</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}
