@@ -1,0 +1,33 @@
+# Local, production-like stack: nginx (SPA + /api proxy) -> API.
+# (PostgreSQL joins once the persistence API lands; see docs/ARCHITECTURE.md §8.)
+# Auth is disabled here for local use only; do NOT use this file for deployment.
+services:
+  api:
+    build: ./backend
+    environment:
+      APP_ENV: development
+      AUTH_DISABLED: "true"
+      ALLOWED_HOSTS: localhost
+      FORWARDED_ALLOW_IPS: "*"   # only reachable via the web container on a private network
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+
+  web:
+    build:
+      context: ./frontend
+      args:
+        VITE_AUTH_DISABLED: "true"
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs: [/tmp, /var/cache/nginx, /etc/nginx/conf.d]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [backend]
+    depends_on: [api]
+
+networks:
+  backend: {}

@@ -1,0 +1,72 @@
+from datetime import date, datetime
+
+import pytest
+
+from app.planning import ForecastParseError, build_plan, parse_forecast_csv, sample_forecast
+from app.schemas import IntervalInput, PlanRequest, PlanSettings, SampleForecastRequest
+
+
+def test_sample_forecast_totals_weekly_calls():
+    rows = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))
+    assert len(rows) == 7 * 24  # 12 open hours x 2 intervals x 7 days
+    assert sum(r.calls for r in rows) == pytest.approx(7000, rel=0.01)
+
+
+def test_plan_rollups_and_fte():
+    rows = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=10000))
+    settings = PlanSettings(shrinkage=0.3, hours_per_fte_week=37.5, available_fte=40)
+    plan = build_plan(PlanRequest(settings=settings, intervals=rows))
+
+    assert len(plan.daily) == 7 and len(plan.weekly) == 1
+    week = plan.weekly[0]
+    assert week.week_start == date(2026, 1, 5)
+    assert week.agent_hours == pytest.approx(sum(r.agents_required for r in plan.intervals) * 0.5)
+    assert week.scheduled_hours == pytest.approx(week.agent_hours / 0.7)
+    assert plan.summary.required_fte == pytest.approx(week.scheduled_hours / 37.5)
+    assert plan.summary.gap_fte == pytest.approx(40 - plan.summary.required_fte)
+    assert all(r.service_level >= 0.8 for r in plan.intervals if r.calls > 0)
+    assert plan.summary.peak_agents == max(r.agents_required for r in plan.intervals)
+
+
+def test_partial_week_scaled_to_weekly_equivalent():
+    rows = [IntervalInput(start=datetime(2026, 1, 5, 9, 0), calls=100)]
+    plan = build_plan(PlanRequest(settings=PlanSettings(shrinkage=0), intervals=rows))
+    assert plan.summary.required_fte == pytest.approx(plan.summary.total_scheduled_hours * 7 / 37.5)
+
+
+def test_duplicate_intervals_rejected():
+    with pytest.raises(ValueError):
+        PlanRequest(intervals=[IntervalInput(start=datetime(2026, 1, 5, 9), calls=1)] * 2)
+
+
+def test_parse_csv_start_column():
+    rows = parse_forecast_csv("Start,Calls,AHT\n2026-01-05 08:00,12,280\n2026-01-05 08:30,15,\n")
+    assert [r.calls for r in rows] == [12, 15]
+    assert rows[0].aht_seconds == 280 and rows[1].aht_seconds is None
+
+
+def test_parse_csv_date_time_columns_and_bom():
+    rows = parse_forecast_csv("﻿date,time,volume\n05/01/2026,08:00,3\n")
+    assert rows[0].start == datetime(2026, 1, 5, 8, 0)
+
+
+@pytest.mark.parametrize(
+    "content,msg",
+    [
+        ("start,foo\n2026-01-05 08:00,1\n", "calls column"),
+        ("calls\n1\n", "start"),
+        ("start,calls\nnot-a-date,1\n", "Line 2"),
+        ("start,calls\n2026-01-05 08:00,abc\n", "Line 2"),
+        ("start,calls\n", "no data"),
+    ],
+)
+def test_parse_csv_errors(content, msg):
+    with pytest.raises(ForecastParseError, match=msg):
+        parse_forecast_csv(content)
+
+
+def test_sample_partial_week_gets_daily_share():
+    one = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=1, weekly_calls=7000))
+    two_weeks = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+    assert sum(r.calls for r in one) == pytest.approx(7000 * 1.25 / 6.0, rel=0.01)
+    assert sum(r.calls for r in two_weeks) == pytest.approx(14000, rel=0.01)

@@ -1,0 +1,219 @@
+"""Authentication, authorisation and HTTP hardening.
+
+* Bearer JWTs issued by an OIDC provider (Entra ID, Okta, Keycloak, Auth0, …)
+  are verified against the provider's JWKS: signature, issuer, audience, expiry.
+* Role-based access control via a roles claim in the token.
+* Security headers, request size limits, rate limiting and request IDs.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import uuid
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Callable
+
+import jwt
+from fastapi import Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse, Response
+
+from .config import Settings
+
+log = logging.getLogger("capacity.security")
+audit = logging.getLogger("capacity.audit")
+
+ROLE_VIEWER = "capacity.viewer"
+ROLE_PLANNER = "capacity.planner"
+ROLE_ADMIN = "capacity.admin"
+_ROLE_RANK = {ROLE_VIEWER: 1, ROLE_PLANNER: 2, ROLE_ADMIN: 3}
+
+_ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
+
+
+@dataclass(frozen=True)
+class Principal:
+    subject: str
+    roles: frozenset[str] = field(default_factory=frozenset)
+
+    def has_at_least(self, role: str) -> bool:
+        need = _ROLE_RANK[role]
+        return any(_ROLE_RANK.get(r, 0) >= need for r in self.roles)
+
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+class TokenVerifier:
+    def __init__(self, settings: Settings):
+        self.settings = settings
+        self._jwks = jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True) if settings.oidc_jwks_url else None
+
+    def verify(self, token: str) -> Principal:
+        if self._jwks is None:
+            raise jwt.InvalidTokenError("No JWKS configured")
+        signing_key = self._jwks.get_signing_key_from_jwt(token)
+        claims = jwt.decode(
+            token,
+            signing_key.key,
+            algorithms=_ALGORITHMS,  # never allow "none" or HS* with a public key
+            issuer=self.settings.oidc_issuer,
+            audience=self.settings.oidc_audience,
+            options={
+                "require": ["exp", "iat", "sub", "iss"],
+                "verify_aud": self.settings.oidc_audience is not None,
+            },
+            leeway=30,
+        )
+        raw_roles = claims.get(self.settings.roles_claim, [])
+        if isinstance(raw_roles, str):
+            raw_roles = raw_roles.split()
+        return Principal(subject=str(claims["sub"]), roles=frozenset(map(str, raw_roles)))
+
+
+def require_role(role: str) -> Callable[..., Principal]:
+    """FastAPI dependency: authenticated principal holding ``role`` or higher."""
+
+    async def dependency(
+        request: Request,
+        creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+    ) -> Principal:
+        settings: Settings = request.app.state.settings
+        if settings.auth_disabled:
+            principal = Principal(subject="local-dev", roles=frozenset({ROLE_ADMIN}))
+        else:
+            if creds is None or creds.scheme.lower() != "bearer":
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "Authentication required",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            try:
+                principal = request.app.state.verifier.verify(creds.credentials)
+            except jwt.PyJWTError as exc:
+                log.info("token rejected: %s", type(exc).__name__)
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "Invalid or expired token",
+                    headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+                ) from None
+        if not principal.has_at_least(role):
+            audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, request.url.path, role)
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
+        request.state.principal = principal
+        return principal
+
+    return dependency
+
+
+# ---------------------------------------------------------------------------
+# Middleware
+# ---------------------------------------------------------------------------
+
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "Cache-Control": "no-store",
+}
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, hsts: bool):
+        super().__init__(app)
+        self.hsts = hsts
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        for k, v in _SECURITY_HEADERS.items():
+            # Let the interactive docs (dev only) load their own assets.
+            if k == "Content-Security-Policy" and request.url.path in ("/docs", "/redoc"):
+                continue
+            response.headers.setdefault(k, v)
+        if self.hsts:
+            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
+        return response
+
+
+class BodySizeLimitMiddleware(BaseHTTPMiddleware):
+    """Rejects requests whose declared Content-Length exceeds the limit.
+
+    The upload endpoint additionally enforces its own limit while reading, so a
+    missing or false Content-Length cannot bypass it.
+    """
+
+    def __init__(self, app, max_bytes: int):
+        super().__init__(app)
+        self.max_bytes = max_bytes
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                if int(length) > self.max_bytes:
+                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
+            except ValueError:
+                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
+        return await call_next(request)
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Fixed-window per-client limiter.
+
+    In-process only: a defence-in-depth backstop. Production should also rate
+    limit at the API gateway / WAF, which sees all replicas.
+    """
+
+    def __init__(self, app, per_minute: int):
+        super().__init__(app)
+        self.per_minute = per_minute
+        self._hits: dict[str, tuple[int, int]] = defaultdict(lambda: (0, 0))
+        self._lock = threading.Lock()
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        if self.per_minute <= 0 or request.url.path == "/api/health":
+            return await call_next(request)
+        key = request.client.host if request.client else "unknown"
+        window = int(time.time() // 60)
+        with self._lock:
+            w, count = self._hits[key]
+            count = count + 1 if w == window else 1
+            self._hits[key] = (window, count)
+            if len(self._hits) > 50_000:  # bound memory
+                self._hits = defaultdict(lambda: (0, 0), {k: v for k, v in self._hits.items() if v[0] == window})
+        if count > self.per_minute:
+            return JSONResponse(
+                {"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "60"}
+            )
+        return await call_next(request)
+
+
+class RequestContextMiddleware(BaseHTTPMiddleware):
+    """Attaches a request ID and writes one audit line per request."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        incoming = request.headers.get("x-request-id", "")
+        rid = incoming if incoming and len(incoming) <= 64 and incoming.replace("-", "").isalnum() else uuid.uuid4().hex
+        request.state.request_id = rid
+        started = time.perf_counter()
+        response = await call_next(request)
+        principal = getattr(request.state, "principal", None)
+        audit.info(
+            "rid=%s method=%s path=%s status=%s sub=%s ms=%.1f",
+            rid,
+            request.method,
+            request.url.path,
+            response.status_code,
+            principal.subject if principal else "-",
+            (time.perf_counter() - started) * 1000,
+        )
+        response.headers["X-Request-ID"] = rid
+        return response

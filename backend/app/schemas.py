@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+
+class PlanSettings(BaseModel):
+    """Assumptions applied across the whole plan."""
+
+    interval_minutes: Literal[15, 30, 60] = 30
+    aht_seconds: float = Field(300, gt=0, description="Default average handle time")
+    sl_target: float = Field(0.8, gt=0, lt=1, description="Service level target, e.g. 0.8 for 80%")
+    sl_seconds: float = Field(20, ge=0, description="Answer-within threshold for the SL target")
+    max_occupancy: float = Field(0.85, gt=0, le=1)
+    shrinkage: float = Field(0.30, ge=0, lt=1, description="Fraction of paid time not available for contacts")
+    hours_per_fte_week: float = Field(37.5, gt=0)
+    available_fte: float | None = Field(None, ge=0, description="Current headcount (FTE) for gap analysis")
+
+
+class IntervalInput(BaseModel):
+    start: datetime
+    calls: float = Field(ge=0)
+    aht_seconds: float | None = Field(None, gt=0, description="Overrides the default AHT for this interval")
+
+
+class PlanRequest(BaseModel):
+    settings: PlanSettings = PlanSettings()
+    intervals: list[IntervalInput] = Field(min_length=1, max_length=20_000)
+
+    @model_validator(mode="after")
+    def _unique_starts(self) -> "PlanRequest":
+        starts = [i.start for i in self.intervals]
+        if len(starts) != len(set(starts)):
+            raise ValueError("Interval start times must be unique")
+        return self
+
+
+class IntervalResult(BaseModel):
+    start: datetime
+    calls: float
+    aht_seconds: float
+    workload_erlangs: float
+    agents_required: int
+    agents_scheduled: float
+    service_level: float
+    asa_seconds: float
+    occupancy: float
+
+
+class DailyResult(BaseModel):
+    date: date
+    calls: float
+    workload_hours: float
+    agent_hours: float
+    scheduled_hours: float
+    peak_agents: int
+    service_level: float
+
+
+class WeeklyResult(BaseModel):
+    week_start: date
+    days_covered: int
+    calls: float
+    agent_hours: float
+    scheduled_hours: float
+    required_fte: float
+    available_fte: float | None
+    gap_fte: float | None
+
+
+class PlanSummary(BaseModel):
+    total_calls: float
+    weighted_aht_seconds: float
+    total_agent_hours: float
+    total_scheduled_hours: float
+    peak_agents: int
+    peak_interval: datetime | None
+    service_level: float
+    required_fte: float
+    available_fte: float | None
+    gap_fte: float | None
+
+
+class PlanResponse(BaseModel):
+    settings: PlanSettings
+    summary: PlanSummary
+    intervals: list[IntervalResult]
+    daily: list[DailyResult]
+    weekly: list[WeeklyResult]
+
+
+class SingleIntervalRequest(BaseModel):
+    calls: float = Field(ge=0)
+    aht_seconds: float = Field(gt=0)
+    interval_minutes: Literal[15, 30, 60] = 30
+    sl_target: float = Field(0.8, gt=0, lt=1)
+    sl_seconds: float = Field(20, ge=0)
+    max_occupancy: float = Field(0.85, gt=0, le=1)
+    shrinkage: float = Field(0.30, ge=0, lt=1)
+
+
+class SingleIntervalResponse(BaseModel):
+    workload_erlangs: float
+    agents_required: int
+    agents_scheduled: float
+    service_level: float
+    asa_seconds: float
+    occupancy: float
+    prob_wait: float
+
+
+class SampleForecastRequest(BaseModel):
+    start_date: date
+    days: int = Field(7, ge=1, le=91)
+    weekly_calls: float = Field(10_000, gt=0)
+    interval_minutes: Literal[15, 30, 60] = 30
+    open_hour: int = Field(8, ge=0, le=23)
+    close_hour: int = Field(20, ge=1, le=24)
+    aht_seconds: float = Field(300, gt=0)
+
+    @model_validator(mode="after")
+    def _hours(self) -> "SampleForecastRequest":
+        if self.close_hour <= self.open_hour:
+            raise ValueError("close_hour must be after open_hour")
+        return self
