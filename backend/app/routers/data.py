@@ -91,7 +91,7 @@ ALLOWED_SETTINGS = {
     "throughput_train_pct", "throughput_nest_pct", "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams",
     "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec",
     # Dashboard alerts (Operational Dashboard / Hiring Cadence)
-    "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days",
+    "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days", "alert_budget_variance_pct",
 }
 
 
