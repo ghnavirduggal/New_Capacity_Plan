@@ -1,0 +1,83 @@
+"""Operational Dashboard hub tabs: numbers combine plans with the documented rules."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import pytest
+
+from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
+from tests.test_flows import WEEKS, W0, LAST_DAY, agents, demand, plan
+
+BOSS = as_("flow-admin", ["capacity.admin"], tid="org-b")
+F = {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "HubBA", "grain": "W"}
+
+
+def hub(c, tab, **extra):
+    r = c.post("/api/ops/hub", headers=BOSS, json={"tab": tab, "filters": {**F, **extra}})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]
+
+
+@pytest.fixture(scope="module")
+def hub_plans(client):  # noqa: F811
+    a = plan(client, "HubBA", "Cards", "Back Office", "Leeds")
+    b = plan(client, "HubBA", "Loans", "Voice", "Glasgow")
+    demand(client, "HubBA", "Cards", "Back Office", "Leeds", [{"week": w, "total_fte": 30} for w in WEEKS])
+    demand(client, "HubBA", "Loans", "Voice", "Glasgow", [{"week": w, "total_fte": 20} for w in WEEKS])
+    agents(client, a, 35)
+    agents(client, b, 10)
+    for sba, ch, hc in (("Cards", "Back Office", 32), ("Loans", "Voice", 12)):
+        r = client.post("/api/forecast/budget", headers=BOSS, json={"scope": {"business_area": "HubBA", "sub_business_area": sba,
+                        "channel": ch, "site": "Leeds" if sba == "Cards" else "Glasgow"},
+                        "rows": [{"week": w, "budget_headcount": hc} for w in WEEKS]})
+        assert r.status_code == 200, r.text
+    return a, b
+
+
+def test_capacity_tab(client, hub_plans):  # noqa: F811
+    d = hub(client, "capacity")
+    assert d["kpis"]["required_fte"] == pytest.approx(50, abs=0.01)
+    plans = {p["sub_business_area"]: p for p in d["plans"]}
+    assert plans["Loans"]["avg_over_under"] == pytest.approx(-10, abs=0.01) and plans["Loans"]["peak_hiring_need"] == pytest.approx(10, abs=0.01)
+    assert plans["Cards"]["avg_over_under"] == pytest.approx(5, abs=0.01)
+    sba = {x["name"]: x for x in d["breakdowns"]["sba"]}
+    assert sba["Cards"]["required"] == pytest.approx(30, abs=0.01) and sba["Loans"]["supply"] == pytest.approx(10, abs=0.01)
+    # Cross-filter: clicking "Loans" narrows every number to that sub business area.
+    only = hub(client, "capacity", sba="Loans")
+    assert only["kpis"]["required_fte"] == pytest.approx(20, abs=0.01) and len(only["plans"]) == 1
+    assert hub(client, "capacity", plan_type="Volume Based")["plans"] == []
+
+
+def test_budget_tab_sums_budgets(client, hub_plans):  # noqa: F811
+    d = hub(client, "budget")
+    bud = {k: v for k, v in next(r for r in d["tables"]["bva"] if r["metric"] == "Budgeted FTE (#)").items() if k != "metric"}
+    assert bud[WEEKS[0]] == pytest.approx(44, abs=0.01)          # 32 + 12
+    rows = {r["name"]: r for r in d["breakdown"]}
+    assert rows["HubBA"]["budgeted_fte"] == pytest.approx(44, abs=0.01)
+
+
+def test_attrition_shrinkage_tab_weights_percentages(client, hub_plans):  # noqa: F811
+    d = hub(client, "attrition_shrinkage", by="sba")
+    planned = {k: v for k, v in next(r for r in d["tables"]["shr"] if r["metric"] == "Planned Shrinkage %").items() if k != "metric"}
+    # Both plans default to 30% planned shrinkage: a weighted average stays 30, a sum would be 60.
+    assert planned[WEEKS[0]] == pytest.approx(30, abs=0.01)
+    assert {r["name"] for r in d["breakdown"]} == {"Cards", "Loans"}
+
+
+def test_freshness_alerts(client, hub_plans):  # noqa: F811
+    plan(client, "HubBA", "Mortgages", "Back Office", "Leeds")   # no demand uploaded
+    d = hub(client, "freshness")
+    kinds = [(a["kind"], a["level"]) for a in d["alerts"]]
+    assert ("stale_demand", "red") in kinds                     # plan without demand
+    # Demand for the two plans runs ~8 weeks ahead: no "runs out" warning (that fires inside 4 weeks).
+    assert not any(k == "stale_demand" and lvl == "amber" for k, lvl in kinds)
+    cover = {p["plan_name"]: p["demand_to"] for p in d["plans"]}
+    assert cover["HubBA-Cards-Back Office-Leeds-FTE"] == WEEKS[-1]
+    texts = " ".join(a["text"] for a in d["alerts"] if a["kind"] == "shortfall")
+    assert "short by 10.0 FTE" in texts                          # Voice plan: 20 required, 10 agents (> 5 threshold)
+    assert {p["status"] for p in d["plans"]} >= {"missing"}
+
+
+def test_unknown_tab(client):  # noqa: F811
+    assert client.post("/api/ops/hub", headers=BOSS, json={"tab": "nope"}).status_code == 422

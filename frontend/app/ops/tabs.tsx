@@ -1,0 +1,324 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import EChart from "../_components/EChart";
+import type { HubFilters } from "../_components/HubFilterBar";
+import { useToast } from "../_components/ToastProvider";
+import { apiGet, apiPost } from "../../lib/api";
+import { downloadCsv } from "../../lib/csv";
+
+type Row = { metric: string; [period: string]: number | string | null };
+export type Pick = (k: keyof HubFilters, v: string) => void;
+
+const fmt = (v: number | null | undefined, d = 1) =>
+  v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
+const series = (rows: Row[] | undefined, metric: string) => {
+  const r = (rows ?? []).find((x) => x.metric === metric);
+  return r ? Object.entries(r).filter(([k]) => k !== "metric").sort(([a], [b]) => a.localeCompare(b)) as Array<[string, number | null]> : [];
+};
+const lineOpt = (x: string[], lines: Array<{ name: string; data: Array<number | null>; type?: "line" | "bar"; stack?: string; yAxisIndex?: number }>,
+  opts: { percent?: boolean; dual?: boolean } = {}) => ({
+  tooltip: { trigger: "axis" },
+  legend: { top: 0 },
+  grid: { left: 48, right: opts.dual ? 48 : 16, top: 40, bottom: 28 },
+  xAxis: { type: "category", data: x },
+  yAxis: opts.dual
+    ? [{ type: "value" }, { type: "value", axisLabel: { formatter: "{value}%" } }]
+    : { type: "value", ...(opts.percent ? { axisLabel: { formatter: "{value}%" } } : {}) },
+  series: lines.map((l) => ({ ...l, type: l.type ?? "line", smooth: l.type !== "bar", symbolSize: 5, barMaxWidth: 22, connectNulls: true }))
+});
+const barOpt = (labels: string[], bars: Array<{ name: string; data: number[] }>, horizontal = false) => ({
+  tooltip: { trigger: "axis", axisPointer: { type: "shadow" } },
+  legend: { top: 0 },
+  grid: { left: horizontal ? 110 : 48, right: 16, top: 40, bottom: 28 },
+  xAxis: horizontal ? { type: "value" } : { type: "category", data: labels, axisLabel: { interval: 0, overflow: "truncate", width: 90 } },
+  yAxis: horizontal ? { type: "category", data: labels } : { type: "value" },
+  series: bars.map((b) => ({ ...b, type: "bar", barMaxWidth: 26 }))
+});
+
+// ---------------------------------------------------------------------------- Capacity
+
+export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
+  const k = data.kpis;
+  const ins = data.insights;
+  const peakNeed = (data.plans as any[]).reduce((a, p) => a + (p.peak_hiring_need || 0), 0);
+  const tiles = [
+    { label: "Avg required FTE", value: fmt(k.required_fte) },
+    { label: "Avg supply FTE", value: fmt(k.supply_fte) },
+    { label: "Gap (required − supply)", value: fmt(k.gap_fte), tone: k.gap_fte > 0 ? "neg" : "pos" },
+    { label: "Coverage", value: ins.coverage_pct === null ? "—" : `${fmt(ins.coverage_pct)}%`, tone: (ins.coverage_pct ?? 100) < 100 ? "neg" : "pos" },
+    { label: "Peak hiring need", value: fmt(peakNeed), tone: peakNeed > 0 ? "neg" : "" },
+    { label: "Calls / items", value: `${fmt(ins.total_calls, 0)} / ${fmt(ins.total_items, 0)}` }
+  ];
+  const trend = useMemo(() => lineOpt(data.line.x, data.line.series.map((s: any) => ({ name: s.name, data: s.points.map((p: any) => p.y) }))), [data]);
+  const byBa = useMemo(() => barOpt(data.bar.labels, data.bar.series.map((s: any) => ({ name: s.name, data: s.values }))), [data]);
+  const dim = (key: string) => (data.breakdowns[key] as any[]);
+  const bySba = useMemo(() => barOpt(dim("sba").map((r) => r.name), [
+    { name: "Required FTE", data: dim("sba").map((r) => r.required) }, { name: "Supply FTE", data: dim("sba").map((r) => r.supply) }], true), [data]);
+  const byLoc = useMemo(() => barOpt(dim("location").map((r) => r.name), [
+    { name: "Required FTE", data: dim("location").map((r) => r.required) }, { name: "Supply FTE", data: dim("location").map((r) => r.supply) }], true), [data]);
+  const pie = (labels: string[], values: number[]) => ({
+    tooltip: { trigger: "item", formatter: "{b}: {c} FTE ({d}%)" },
+    legend: { bottom: 0, type: "scroll" },
+    series: [{ type: "pie", radius: ["40%", "68%"], top: -16, label: { show: true, position: "inside", formatter: (p: { percent?: number }) => `${Math.round(p.percent ?? 0)}%`, fontSize: 11, color: "#fff", fontWeight: 600 },
+      labelLine: { show: false }, data: labels.map((l, i) => ({ name: l, value: values[i] })) }]
+  });
+  const byCh = useMemo(() => pie(data.pie.labels, data.pie.values), [data]);
+  const bySite = useMemo(() => pie(data.site.labels, data.site.values), [data]);
+  return (
+    <div className="hub-tabpanel">
+      <div className="rollup-tiles">
+        {tiles.map((t) => <div key={t.label} className={`rollup-tile ${t.tone ?? ""}`}><span>{t.label}</span><strong>{t.value}</strong></div>)}
+      </div>
+      <section className="section hub-card">
+        <EChart title="Required vs supply" option={trend} height={300} csv={{ filename: "capacity_trend.csv", rows: data.summary }} />
+      </section>
+      <div className="hub-grid">
+        <section className="section hub-card">
+          <EChart title="By business area" option={byBa} height={280} onSelect={(n) => pick("ba", n)}
+            csv={{ filename: "capacity_by_ba.csv", rows: data.bar.labels.map((l: string, i: number) => ({ business_area: l, required: data.bar.series[0].values[i], supply: data.bar.series[1].values[i] })) }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="By sub business area" option={bySba} height={280} onSelect={(n) => pick("sba", n)} csv={{ filename: "capacity_by_sba.csv", rows: dim("sba") }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="Required by LOB" option={byCh} height={280} onSelect={(n) => pick("ch", n)}
+            csv={{ filename: "capacity_by_lob.csv", rows: data.pie.labels.map((l: string, i: number) => ({ lob: l, required: data.pie.values[i] })) }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="Required by site" option={bySite} height={280} onSelect={(n) => pick("site", n)}
+            csv={{ filename: "capacity_by_site.csv", rows: data.site.labels.map((l: string, i: number) => ({ site: l, required: data.site.values[i] })) }} />
+        </section>
+        <section className="section hub-card">
+          <EChart title="By location" option={byLoc} height={280} onSelect={(n) => pick("loc", n)} csv={{ filename: "capacity_by_location.csv", rows: dim("location") }} />
+        </section>
+      </div>
+      <p className="forecast-muted hub-hint">Click a bar or slice to filter the whole dashboard; remove a filter with its chip above.</p>
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Plans</h4>
+          <button type="button" className="btn btn-light" onClick={() => downloadCsv("capacity_plans.csv", data.plans)}>Export CSV</button>
+        </div>
+        <div className="table-wrap">
+          <table className="table rollup-table">
+            <thead><tr><th>Plan</th><th>Type</th><th>Business Area</th><th>Sub BA</th><th>LOB</th><th>Site</th><th>Avg required</th><th>Avg supply</th><th>Over / under</th><th>Peak hiring need</th></tr></thead>
+            <tbody>
+              {(data.plans as any[]).map((p) => (
+                <tr key={p.plan_id}>
+                  <td><Link className="link-button" href={`/plan/${p.plan_id}`}>{p.plan_name}</Link></td>
+                  <td><span className={`type-badge ${p.plan_type === "FTE Demand Based" ? "type-badge--demand" : ""}`}>{p.plan_type}</span></td>
+                  <td>{p.business_area}</td><td>{p.sub_business_area}</td><td>{p.channel}</td><td>{p.site}</td>
+                  <td>{fmt(p.avg_required)}</td><td>{fmt(p.avg_supply)}</td>
+                  <td className={p.avg_over_under < 0 ? "cell-neg" : "cell-pos"}>{fmt(p.avg_over_under)}</td>
+                  <td className={p.peak_hiring_need > 0 ? "cell-neg" : ""}>{fmt(p.peak_hiring_need)}</td>
+                </tr>
+              ))}
+              {!data.plans.length ? <tr><td colSpan={10} className="forecast-muted">No current plans match these filters.</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <ScenarioCompare plans={data.plans} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- Scenario compare
+
+function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name: string }> }) {
+  const { notify } = useToast();
+  const [planId, setPlanId] = useState<number | "">("");
+  const [scenarios, setScenarios] = useState<Array<{ scenario_id: string; name: string }>>([]);
+  const [a, setA] = useState("baseline");
+  const [b, setB] = useState("");
+  const [cols, setCols] = useState<any[] | null>(null);
+  useEffect(() => {
+    setCols(null);
+    setScenarios([]);
+    if (!planId) return;
+    apiGet<{ scenarios: any[] }>(`/api/planning/plan/scenarios?plan_id=${planId}`)
+      .then((r) => { setScenarios(r.scenarios ?? []); setB(r.scenarios?.[0]?.scenario_id ?? ""); })
+      .catch((e) => notify("error", e?.message || "Could not load scenarios."));
+  }, [planId, notify]);
+  const run = async () => {
+    try {
+      const ids = [a, b].filter((x) => x && x !== "baseline");
+      const res = await apiPost<{ columns: any[] }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: ids });
+      setCols(res.columns.filter((c) => [a, b].includes(c.scenario_id)));
+    } catch (e: any) {
+      notify("error", e?.message || "Could not compare scenarios.");
+    }
+  };
+  const metric = (upper: Row[]) => series(upper, "FTE Over/Under (#)").length ? "FTE Over/Under (#)" : "FTE Over/Under vs MTP";
+  const option = useMemo(() => {
+    if (!cols?.length) return null;
+    const m = metric(cols[0].upper);
+    const x = series(cols[0].upper, m).map(([p]) => p);
+    return lineOpt(x, cols.map((c) => ({ name: `${c.name} — over/under`, data: series(c.upper, m).map(([, v]) => v as number | null) })));
+  }, [cols]);
+  const opts = [{ scenario_id: "baseline", name: "Baseline (current plan)" }, ...scenarios];
+  return (
+    <section className="section hub-card">
+      <h4 className="ghanii" style={{ margin: "0 0 10px" }}>Compare scenarios</h4>
+      <div className="hub-actions">
+        <label className="hub-filter"><span>Plan</span>
+          <select className="select" aria-label="Plan" value={planId} onChange={(e) => setPlanId(e.target.value ? Number(e.target.value) : "")}>
+            <option value="">Choose a plan</option>
+            {plans.map((p) => <option key={p.plan_id} value={p.plan_id}>{p.plan_name}</option>)}
+          </select>
+        </label>
+        <label className="hub-filter"><span>Scenario A</span>
+          <select className="select" aria-label="Scenario A" value={a} onChange={(e) => setA(e.target.value)} disabled={!planId}>
+            {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
+          </select>
+        </label>
+        <label className="hub-filter"><span>Scenario B</span>
+          <select className="select" aria-label="Scenario B" value={b} onChange={(e) => setB(e.target.value)} disabled={!planId}>
+            <option value="">—</option>
+            {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
+          </select>
+        </label>
+        <button type="button" className="btn btn-primary" disabled={!planId || !b || a === b} onClick={() => void run()}>Compare</button>
+      </div>
+      {planId && !scenarios.length ? <p className="forecast-muted hub-hint">This plan has no saved scenarios yet. Save one from the plan&apos;s Options › What-If.</p> : null}
+      {option ? <EChart title="Over / under by scenario" option={option} height={280}
+        csv={{ filename: "scenario_compare.csv", rows: (cols ?? []).flatMap((c) => series(c.upper, metric(c.upper)).map(([p, v]) => ({ scenario: c.name, period: p, over_under: v }))) }} /> : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------- Attrition & shrinkage
+
+export function MixTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: string; setBy: (b: string) => void }) {
+  const shr = data.tables.shr as Row[];
+  const attr = data.tables.attr as Row[];
+  const x = series(shr, "Planned Shrinkage %").map(([p]) => p);
+  const vals = (rows: Row[], m: string) => { const s = new Map(series(rows, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
+  const shrOpt = useMemo(() => lineOpt(x, [
+    { name: "OOO hours", data: vals(shr, "OOO Shrink Hours (#)"), type: "bar", stack: "h" },
+    { name: "In-office hours", data: vals(shr, "In-Office Shrink Hours (#)"), type: "bar", stack: "h" },
+    { name: "Actual shrinkage %", data: vals(shr, "Overall Shrinkage %"), yAxisIndex: 1 },
+    { name: "Planned shrinkage %", data: vals(shr, "Planned Shrinkage %"), yAxisIndex: 1 }
+  ], { dual: true }), [data]);
+  const attrOpt = useMemo(() => lineOpt(x, [
+    { name: "Planned leavers", data: vals(attr, "Planned Attrition HC (#)"), type: "bar" },
+    { name: "Actual leavers", data: vals(attr, "Actual Attrition HC (#)"), type: "bar" },
+    { name: "Planned attrition %", data: vals(attr, "Planned Attrition %"), yAxisIndex: 1 },
+    { name: "Actual attrition %", data: vals(attr, "Actual Attrition %"), yAxisIndex: 1 }
+  ], { dual: true }), [data]);
+  const rows = data.breakdown as any[];
+  const bd = useMemo(() => barOpt(rows.map((r) => r.name), [
+    { name: "Actual shrinkage %", data: rows.map((r) => r.overall_shrinkage_pct) }, { name: "Planned shrinkage %", data: rows.map((r) => r.planned_shrinkage_pct) },
+    { name: "Actual attrition %", data: rows.map((r) => r.actual_attrition_pct) }]), [data]);
+  const dimKey = ({ ba: "ba", sba: "sba", ch: "ch", site: "site" } as Record<string, keyof HubFilters>)[by];
+  return (
+    <div className="hub-tabpanel">
+      <div className="hub-grid">
+        <section className="section hub-card"><EChart title="Shrinkage: hours and %" option={shrOpt} height={300} csv={{ filename: "shrinkage.csv", rows: shr as any }} /></section>
+        <section className="section hub-card"><EChart title="Attrition: leavers and %" option={attrOpt} height={300} csv={{ filename: "attrition.csv", rows: attr as any }} /></section>
+      </div>
+      <section className="section hub-card">
+        <div className="hub-toolbar">
+          <span className="echart-title">Breakdown</span>
+          <label className="hub-filter hub-filter-inline"><span>By</span>
+            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
+              <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
+            </select>
+          </label>
+        </div>
+        <EChart option={bd} height={280} onSelect={(n) => pick(dimKey, n)} csv={{ filename: "attrition_shrinkage_breakdown.csv", rows }} />
+      </section>
+      <p className="forecast-muted hub-hint">Hours and leavers are summed across plans; percentages are weighted by each plan&apos;s required FTE.</p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- Budget vs actual
+
+export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: string; setBy: (b: string) => void }) {
+  const bva = data.tables.bva as Row[];
+  const x = series(bva, "Budgeted FTE (#)").map(([p]) => p);
+  const vals = (m: string) => { const s = new Map(series(bva, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
+  const opt = useMemo(() => lineOpt(x, [
+    { name: "Budgeted FTE", data: vals("Budgeted FTE (#)"), type: "bar" }, { name: "Actual FTE", data: vals("Actual FTE (#)"), type: "bar" },
+    { name: "Variance", data: vals("Variance (#)") }]), [data]);
+  const rows = data.breakdown as any[];
+  const bd = useMemo(() => barOpt(rows.map((r) => r.name), [
+    { name: "Budgeted FTE", data: rows.map((r) => r.budgeted_fte) }, { name: "Actual FTE", data: rows.map((r) => r.actual_fte) }]), [data]);
+  const dimKey = ({ ba: "ba", sba: "sba", ch: "ch", site: "site" } as Record<string, keyof HubFilters>)[by];
+  const avg = (m: string) => { const v = vals(m).filter((n): n is number => typeof n === "number"); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+  return (
+    <div className="hub-tabpanel">
+      <div className="rollup-tiles">
+        <div className="rollup-tile"><span>Avg budgeted FTE</span><strong>{fmt(avg("Budgeted FTE (#)"))}</strong></div>
+        <div className="rollup-tile"><span>Avg actual FTE</span><strong>{fmt(avg("Actual FTE (#)"))}</strong></div>
+        <div className={`rollup-tile ${(avg("Variance (#)") ?? 0) < 0 ? "neg" : "pos"}`}><span>Avg variance</span><strong>{fmt(avg("Variance (#)"))}</strong></div>
+      </div>
+      <section className="section hub-card"><EChart title="Budget vs actual FTE" option={opt} height={300} csv={{ filename: "budget_vs_actual.csv", rows: bva as any }} /></section>
+      <section className="section hub-card">
+        <div className="hub-toolbar">
+          <span className="echart-title">Breakdown</span>
+          <label className="hub-filter hub-filter-inline"><span>By</span>
+            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
+              <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
+            </select>
+          </label>
+        </div>
+        <EChart option={bd} height={280} onSelect={(n) => pick(dimKey, n)} csv={{ filename: "budget_breakdown.csv", rows }} />
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- Data freshness & alerts
+
+export function FreshnessTab({ data }: { data: any }) {
+  const alerts = data.alerts as Array<{ level: string; kind: string; plan_id: number; text: string }>;
+  const t = data.thresholds;
+  return (
+    <div className="hub-tabpanel">
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Alerts ({alerts.length})</h4>
+          <Link className="link-button" href="/settings">Change thresholds in Settings</Link>
+        </div>
+        <p className="forecast-muted hub-hint">
+          Shortfall above {t.alert_shortfall_fte} FTE in the next 12 weeks · hiring achievement below {t.alert_achievement_pct}% · shrinkage older than {t.alert_stale_days} days · FTE demand missing or running out within 4 weeks.
+        </p>
+        {alerts.length ? (
+          <ul className="hub-alerts">
+            {alerts.map((a, i) => (
+              <li key={i}>
+                <span className={a.level === "red" ? "alert-red" : "alert-amber"}>{a.level === "red" ? "Action" : "Check"}</span>
+                <span>{a.text}</span>
+                <Link className="link-button" href={a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`}>Open</Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="forecast-muted">No alerts for these filters.</p>}
+      </section>
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Data each plan uses</h4>
+          <button type="button" className="btn btn-light" onClick={() => downloadCsv("data_freshness.csv", data.plans)}>Export CSV</button>
+        </div>
+        <div className="table-wrap">
+          <table className="table rollup-table">
+            <thead><tr><th>Plan</th><th>Status</th><th>FTE demand to</th><th>Budget to</th><th>Shrinkage to</th><th>Attrition to</th><th>Roster</th><th>Classes</th><th>Settings scopes</th></tr></thead>
+            <tbody>
+              {(data.plans as any[]).map((p) => (
+                <tr key={p.plan_id}>
+                  <td><Link className="link-button" href={`/plan/${p.plan_id}`}>{p.plan_name}</Link></td>
+                  <td><span className={`rag rag--${p.status === "ok" ? "green" : p.status === "stale" ? "amber" : "red"}`}>{p.status === "ok" ? "Up to date" : p.status === "stale" ? "Stale" : "Missing"}</span></td>
+                  <td>{p.demand_to ?? "—"}</td><td>{p.budget_to ?? "—"}</td><td>{p.shrinkage_to ?? "—"}</td><td>{p.attrition_to ?? "—"}</td>
+                  <td>{p.roster}</td><td>{p.classes}</td><td>{p.settings}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  );
+}

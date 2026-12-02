@@ -25,7 +25,7 @@ def _list(v: Any) -> list[str]:
 
 
 def _filtered_plans(db: Db, f: dict) -> list[dict]:
-    ba, sba, ch, loc, site = (_list(f.get(k)) for k in ("ba", "sba", "ch", "loc", "site"))
+    ba, sba, ch, loc, site, ptype = (_list(f.get(k)) for k in ("ba", "sba", "ch", "loc", "site", "plan_type"))
     low = lambda xs: {x.lower() for x in xs}  # noqa: E731
     out = []
     for p in list_plans(db, status="current"):
@@ -38,6 +38,8 @@ def _filtered_plans(db: Db, f: dict) -> list[dict]:
         if loc and p["location"].lower() not in low(loc):
             continue
         if site and p["site"].lower() not in low(site):
+            continue
+        if ptype and p["plan_type"].lower() not in low(ptype):
             continue
         out.append(p)
     return out
@@ -87,7 +89,7 @@ def _is_items(ch: str) -> bool:
     return "back office" in ch.lower()
 
 
-def ops_summary(db: Db, f: dict) -> dict:
+def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     """Required vs supply across the filtered plans.
 
     FTE is a level, not a flow. Each plan is computed at the engine grain that
@@ -97,7 +99,8 @@ def ops_summary(db: Db, f: dict) -> dict:
     pull weekends (zero requirement in back office) into weekly figures.
     """
     grain = _grain(f)
-    rows = _rows(db, f, ENGINE_GRAIN[grain])
+    if rows is None:
+        rows = _rows(db, f, ENGINE_GRAIN[grain])
     per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))     # engine period -> totals
     dims: dict[str, dict[str, dict[str, float]]] = {k: defaultdict(lambda: defaultdict(float)) for k in ("ba", "ch", "site")}
     calls = items = 0.0

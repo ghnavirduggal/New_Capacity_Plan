@@ -1,0 +1,134 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import type { EChartsCoreOption, ECharts } from "echarts/core";
+import { downloadCsv } from "../../lib/csv";
+
+/**
+ * Apache ECharts wrapper (self-hosted, tree-shaken: no CDN, works under the CSP).
+ *
+ * - Follows the light/dark theme (re-renders when html[data-theme] changes).
+ * - ECharts' aria module describes the chart for screen readers.
+ * - Every chart has PNG and CSV export; onSelect powers cross-filtering.
+ */
+
+type Props = {
+  option: EChartsCoreOption;
+  height?: number;
+  title?: string;
+  /** Rows exported by the CSV button (defaults to nothing => button hidden). */
+  csv?: { filename: string; rows: Array<Record<string, unknown>> };
+  /** Called with the clicked category/series name (cross-filter, drill-through). */
+  onSelect?: (name: string, params: { seriesName?: string; dataIndex?: number; data?: unknown }) => void;
+};
+
+let loader: Promise<typeof import("echarts/core")> | null = null;
+function loadEcharts() {
+  if (!loader) {
+    loader = (async () => {
+      const core = await import("echarts/core");
+      const charts = await import("echarts/charts");
+      const comps = await import("echarts/components");
+      const renderers = await import("echarts/renderers");
+      core.use([
+        charts.LineChart, charts.BarChart, charts.PieChart, charts.FunnelChart,
+        comps.GridComponent, comps.TooltipComponent, comps.LegendComponent, comps.AriaComponent,
+        comps.MarkLineComponent, comps.DataZoomComponent, comps.TitleComponent,
+        renderers.CanvasRenderer
+      ]);
+      return core;
+    })();
+  }
+  return loader;
+}
+
+function themeColors() {
+  const css = getComputedStyle(document.documentElement);
+  const v = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
+  return {
+    text: v("--text", "#0f172a"),
+    muted: v("--muted", "#647488"),
+    grid: v("--chart-grid", "#e7ecf4"),
+    panel: v("--panel", "#ffffff"),
+    palette: [v("--chart-supply", "#2563eb"), v("--chart-required", "#ea580c"), v("--chart-productive", "#7c3aed"),
+      "#0d9488", "#db2777", "#ca8a04", "#4f46e5", "#16a34a"]
+  };
+}
+
+export default function EChart({ option, height = 300, title, csv, onSelect }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const chart = useRef<ECharts | null>(null);
+  const [themeTick, setThemeTick] = useState(0);
+  const selectRef = useRef(onSelect);
+  selectRef.current = onSelect;
+
+  useEffect(() => {
+    const obs = new MutationObserver(() => setThemeTick((t) => t + 1));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let disposed = false;
+    let ro: ResizeObserver | null = null;
+    void loadEcharts().then((echarts) => {
+      if (disposed || !ref.current) return;
+      chart.current?.dispose();
+      const c = echarts.init(ref.current, undefined, { renderer: "canvas" });
+      chart.current = c;
+      const t = themeColors();
+      c.setOption({
+        color: t.palette,
+        backgroundColor: "transparent",
+        textStyle: { color: t.text, fontFamily: "Inter Variable, Inter, system-ui, sans-serif" },
+        aria: { enabled: true, decal: { show: false } },
+        tooltip: { backgroundColor: t.panel, borderColor: t.grid, textStyle: { color: t.text } },
+        legend: { textStyle: { color: t.muted } },
+        ...option
+      }, true);
+      // Axis colours follow the theme unless the option set them.
+      const axisStyle = { axisLine: { lineStyle: { color: t.grid } }, axisLabel: { show: true, color: t.muted }, splitLine: { lineStyle: { color: t.grid } } };
+      const opt = c.getOption() as { xAxis?: unknown[]; yAxis?: unknown[] };
+      if (opt.xAxis?.length) c.setOption({ xAxis: opt.xAxis.map(() => axisStyle), yAxis: (opt.yAxis ?? []).map(() => axisStyle) });
+      c.on("click", (params: any) => {
+        const name = String(params?.name ?? "");
+        if (name && selectRef.current) selectRef.current(name, { seriesName: params?.seriesName, dataIndex: params?.dataIndex, data: params?.data });
+      });
+      ro = new ResizeObserver(() => c.resize());
+      ro.observe(ref.current);
+    });
+    return () => {
+      disposed = true;
+      ro?.disconnect();
+      chart.current?.dispose();
+      chart.current = null;
+    };
+  }, [option, themeTick]);
+
+  const exportPng = () => {
+    const url = chart.current?.getDataURL({ type: "png", pixelRatio: 2, backgroundColor: themeColors().panel });
+    if (!url) return;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(title || "chart").toLowerCase().replace(/[^a-z0-9]+/g, "_")}.png`;
+    a.click();
+  };
+
+  return (
+    <figure className="echart">
+      {title || csv ? (
+        <figcaption className="echart-head">
+          {title ? <span className="echart-title">{title}</span> : <span />}
+          <span className="echart-actions">
+            <button type="button" className="btn btn-light btn-xs" onClick={exportPng} aria-label={`Download ${title || "chart"} as PNG`}>PNG</button>
+            {csv ? (
+              <button type="button" className="btn btn-light btn-xs" onClick={() => downloadCsv(csv.filename, csv.rows)}
+                aria-label={`Download ${title || "chart"} data as CSV`}>CSV</button>
+            ) : null}
+          </span>
+        </figcaption>
+      ) : null}
+      <div ref={ref} className={`echart-canvas${onSelect ? " echart-clickable" : ""}`} style={{ height }} />
+    </figure>
+  );
+}

@@ -712,13 +712,20 @@ def build_supply(ctx: Ctx) -> Supply:
         ref = str(c.get("class_reference") or "").strip().lower()
         if ref and ref in roster_classes:
             continue  # agents already on the plan roster
-        n = to_float(c.get("grads_needed"), 0.0) or 0.0
-        if n <= 0:
-            continue
-        weight = _fte_weight(ctx, {}, c.get("emp_type")) * n
+        planned = to_float(c.get("grads_needed"), 0.0) or 0.0
+        joined = to_float(c.get("_joined"))
+        # Hiring results from HR replace the planned graduates once recorded.
+        n = max(joined - (to_float(c.get("_early_dropouts"), 0.0) or 0.0), 0.0) if joined is not None else planned
         tr_s = to_date(c.get("training_start"))
         if tr_s is None:
             continue
+        if joined is not None:
+            _event(sup, "Actual New Hire HC (#)", to_date(c.get("_join_date")) or tr_s, joined)
+        if n <= 0:
+            if planned > 0:
+                _event(sup, "Planned New Hire HC (#)", tr_s, planned)
+            continue
+        weight = _fte_weight(ctx, {}, c.get("emp_type")) * n
         s = ctx.settings(tr_s)
         tr_w = to_float(c.get("training_weeks"), None)
         ne_w = to_float(c.get("nesting_weeks"), None)
@@ -729,7 +736,7 @@ def build_supply(ctx: Ctx) -> Supply:
         prod_s = to_date(c.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
         tp_train = min(max((to_float(s.get("throughput_train_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
         tp_nest = min(max((to_float(s.get("throughput_nest_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
-        _event(sup, "Planned New Hire HC (#)", tr_s, n)
+        _event(sup, "Planned New Hire HC (#)", tr_s, planned)
         _event(sup, "Training Start (#)", tr_s, n)
         _event(sup, "Training End (#)", tr_e, n * tp_train)
         if ne_e:

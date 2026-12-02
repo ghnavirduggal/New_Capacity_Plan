@@ -84,6 +84,9 @@ type SettingsState = {
   sdaAhtPct: number[];
   throughputTrainPct: number;
   plannedAttritionAnnualPct: number;
+  alertAchievementPct: number;
+  alertShortfallFte: number;
+  alertStaleDays: number;
   tlAgentRatio: number;
   workdaysPerWeek: number;
   openHoursPerDay: number;
@@ -147,6 +150,9 @@ const DEFAULT_SETTINGS: SettingsState = {
   sdaAhtPct: [],
   throughputTrainPct: 100,
   plannedAttritionAnnualPct: 0,
+  alertAchievementPct: 80,
+  alertShortfallFte: 5,
+  alertStaleDays: 14,
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
   openHoursPerDay: 10,
@@ -587,6 +593,9 @@ export default function SettingsClient({
       sdaAhtPct: sdaAht,
       throughputTrainPct: Number(data.throughput_train_pct ?? DEFAULT_SETTINGS.throughputTrainPct),
       plannedAttritionAnnualPct: Number(data.planned_attrition_annual_pct ?? DEFAULT_SETTINGS.plannedAttritionAnnualPct),
+      alertAchievementPct: Number(data.alert_achievement_pct ?? DEFAULT_SETTINGS.alertAchievementPct),
+      alertShortfallFte: Number(data.alert_shortfall_fte ?? DEFAULT_SETTINGS.alertShortfallFte),
+      alertStaleDays: Number(data.alert_stale_days ?? DEFAULT_SETTINGS.alertStaleDays),
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
       openHoursPerDay: Number(data.open_hours_per_day ?? DEFAULT_SETTINGS.openHoursPerDay),
@@ -633,6 +642,9 @@ export default function SettingsClient({
       sda_aht_uplift_pct: settings.sdaAhtPct,
       throughput_train_pct: settings.throughputTrainPct,
       planned_attrition_annual_pct: settings.plannedAttritionAnnualPct,
+      alert_achievement_pct: settings.alertAchievementPct,
+      alert_shortfall_fte: settings.alertShortfallFte,
+      alert_stale_days: settings.alertStaleDays,
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
       open_hours_per_day: settings.openHoursPerDay,
@@ -1298,6 +1310,29 @@ export default function SettingsClient({
           </div>
         </div>
 
+        <div style={{ marginTop: 18 }} className="forecast-section-title">
+          Dashboard alerts
+        </div>
+        <p className="forecast-muted" style={{ margin: "4px 0 0" }}>
+          Used by the Operational Dashboard (Data freshness tab) and Hiring Cadence. Organisation-wide: saved with the Global scope.
+        </p>
+        <div className="grid grid-2" style={{ marginTop: 12 }}>
+          <div>
+            <div className="label">Hiring achievement alert below (%)</div>
+            <input className="input" type="number" step={1} min={0} max={100} value={settings.alertAchievementPct}
+              onChange={(event) => setSettings({ ...settings, alertAchievementPct: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Shortfall alert above (FTE)</div>
+            <input className="input" type="number" step={0.5} min={0} value={settings.alertShortfallFte}
+              onChange={(event) => setSettings({ ...settings, alertShortfallFte: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Upload is stale after (days)</div>
+            <input className="input" type="number" step={1} min={1} value={settings.alertStaleDays}
+              onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
+          </div>
+        </div>
         <div style={{ marginTop: 18 }} className="forecast-section-title">
           Supply Planning Defaults
         </div>

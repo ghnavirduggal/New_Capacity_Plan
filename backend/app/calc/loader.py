@@ -97,6 +97,17 @@ def overrides_for(db: Db, plan_id: int) -> dict[str, dict[str, dict[str, float]]
     return out
 
 
+def hiring_actuals_for(db: Db, plan_ids: list[int]) -> list[dict]:
+    """HR-recorded hiring results for these plans (RLS limits them to readable plans)."""
+    if not plan_ids:
+        return []
+    return db.all(
+        "SELECT plan_id, class_reference, requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes,"
+        " updated_at FROM app.hiring_actuals WHERE plan_id = ANY(%s)",
+        (list(plan_ids),),
+    )
+
+
 def schedule_rows_for(plan: dict, rows: list[dict]) -> list[dict]:
     """Shift-roster rows that belong to this plan: same business area, sub
     business area, LOB (channel) and site. A blank column on a row matches any
@@ -153,6 +164,16 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
                 holidays.add(d)
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
+    if isinstance(classes, list) and classes:
+        actuals = {str(a["class_reference"]).strip().lower(): a for a in hiring_actuals_for(db, [pid])}
+        merged = []
+        for c in classes:
+            a = actuals.get(str(c.get("class_reference") or "").strip().lower())
+            if a and a.get("joined") is not None:
+                c = {**c, "_joined": a["joined"], "_early_dropouts": a.get("early_dropouts") or 0,
+                     "_join_date": a["join_date"].isoformat() if a.get("join_date") else None}
+            merged.append(c)
+        classes = merged
     schedule = schedule_rows_for(plan, ds_get(db, "roster_long", "global"))
     return PlanInputs(
         plan=plan,

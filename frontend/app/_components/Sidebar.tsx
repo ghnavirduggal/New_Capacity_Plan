@@ -10,7 +10,7 @@ const navItems: { href: string; label: string; icon: IconName }[] = [
   { href: "/rollup", label: "Capacity Roll-up", icon: "layers" },
   { href: "/budget", label: "Budget", icon: "wallet" },
   { href: "/ops", label: "Operational Dashboard", icon: "dashboard" },
-  { href: "/new-hire", label: "New Hire Summary", icon: "user-plus" },
+  { href: "/new-hire", label: "Hiring Cadence", icon: "user-plus" },
   { href: "/roster", label: "Employee Roster", icon: "users" },
   { href: "/dataset", label: "Planner Dataset", icon: "database" },
   { href: "/demand", label: "FTE Demand", icon: "target" },

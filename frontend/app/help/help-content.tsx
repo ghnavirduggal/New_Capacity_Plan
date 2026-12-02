@@ -16,6 +16,8 @@ const tocItems = [
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
+  { id: "ops-hub", label: "Operational Dashboard (Hub)" },
+  { id: "hiring", label: "Hiring Cadence (HR)" },
   { id: "capacity-overview", label: "Capacity Planning Overview" },
   { id: "advanced-features", label: "Advanced Capacity Features (Recent)" },
   { id: "calculations", label: "Calculations Reference" },
@@ -67,6 +69,28 @@ const sections: Section[] = [
       "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "ops-hub",
+    title: "Operational Dashboard (Hub)",
+    bullets: [
+      "One filter bar (Business Area, Sub Business Area, LOB, Location, Site, Plan type, dates, grain) drives every tab: Capacity, Hiring, Attrition & Shrinkage, Budget vs Actual and Data freshness.",
+      "Click a bar or slice to filter the whole dashboard; each active filter shows as a chip you can remove. Plan names link through to the plan.",
+      "The address bar holds the current view, so Copy link shares exactly what you see. Save view keeps named views in this browser.",
+      "Every chart has PNG and CSV export. Compare scenarios (Capacity tab) plots a plan's saved What-If scenarios against the baseline.",
+      "Data freshness lists the data each plan uses and raises alerts: shortfall above the threshold in the next 12 weeks, hiring below the achievement threshold, stale shrinkage, and FTE demand missing or running out within 4 weeks. Thresholds are in Default Settings › Dashboard alerts (Global scope)."
+    ]
+  },
+  {
+    id: "hiring",
+    title: "Hiring Cadence (HR)",
+    bullets: [
+      "What to hire comes from the capacity plans: the new-hire classes planners add in each plan (New Hire tab) and the remaining hiring need after those classes. Nobody re-keys it.",
+      "HR users (role capacity.recruiter) record results per class: requisitions, offers, offers accepted, joined, early drop-outs and join date, either in the table or by uploading the downloaded template. They can view everything else but cannot change plans, settings or uploads.",
+      "Recruitment achievement % = joined ÷ planned, for classes whose training has started. In pipeline = accepted offers not yet joined for classes that have not started.",
+      "Class status: on track at 95% or more, watch at or above the alert threshold (default 80%), at risk below; upcoming classes more than 4 weeks out with no offers yet show as Upcoming.",
+      "Recorded joiners minus early drop-outs replace the planned graduates in the plan's supply, so the capacity plan, roll-ups and dashboard update automatically."
     ]
   },
   {
