@@ -248,3 +248,24 @@ def test_empty_save_does_not_wipe_org_data(client):  # noqa: F811
     assert r.status_code == 422
     r = client.post("/api/planning/plan/table", headers=BOSS, json={"plan_id": pid, "name": "emp", "rows": [], "allow_empty": True})
     assert r.status_code == 200
+
+
+# --------------------------------------------------------------------------- Scenario compare
+
+def test_scenario_compare_summary_and_deltas(client):  # noqa: F811
+    pid = plan(client, "FlowK", "Cards", "Back Office", "Leeds")
+    demand(client, "FlowK", "Cards", "Back Office", "Leeds", [{"week": w, "total_fte": 50} for w in WEEKS])
+    agents(client, pid, 40)
+    r = client.post("/api/planning/plan/scenarios", headers=BOSS, json={"plan_id": pid, "name": "Demand +10%", "overrides": {"vol_delta": 10}})
+    assert r.status_code == 200, r.text
+    sid = r.json()["scenarios"][-1]["scenario_id"]
+    cols = client.post("/api/planning/plan/scenarios/compare", headers=BOSS,
+                       json={"plan_id": pid, "scenario_ids": ["baseline", sid]}).json()["columns"]
+    assert [c["scenario_id"] for c in cols] == ["baseline", sid]
+    base, up = cols[0]["summary"], cols[1]["summary"]
+    assert base["avg_required"] == pytest.approx(50, abs=0.01) and base["avg_over_under"] == pytest.approx(-10, abs=0.01)
+    assert up["avg_required"] == pytest.approx(55, abs=0.01) and up["peak_hiring_need"] == pytest.approx(15, abs=0.01)
+    assert cols[1]["delta"]["avg_over_under"] == pytest.approx(-5, abs=0.01) and cols[0]["delta"]["avg_required"] == 0
+    assert up["weeks_short"] == 6
+    too_many = client.post("/api/planning/plan/scenarios/compare", headers=BOSS, json={"plan_id": pid, "scenario_ids": ["a", "b", "c", "d", "e"]})
+    assert too_many.status_code == 422

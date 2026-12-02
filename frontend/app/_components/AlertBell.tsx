@@ -1,0 +1,98 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Icon from "./Icon";
+import { apiPost } from "../../lib/api";
+
+type Alert = { id: string; sig: string; kind: string; level: string; plan_id: number; plan_name: string; text: string };
+type Summary = { count: number; red: number; amber: number; snoozed: number; top: Alert[] };
+
+const CACHE_KEY = "cap.alerts.summary";
+const TTL_MS = 5 * 60 * 1000;
+
+export function alertHref(a: { kind: string; plan_id: number }) {
+  return a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`;
+}
+
+/** Top-bar bell: alert count across every plan you can read, with the top items. */
+export default function AlertBell() {
+  const [summary, setSummary] = useState<Summary | null>(null);
+  const [open, setOpen] = useState(false);
+  const wrap = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async (force = false) => {
+    try {
+      const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null");
+      if (!force && cached && Date.now() - cached.at < TTL_MS) {
+        setSummary(cached.data);
+        return;
+      }
+    } catch {
+      /* ignore bad cache */
+    }
+    try {
+      const data = await apiPost<Summary>("/api/alerts/summary", {});
+      setSummary(data);
+      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* storage disabled */ }
+    } catch {
+      /* the bell is optional: never block the page */
+    }
+  }, []);
+
+  useEffect(() => {
+    // Load after the page itself has settled; alerts compute across all plans.
+    const t = window.setTimeout(() => void load(), 1200);
+    const onChange = () => void load(true);
+    window.addEventListener("cap:alerts-changed", onChange);
+    return () => { window.clearTimeout(t); window.removeEventListener("cap:alerts-changed", onChange); };
+  }, [load]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDoc = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
+  }, [open]);
+
+  const snooze = async (a: Alert) => {
+    await apiPost("/api/alerts/snooze", { id: a.id, sig: a.sig, days: 7 }).catch(() => undefined);
+    window.dispatchEvent(new Event("cap:alerts-changed"));
+  };
+
+  const n = summary?.count ?? 0;
+  return (
+    <div className="alert-bell" ref={wrap}>
+      <button type="button" className={`alert-bell-btn${summary?.red ? " has-red" : ""}`} aria-haspopup="true" aria-expanded={open}
+        aria-label={summary ? `Alerts: ${n} active${summary.red ? `, ${summary.red} need action` : ""}` : "Alerts"}
+        onClick={() => { setOpen((o) => !o); if (!summary) void load(true); }}>
+        <Icon name="alert" size={18} />
+        {n ? <span className="alert-bell-count" aria-hidden="true">{n > 99 ? "99+" : n}</span> : null}
+      </button>
+      {open ? (
+        <div className="alert-bell-panel" role="dialog" aria-label="Alerts">
+          <div className="alert-bell-head">
+            <strong>Alerts</strong>
+            <span className="forecast-muted">{summary ? `${summary.red} action · ${summary.amber} check${summary.snoozed ? ` · ${summary.snoozed} snoozed` : ""}` : "Loading…"}</span>
+          </div>
+          {summary && !summary.top.length ? <p className="forecast-muted" style={{ margin: "8px 0" }}>No active alerts.</p> : null}
+          <ul className="hub-alerts">
+            {(summary?.top ?? []).map((a) => (
+              <li key={a.id}>
+                <span className={a.level === "red" ? "alert-red" : "alert-amber"}>{a.level === "red" ? "Action" : "Check"}</span>
+                <span className="alert-text">{a.text}</span>
+                <span className="alert-acts">
+                  <Link className="link-button" href={alertHref(a)} onClick={() => setOpen(false)}>Open</Link>
+                  <button type="button" className="link-button" onClick={() => void snooze(a)} aria-label={`Snooze for 7 days: ${a.text}`}>Snooze 7d</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <Link className="btn btn-light alert-bell-all" href="/ops?tab=freshness" onClick={() => setOpen(false)}>See all alerts</Link>
+        </div>
+      ) : null}
+    </div>
+  );
+}

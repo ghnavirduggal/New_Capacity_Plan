@@ -573,12 +573,42 @@ def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db)) -> di
     pid = _pid(payload)
     plan = get_plan(db, pid)
     ids = payload.get("scenario_ids")
-    chosen = [s for s in _scenarios(db, pid) if not ids or s.get("scenario_id") in ids][:6]
+    if ids is not None and (not isinstance(ids, list) or len(ids) > 4):
+        raise HTTPException(422, "Compare at most 4 scenarios at a time")
+    order = [str(i) for i in (ids or [])]
+    saved = {s.get("scenario_id"): s for s in _scenarios(db, pid)}
+    chosen = [saved[i] for i in order if i in saved] if ids else list(saved.values())[:4]
     inputs = load_inputs(db, plan)
-    cols = [{"scenario_id": "baseline", "name": "Baseline", "overrides": {}, "upper": compute(inputs, "week")["upper"]}]
+    base = {"scenario_id": "baseline", "name": "Baseline", "overrides": {}, "upper": compute(inputs, "week")["upper"]}
+    cols = [] if ids and "baseline" not in order else [base]
     for s in chosen:
         cols.append({**s, "upper": compute(inputs, "week", whatif=s.get("overrides"))["upper"]})
+    if ids:
+        cols.sort(key=lambda c: order.index(c["scenario_id"]) if c["scenario_id"] in order else -1)
+    for c in cols:
+        c["summary"] = _scenario_summary(c["upper"])
+    first = cols[0]["summary"] if cols else {}
+    for c in cols:
+        c["delta"] = {k: (round(v - first[k], 2) if isinstance(v, (int, float)) and isinstance(first.get(k), (int, float)) else None)
+                      for k, v in c["summary"].items()}
     return {"columns": cols}
+
+
+def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
+    """Headline numbers of one scenario over the plan's weeks (FTE averaged; need is the peak)."""
+    req = _series(upper, REQ_METRICS)
+    sup = _series(upper, ("Projected Supply HC",))
+    weeks = sorted(req)
+    if not weeks:
+        return {"avg_required": None, "avg_supply": None, "avg_over_under": None, "peak_hiring_need": None, "weeks_short": 0}
+    gaps = [sup.get(w, 0.0) - req[w] for w in weeks]
+    return {
+        "avg_required": round(sum(req.values()) / len(weeks), 2),
+        "avg_supply": round(sum(sup.get(w, 0.0) for w in weeks) / len(weeks), 2),
+        "avg_over_under": round(sum(gaps) / len(weeks), 2),
+        "peak_hiring_need": round(max(max(-g for g in gaps), 0.0), 2),
+        "weeks_short": sum(1 for g in gaps if g < -0.01),
+    }
 
 
 # ---------------------------------------------------------------------------

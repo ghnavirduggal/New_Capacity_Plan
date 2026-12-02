@@ -126,38 +126,73 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
 
 // ---------------------------------------------------------------------------- Scenario compare
 
+const SC_METRICS: Array<[string, string, string[]]> = [
+  ["over_under", "Over / under (FTE)", ["FTE Over/Under (#)", "FTE Over/Under vs MTP"]],
+  ["required", "Required FTE", ["FTE Required (#)", "FTE Required @ Forecast Volume", "Headcount Required With Shrinkage (#)"]],
+  ["supply", "Projected supply", ["Projected Supply HC"]],
+  ["need", "Hiring need", ["Hiring Need (#)"]]
+];
+const SUMMARY_COLS: Array<[string, string, boolean]> = [
+  ["avg_required", "Avg required", false], ["avg_supply", "Avg supply", true], ["avg_over_under", "Avg over / under", true],
+  ["peak_hiring_need", "Peak hiring need", false], ["weeks_short", "Weeks short", false]
+];
+const DIAL_LABEL: Record<string, string> = {
+  vol_delta: "Demand / volume", aht_delta: "AHT/SUT", shrink_delta: "Shrinkage", attr_delta: "Attrition (HC)",
+  cross_skill_efficiency_pct: "Cross-skill efficiency", max_lend_pct: "Max lend", backlog_carryover: "Backlog carry-over",
+  enable_borrowing: "Borrowing", lock_critical_teams: "Locked teams"
+};
+
+function dials(o: Record<string, unknown> | undefined) {
+  const parts = Object.entries(o ?? {}).filter(([, v]) => v !== 0 && v !== "" && v !== null && !(Array.isArray(v) && !v.length))
+    .map(([k, v]) => `${DIAL_LABEL[k] ?? k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "number" && k.endsWith("delta") && k !== "attr_delta" ? `${v > 0 ? "+" : ""}${v}%` : String(v)}`);
+  return parts.length ? parts.join(" · ") : "No changes (current plan)";
+}
+
 function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name: string }> }) {
   const { notify } = useToast();
   const [planId, setPlanId] = useState<number | "">("");
   const [scenarios, setScenarios] = useState<Array<{ scenario_id: string; name: string }>>([]);
-  const [a, setA] = useState("baseline");
-  const [b, setB] = useState("");
+  const [picked, setPicked] = useState<string[]>(["baseline"]);
+  const [metric, setMetric] = useState("over_under");
   const [cols, setCols] = useState<any[] | null>(null);
   useEffect(() => {
     setCols(null);
     setScenarios([]);
+    setPicked(["baseline"]);
     if (!planId) return;
     apiGet<{ scenarios: any[] }>(`/api/planning/plan/scenarios?plan_id=${planId}`)
-      .then((r) => { setScenarios(r.scenarios ?? []); setB(r.scenarios?.[0]?.scenario_id ?? ""); })
+      .then((r) => {
+        setScenarios(r.scenarios ?? []);
+        setPicked(["baseline", ...(r.scenarios ?? []).slice(0, 1).map((x: any) => x.scenario_id)]);
+      })
       .catch((e) => notify("error", e?.message || "Could not load scenarios."));
   }, [planId, notify]);
+  const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 4 ? p : [...p, id]));
   const run = async () => {
     try {
-      const ids = [a, b].filter((x) => x && x !== "baseline");
-      const res = await apiPost<{ columns: any[] }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: ids });
-      setCols(res.columns.filter((c) => [a, b].includes(c.scenario_id)));
+      const res = await apiPost<{ columns: any[] }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: picked });
+      setCols(res.columns);
     } catch (e: any) {
       notify("error", e?.message || "Could not compare scenarios.");
     }
   };
-  const metric = (upper: Row[]) => series(upper, "FTE Over/Under (#)").length ? "FTE Over/Under (#)" : "FTE Over/Under vs MTP";
+  const names = SC_METRICS.find(([k]) => k === metric)?.[2] ?? [];
+  const pickSeries = (upper: Row[]) => {
+    for (const n of names) { const sr = series(upper, n); if (sr.length) return sr; }
+    if (metric === "need") {
+      const req = new Map(series(upper, "FTE Required (#)").length ? series(upper, "FTE Required (#)") : series(upper, "FTE Required @ Forecast Volume"));
+      return series(upper, "Projected Supply HC").map(([p, v]) => [p, Math.max(((req.get(p) as number) ?? 0) - ((v as number) ?? 0), 0)] as [string, number]);
+    }
+    return [];
+  };
   const option = useMemo(() => {
     if (!cols?.length) return null;
-    const m = metric(cols[0].upper);
-    const x = series(cols[0].upper, m).map(([p]) => p);
-    return lineOpt(x, cols.map((c) => ({ name: `${c.name} — over/under`, data: series(c.upper, m).map(([, v]) => v as number | null) })));
-  }, [cols]);
+    const x = pickSeries(cols[0].upper).map(([p]) => p);
+    return lineOpt(x, cols.map((c) => { const m = new Map(pickSeries(c.upper)); return { name: c.name, data: x.map((p) => (m.get(p) as number | null) ?? null) }; }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cols, metric]);
   const opts = [{ scenario_id: "baseline", name: "Baseline (current plan)" }, ...scenarios];
+  const label = SC_METRICS.find(([k]) => k === metric)?.[1] ?? "";
   return (
     <section className="section hub-card">
       <h4 className="ghanii" style={{ margin: "0 0 10px" }}>Compare scenarios</h4>
@@ -168,22 +203,56 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
             {plans.map((p) => <option key={p.plan_id} value={p.plan_id}>{p.plan_name}</option>)}
           </select>
         </label>
-        <label className="hub-filter"><span>Scenario A</span>
-          <select className="select" aria-label="Scenario A" value={a} onChange={(e) => setA(e.target.value)} disabled={!planId}>
-            {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
+        <label className="hub-filter"><span>Chart</span>
+          <select className="select" aria-label="Measure to chart" value={metric} onChange={(e) => setMetric(e.target.value)}>
+            {SC_METRICS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </label>
-        <label className="hub-filter"><span>Scenario B</span>
-          <select className="select" aria-label="Scenario B" value={b} onChange={(e) => setB(e.target.value)} disabled={!planId}>
-            <option value="">—</option>
-            {opts.map((s) => <option key={s.scenario_id} value={s.scenario_id}>{s.name}</option>)}
-          </select>
-        </label>
-        <button type="button" className="btn btn-primary" disabled={!planId || !b || a === b} onClick={() => void run()}>Compare</button>
+        <button type="button" className="btn btn-primary" disabled={!planId || picked.length < 2} onClick={() => void run()}>Compare</button>
       </div>
+      {planId ? (
+        <fieldset className="scenario-pick">
+          <legend className="forecast-muted">Pick 2 to 4 (the first ticked is the reference for differences)</legend>
+          {opts.map((o) => (
+            <label key={o.scenario_id}>
+              <input type="checkbox" checked={picked.includes(o.scenario_id)} disabled={!picked.includes(o.scenario_id) && picked.length >= 4}
+                onChange={() => toggle(o.scenario_id)} />
+              {o.name}
+            </label>
+          ))}
+        </fieldset>
+      ) : null}
       {planId && !scenarios.length ? <p className="forecast-muted hub-hint">This plan has no saved scenarios yet. Save one from the plan&apos;s Options › What-If.</p> : null}
-      {option ? <EChart title="Over / under by scenario" option={option} height={280}
-        csv={{ filename: "scenario_compare.csv", rows: (cols ?? []).flatMap((c) => series(c.upper, metric(c.upper)).map(([p, v]) => ({ scenario: c.name, period: p, over_under: v }))) }} /> : null}
+      {option && cols ? (
+        <>
+          <EChart title={`${label} by scenario`} option={option} height={280}
+            csv={{ filename: "scenario_compare.csv", rows: cols.flatMap((c) => pickSeries(c.upper).map(([p, v]) => ({ scenario: c.name, period: p, [metric]: v }))) }} />
+          <div className="table-wrap" style={{ marginTop: 12 }}>
+            <table className="table rollup-table">
+              <thead><tr><th>Scenario</th>{SUMMARY_COLS.map(([, l]) => <th key={l}>{l}</th>)}<th>What-if settings</th></tr></thead>
+              <tbody>
+                {cols.map((c, i) => (
+                  <tr key={c.scenario_id}>
+                    <td><strong>{c.name}</strong>{i === 0 ? <span className="forecast-muted"> (reference)</span> : null}</td>
+                    {SUMMARY_COLS.map(([k, , higherIsBetter]) => {
+                      const v = c.summary?.[k];
+                      const d = c.delta?.[k];
+                      const good = d === null || d === undefined || Math.abs(d) < 0.01 ? null : (d > 0) === higherIsBetter;
+                      return (
+                        <td key={k}>
+                          {k === "weeks_short" ? (v ?? "—") : fmt(v)}
+                          {i > 0 && good !== null ? <span className={good ? "delta-pos" : "delta-neg"}>{d > 0 ? "+" : ""}{k === "weeks_short" ? d : fmt(d)}</span> : null}
+                        </td>
+                      );
+                    })}
+                    <td className="forecast-muted">{dials(c.overrides)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      ) : null}
     </section>
   );
 }
@@ -273,30 +342,99 @@ export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by
 
 // ---------------------------------------------------------------------------- Data freshness & alerts
 
+type AlertRow = { id: string; sig: string; level: string; kind: string; plan_id: number; plan_name: string; text: string; snoozed_until?: string };
+const KIND_LABEL: Record<string, string> = {
+  shortfall: "Shortfall", budget_variance: "Budget variance", achievement: "Hiring achievement",
+  stale_demand: "FTE demand", stale_shrinkage: "Shrinkage upload"
+};
+
 export function FreshnessTab({ data }: { data: any }) {
-  const alerts = data.alerts as Array<{ level: string; kind: string; plan_id: number; text: string }>;
+  const { notify } = useToast();
+  const [active, setActive] = useState<AlertRow[]>(data.alerts);
+  const [snoozed, setSnoozed] = useState<AlertRow[]>(data.snoozed ?? []);
+  const [kind, setKind] = useState("");
+  const [showSnoozed, setShowSnoozed] = useState(false);
+  useEffect(() => { setActive(data.alerts); setSnoozed(data.snoozed ?? []); }, [data]);
   const t = data.thresholds;
+  const kinds = [...new Set(active.map((a) => a.kind))];
+  const shown = kind ? active.filter((a) => a.kind === kind) : active;
+  const changed = () => window.dispatchEvent(new Event("cap:alerts-changed"));
+  const snooze = async (a: AlertRow, days: number) => {
+    try {
+      const r = await apiPost<{ until: string }>("/api/alerts/snooze", { id: a.id, sig: a.sig, days });
+      setActive((xs) => xs.filter((x) => x.id !== a.id));
+      setSnoozed((xs) => [...xs, { ...a, snoozed_until: r.until }]);
+      changed();
+    } catch (e: any) {
+      notify("error", e?.message || "Could not snooze the alert.");
+    }
+  };
+  const unsnooze = async (a: AlertRow) => {
+    try {
+      await apiPost("/api/alerts/unsnooze", { id: a.id });
+      setSnoozed((xs) => xs.filter((x) => x.id !== a.id));
+      setActive((xs) => [...xs, a]);
+      changed();
+    } catch (e: any) {
+      notify("error", e?.message || "Could not restore the alert.");
+    }
+  };
+  const href = (a: AlertRow) => (a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`);
   return (
     <div className="hub-tabpanel">
       <section className="section hub-card">
         <div className="rollup-section-head">
-          <h4 className="ghanii" style={{ margin: 0 }}>Alerts ({alerts.length})</h4>
+          <h4 className="ghanii" style={{ margin: 0 }}>Alerts ({active.length})</h4>
           <Link className="link-button" href="/settings">Change thresholds in Settings</Link>
         </div>
         <p className="forecast-muted hub-hint">
-          Shortfall above {t.alert_shortfall_fte} FTE in the next 12 weeks · hiring achievement below {t.alert_achievement_pct}% · shrinkage older than {t.alert_stale_days} days · FTE demand missing or running out within 4 weeks.
+          Organisation defaults: shortfall above {t.alert_shortfall_fte} FTE in the next 12 weeks · supply more than {t.alert_budget_variance_pct}% off budget ·
+          hiring achievement below {t.alert_achievement_pct}% · shrinkage older than {t.alert_stale_days} days · FTE demand missing or running out within 4 weeks.
+          A business area, LOB or site can set its own thresholds in Settings. Snoozing is just for you, and an alert comes back early if its numbers change.
         </p>
-        {alerts.length ? (
+        {kinds.length > 1 ? (
+          <div className="hub-alert-kinds" role="group" aria-label="Filter alerts by type">
+            <button type="button" className="hub-chip" aria-pressed={!kind} onClick={() => setKind("")}>All ({active.length})</button>
+            {kinds.map((k) => (
+              <button key={k} type="button" className="hub-chip" aria-pressed={kind === k} onClick={() => setKind(k)}>
+                {KIND_LABEL[k] ?? k} ({active.filter((a) => a.kind === k).length})
+              </button>
+            ))}
+          </div>
+        ) : null}
+        {shown.length ? (
           <ul className="hub-alerts">
-            {alerts.map((a, i) => (
-              <li key={i}>
+            {shown.map((a) => (
+              <li key={a.id}>
                 <span className={a.level === "red" ? "alert-red" : "alert-amber"}>{a.level === "red" ? "Action" : "Check"}</span>
-                <span>{a.text}</span>
-                <Link className="link-button" href={a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`}>Open</Link>
+                <span className="alert-text">{a.text}</span>
+                <span className="alert-acts">
+                  <Link className="link-button" href={href(a)}>Open</Link>
+                  <button type="button" className="link-button" onClick={() => void snooze(a, 7)} aria-label={`Snooze for 7 days: ${a.text}`}>Snooze 7d</button>
+                  <button type="button" className="link-button" onClick={() => void snooze(a, 30)} aria-label={`Snooze for 30 days: ${a.text}`}>30d</button>
+                </span>
               </li>
             ))}
           </ul>
-        ) : <p className="forecast-muted">No alerts for these filters.</p>}
+        ) : <p className="forecast-muted">No active alerts for these filters.</p>}
+        {snoozed.length ? (
+          <div style={{ marginTop: 12 }}>
+            <button type="button" className="link-button" aria-expanded={showSnoozed} onClick={() => setShowSnoozed((v) => !v)}>
+              {showSnoozed ? "Hide" : "Show"} snoozed ({snoozed.length})
+            </button>
+            {showSnoozed ? (
+              <ul className="hub-alerts" style={{ marginTop: 8 }}>
+                {snoozed.map((a) => (
+                  <li key={a.id}>
+                    <span className="forecast-muted">Until {a.snoozed_until}</span>
+                    <span className="alert-text">{a.text}</span>
+                    <span className="alert-acts"><button type="button" className="link-button" onClick={() => void unsnooze(a)}>Unsnooze</button></span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
       </section>
       <section className="section hub-card">
         <div className="rollup-section-head">
