@@ -55,6 +55,15 @@ def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba:
 # Settings & holidays
 # ---------------------------------------------------------------------------
 
+
+def _refuse_empty_replace(db: Db, kind: str, key: str, rows: list, payload: dict) -> None:
+    """Saving zero rows over existing data is almost always a stray click on an
+    empty or not-yet-loaded table. Require an explicit allow_empty to clear."""
+    if not rows and not payload.get("allow_empty") and ds_get(db, kind, key):
+        raise HTTPException(422, "Nothing to save: there are no rows. Existing data was kept "
+                                 "(send allow_empty to clear it on purpose).")
+
+
 @router.get("/api/forecast/settings")
 def get_settings(scope_type: str = "global", location: str | None = None, ba: str | None = None, sba: str | None = None,
                  channel: str | None = None, site: str | None = None, effective_date: str | None = None,
@@ -117,6 +126,7 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         d = to_date(pick(r, "date", "holiday_date"))
         if d:
             rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200)})
+    _refuse_empty_replace(db, "holidays", key, rows, payload)
     ds_put(db, "holidays", key, rows)
     return {"status": "saved", "rows": rows}
 
@@ -135,6 +145,7 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     key = "|".join(parts) or "global"
     mode = str(payload.get("mode") or "append").lower()
     rows = domain.normalize_timeseries(kind, as_rows(payload.get("rows")))
+    _refuse_empty_replace(db, f"ts_{kind}", key, rows, payload)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
     merged = domain.merge_rows(existing, rows, ("date", "interval"))
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
@@ -155,7 +166,8 @@ def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db)) -> 
 @router.get("/api/forecast/budget")
 def get_budget(ba: str | None = None, subba: str | None = None, channel: str | None = None, site: str | None = None,
                db: Db = Depends(get_db)) -> dict:
-    if not (ba and subba and channel and site):
+    # Site is optional on save, so it must be optional on read as well.
+    if not (ba and subba and channel):
         return {"rows": []}
     return {"rows": ds_get(db, "budget", scope_key(ba, subba, channel, site))}
 
@@ -189,6 +201,7 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db))
 @router.post("/api/forecast/headcount")
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     rows = as_rows(payload.get("rows"))
+    _refuse_empty_replace(db, "headcount", "global", rows, payload)
     ds_put(db, "headcount", "global", rows)
     ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
     db.activity("uploaded headcount", "headcount", payload={"rows": len(rows)})
@@ -250,6 +263,7 @@ def get_roster(db: Db = Depends(get_db)) -> dict:
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long")) or domain.roster_wide_to_long(wide)
+    _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
     ds_put(db, "roster_wide", "global", wide)
     ds_put(db, "roster_long", "global", long)
     db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long)})
@@ -281,6 +295,7 @@ def get_new_hires(db: Db = Depends(get_db)) -> dict:
 @router.post("/api/forecast/new-hire")
 def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     rows = domain.normalize_new_hire(as_rows(payload.get("rows"), 20000))
+    _refuse_empty_replace(db, "new_hire", "global", rows, payload)
     ds_put(db, "new_hire", "global", rows)
     db.activity("saved new hire classes", "newhire", payload={"rows": len(rows)})
     return {"status": "saved", "rows": len(rows)}
@@ -311,6 +326,7 @@ def get_shrinkage(db: Db = Depends(get_db)) -> dict:
 @router.post("/api/forecast/shrinkage")
 def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     rows = domain.normalize_shrink_weekly(as_rows(payload.get("rows"), 50000))
+    _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
     ds_put(db, "shrinkage_weekly", "global", rows)
     db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows)})
     return {"status": "saved", "rows": rows, "count": len(rows)}
@@ -330,9 +346,12 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if mode == "append":
         combined = domain.merge_shrink_weekly(existing, result["weekly"])
     else:
-        new_keys = {(r["week"], r["program"]) for r in result["weekly"]}
-        combined = [r for r in domain.normalize_shrink_weekly(existing) if (r["week"], r["program"]) not in new_keys] + result["weekly"]
-        combined.sort(key=lambda r: (r["week"], r["program"]))
+        # Replace only the weeks/scopes this upload covers (same channel), so a
+        # Voice upload never removes Back Office shrinkage and vice versa.
+        new_rows = domain.normalize_shrink_weekly(result["weekly"])
+        new_keys = {domain.shrink_key(r) for r in new_rows}
+        combined = [r for r in domain.normalize_shrink_weekly(existing) if domain.shrink_key(r) not in new_keys] + new_rows
+        combined.sort(key=domain.shrink_key)
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
@@ -377,6 +396,7 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
     rows = domain.normalize_attrition_weekly(as_rows(payload.get("rows"), 20000))
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), rows, ("week", "program")) if mode == "append" else rows
+    _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
     ds_put(db, "attrition_weekly", key, combined)
     db.activity("uploaded attrition", "attrition", payload={"rows": len(rows), "scope": key})
     return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode}

@@ -2494,6 +2494,7 @@ summary:focus-visible,
   color: #15803d;
   font-size: 13px;
 }
+.budget-message--warn { color: #b45309; }
 
 .ops-page {
   --ops-ink: #0b1320;
@@ -5627,6 +5628,13 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
   .rollup-tile strong { font-size: 18px; }
   .sd-legend { gap: 8px; }
 }
+/* Plan options: icon + short label so each action is self-explanatory. */
+.plan-options-actions .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-size: 12.5px; }
+
+.plan-sources { font-size: 12px; margin-top: 8px; }
+.plan-sources td, .plan-sources th { padding: 5px 6px; }
+.plan-sources-empty td { color: var(--muted); }
+
 /* Phones: the rail becomes an off-canvas drawer opened from the burger.
    Closed = moved off-screen and visibility:hidden, so its links leave the tab
    order; content uses the full width. */
@@ -5652,6 +5660,7 @@ html[data-theme="dark"] .user-email { opacity: 1; }
 html[data-theme="dark"] .ws-caption { color: var(--muted); }
 html[data-theme="dark"] .seg button.active { color: #0b1220; }
 html[data-theme="dark"] .budget-message { color: #4ade80; }
+html[data-theme="dark"] .budget-message--warn { color: #fbbf24; }
 html[data-theme="dark"] .help-root a:not(.btn) { color: #7aa7ff; }
 html[data-theme="dark"] .ws-col-head { color: var(--text-2) !important; }
 /* Keep brand-orange affordances in dark mode (overridden by the generic panel rules above). */

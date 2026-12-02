@@ -97,10 +97,12 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
         shrink = to_float(pick(row, "shrinkage_pct", "shrinkage %", "shrinkage", "shrink"))
         if shrink is not None and shrink > 1:
             shrink /= 100.0
+        shrink_src = "file" if shrink is not None else ("default" if default_shrink is not None else "")
         if shrink is None:
             shrink = default_shrink
         if prod is None and total is None:
             continue
+        given = "both" if prod is not None and total is not None else ("productive" if prod is not None else "total")
         if prod is not None and prod < 0 or total is not None and total < 0:
             raise HTTPException(422, "FTE values must not be negative")
         if shrink is not None and not 0 <= shrink < 1:
@@ -109,7 +111,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
             prod = total * (1 - shrink)
         if total is None and shrink is not None:
             total = prod / (1 - shrink)
-        parsed.append((d, ivl, prod, total, shrink, row))
+        parsed.append((d, ivl, prod, total, shrink, row, given, shrink_src))
     if not parsed:
         raise HTTPException(422, "No rows with a date and an FTE value were found")
     has_ivl = any(p[1] for p in parsed)
@@ -121,7 +123,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
         hint = "month" if pick(first, "month") is not None else ("week" if pick(first, "week", "week_start") is not None else None)
     grain = "interval" if has_ivl else (hint or detect_grain([p[0] for p in parsed], False))
     out = []
-    for d, ivl, prod, total, shrink, _row in parsed:
+    for d, ivl, prod, total, shrink, _row, given, shrink_src in parsed:
         start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else d.replace(day=1))
         rec: dict[str, Any] = {"date": start.isoformat(), "_grain": grain}
         if ivl and grain == "interval":
@@ -132,6 +134,12 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
             rec["total_fte"] = round(total, 4)
         if shrink is not None:
             rec["shrinkage_pct"] = round(shrink * 100, 4)
+        # What the forecasting team actually supplied. When the other figure
+        # was derived with the page's default shrinkage (not one in the file),
+        # plans re-derive it from their own Settings, effective-dated.
+        rec["_given"] = given
+        if shrink_src:
+            rec["_shrink_source"] = shrink_src
         out.append(rec)
     return out, grain
 
@@ -274,18 +282,19 @@ def weekly_from_daily(daily_rows: list[dict], voice: bool) -> list[dict]:
     agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in daily_rows:
         w = monday(to_date(r["date"])).isoformat()
-        a = agg[(w, r.get("Business Area") or "All")]
+        a = agg[(w, r.get("Business Area") or "All", r.get("Sub Business Area") or "All", r.get("Channel") or "")]
         a["ooo"] += r["OOO Hours"]
         a["ino"] += r["In Office Hours"]
         a["base"] += r["Base Hours"]
         a["ttw"] += r.get("TTW Hours", r["Base Hours"])
     out = []
-    for (w, program), a in sorted(agg.items()):
+    for (w, program, sba, channel), a in sorted(agg.items()):
         ooo_pct = (a["ooo"] / a["base"] * 100) if a["base"] > 0 else None
         ino_den = a["base"] if voice else a["ttw"]
         ino_pct = (a["ino"] / ino_den * 100) if ino_den > 0 else None
-        out.append({"week": w, "program": program, "ooo_hours": round(a["ooo"], 4), "ino_hours": round(a["ino"], 4),
-                    "base_hours": round(a["base"], 4), "ooo_pct": _r(ooo_pct), "ino_pct": _r(ino_pct),
+        out.append({"week": w, "program": program, "sub_business_area": sba, "channel": channel,
+                    "ooo_hours": round(a["ooo"], 4), "ino_hours": round(a["ino"], 4),
+                    "base_hours": round(a["base"], 4), "ttw_hours": round(a["ttw"], 4), "ooo_pct": _r(ooo_pct), "ino_pct": _r(ino_pct),
                     "overall_pct": _overall(ooo_pct, ino_pct)})
     return out
 
@@ -303,6 +312,9 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
         rec = {
             "week": monday(w).isoformat(),
             "program": str(pick(row, "program", "business area") or "All"),
+            "sub_business_area": str(pick(row, "sub_business_area", "sub business area") or "All"),
+            "channel": canon_channel(pick(row, "channel", "lob")) if pick(row, "channel", "lob") else "",
+            "ttw_hours": to_float(pick(row, "ttw_hours", "ttw hours")),
             "ooo_hours": to_float(pick(row, "ooo_hours", "ooo hours")),
             "ino_hours": to_float(pick(row, "ino_hours", "in office hours", "in_office_hours")),
             "base_hours": to_float(pick(row, "base_hours", "base hours")),
@@ -322,11 +334,12 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
 
 
 def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
-    """Combine by (week, program), weighting percentages by base hours."""
+    """Combine by (week, BA, SBA, channel), weighting percentages by base hours."""
     agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in normalize_shrink_weekly(existing) + normalize_shrink_weekly(new):
-        a = agg[(r["week"], r["program"])]
+        a = agg[shrink_key(r)]
         base = r["base_hours"] or 0.0
+        a["ttw_hours"] += r["ttw_hours"] or 0.0
         a["ooo_hours"] += r["ooo_hours"] or 0.0
         a["ino_hours"] += r["ino_hours"] or 0.0
         a["base_hours"] += base
@@ -336,12 +349,18 @@ def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
                 a[f"n_{k}"] += r[k] * w
                 a[f"d_{k}"] += w
     out = []
-    for (w, program), a in sorted(agg.items()):
+    for (w, program, sba, channel), a in sorted(agg.items()):
         ooo = a["n_ooo_pct"] / a["d_ooo_pct"] if a["d_ooo_pct"] else None
         ino = a["n_ino_pct"] / a["d_ino_pct"] if a["d_ino_pct"] else None
-        out.append({"week": w, "program": program, "ooo_hours": a["ooo_hours"], "ino_hours": a["ino_hours"],
-                    "base_hours": a["base_hours"], "ooo_pct": _r(ooo), "ino_pct": _r(ino), "overall_pct": _overall(ooo, ino)})
+        out.append({"week": w, "program": program, "sub_business_area": sba, "channel": channel,
+                    "ooo_hours": a["ooo_hours"], "ino_hours": a["ino_hours"], "base_hours": a["base_hours"],
+                    "ttw_hours": a["ttw_hours"] or None, "ooo_pct": _r(ooo), "ino_pct": _r(ino), "overall_pct": _overall(ooo, ino)})
     return out
+
+
+def shrink_key(r: dict) -> tuple[str, str, str, str]:
+    """Weekly shrinkage is kept per week, business area, sub business area and channel."""
+    return (r["week"], r["program"], r.get("sub_business_area") or "All", r.get("channel") or "")
 
 
 def shrinkage_template(kind: str) -> list[dict]:

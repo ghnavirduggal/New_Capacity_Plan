@@ -595,7 +595,7 @@ export default function ShrinkageClient() {
             <div className="shrinkage-weekly">
               <EditableTable data={weeklyRows} onChange={setWeeklyRows} maxRows={10} />
               <div className="shrinkage-action-row">
-                <button type="button" className="btn btn-primary" onClick={saveWeekly}>
+                <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length}>
                   Save Weekly Shrinkage
                 </button>
                 {weeklyMessage ? <span className="forecast-muted">{weeklyMessage}</span> : null}
@@ -609,7 +609,7 @@ export default function ShrinkageClient() {
                   <input
                     type="file"
                     accept=".csv,.xlsx,.xls"
-                    onChange={(event) => handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null)}
+                    onChange={(event) => { const file = event.currentTarget; handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null); file.value = ""; }}
                   />
                   <button type="button" className="btn btn-primary" onClick={() => openSaveRawModal(activeShrinkTab)}>
                     Save {activeShrinkTab.toUpperCase()}
@@ -732,7 +732,7 @@ export default function ShrinkageClient() {
             Sub Business Area, Channel, Site.
           </div>
           <div className="upload-box">
-            <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => handleAttritionUpload(event.target.files?.[0] ?? null)} />
+            <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
             <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal}>
               Save Attrition
             </button>

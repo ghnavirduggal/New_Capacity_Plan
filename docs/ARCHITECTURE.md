@@ -186,7 +186,7 @@ hours per FTE in that period:
 | Interval | interval length (demand = concurrent agents) |
 | Day | Settings "hours per FTE", else FT weekly hours ÷ working days |
 | Week | plan FT weekly hours |
-| Month | FT weekly hours × covered days ÷ 7 |
+| Month | FT weekly hours ÷ working days per week × working weekdays covered (holidays are paid, so they still count) |
 
 Coarser inputs are spread evenly over the period's working days (holidays excluded), so totals are
 preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
@@ -201,7 +201,31 @@ at that grain or any coarser one.
 * tactical HC overrides, which re-base the projection;
 * overtime hours.
 
-### 6.1 Roll-ups (Capacity Roll-up page)
+Monthly demand is converted with the same paid hours, so a monthly FTE figure round-trips exactly and a
+flat weekly requirement reads the same in every month.
+
+**FTE demand: productive vs total.** The FTE Demand page records which figure the forecasting team
+supplied. If the file carries its own shrinkage %, both figures are kept as given. Otherwise the other
+figure is derived inside each plan from that plan's effective-dated Settings shrinkage, so a Settings
+change flows straight into the plan.
+
+**Settings effective dating.** A scoped setting (location, BA/SBA/channel, site) applies from its
+effective date; earlier weeks use the next broader scope. The organisation-wide (global) baseline also
+covers dates before its first version.
+
+**Shrinkage uploads** are kept per week, business area, sub business area and channel; uploading one
+channel never replaces another. Back-office in-office shrinkage is measured against time-to-work hours.
+
+### 6.1 Aggregation rules (every page that combines numbers)
+
+| Where | Rule |
+|---|---|
+| Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
+| Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
+| Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
+| Hiring need everywhere | sum of each plan's own shortfall (gross); net over/under nets surpluses against shortfalls |
+
+### 6.2 Roll-ups (Capacity Roll-up page)
 
 `POST /api/planning/rollup/hierarchy` sums current plans along one of two hierarchies:
 

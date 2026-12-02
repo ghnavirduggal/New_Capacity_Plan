@@ -302,8 +302,9 @@ export default function BudgetPage() {
     const selectable = TAB_CHANNELS.filter((ch) => !options.channels.length || options.channels.includes(ch));
     const pool = selectable.length ? selectable : TAB_CHANNELS;
     if (pool.includes(channel)) return;
-    setChannel(pool[0]);
-  }, [options.channels, channel]);
+    const tabChannel = TAB_CONFIG[activeTab]?.channel;
+    setChannel(tabChannel && pool.includes(tabChannel) ? tabChannel : pool[0]);
+  }, [options.channels, channel, activeTab]);
 
   useEffect(() => {
     if (!options.businessAreas.length || businessArea) return;
@@ -388,7 +389,12 @@ export default function BudgetPage() {
       return;
     }
     if (normalizeChannel(channel) !== TAB_CONFIG[key].channel) {
-      updateTab(key, { message: `Select Channel = ${TAB_CONFIG[key].channel} to save.` });
+      const want = TAB_CONFIG[key].channel;
+      updateTab(key, {
+        message: options.channels.length && !options.channels.includes(want)
+          ? `${subBusinessArea || businessArea} has no ${want} channel, so there is no ${want} budget to save here.`
+          : `Select Channel = ${want} to save.`
+      });
       return;
     }
     const rows = tabs[key].rows;
@@ -456,7 +462,7 @@ export default function BudgetPage() {
               <input
                 type="file"
                 accept=".csv,.xlsx,.xls"
-                onChange={(event) => handleUpload(key, event.target.files?.[0])}
+                onChange={(event) => { const file = event.currentTarget; handleUpload(key, event.target.files?.[0]); file.value = ""; }}
                 style={{ display: "none" }}
               />
               <span>⬆️ Upload CSV/Excel</span>
@@ -480,7 +486,7 @@ export default function BudgetPage() {
           <button className="btn btn-primary" type="button" onClick={() => handleSave(key)}>
             Save {tab.label.replace(" budget", "")} Budget
           </button>
-          <div className="budget-message">{state.message}</div>
+          <div className={`budget-message${/saved/i.test(state.message) ? "" : " budget-message--warn"}`} role="status">{state.message}</div>
         </div>
       </div>
     );
@@ -516,7 +522,12 @@ export default function BudgetPage() {
             </div>
             <div>
               <div className="label">Channel</div>
-              <select className="select" value={channel} onChange={(event) => setChannel(event.target.value)}>
+              <select className="select" value={channel} onChange={(event) => {
+                const next = event.target.value;
+                setChannel(next);
+                const match = Object.entries(TAB_CONFIG).find(([, t]) => t.channel === normalizeChannel(next));
+                if (match) setActiveTab(match[0] as BudgetTabKey);
+              }}>
                 {TAB_CHANNELS.filter((ch) => !options.channels.length || options.channels.includes(ch)).map((ch) => (
                   <option key={ch} value={ch}>
                     {ch}
@@ -542,7 +553,11 @@ export default function BudgetPage() {
               <div
                 key={key}
                 className={`tab ${activeTab === key ? "active" : ""}`}
-                onClick={() => setActiveTab(key as BudgetTabKey)}
+                onClick={() => {
+                  // The tab and the Channel picker are one choice: keep them in step.
+                  setActiveTab(key as BudgetTabKey);
+                  setChannel(tab.channel);
+                }}
               >
                 {tab.label}
               </div>

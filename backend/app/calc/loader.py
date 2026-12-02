@@ -52,8 +52,11 @@ def make_settings_resolver(db: Db, keys: list[str]):
                 eff = to_date(v.get("effective_date")) or dt.date.min
                 if eff <= d:
                     chosen = v
-            if chosen is None and versions.get(k):
-                chosen = versions[k][0]  # earliest version applies before its date
+            if chosen is None and k == "global" and versions.get(k):
+                # The organisation baseline has nothing to fall back to, so its
+                # first version also covers earlier dates. Scoped overrides
+                # apply strictly from their effective date.
+                chosen = versions[k][0]
             if chosen:
                 merged.update({kk: vv for kk, vv in (chosen.get("settings") or {}).items() if vv not in (None, "")})
         return merged
@@ -94,6 +97,27 @@ def overrides_for(db: Db, plan_id: int) -> dict[str, dict[str, dict[str, float]]
     return out
 
 
+def schedule_rows_for(plan: dict, rows: list[dict]) -> list[dict]:
+    """Shift-roster rows that belong to this plan: same business area, sub
+    business area, LOB (channel) and site. A blank column on a row matches any
+    plan, so partially filled rosters still count."""
+    low = lambda v: str(v or "").strip().lower()  # noqa: E731
+    ba, sba, site = low(plan.get("business_area")), low(plan.get("sub_business_area")), low(plan.get("site"))
+    lobs = {low(v) for ch in plan_channels(plan.get("channel")) for v in channel_label_variants(ch)}
+    out = []
+    for r in rows:
+        if low(r.get("Business Area")) not in ("", ba):
+            continue
+        if low(r.get("Sub Business Area")) not in ("", sba):
+            continue
+        if low(r.get("LOB")) and low(r.get("LOB")) not in lobs:
+            continue
+        if site and low(r.get("Site")) not in ("", site):
+            continue
+        out.append(r)
+    return out
+
+
 def load_inputs(db: Db, plan: dict) -> PlanInputs:
     pid = int(plan["id"])
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
@@ -129,8 +153,7 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
                 holidays.add(d)
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
-    schedule = [r for r in ds_get(db, "roster_long", "global")
-                if str(r.get("Business Area", "")).strip().lower() in ("", str(plan.get("business_area", "")).strip().lower())]
+    schedule = schedule_rows_for(plan, ds_get(db, "roster_long", "global"))
     return PlanInputs(
         plan=plan,
         settings_for=resolver,

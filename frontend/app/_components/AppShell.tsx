@@ -328,7 +328,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                         type="file"
                         accept="image/*"
                         className="file-input"
-                        onChange={(e) => onPickPhoto(e.target.files?.[0])}
+                        onChange={(e) => { const file = e.currentTarget; onPickPhoto(e.target.files?.[0]); file.value = ""; }}
                       />
                     </label>
                     {localPhoto ? (

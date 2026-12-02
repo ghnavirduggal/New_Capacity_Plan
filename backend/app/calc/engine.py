@@ -264,10 +264,17 @@ class Ctx:
         if grain == "day":
             return self.day_hours(dt.date.fromisoformat(period))
         if grain == "month":
+            # Same definition as a week: one FTE is paid ft_hours / workdays for
+            # each working weekday (holidays still paid), so a flat weekly
+            # requirement reads the same in every month.
             m = dt.date.fromisoformat(period)
-            covered = sum(1 for d in self.span.days if month_start(d) == m)
-            return self.ft_hours * covered / 7.0
+            return self.month_paid_hours([d for d in self.span.days if month_start(d) == m])
         return self.ft_hours
+
+    def month_paid_hours(self, days: list[dt.date]) -> float:
+        wd = self.workdays()
+        n = sum(1 for d in days if d.weekday() < wd)
+        return self.ft_hours / wd * n if n else self.ft_hours * len(days) / 7.0
 
 
 # ---------------------------------------------------------------------------
@@ -511,6 +518,13 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
         shr = ctx.shrink(start, channel)
         prod = to_float(pick(row, "productive_fte", "productive", "prod_fte"))
         total = to_float(pick(row, "total_fte", "total", "fte_incl_shrinkage"))
+        if row.get("_shrink_source") != "file":
+            # Only one figure came from the forecasting team: derive the other
+            # with this plan's (effective-dated) shrinkage from Settings.
+            if row.get("_given") == "total":
+                prod = None
+            elif row.get("_given") == "productive":
+                total = None
         if prod is None and total is None:
             continue
         if prod is None:
@@ -536,7 +550,8 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
             factor = ctx.ft_hours
             g = "week"
         else:
-            factor = ctx.ft_hours * 52.0 / 12.0
+            # Monthly FTE x paid hours of the whole month (see Ctx.paid_hours).
+            factor = ctx.month_paid_hours([start.replace(day=i + 1) for i in range(days_in_month(start))])
             g = "month"
         workdays = ctx.workdays(channel)
         for day, h in spread(ctx, start, g, prod * factor, workdays).items():
@@ -1042,18 +1057,34 @@ def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str, how: 
     return {p: (sum(v) if how == "sum" else sum(v) / len(v)) for p, v in acc.items()}
 
 
+def shrinkage_rows_for(plan: dict, channels: list[str], rows: list[dict]) -> list[dict]:
+    """Uploaded weekly shrinkage rows for this plan's BA / SBA / channel.
+    Rows without a sub business area or channel (older uploads) match any."""
+    ba = str(plan.get("business_area") or "").strip().lower()
+    sba = str(plan.get("sub_business_area") or "").strip().lower()
+    out = []
+    for row in rows:
+        program = str(pick(row, "program", "business_area", "ba") or "").strip().lower()
+        if program and program not in {ba, sba, f"{ba}|{sba}", "all"} and ba and program not in ba:
+            continue
+        row_sba = str(row.get("sub_business_area") or "").strip().lower()
+        if row_sba and row_sba != "all" and sba and row_sba != sba:
+            continue
+        row_ch = str(row.get("channel") or "").strip()
+        if row_ch and row_ch not in channels:
+            continue
+        out.append(row)
+    return out
+
+
 def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str, Any]]:
     ooo_h = {p: 0.0 for p in ids}
     ino_h = {p: 0.0 for p in ids}
     base_h = {p: 0.0 for p in ids}
-    ba = str(ctx.plan.get("business_area") or "").strip().lower()
-    sba = str(ctx.plan.get("sub_business_area") or "").strip().lower()
-    for row in ctx.inputs.shrinkage_weekly:
+    ttw_h = {p: 0.0 for p in ids}   # back office: in-office % is over time-to-work hours
+    for row in shrinkage_rows_for(ctx.plan, ctx.channels, ctx.inputs.shrinkage_weekly):
         w = to_date(pick(row, "week", "date"))
         if not w:
-            continue
-        program = str(pick(row, "program", "business_area", "ba") or "").strip().lower()
-        if program and program not in {ba, sba, f"{ba}|{sba}"} and ba and program not in ba:
             continue
         p = period_of(monday(w), grain) if grain != "day" else None
         if grain == "day":
@@ -1063,13 +1094,17 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
                     ooo_h[pd_] += (to_float(pick(row, "ooo_hours", "ooo_hrs"), 0.0) or 0.0) / 7
                     ino_h[pd_] += (to_float(pick(row, "ino_hours", "in_office_hours", "ino_hrs"), 0.0) or 0.0) / 7
                     base_h[pd_] += (to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0) / 7
+                    ttw_h[pd_] += (to_float(pick(row, "ttw_hours"), 0.0) or 0.0) / 7
             continue
         if p in ids:
             ooo_h[p] += to_float(pick(row, "ooo_hours", "ooo_hrs"), 0.0) or 0.0
             ino_h[p] += to_float(pick(row, "ino_hours", "in_office_hours", "ino_hrs"), 0.0) or 0.0
             base_h[p] += to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0
+            ttw_h[p] += to_float(pick(row, "ttw_hours"), 0.0) or 0.0
     ooo_pct = {p: (ooo_h[p] / base_h[p] * 100.0) if base_h[p] else None for p in ids}
-    ino_pct = {p: (ino_h[p] / base_h[p] * 100.0) if base_h[p] else None for p in ids}
+    is_bo = ctx.channels[0] == "Back Office"
+    ino_den = {p: (ttw_h[p] if is_bo and ttw_h[p] else base_h[p]) for p in ids}
+    ino_pct = {p: (ino_h[p] / ino_den[p] * 100.0) if ino_den[p] else None for p in ids}
     overall = {
         p: ((1 - (1 - (ooo_pct[p] or 0) / 100.0) * (1 - (ino_pct[p] or 0) / 100.0)) * 100.0) if base_h[p] else None
         for p in ids

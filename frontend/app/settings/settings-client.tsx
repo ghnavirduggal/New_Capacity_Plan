@@ -750,8 +750,10 @@ export default function SettingsClient({
         scope: scopePayload,
         rows: headcountRows
       });
-      setHeadcountRows(res.rows ?? []);
-      setHeadcountMessage("Headcount saved.");
+      // Keep the full uploaded list: the response only carries a 50-row
+      // preview, and saving that again would truncate the headcount file.
+      void res;
+      setHeadcountMessage(`Headcount saved (${headcountRows.length} rows).`);
       notify("success", "Headcount updated.");
       notifySettingsUpdated();
       void loadHeadcountOptions({
@@ -1688,9 +1690,9 @@ export default function SettingsClient({
         <h2>Holiday Calendar</h2>
         <div className="forecast-muted">Upload site/location specific holidays to exclude from working days.</div>
         <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => handleHolidayUpload(event.target.files?.[0])} />
+          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHolidayUpload(event.target.files?.[0]); file.value = ""; }} />
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHolidays}>
+            <button type="button" className="btn btn-primary" onClick={saveHolidays} disabled={!holidaysRows.length}>
               Save Holidays
             </button>
             <button
@@ -1720,9 +1722,10 @@ export default function SettingsClient({
         <h2>Headcount Update - BRID Mapping</h2>
         <div className="forecast-muted">Upload the latest headcount file to keep BRID mappings in sync.</div>
         <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => handleHeadcountUpload(event.target.files?.[0])} />
+          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHeadcountUpload(event.target.files?.[0]); file.value = ""; }} />
           <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHeadcount}>
+            <button type="button" className="btn btn-primary" onClick={saveHeadcount} disabled={!headcountRows.length}
+            title={headcountRows.length ? undefined : "Upload a headcount file first"}>
               Save Headcount
             </button>
             <button
@@ -1837,7 +1840,7 @@ function UploadCard({
     <div className="section" style={{ marginTop: 16 }}>
       <h2>{title}</h2>
       <div className="upload-box">
-        <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => onFile(event.target.files?.[0])} />
+        <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; onFile(event.target.files?.[0]); file.value = ""; }} />
         <div style={{ display: "flex", gap: 8 }}>
           <button type="button" className="btn btn-primary" onClick={onSave}>
             Save

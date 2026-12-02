@@ -2715,7 +2715,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       await apiPost("/api/planning/plan/table", {
         plan_id: planId,
         name: "emp",
-        rows: rowsToSave
+        rows: rowsToSave,
+        // Removing the last employee is a deliberate empty save.
+        allow_empty: rowsOverride !== undefined
       });
       let savedRows = rowsToSave;
       try {
@@ -3505,7 +3507,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   void loadScopeOptions();
                 }}
               >
-                <Icon name="shuffle" size={16} title="Switch plan" />
+                <Icon name="shuffle" size={16} /><span>Switch</span>
               </button>
               <button
                 type="button"
@@ -3515,7 +3517,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   void loadScopeOptions();
                 }}
               >
-                <Icon name="compare" size={16} title="Compare plans" />
+                <Icon name="compare" size={16} /><span>Compare</span>
               </button>
               <button
                 type="button"
@@ -3526,22 +3528,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   setViewModalOpen(true);
                 }}
               >
-                <Icon name="calendar" size={16} title="View range" />
+                <Icon name="calendar" size={16} /><span>View range</span>
               </button>
               <button type="button" className="btn btn-light" onClick={() => setSaveAsOpen(true)}>
-                <Icon name="save" size={16} title="Save as scenario" />
+                <Icon name="save" size={16} /><span>Save as</span>
               </button>
               <button type="button" className="btn btn-light" onClick={handleExport}>
-                <Icon name="download" size={16} title="Export" />
+                <Icon name="download" size={16} /><span>Export</span>
               </button>
               <button
                 type="button"
                 className="btn btn-light"
                 onClick={() => setExtendOpen(true)}
                 disabled={isLocked}
-                title={isLocked ? "Plan is locked (history)." : ""}
+                title={isLocked ? "Plan is locked (history)." : "Extend plan"}
               >
-                <Icon name="plus" size={16} title="Extend plan" />
+                <Icon name="plus" size={16} /><span>Extend</span>
               </button>
               <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
                 Delete Plan
@@ -4308,7 +4310,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
             <div className="plan-options-debug">
               <div className="plan-options-debug-head">
-                <h5>Dataflow Debug</h5>
+                <h5>Data sources</h5>
                 <div className="plan-options-debug-actions">
                   <button
                     type="button"
@@ -4343,9 +4345,32 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       Last recompute cause: {lastRecomputeCause.join(", ")}
                     </div>
                   ) : null}
-                  <pre className="plan-debug">
-                    {debugInfo ? JSON.stringify(debugInfo, null, 2) : "Loading..."}
-                  </pre>
+                  {debugInfo?.sources ? (
+                    <table className="table plan-sources">
+                      <thead>
+                        <tr><th>Fed by</th><th>Rows</th><th>Covers</th></tr>
+                      </thead>
+                      <tbody>
+                        {Object.entries(debugInfo.sources as Record<string, any>).map(([key, src]) => {
+                          const rows = typeof src?.rows === "number"
+                            ? src.rows
+                            : Object.entries(src ?? {}).filter(([k, v]) => k !== "page" && typeof v === "number").reduce((a, [, v]) => a + Number(v), 0);
+                          const covers = src?.scopes
+                            ? (src.scopes as Array<any>).map((sc) => sc.scope).join(", ")
+                            : src?.from ? `${src.from} → ${src.to}${src.grain ? ` (${src.grain})` : ""}` : "";
+                          return (
+                            <tr key={key} className={rows ? "" : "plan-sources-empty"}>
+                              <td>{src?.page ?? key}</td>
+                              <td>{src?.scopes ? "—" : rows}</td>
+                              <td>{covers}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : (
+                    <pre className="plan-debug">{debugInfo ? JSON.stringify(debugInfo, null, 2) : "Loading..."}</pre>
+                  )}
                 </>
               ) : null}
             </div>
