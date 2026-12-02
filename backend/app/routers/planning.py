@@ -1,0 +1,1108 @@
+"""Planning workspace and plan-detail API.
+
+Authorisation layers on every endpoint:
+  1. JWT verified + coarse role gate (viewer to read, planner to write).
+  2. The plan is fetched inside the caller's RLS context; plans in other
+     tenants or business areas the caller lacks are simply "not found".
+  3. Writes are re-checked by PostgreSQL policies (business-area planner,
+     history-plan lock, creator/admin-only delete).
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import io
+import logging
+import math
+import random
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
+
+from ..calc import engine
+from ..calc.engine import INPUT_METRICS, compute
+from ..calc.loader import load_inputs
+from ..calc.util import monday, to_date, to_float
+from ..db import Db, get_db, jsonb
+from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
+from ..store import (
+    PLAN_COLUMNS,
+    PLAN_TYPES,
+    as_rows,
+    clean,
+    delete_tables,
+    ds_get,
+    ds_put,
+    get_plan,
+    list_plans,
+    load_table,
+    plans_out,
+    save_table,
+    text,
+)
+
+router = APIRouter()
+planner = require_role(ROLE_PLANNER)
+log = logging.getLogger("capacity.planning")
+
+GRID_KEYS = ["fw", "hc", "attr", "shr", "train", "ratio", "seat", "bva", "nh"]
+NON_GRAIN = {"emp", "bulk_files", "notes", "nh_classes"}
+
+
+def _pid(payload: dict) -> int:
+    pid = payload.get("plan_id") or payload.get("id")
+    try:
+        return int(pid)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "plan_id is required") from None
+
+
+def _suffix(grain: str, interval_date: str | None) -> str:
+    if grain in ("", "week"):
+        return ""
+    if grain == "interval":
+        d = to_date(interval_date) or dt.date.today()
+        return f"_interval_{d.isoformat()}"
+    return f"_{grain}"
+
+
+def _norm_grain(g: Any) -> str:
+    g = str(g or "week").lower()
+    return {"w": "week", "d": "day", "m": "month"}.get(g, g if g in ("week", "day", "month", "interval") else "week")
+
+
+# ---------------------------------------------------------------------------
+# Plans
+# ---------------------------------------------------------------------------
+
+@router.get("/api/planning/plan")
+def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None = None, channel: str | None = None,
+              location: str | None = None, site: str | None = None, status: str | None = None,
+              db: Db = Depends(get_db)) -> dict:
+    if plan_id:
+        return {"plan": get_plan(db, plan_id)}
+    return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
+
+
+@router.get("/api/planning/business-areas")
+def business_areas(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
+    return {"business_areas": sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})}
+
+
+@router.post("/api/planning/plan")
+def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    data = dict(payload or {})
+    ptype = text(data.get("plan_type")) or "Volume Based"
+    if ptype not in PLAN_TYPES:
+        raise HTTPException(422, f"plan_type must be one of: {', '.join(PLAN_TYPES)}")
+    ba = text(data.get("business_area"))
+    if not ba:
+        raise HTTPException(422, "business_area is required")
+    name = text(data.get("plan_name"))
+    if not name:
+        raise HTTPException(422, "plan_name is required")
+    start, end = to_date(data.get("start_week")), to_date(data.get("end_week"))
+    if not start:
+        raise HTTPException(422, "start_week is required")
+    end = end or start + dt.timedelta(weeks=51)  # default: a 52-week plan
+    start, end = monday(start), monday(end)
+    if end < start:
+        raise HTTPException(422, "end_week must be on or after start_week")
+    if (end - start).days > 156 * 7:
+        raise HTTPException(422, "Plans can span at most 156 weeks")
+    channels = data.get("channels") if isinstance(data.get("channels"), list) else None
+    if channels is None and isinstance(data.get("channel"), list):
+        channels = data.get("channel")
+    channel = ", ".join(text(c, 60) for c in channels[:10] if text(c, 60)) if channels else text(data.get("channel"), 400)
+    is_current = bool(data.get("is_current", True))
+    status = "current" if is_current else (text(data.get("status")) or "draft")
+    if status not in ("current", "draft"):
+        status = "draft"
+    meta = {k: data[k] for k in ("tags", "fw_lower_options", "upper_options", "hierarchy_json") if k in data}
+    values = (ba, text(data.get("sub_business_area")), channel, text(data.get("location")), text(data.get("site")),
+              text(data.get("org")), text(data.get("business_entity")), name, ptype, start, end,
+              to_float(data.get("ft_weekly_hours"), 40.0) or 40.0, to_float(data.get("pt_weekly_hours"), 20.0) or 20.0,
+              status, is_current)
+    if data.get("id"):
+        existing = get_plan(db, data["id"])
+        db.run(
+            "UPDATE app.plans SET business_area=%s, sub_business_area=%s, channel=%s, location=%s, site=%s, org=%s,"
+            " business_entity=%s, plan_name=%s, plan_type=%s, start_week=%s, end_week=%s, ft_weekly_hours=%s,"
+            " pt_weekly_hours=%s, status=%s, is_current=%s, meta = meta || %s WHERE id=%s",
+            (*values, jsonb(clean(meta)), existing["id"]),
+        )
+        pid = existing["id"]
+        action = "updated plan"
+    else:
+        # Same scope can't have two current plans: demote the old one to history.
+        dup = db.one(
+            "SELECT id FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft') AND lower(business_area)=lower(%s)"
+            " AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s) AND lower(location)=lower(%s)"
+            " AND lower(site)=lower(%s) AND lower(plan_name)=lower(%s)",
+            (values[0], values[1], values[2], values[3], values[4], name),
+        )
+        if dup:
+            raise HTTPException(409, "A plan with this name already exists for the same scope")
+        if is_current:
+            db.run(
+                "UPDATE app.plans SET status='history', is_current=false WHERE deleted_at IS NULL AND status='current'"
+                " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
+                " AND lower(location)=lower(%s) AND lower(site)=lower(%s)",
+                values[:5],
+            )
+        pid = db.one(
+            "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
+            " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta, created_by)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s, app.current_user_id()) RETURNING id",
+            (*values, jsonb(clean(meta))),
+        )["id"]
+        action = "created plan"
+    db.activity(f"{action} '{name}'", "plan", pid)
+    return {"status": "saved", "id": pid}
+
+
+@router.post("/api/planning/plan/delete")
+def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    ok = db.one("SELECT app.soft_delete_plan(%s) AS ok", (pid,))["ok"]
+    if not ok:
+        raise HTTPException(404, "Plan not found")
+    db.activity("deleted plan", "plan", None, {"plan_id": pid})
+    return {"status": "deleted", "id": pid}
+
+
+@router.get("/api/planning/plan/scope-options")
+def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    plan = get_plan(db, plan_id)
+    rows = list_plans(db, plan["business_area"], plan["sub_business_area"], None, plan["location"], plan["site"])
+    return {"options": [
+        {"id": p["id"], "plan_name": p["plan_name"], "status": p["status"], "is_current": p["is_current"],
+         "label": f"{p['plan_name']} (id {p['id']}, status {p['status']})"}
+        for p in rows if p["id"] != plan_id
+    ]}
+
+
+@router.post("/api/planning/plan/save-as")
+def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    name = text(payload.get("name"))
+    if not name:
+        raise HTTPException(422, "name is required")
+    src = get_plan(db, pid)
+    new_id = db.one(
+        "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
+        " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta, created_by)"
+        " SELECT business_area, sub_business_area, channel, location, site, org, business_entity, %s, plan_type, start_week,"
+        " end_week, ft_weekly_hours, pt_weekly_hours, 'draft', false, meta, app.current_user_id() FROM app.plans WHERE id=%s"
+        " RETURNING id",
+        (name, src["id"]),
+    )["id"]
+    db.run(
+        "INSERT INTO app.plan_tables (plan_id, name, rows) SELECT %s, name, rows FROM app.plan_tables WHERE plan_id=%s",
+        (new_id, src["id"]),
+    )
+    db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
+    return {"status": "created", "id": new_id}
+
+
+@router.post("/api/planning/plan/extend")
+def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    weeks = int(to_float(payload.get("weeks"), 0) or 0)
+    if not 1 <= weeks <= 104:
+        raise HTTPException(422, "weeks must be between 1 and 104")
+    plan = get_plan(db, pid)
+    end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
+    db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
+    db.activity(f"extended plan by {weeks} weeks", "plan", pid)
+    return {"status": "extended", "end_week": end.isoformat()}
+
+
+@router.post("/api/planning/plan/segment")
+def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    seg = text(payload.get("segment"), 120)
+    db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('segment', %s::text) WHERE id=%s", (seg, pid))
+    return {"status": "saved", "segment": seg}
+
+
+@router.get("/api/planning/segments")
+def segments(status: str | None = None, db: Db = Depends(get_db)) -> dict:
+    return {"segments": sorted({p["segment"] for p in list_plans(db, status=status) if p.get("segment")})}
+
+
+# ---------------------------------------------------------------------------
+# Custom dimensions
+# ---------------------------------------------------------------------------
+
+def _slug(v: Any) -> str:
+    return "".join(ch if ch.isalnum() else "_" for ch in str(v or "").strip().lower()).strip("_")[:60]
+
+
+@router.get("/api/planning/dimensions")
+def get_dimensions(db: Db = Depends(get_db)) -> dict:
+    return {"dimensions": ds_get(db, "dimension_registry", "global")}
+
+
+@router.post("/api/planning/dimensions")
+def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+    raw = payload.get("dimensions")
+    if not isinstance(raw, list):
+        raise HTTPException(422, "dimensions must be a list")
+    reg = []
+    for i, d in enumerate(raw[:50]):
+        if not isinstance(d, dict):
+            continue
+        key = _slug(d.get("key") or d.get("label"))
+        if key:
+            values = [text(v, 120) for v in (d.get("values") or []) if text(v, 120)][:500]
+            reg.append({"key": key, "label": text(d.get("label"), 120) or key, "order": int(to_float(d.get("order"), i) or i), "values": values})
+    ds_put(db, "dimension_registry", "global", reg)
+    return {"status": "saved", "dimensions": reg}
+
+
+@router.post("/api/planning/plan/dimensions")
+def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    incoming = payload.get("dimensions")
+    if not isinstance(incoming, dict):
+        raise HTTPException(422, "'dimensions' must be an object")
+    keys = {d["key"] for d in ds_get(db, "dimension_registry", "global")}
+    merged = dict(plan.get("dimensions") or {})
+    for k, v in list(incoming.items())[:50]:
+        merged[_slug(k)] = text(v, 120)
+    dims = {k: v for k, v in merged.items() if v and (not keys or k in keys)}
+    db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
+    return {"status": "saved", "dimensions": dims}
+
+
+@router.get("/api/planning/dimension-values")
+def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_db)) -> dict:
+    k = _slug(key)
+    return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
+
+
+@router.get("/api/planning/scope/dimensions")
+def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db)) -> dict:
+    allmap = ds_get(db, "scope_dimensions", "global")
+    allmap = allmap[0] if allmap and isinstance(allmap[0], dict) else {}
+    if scope_key:
+        return {"scope_key": scope_key, "dimensions": allmap.get(scope_key.lower(), {})}
+    return {"scopes": allmap}
+
+
+@router.post("/api/planning/scope/dimensions")
+def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+    key = text(payload.get("scope_key"), 600).lower()
+    dims = payload.get("dimensions")
+    if not key or not isinstance(dims, dict):
+        raise HTTPException(422, "scope_key and dimensions are required")
+    current = ds_get(db, "scope_dimensions", "global")
+    allmap = current[0] if current and isinstance(current[0], dict) else {}
+    allmap[key] = {_slug(k): text(v, 120) for k, v in list(dims.items())[:50] if text(v, 120)}
+    ds_put(db, "scope_dimensions", "global", [allmap])
+    return {"status": "saved", "scope_key": key, "dimensions": allmap[key]}
+
+
+# ---------------------------------------------------------------------------
+# Activity
+# ---------------------------------------------------------------------------
+
+@router.get("/api/planning/activity")
+def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, db: Db = Depends(get_db)) -> dict:
+    if plan_id is not None:
+        get_plan(db, plan_id)
+        rows = db.all(
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            " u.id::text AS actor_key FROM app.activity a JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id=%s"
+            " ORDER BY a.at DESC LIMIT %s", (plan_id, limit))
+    else:
+        rows = db.all(
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            " u.id::text AS actor_key, p.plan_name FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
+            " LEFT JOIN app.plans p ON p.id = a.plan_id ORDER BY a.at DESC LIMIT %s", (limit,))
+    return {"rows": [clean({**r, "created_at": r["at"], "ts": r["at"]}) for r in rows]}
+
+
+# ---------------------------------------------------------------------------
+# Plan tables
+# ---------------------------------------------------------------------------
+
+@router.get("/api/planning/plan/table")
+def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
+    get_plan(db, plan_id)
+    rows = load_table(db, plan_id, name[:90])
+    return {"rows": rows if isinstance(rows, list) else []}
+
+
+def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> None:
+    """Store planner-typed values for editable metrics as week-level overrides.
+
+    Only cells that differ from the last computed value become overrides, so
+    'Save' after a recompute doesn't freeze defaults; blanking a cell clears it.
+    """
+    allowed = INPUT_METRICS.get(key)
+    if not allowed:
+        return
+    computed = {r.get("metric"): r for r in (load_table(db, pid, key) or []) if isinstance(r, dict)}
+    current = load_table(db, pid, f"input_{key}")
+    ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
+    for row in rows:
+        metric = row.get("metric")
+        if metric not in allowed:
+            continue
+        for col, val in row.items():
+            d = to_date(col) if col != "metric" else None
+            if d is None or d.weekday() != 0:
+                continue
+            new = to_float(val)
+            old = to_float((computed.get(metric) or {}).get(col))
+            if new is None and str(val or "").strip() == "":
+                (ov.get(metric) or {}).pop(col, None)
+            elif new is not None and (old is None or abs(new - old) > 1e-9):
+                ov.setdefault(metric, {})[col] = new
+    save_table(db, pid, f"input_{key}", {m: v for m, v in ov.items() if v})
+
+
+@router.post("/api/planning/plan/table")
+def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    if plan["status"] == "history":
+        raise HTTPException(409, "Plan is locked (history).")
+    name = str(payload.get("name") or "")[:90]
+    rows = as_rows(payload.get("rows"), 50000)
+    base = name.split("_")[0]
+    if base in GRID_KEYS and name == base:
+        _capture_inputs(db, pid, base, rows)
+        save_table(db, pid, name, rows)
+    elif name in NON_GRAIN:
+        save_table(db, pid, name, rows)
+        if name in ("emp", "nh_classes"):
+            db.activity(f"updated {'roster' if name == 'emp' else 'new hire classes'}", name, pid)
+    elif base in GRID_KEYS or base == "upper":
+        pass  # computed snapshots at other grains are produced by /detail/compute only
+    else:
+        raise HTTPException(422, "Unknown table")
+    return {"status": "saved", "rows": len(rows)}
+
+
+# ---------------------------------------------------------------------------
+# Compute
+# ---------------------------------------------------------------------------
+
+def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_date: str | None = None) -> dict:
+    inputs = load_inputs(db, plan)
+    return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
+
+
+def _stored_whatif(db: Db, pid: int) -> dict | None:
+    wf = load_table(db, pid, "whatif")
+    return wf if isinstance(wf, dict) and wf else None
+
+
+@router.post("/api/planning/plan/detail/compute")
+def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    grain = _norm_grain(payload.get("grain"))
+    interval_date = payload.get("interval_date")
+    suffix = _suffix(grain, interval_date)
+    if plan["status"] == "history":
+        tables = {k: load_table(db, pid, f"{k}{suffix}") for k in GRID_KEYS}
+        upper = load_table(db, pid, f"upper{suffix}")
+        if not upper:
+            raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
+        return {"status": "ready", "job": {"locked": True, "cached": True}, "data": {"grain": grain, "tables": tables, "upper": upper}}
+    whatif = payload.get("whatif") if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
+    result = _run(db, plan, grain, whatif, interval_date)
+    can_write = db.principal.has_at_least(ROLE_PLANNER)
+    if payload.get("persist", True) and not isinstance(payload.get("whatif"), dict) and can_write:
+        for k, rows in result["tables"].items():
+            save_table(db, pid, f"{k}{suffix}", rows)
+        save_table(db, pid, f"upper{suffix}", result["upper"])
+    return {"status": "ready", "job": {"cached": False, "meta": result["meta"]},
+            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": result["meta"]}}
+
+
+@router.get("/api/planning/plan/whatif")
+def get_whatif(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    get_plan(db, plan_id)
+    return {"overrides": _stored_whatif(db, plan_id) or {}}
+
+
+WHATIF_KEYS = {"aht_delta", "shrink_delta", "attr_delta", "vol_delta", "backlog_carryover", "rebalance_enabled",
+               "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams"}
+
+
+def _clean_whatif(o: Any) -> dict:
+    if not isinstance(o, dict):
+        return {}
+    out = {}
+    for k in WHATIF_KEYS & set(o):
+        v = o[k]
+        if k == "lock_critical_teams":
+            out[k] = [text(x, 200) for x in (v or [])][:100] if isinstance(v, list) else []
+        elif isinstance(v, bool):
+            out[k] = v
+        else:
+            f = to_float(v)
+            if f is not None:
+                out[k] = max(min(f, 500.0), -100.0)
+    return out
+
+
+@router.post("/api/planning/plan/whatif")
+def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    if str(payload.get("action") or "apply") == "clear":
+        save_table(db, pid, "whatif", {})
+        return {"status": "cleared", "overrides": {}}
+    o = _clean_whatif(payload.get("overrides"))
+    save_table(db, pid, "whatif", o)
+    db.activity("applied what-if", "whatif", pid, o)
+    return {"status": "applied", "overrides": o}
+
+
+# ---------------------------------------------------------------------------
+# Scenarios
+# ---------------------------------------------------------------------------
+
+def _scenarios(db: Db, pid: int) -> list[dict]:
+    rows = load_table(db, pid, "scenarios")
+    return rows if isinstance(rows, list) else []
+
+
+@router.get("/api/planning/plan/scenarios")
+def list_scenarios(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    get_plan(db, plan_id)
+    return {"scenarios": _scenarios(db, plan_id)}
+
+
+@router.post("/api/planning/plan/scenarios")
+def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    name = text(payload.get("name"), 120)
+    if not name:
+        raise HTTPException(422, "name is required")
+    rows = [s for s in _scenarios(db, pid) if s.get("name") != name]
+    rows.append({"scenario_id": uuid.uuid4().hex[:12], "name": name, "note": text(payload.get("note"), 500),
+                 "overrides": _clean_whatif(payload.get("overrides")), "created_by": db.principal.name or db.principal.email,
+                 "updated_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
+    save_table(db, pid, "scenarios", rows[-50:])
+    return {"status": "saved", "scenarios": rows}
+
+
+@router.post("/api/planning/plan/scenarios/delete")
+def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    sid = str(payload.get("scenario_id") or "")
+    rows = [s for s in _scenarios(db, pid) if s.get("scenario_id") != sid]
+    save_table(db, pid, "scenarios", rows)
+    return {"status": "deleted", "scenarios": rows}
+
+
+@router.post("/api/planning/plan/scenarios/apply")
+def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    sc = next((s for s in _scenarios(db, pid) if s.get("scenario_id") == payload.get("scenario_id")), None)
+    if not sc:
+        raise HTTPException(404, "Scenario not found")
+    save_table(db, pid, "whatif", sc.get("overrides") or {})
+    return {"status": "applied", "overrides": sc.get("overrides") or {}}
+
+
+@router.post("/api/planning/plan/scenarios/compare")
+def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    ids = payload.get("scenario_ids")
+    chosen = [s for s in _scenarios(db, pid) if not ids or s.get("scenario_id") in ids][:6]
+    inputs = load_inputs(db, plan)
+    cols = [{"scenario_id": "baseline", "name": "Baseline", "overrides": {}, "upper": compute(inputs, "week")["upper"]}]
+    for s in chosen:
+        cols.append({**s, "upper": compute(inputs, "week", whatif=s.get("overrides"))["upper"]})
+    return {"columns": cols}
+
+
+# ---------------------------------------------------------------------------
+# Plan-type specific helpers on the computed upper grid
+# ---------------------------------------------------------------------------
+
+REQ_METRICS = ("FTE Required @ Forecast Volume", "FTE Required (#)", "Headcount Required With Shrinkage (#)")
+
+
+def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
+    for m in metrics:
+        row = next((r for r in upper if r.get("metric") == m), None)
+        if row:
+            return {k: float(v or 0.0) for k, v in row.items() if k != "metric" and isinstance(v, (int, float))}
+    return {}
+
+
+def _cv(db: Db, payload: dict) -> tuple[float, str]:
+    raw = to_float(payload.get("cv"))
+    if raw is not None and raw > 0:
+        return min(raw / 100.0 if raw > 1 else raw, 1.0), "manual"
+    return 0.10, "default (10%)"
+
+
+@router.post("/api/planning/plan/risk-band")
+def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    cv, src = _cv(db, payload)
+    inputs = load_inputs(db, plan)
+    base = _series(compute(inputs, "week")["upper"], REQ_METRICS)
+    z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
+    out = []
+    for p in (payload.get("percentiles") or ["p50", "p75", "p90"])[:6]:
+        if p not in z:
+            continue
+        mult = 1 + z[p] * cv
+        req = _series(compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"], REQ_METRICS)
+        vals = list(req.values())
+        out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
+                    "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
+    bvals = list(base.values())
+    return {"cv": cv, "cv_source": src, "percentiles": out,
+            "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
+
+
+@router.post("/api/planning/plan/monte-carlo")
+def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
+    cv, src = _cv(db, payload)
+    res = compute(load_inputs(db, plan), "week")
+    req = _series(res["upper"], REQ_METRICS)
+    sup = _series(res["upper"], ("Projected Supply HC",))
+    if not req or not any(req.values()):
+        return {"status": "no_data", "reason": "No requirement in this plan yet."}
+    mean_req = sum(req.values()) / len(req)
+    mean_sup = (sum(sup.values()) / len(sup)) if sup else None
+    # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
+    rng = random.Random(pid)  # nosec B311
+    sigma = math.sqrt(math.log(1 + cv * cv))
+    mu = -sigma * sigma / 2
+    sims = sorted(mean_req * math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
+    q = lambda p: round(sims[min(int(p * draws), draws - 1)], 2)  # noqa: E731
+    cover = (sum(1 for s in sims if mean_sup is not None and s <= mean_sup) / draws) if mean_sup is not None else None
+    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "supply": None if mean_sup is None else round(mean_sup, 2),
+            "required_p10": q(0.10), "required_p50": q(0.50), "required_p90": q(0.90), "required_p95": q(0.95),
+            "required_mean": round(sum(sims) / draws, 2), "coverage_prob": None if cover is None else round(cover, 4),
+            "shortfall_prob": None if cover is None else round(1 - cover, 4)}
+
+
+@router.post("/api/planning/plan/hiring-plan")
+def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Greedy hiring solver: schedule classes so that graduates reach production
+    by each week with a shortfall, after training + nesting lead time."""
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    p = payload.get("params") or {}
+    tw = int(min(max(to_float(p.get("training_weeks"), 4) or 0, 0), 52))
+    nw = int(min(max(to_float(p.get("nesting_weeks"), 2) or 0, 0), 52))
+    buffer = (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
+    attr = (to_float(p.get("attrition_weekly_pct"), 0) or 0) / 100.0
+    res = compute(load_inputs(db, plan), "week")
+    req = _series(res["upper"], REQ_METRICS)
+    sup = _series(res["upper"], ("Projected Supply HC",))
+    weeks = sorted(req)
+    if not weeks:
+        return {"status": "no_data", "reason": "No requirement in this plan yet."}
+    today_w = monday(dt.date.today())
+    lead = tw + nw
+    shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
+    added = [0.0] * len(weeks)
+    classes = []
+    for i, w in enumerate(weeks):
+        gap = shortfall[i] - added[i]
+        if gap <= 0.01:
+            continue
+        grads = math.ceil(gap)
+        prod_w = dt.date.fromisoformat(w)
+        start_w = prod_w - dt.timedelta(weeks=lead)
+        late = start_w < today_w
+        if late:
+            start_w = today_w
+            prod_w = today_w + dt.timedelta(weeks=lead)
+        classes.append({"start_week": start_w.isoformat(), "production_week": prod_w.isoformat(), "grads_needed": grads,
+                        "addresses_week": w, "uncoverable_in_time": late})
+        for j in range(len(weeks)):
+            wj = dt.date.fromisoformat(weeks[j])
+            if wj >= prod_w:
+                added[j] += grads * ((1 - attr) ** ((wj - prod_w).days // 7))
+    residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(weeks))]
+    unc = [c["addresses_week"] for c in classes if c["uncoverable_in_time"]]
+    return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
+            "residual_after": [round(x, 2) for x in residual], "classes": classes,
+            "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
+                        "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
+                        "weeks_short_after": sum(1 for x in residual if x > 0.01),
+                        "peak_shortfall_before": round(max(shortfall), 2), "peak_shortfall_after": round(max(residual), 2),
+                        "first_uncoverable_week": unc[0] if unc else None}}
+
+
+def _next_class_ref(classes: list[dict], pid: int) -> str:
+    n = len(classes) + 1
+    refs = {str(c.get("class_reference")) for c in classes}
+    while f"NH-{pid}-{n:03d}" in refs:
+        n += 1
+    return f"NH-{pid}-{n:03d}"
+
+
+@router.post("/api/planning/plan/hiring-plan/apply")
+def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    tw = int(min(max(to_float(payload.get("training_weeks"), 4) or 0, 0), 52))
+    nw = int(min(max(to_float(payload.get("nesting_weeks"), 2) or 0, 0), 52))
+    classes = load_table(db, pid, "nh_classes")
+    classes = classes if isinstance(classes, list) else []
+    from ..domain import auto_dates
+
+    for c in (payload.get("classes") or [])[:100]:
+        if not isinstance(c, dict):
+            continue
+        start = to_date(c.get("start_week"))
+        grads = int(to_float(c.get("grads_needed"), 0) or 0)
+        if not start or grads <= 0:
+            continue
+        classes.append(auto_dates({"class_reference": _next_class_ref(classes, pid), "source_system_id": "hiring-solver",
+                                   "emp_type": "full-time", "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent",
+                                   "grads_needed": grads, "billable_hc": 0, "training_weeks": tw, "nesting_weeks": nw,
+                                   "induction_start": "", "training_start": start.isoformat(), "training_end": "",
+                                   "nesting_start": "", "nesting_end": "", "production_start": "",
+                                   "created_by": db.principal.name or db.principal.email,
+                                   "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
+    save_table(db, pid, "nh_classes", classes)
+    db.activity("applied hiring plan", "newhire", pid)
+    return {"status": "saved", "rows": classes}
+
+
+# ---------------------------------------------------------------------------
+# New-hire classes (per plan)
+# ---------------------------------------------------------------------------
+
+CLASS_TYPES = [{"label": v.replace("-", " ").title(), "value": v} for v in ("ramp-up", "backfill", "growth", "cross-skill")]
+CLASS_LEVELS = [{"label": v.replace("-", " ").title(), "value": v} for v in ("new-agent", "experienced", "upskill")]
+
+
+@router.get("/api/planning/plan/new-hire/classes")
+def get_classes(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    get_plan(db, plan_id)
+    rows = load_table(db, plan_id, "nh_classes")
+    return {"rows": rows if isinstance(rows, list) else [], "class_types": CLASS_TYPES, "class_levels": CLASS_LEVELS}
+
+
+@router.post("/api/planning/plan/new-hire/classes")
+def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    from ..domain import normalize_new_hire
+
+    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000))
+    save_table(db, pid, "nh_classes", rows)
+    db.activity("updated new hire classes", "newhire", pid)
+    return {"status": "saved", "rows": rows}
+
+
+@router.post("/api/planning/plan/new-hire/class")
+def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    data = payload.get("data") or {}
+    if not isinstance(data, dict):
+        raise HTTPException(422, "data must be an object")
+    if not to_date(data.get("training_start")):
+        raise HTTPException(422, "training_start is required")
+    from ..domain import normalize_new_hire
+
+    classes = load_table(db, pid, "nh_classes")
+    classes = classes if isinstance(classes, list) else []
+    row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}])[0]
+    row["created_by"] = db.principal.name or db.principal.email
+    row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    classes.append(row)
+    save_table(db, pid, "nh_classes", classes)
+    db.activity(f"added new hire class {row['class_reference']}", "newhire", pid)
+    return {"status": "saved", "rows": classes}
+
+
+@router.post("/api/planning/plan/new-hire/confirm")
+def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    get_plan(db, pid)
+    refs = {str(v).strip().lower() for v in (payload.get("class_refs") or []) if str(v).strip()}
+    classes = load_table(db, pid, "nh_classes")
+    classes = classes if isinstance(classes, list) else []
+    for c in classes:
+        if str(c.get("class_reference") or "").strip().lower() in refs:
+            c["status"] = "confirmed"
+    save_table(db, pid, "nh_classes", classes)
+    if refs:
+        db.activity("confirmed new hire class", "newhire", pid)
+    return {"status": "saved", "rows": classes}
+
+
+# ---------------------------------------------------------------------------
+# Approval workflow
+# ---------------------------------------------------------------------------
+
+TRANSITIONS = {
+    "draft": {"submit": "submitted"},
+    "rejected": {"submit": "submitted"},
+    "submitted": {"approve": "approved", "reject": "rejected", "withdraw": "draft"},
+    "approved": {"reopen": "draft"},
+}
+
+
+def _approval(db: Db, pid: int) -> dict:
+    st = load_table(db, pid, "approval")
+    return st if isinstance(st, dict) and st else {"status": "draft", "history": []}
+
+
+def _actions(state: dict, db: Db, plan: dict) -> list[str]:
+    acts = list(TRANSITIONS.get(state.get("status", "draft"), {}))
+    is_admin_for_ba = any(r.split("@")[0] == ROLE_ADMIN and ("@" not in r or r.split("@", 1)[1] == plan["business_area"])
+                          for r in db.principal.roles)
+    if not is_admin_for_ba:
+        acts = [a for a in acts if a not in ("approve", "reject", "reopen")]
+    if not db.principal.has_at_least(ROLE_PLANNER):
+        acts = []
+    return acts
+
+
+@router.get("/api/planning/plan/approval")
+def get_approval(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    plan = get_plan(db, plan_id)
+    st = _approval(db, plan_id)
+    return {**st, "available_actions": _actions(st, db, plan)}
+
+
+@router.post("/api/planning/plan/approval")
+def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    st = _approval(db, pid)
+    action = str(payload.get("action") or "")
+    if action not in _actions(st, db, plan):
+        raise HTTPException(403 if action in ("approve", "reject", "reopen") else 409, f"Action '{action}' is not allowed now")
+    if action in ("approve", "reject") and st.get("submitted_by") == db.user_id:
+        raise HTTPException(403, "You cannot approve or reject a plan you submitted (separation of duties)")
+    new_status = TRANSITIONS[st.get("status", "draft")][action]
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    entry = {"action": action, "status": new_status, "actor": db.principal.name or db.principal.email, "ts": now,
+             "note": text(payload.get("note"), 500)}
+    st = {**st, "status": new_status, "actor": entry["actor"], "ts": now, "note": entry["note"],
+          "history": (st.get("history") or [])[-99:] + [entry]}
+    if action == "submit":
+        st["submitted_by"] = db.user_id
+    save_table(db, pid, "approval", st)
+    db.activity(f"{action} plan", "approval", pid, {"status": new_status})
+    return {**st, "available_actions": _actions(st, db, plan)}
+
+
+# ---------------------------------------------------------------------------
+# Compare / portfolio views
+# ---------------------------------------------------------------------------
+
+@router.post("/api/planning/plan/compare")
+def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    a = get_plan(db, _pid(payload))
+    b = get_plan(db, payload.get("compare_id"))
+    ua = compute(load_inputs(db, a), "week")["upper"]
+    ub = compute(load_inputs(db, b), "week")["upper"]
+    delta = []
+    for ra in ua:
+        rb = next((r for r in ub if r["metric"] == ra["metric"]), None)
+        if not rb:
+            continue
+        row = {"metric": ra["metric"]}
+        for k, v in ra.items():
+            if k != "metric" and isinstance(v, (int, float)) and isinstance(rb.get(k), (int, float)):
+                row[k] = round(v - rb[k], 2)
+        delta.append(row)
+    return {"current": ua, "compare": ub, "delta": delta}
+
+
+def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:
+    """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing)."""
+    out = []
+    for p in plans:
+        try:
+            res = compute(load_inputs(db, p), grain)
+        except Exception:  # a broken plan must not take the dashboard down
+            log.warning("portfolio: plan %s could not be computed", p.get("id"), exc_info=True)
+            continue
+        req = _series(res["upper"], REQ_METRICS)
+        sup = _series(res["upper"], ("Projected Supply HC",))
+        fw = {r["metric"]: r for r in res["tables"]["fw"]}
+        for period in res["meta"]["periods"]:
+            d = to_date(period)
+            if (start and d and d < start) or (end and d and d > end):
+                continue
+            vol = fw.get("Forecast", {}).get(period) or 0.0
+            aht = fw.get("Forecast AHT/SUT", {}).get(period)
+            out.append({"plan_id": p["id"], "plan_name": p["plan_name"], "ba": p["business_area"], "sba": p["sub_business_area"],
+                        "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
+                        "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
+                        "volume": vol, "aht": aht})
+    return out
+
+
+@router.post("/api/planning/rollup")
+def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    ba = text(payload.get("business_area") or payload.get("ba"))
+    if not ba:
+        raise HTTPException(422, "business_area is required")
+    grain = _norm_grain(payload.get("grain"))
+    plans = list_plans(db, ba=ba, status=payload.get("status_filter") or "current")
+    if not plans:
+        return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain}}
+    summed: dict[str, dict[str, dict[str, float]]] = {}
+    upper: dict[str, dict[str, float]] = {}
+    order: dict[str, list[str]] = {}
+    for p in plans:
+        res = compute(load_inputs(db, p), grain)
+        for r in res["upper"]:
+            u = upper.setdefault(r["metric"], {})
+            for k, v in r.items():
+                if k != "metric" and isinstance(v, (int, float)) and "Service Level" not in r["metric"]:
+                    u[k] = u.get(k, 0.0) + v
+        for t, rows in res["tables"].items():
+            order.setdefault(t, [])
+            for r in rows:
+                if r["metric"] not in order[t]:
+                    order[t].append(r["metric"])
+                if "%" in r["metric"] or "Ratio" in r["metric"]:
+                    continue  # percentages/ratios don't sum
+                m = summed.setdefault(t, {}).setdefault(r["metric"], {})
+                for k, v in r.items():
+                    if k != "metric" and isinstance(v, (int, float)):
+                        m[k] = m.get(k, 0.0) + v
+    tables = {t: [{"metric": m, **{k: round(v, 2) for k, v in summed.get(t, {}).get(m, {}).items()}} for m in ms] for t, ms in order.items()}
+    upper_rows = [{"metric": m, **{k: round(v, 2) for k, v in vals.items()}} for m, vals in upper.items()]
+    return {"status": "ready", "data": {"tables": tables, "upper": upper_rows, "grain": grain, "plans": len(plans)}}
+
+
+def _scope_balance(rows: list[dict]) -> list[dict]:
+    agg: dict[int, dict] = {}
+    for r in rows:
+        a = agg.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "ba": r["ba"], "sba": r["sba"],
+                                          "ch": r["ch"], "site": r["site"], "required_fte": 0.0, "supply_fte": 0.0, "n": 0})
+        a["required_fte"] += r["required_fte"]
+        a["supply_fte"] += r["supply_fte"]
+        a["n"] += 1
+    out = []
+    for a in agg.values():
+        n = max(a.pop("n"), 1)
+        req, sup = a["required_fte"] / n, a["supply_fte"] / n
+        out.append({**a, "required_fte": round(req, 2), "supply_fte": round(sup, 2), "gap_fte": round(sup - req, 2),
+                    "shortfall_fte": round(max(req - sup, 0), 2), "surplus_fte": round(max(sup - req, 0), 2)})
+    return out
+
+
+def workforce_preview(rows: list[dict], policy: dict) -> dict:
+    """Greedy cross-skill rebalancing: surplus scopes lend to shortfall scopes."""
+    balance = _scope_balance(rows)
+    eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
+    max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
+    locked = {str(x).strip().lower() for x in policy.get("lock_critical_teams") or []}
+    donors = sorted([b for b in balance if b["surplus_fte"] > 0 and f"{b['ba']}|{b['sba']}|{b['ch']}".lower() not in locked],
+                    key=lambda b: -b["surplus_fte"])
+    receivers = sorted([b for b in balance if b["shortfall_fte"] > 0], key=lambda b: -b["shortfall_fte"])
+    moves, saved = [], 0.0
+    capacity = {d["plan_id"]: d["surplus_fte"] * max_lend for d in donors}
+    for rcv in receivers:
+        need = rcv["shortfall_fte"]
+        for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"])):
+            if need <= 0.01:
+                break
+            give = min(capacity[d["plan_id"]], need / eff if eff else 0)
+            if give <= 0.01:
+                continue
+            capacity[d["plan_id"]] -= give
+            need -= give * eff
+            saved += give * eff
+            moves.append({"from": d["plan_name"], "from_scope": f"{d['ba']}|{d['sba']}|{d['ch']}", "to": rcv["plan_name"],
+                          "to_scope": f"{rcv['ba']}|{rcv['sba']}|{rcv['ch']}", "lend_fte": round(give, 2),
+                          "effective_fte": round(give * eff, 2), "same_ba": d["ba"] == rcv["ba"]})
+    req = sum(b["required_fte"] for b in balance)
+    sup = sum(b["supply_fte"] for b in balance)
+    short = sum(b["shortfall_fte"] for b in balance)
+    surplus = sum(b["surplus_fte"] for b in balance)
+    return {
+        "org_hiring": {"required_fte": round(req, 2), "supply_fte": round(sup, 2), "estimated_shortfall_fte": round(short, 2),
+                       "estimated_surplus_fte": round(surplus, 2), "potential_hiring_saved_fte": round(saved, 2),
+                       "net_hiring_fte": round(max(short - saved, 0), 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                       "cross_skill_efficiency_pct": round(eff * 100, 1), "max_lend_pct": round(max_lend * 100, 1),
+                       "locked_critical_scope_count": len(locked)},
+        "scope_balance": balance,
+        "rebalancing": moves,
+        "rebalancing_optimized": moves,
+        "optimizer_summary": {"total_lend_fte": round(sum(m["lend_fte"] for m in moves), 2),
+                              "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                              "within_ba_pct": round(100 * sum(1 for m in moves if m["same_ba"]) / len(moves), 1) if moves else None,
+                              "within_channel_pct": None, "donors": len({m["from"] for m in moves}), "receivers": len({m["to"] for m in moves})},
+    }
+
+
+def _plans_for(db: Db, payload: dict) -> list[dict]:
+    if payload.get("plan_id"):
+        plan = get_plan(db, payload["plan_id"])
+        return list_plans(db, ba=plan["business_area"], status="current") or [plan]
+    if payload.get("rollup_ba"):
+        return list_plans(db, ba=text(payload["rollup_ba"]), status="current")
+    return list_plans(db, status="current")
+
+
+@router.post("/api/planning/plan/rebalancing")
+def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    plans = _plans_for(db, payload)
+    rows = portfolio(db, plans, _norm_grain(payload.get("grain")), to_date(payload.get("start_date")), to_date(payload.get("end_date")))
+    return {"status": "ready", "workforce": workforce_preview(rows, payload.get("policy") or {})}
+
+
+@router.post("/api/planning/plan/scope-balance-by-dimension")
+def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    dim = _slug(payload.get("dimension") or payload.get("key"))
+    if not dim:
+        raise HTTPException(422, "A 'dimension' key is required")
+    plans = _plans_for(db, payload)
+    by_id = {p["id"]: p for p in plans}
+    groups: dict[str, dict] = {}
+    for b in _scope_balance(portfolio(db, plans)):
+        val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
+        g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
+                                    "shortfall_fte": 0.0, "surplus_fte": 0.0})
+        g["scope_count"] += 1
+        for k in ("required_fte", "supply_fte", "gap_fte", "shortfall_fte", "surplus_fte"):
+            g[k] = round(g[k] + b[k], 2)
+    return {"dimension": dim, "groups": sorted(groups.values(), key=lambda g: g["value"]), "scope_count": len(by_id)}
+
+
+@router.post("/api/planning/plan/allocate")
+def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Top-down: split a target (e.g. a budgeted FTE number) across the BA's
+    scopes in proportion to their required (or supply) FTE."""
+    plan = get_plan(db, _pid(payload))
+    target = to_float(payload.get("target"), 0.0) or 0.0
+    if target <= 0:
+        raise HTTPException(422, "target must be positive")
+    basis = str(payload.get("basis") or "required")
+    if basis not in ("required", "supply", "shortfall", "equal"):
+        raise HTTPException(422, "basis must be required, supply, shortfall or equal")
+    integer = bool(payload.get("integer"))
+    balance = _scope_balance(portfolio(db, list_plans(db, ba=plan["business_area"], status="current") or [plan]))
+    key = {"required": "required_fte", "supply": "supply_fte", "shortfall": "shortfall_fte"}.get(basis)
+    weights = [(b, 1.0 if basis == "equal" else b[key]) for b in balance]
+    total = sum(w for _, w in weights)
+    if total <= 0:
+        return {"status": "empty", "basis": basis, "target": target, "integer": integer, "allocated_total": 0, "allocations": []}
+    allocs = []
+    for b, w in weights:
+        share = w / total
+        allocs.append({"scope": f"{b['ba']}|{b['sba']}|{b['ch']}|{b['site']}".rstrip("|"), "share_pct": round(share * 100, 2),
+                       "allocation": share * target, "required_fte_est": b["required_fte"], "supply_fte_est": b["supply_fte"]})
+    if integer:  # largest-remainder rounding keeps the total exact
+        floors = [math.floor(a["allocation"]) for a in allocs]
+        rem = int(round(target)) - sum(floors)
+        order = sorted(range(len(allocs)), key=lambda i: -(allocs[i]["allocation"] - floors[i]))
+        for i in order[:max(rem, 0)]:
+            floors[i] += 1
+        for a, f in zip(allocs, floors):
+            a["allocation"] = f
+    else:
+        for a in allocs:
+            a["allocation"] = round(a["allocation"], 2)
+    return {"status": "ok", "basis": basis, "target": target, "integer": integer,
+            "allocated_total": round(sum(a["allocation"] for a in allocs), 2), "allocations": allocs}
+
+
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+def _safe_cell(v: Any) -> Any:
+    """Neutralise spreadsheet formula injection (CWE-1236)."""
+    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + v
+    return v
+
+
+@router.post("/api/planning/plan/export")
+def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingResponse:
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    res = compute(load_inputs(db, plan), "week")
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    sheets = [("Summary", res["upper"])] + [(k.upper(), v) for k, v in res["tables"].items()]
+    extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
+    sheets += [(k.upper(), v) for k, v in extra.items() if isinstance(v, list) and v]
+    for i, (title, rows) in enumerate(sheets):
+        sheet = ws if i == 0 else wb.create_sheet(title[:31])
+        if not rows:
+            continue
+        headers = list(rows[0].keys())
+        sheet.append(headers)
+        for r in rows:
+            sheet.append([_safe_cell(r.get(h)) for h in headers])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    db.activity("exported plan", "plan", pid)
+    fname = f"plan_{pid}.xlsx"
+    return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# Silence unused-import warnings for helpers kept for API parity.
+_ = (copy, engine, PLAN_COLUMNS, plans_out, delete_tables, ds_put)
+
+
+@router.post("/api/planning/calc/consolidated")
+def consolidated(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Per-channel weekly/monthly capacity for a scope (plan-detail 'capacity' tables).
+
+    Each value is a JSON string ``{"data": [...]}`` to match the page's parser.
+    """
+    import json
+
+    from ..calc.util import channel_kind, plan_channels
+
+    scope = payload.get("scope") or {}
+    if not isinstance(scope, dict):
+        raise HTTPException(422, "scope must be an object")
+    plans = list_plans(db, text(scope.get("business_area")) or None, text(scope.get("sub_business_area")) or None,
+                       text(scope.get("channel")) or None, None, text(scope.get("site")) or None, "current")
+    out: dict[str, list[dict]] = {}
+    for p in plans[:20]:
+        inputs = load_inputs(db, p)
+        for grain, key in (("week", "week"), ("month", "month")):
+            res = compute(inputs, grain)
+            req = _series(res["upper"], REQ_METRICS)
+            cap = _series(res["upper"], ("Projected Handling Capacity (#)", "Projected Supply HC"))
+            sl = _series(res["upper"], ("Projected Service Level",))
+            for ch in plan_channels(p["channel"]):
+                bucket = out.setdefault(f"{channel_kind(ch)}_{key}", [])
+                for period in res["meta"]["periods"]:
+                    bucket.append({key: period, "program": p["plan_name"], "fte_req": round(req.get(period, 0.0), 2),
+                                   "phc": round(cap.get(period, 0.0), 2), "service_level": round(sl.get(period, 0.0), 2)})
+    return {"status": "ready", "job": {"plans": len(plans)}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}

@@ -1,33 +1,61 @@
-# Local, production-like stack: nginx (SPA + /api proxy) -> API.
-# (PostgreSQL joins once the persistence API lands; see docs/ARCHITECTURE.md §8.)
-# Auth is disabled here for local use only; do NOT use this file for deployment.
+# Local, production-like stack:  browser -> web (Next.js) -> api (FastAPI) -> db (PostgreSQL, RLS)
+# Sign-in is DISABLED here for local use only. Do NOT use this file for deployment.
 services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: local-only-change-me
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      retries: 20
+
+  migrate:  # one-off: creates roles, database, schema and the default tenant
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["python", "-m", "scripts.init_db", "--admin-dsn", "host=db user=postgres password=local-only-change-me dbname=postgres",
+              "--db", "capacity", "--tenant-key", "default", "--tenant-name", "Local organisation", "--app-password", "local-app-only"]
+    depends_on:
+      db: { condition: service_healthy }
+    networks: [backend]
+    restart: "no"
+
   api:
-    build: ./backend
+    build: { context: ., dockerfile: backend/Dockerfile }
     environment:
       APP_ENV: development
       AUTH_DISABLED: "true"
-      ALLOWED_HOSTS: localhost
-      FORWARDED_ALLOW_IPS: "*"   # only reachable via the web container on a private network
+      DATABASE_URL: host=db dbname=capacity user=capacity_app password=local-app-only
+      TENANT_KEY: default
+      ALLOWED_HOSTS: api,localhost
+      FORWARDED_ALLOW_IPS: "*"   # only reachable from the web container on a private network
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
     networks: [backend]
 
   web:
     build:
       context: ./frontend
       args:
-        VITE_AUTH_DISABLED: "true"
+        NEXT_PUBLIC_AUTH_DISABLED: "true"
+    environment:
+      BACKEND_URL: http://api:8000
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:3000:3000"
     read_only: true
-    tmpfs: [/tmp, /var/cache/nginx, /etc/nginx/conf.d]
+    tmpfs: [/tmp, /app/.next/cache]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    networks: [backend]
     depends_on: [api]
+    networks: [backend]
 
 networks:
   backend: {}
+
+volumes:
+  pgdata: {}

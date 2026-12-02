@@ -1,235 +1,239 @@
-# Capacity Plan: Architecture & Security Design
+# CAP-CONNECT: Architecture & Security Design
 
-> **Status legend:** ✅ implemented in this repo and tested · 🟡 partially implemented / configured but not yet wired · 📋 planned (deployment / platform work)
+> **Status legend:** ✅ implemented in this repo and tested · 🟡 partially implemented · 📋 planned (platform / deployment work)
 
 ## 1. What the system does
 
-Capacity Plan turns a contact-centre demand forecast (calls per interval, AHT) into a
-staffing plan. It works out agents per interval with **Erlang C**, applies an occupancy cap and
-shrinkage, and rolls the result up into daily hours, weekly **required FTE** and the gap against
-current headcount.
+CAP-CONNECT is a contact-centre **capacity planning** application. Demand comes from the
+forecasting team (FTE demand) or from volume/AHT uploads; planners manage **supply** to meet it:
+roster, hiring classes, training and nesting, attrition, shrinkage, overtime, seats, budgets.
 
-Users are organised by **tenant** (organisation) → **planning group** (site, line of business or
-queue group). Each person has a role per planning group:
+Plan types:
+
+| Plan type | Demand input | Requirement |
+|---|---|---|
+| Volume Based | Volume + AHT/SUT uploads (interval, day, week or month) | Voice/chat: Erlang C per interval (SL target, occupancy cap); back office/outbound: workload ÷ utilisation; ÷ (1 − shrinkage) |
+| Billable Hours Based | Billable hours per week (grid or upload) | hours ÷ FT weekly hours, ÷ (1 − shrinkage) |
+| FTE Based | Billable FTE per week | FTE ÷ (1 − shrinkage) |
+| FTE Based Billable Transaction | Transactions × SUT ÷ efficiency | as above |
+| **FTE Demand Based** (new) | **Productive and/or total FTE shared by the forecasting team**, interval (voice/chat), day, week or month | given; the missing one derived: total = productive ÷ (1 − shrinkage) |
+
+Pages (Forecasting workspace intentionally excluded): Home, Planning Workspace, Plan Detail,
+BA roll-up, Budget, Operational Dashboard, New Hire Summary, Employee Roster, Planner Dataset,
+**FTE Demand**, **Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
+
+### Roles
+
+Roles come from the identity provider, either tenant-wide (`capacity.planner`) or for one business
+area (`capacity.planner@Retail`).
 
 | Role | Can do |
 |---|---|
-| `capacity.viewer` | Read plans and forecasts; use the calculator |
-| `capacity.planner` | Viewer + create/update forecasts and plans; delete their own |
-| `capacity.admin` | Planner + delete any plan in the group; read the tenant audit log |
+| `capacity.viewer` | Read plans, reference data and dashboards; Staffing Calculator |
+| `capacity.planner` | Viewer + create/edit plans and upload reference data (in the business areas granted) |
+| `capacity.admin` | Planner + delete any plan, approve/reject plans (not their own submissions), manage dimensions, read the audit log |
 
 ## 2. High-level architecture
 
 ```mermaid
 flowchart LR
-  U[User browser] -->|HTTPS / TLS 1.2+| EDGE[CDN + WAF<br/>DDoS, bot & rate rules]
-  EDGE -->|static assets| SPA[(React SPA<br/>object storage / nginx)]
-  EDGE -->|/api/*| GW[API gateway / ingress<br/>TLS, JWT pre-check, quotas]
-  U <-->|OIDC Auth Code + PKCE| IDP[Identity provider<br/>Entra ID / Okta / Keycloak<br/>MFA + Conditional Access]
-  GW -->|mTLS, private network| API[FastAPI service<br/>containers, non-root, read-only FS]
-  API -->|JWKS fetch| IDP
-  API -->|TLS, verify-full<br/>role: capacity_app| DB[(PostgreSQL<br/>RLS FORCED<br/>encrypted at rest)]
-  API --> LOG[Central logs / SIEM]
-  DB --> LOG
-  API -.->|secrets at runtime| KV[Secrets manager / KMS]
-  CI[CI/CD pipeline<br/>SAST, SCA, secrets scan,<br/>image scan, signing] -->|signed images| REG[Container registry]
-  REG --> API
+  U[Browser] -->|HTTPS| EDGE[CDN + WAF<br/>DDoS, bot & rate rules]
+  U <-->|OIDC Auth Code + PKCE| IDP[Identity provider<br/>MFA, Conditional Access, role groups]
+  EDGE --> WEB[Next.js server<br/>pages + /api proxy<br/>per-request CSP nonce]
+  WEB -->|private network<br/>/api/* rewrite| API[FastAPI<br/>JWT verify, RBAC, validation]
+  API -->|JWKS| IDP
+  API -->|TLS verify-full<br/>role: capacity_app| DB[(PostgreSQL<br/>RLS FORCED<br/>audit triggers)]
+  API --> LOG[Logs / SIEM]
+  CI[CI: tests, SAST, SCA,<br/>secret & image scans] --> REG[Registry] --> WEB & API
 ```
 
-**Tech stack**
-
-| Layer | Choice |
+| Layer | Technology |
 |---|---|
-| Frontend | React 19 + TypeScript + Vite, Recharts, `oidc-client-ts` |
-| API | Python 3.12+, FastAPI, Pydantic v2, PyJWT |
-| Database | PostgreSQL 15+ with Row-Level Security |
-| Identity | Any OIDC provider (the choice is open; see §9) |
-| Runtime | Containers (Kubernetes / ECS / Azure Container Apps / Cloud Run) |
+| Frontend | Next.js 16 (App Router), React 19, TypeScript; UI ported 1:1 from CAP-CONNECT `web/` |
+| Auth (browser) | `oidc-client-ts`, Authorization Code + PKCE, tokens in memory |
+| API | Python 3.13, FastAPI, Pydantic, PyJWT, psycopg 3 (pooled) |
+| Calculation engine | Pure Python (`backend/app/calc/engine.py`), unit-tested |
+| Database | PostgreSQL 15+ with forced Row-Level Security |
 
-## 3. Request lifecycle: every GET, POST, PUT and DELETE
+The browser only talks to the Next.js origin; `/api/*` is rewritten server-side to the API on
+the private network, so no CORS is needed and the API is never exposed directly.
 
-Every request crosses the same checks in order. A failure at any step stops the request (fail closed).
+## 3. Request lifecycle (every GET, POST, PATCH)
 
 ```mermaid
 sequenceDiagram
   participant B as Browser
-  participant W as WAF / Gateway
+  participant N as Next.js
   participant A as API
   participant D as PostgreSQL
-  B->>W: HTTPS request + Bearer access token
-  W->>W: TLS, WAF rules, IP/tenant rate limit, size limit
-  W->>A: forward (private network)
-  A->>A: Trusted host · body-size limit · rate limit · request ID
-  A->>A: Verify JWT (signature via JWKS, iss, aud, exp, alg allow-list)
-  A->>A: RBAC: endpoint's minimum role (viewer / planner)
-  A->>A: Pydantic schema validation (types, ranges, lengths)
-  A->>D: BEGIN; SELECT app.begin_request(iss, sub)
-  D->>D: Resolve active user → SET LOCAL app.user_id / app.tenant_id
+  B->>N: /api/... + Bearer token + X-Request-ID
+  N->>A: rewrite (private network)
+  A->>A: trusted host · body limit · rate limit · request ID
+  A->>A: verify JWT (JWKS signature, iss, aud, exp, alg allow-list)
+  A->>A: role gate (viewer to read, planner to write, admin for registry/approve)
+  A->>A: schema/shape validation, size caps
+  A->>D: BEGIN; SELECT app.begin_request(iss, sub, tenant, name, email, roles[])
+  D->>D: JIT-provision user, sync memberships from token, SET LOCAL context
   A->>D: parameterised queries only
-  D->>D: RLS: RESTRICTIVE tenant policy AND per-command group-role policy
-  D->>D: Triggers: immutable ownership columns, append-only audit row
-  A->>D: COMMIT (context cleared automatically)
+  D->>D: RLS: RESTRICTIVE tenant policy AND business-area role policy
+  D->>D: triggers: history lock, immutable ownership, server-stamped tenant, audit row
+  A->>D: COMMIT (context discarded with the transaction)
   A-->>B: JSON + security headers + X-Request-ID
 ```
 
-The API checks the role and the **database re-checks it independently**. A bug in the API code,
-a missing `WHERE` clause or a forgotten decorator cannot expose another tenant's or group's data.
+Authorisation is enforced **twice**: the API gate, and PostgreSQL itself. A missing check in API
+code cannot expose another tenant's or business area's data.
 
 ## 4. Security controls by layer
 
-### 4.1 Client (browser)
+### 4.1 Client
 | Control | Status |
 |---|---|
-| OIDC **Authorization Code + PKCE** (public client; no secret in the browser) | ✅ `frontend/src/auth.ts` |
-| Tokens held **in memory only**, not in localStorage/sessionStorage; silent renew | ✅ |
-| Auth code removed from the URL and history after the callback | ✅ |
-| `credentials: 'omit'` and same-origin fetch; no cookies, so no CSRF surface | ✅ `frontend/src/api.ts` |
-| React output escaping; no `dangerouslySetInnerHTML` | ✅ |
-| CSV export guarded against **formula injection** (CWE-1236) | ✅ `frontend/src/format.ts` |
-| Strict CSP, HSTS, frame-ancestors, etc. served with the SPA | ✅ `frontend/deploy/nginx.conf.template` |
-| No source maps in production builds | ✅ `vite.config.ts` |
-| Subresource Integrity / dependency pinning via lockfile, `npm audit` in CI | ✅ CI |
+| OIDC Authorization Code + PKCE; public client (no secret in browser) | ✅ `frontend/lib/auth.ts` |
+| Access tokens in memory only; `credentials: 'omit'`; no cookies, so no CSRF surface | ✅ `frontend/lib/api.ts` |
+| Every page gated until a session exists (`AuthGate`) | ✅ |
+| API client only calls relative `/api/` paths | ✅ |
+| Per-request **CSP with nonce + strict-dynamic**, frame-ancestors none, base-uri none, object-src none | ✅ `frontend/proxy.ts` (verified in production build) |
+| HSTS, nosniff, DENY framing, no-referrer, COOP, Permissions-Policy | ✅ `frontend/next.config.js` |
+| No external calls with personal data (replaced ui-avatars.com with local initials) | ✅ `frontend/lib/avatar.ts` |
+| CSV exports neutralise spreadsheet formula injection (CWE-1236) | ✅ `frontend/lib/csv.ts`, all export paths |
+| No production source maps; `x-powered-by` off | ✅ |
 
 ### 4.2 Edge & network
 | Control | Status |
 |---|---|
-| TLS 1.2+ only, HSTS preload, managed certificates | 📋 |
-| WAF (OWASP Core Rule Set), bot management, geo / IP rules | 📋 |
-| DDoS protection (cloud-native) | 📋 |
-| Gateway rate limits per IP **and** per token subject/tenant | 📋 (in-app backstop ✅) |
-| API and DB in **private subnets**; DB not reachable from the internet | 📋 |
-| Service-to-service mTLS (service mesh or gateway) | 📋 |
-| Egress allow-list: the API only needs the IdP (JWKS) and the DB | 📋 |
+| TLS 1.2+, WAF (OWASP CRS), DDoS protection, gateway rate limits per IP and per token | 📋 |
+| API and DB in private subnets; only the Next.js server can reach the API | 📋 (compose models this with a private network) |
+| Egress allow-list (API → IdP JWKS and DB only) | 📋 |
 
-### 4.3 API (application)
+### 4.3 API
 | Control | Status |
 |---|---|
-| **Authentication on every endpoint** except `/api/health`; JWT signature, `iss`, `aud`, `exp`, `iat`, `sub` required | ✅ `app/security.py` |
-| Algorithm allow-list (RS/ES/PS only); `alg=none` and HS256 key confusion rejected | ✅ tested |
-| **RBAC** per endpoint via `require_role(...)`, with roles from the token | ✅ tested |
-| Auth **cannot be disabled outside `APP_ENV=development`**; startup fails without `OIDC_ISSUER` | ✅ tested |
-| Strict Pydantic validation: types, ranges, enum interval lengths, max 20,000 intervals | ✅ |
-| Upload hardening: `.csv` only, streamed size cap, strict UTF-8, row-level parse errors | ✅ tested |
-| Request body size limit, trusted-host check, CORS allow-list (no credentials) | ✅ tested |
-| Per-client rate limiting (in-process backstop) | ✅ tested |
-| Security headers: CSP `default-src 'none'`, nosniff, DENY framing, no-referrer, COOP/CORP, `Cache-Control: no-store`, HSTS | ✅ tested |
-| OpenAPI and `/docs` **disabled in production** | ✅ tested |
-| Generic 500s (no stack traces); validation errors don't echo input | ✅ tested |
-| Request ID on every response; structured audit log line per request (who, what, status) | ✅ |
-| Container: non-root user, read-only root FS, dropped capabilities, minimal base image | ✅ `backend/Dockerfile` (runtime flags 📋) |
+| Authentication on every endpoint except `/api/health` | ✅ tested |
+| JWT: RS/ES/PS algorithms only; `alg=none` and HS256 key confusion rejected; `exp`/`iat`/`sub`/`iss` required | ✅ tested |
+| Role gate per endpoint; unknown role strings ignored; BA-scoped roles supported | ✅ tested |
+| Auth cannot be disabled outside `APP_ENV=development`; startup fails without `OIDC_ISSUER` | ✅ tested |
+| Input validation: types, ranges, allow-listed settings keys, row/size caps, plan span ≤ 156 weeks | ✅ |
+| Uploads: extension allow-list, streamed size cap, UTF-8, **zip-bomb guard** for .xlsx | ✅ |
+| Profile photo: PNG/JPEG/WebP data URL only, ≤ 256 KB (no `javascript:` / remote URLs) | ✅ tested |
+| Separation of duties: you cannot approve/reject a plan you submitted | ✅ tested |
+| Security headers, trusted hosts, body limit, rate limiting, docs disabled in production | ✅ tested |
+| Errors: generic 500s; DB permission errors map to 403/409 without internals | ✅ |
+| Request ID + one audit log line per request (who, what, status, latency) | ✅ |
+| Containers: non-root, read-only FS, dropped capabilities, no-new-privileges | ✅ Dockerfiles/compose (📋 orchestration policy) |
 
-### 4.4 Database
+### 4.4 Database (Row-Level Security)
 | Control | Status |
 |---|---|
-| **Row-Level Security ENABLED and FORCED on every table**, so even the table owner is subject to it | ✅ `db/migrations/001_init.sql` |
-| **RESTRICTIVE tenant-isolation policy** that no other policy can widen | ✅ tested |
-| **Per-command policies**: SELECT = viewer, INSERT/UPDATE = planner, DELETE = admin or creator-planner | ✅ tested |
-| `created_by` must equal the caller on INSERT (no impersonation) | ✅ tested |
-| Ownership columns (`tenant_id`, `group_id`, `created_by`, …) **immutable** by trigger | ✅ tested |
-| Composite foreign keys stop child rows pointing across groups or tenants | ✅ |
-| **Fails closed**: no request context → zero rows visible on every table | ✅ tested |
-| Separate roles: `capacity_owner` (migrations, NOLOGIN) and `capacity_app` (runtime: no BYPASSRLS, not owner, least-privilege grants) | ✅ tested |
-| **Append-only audit log** written by a SECURITY DEFINER trigger; the app has no INSERT/UPDATE/DELETE on it | ✅ tested |
-| `SECURITY DEFINER` functions pin `search_path`; `PUBLIC` privileges revoked | ✅ |
-| Encryption at rest (KMS / CMK), TLS `sslmode=verify-full` in transit | 📋 |
-| IAM / Entra database authentication (no static DB passwords) | 📋 |
-| Automated encrypted backups, PITR, restore drills | 📋 |
-| `pgaudit` for DDL and role changes → SIEM | 📋 |
+| RLS **enabled and forced** on every table (owner included) | ✅ tested |
+| RESTRICTIVE tenant isolation on every table | ✅ tested |
+| Business-area policies per command: SELECT viewer · INSERT/UPDATE planner · DELETE admin | ✅ tested |
+| Soft delete only via `app.soft_delete_plan()`: admin of the BA or the creating planner | ✅ tested |
+| History plans and their tables are immutable (trigger) | ✅ tested |
+| Ownership columns immutable; `tenant_id` and `updated_by` server-stamped | ✅ tested |
+| `created_by` must be the caller (no impersonation) | ✅ tested |
+| Registry datasets (dimensions, scope tags) admin-only | ✅ tested |
+| Users may edit only their own name/photo (column grants + trigger) | ✅ tested |
+| **Fails closed**: no request context → zero rows everywhere | ✅ tested |
+| Identity can't hop tenants; inactive users refused | ✅ tested |
+| Separate roles: `capacity_owner` (NOLOGIN, migrations), `capacity_app` (runtime, no BYPASSRLS, least privilege) | ✅ tested |
+| Append-only audit log via SECURITY DEFINER trigger; app cannot insert/alter it | ✅ tested |
+| SECURITY DEFINER functions pin `search_path`; `PUBLIC` privileges revoked | ✅ |
+| Encryption at rest (KMS/CMK), TLS verify-full, IAM DB auth, PITR backups, pgaudit | 📋 |
 
-### 4.5 Secrets, identity & access
+### 4.5 Secrets, identity, supply chain, monitoring
 | Control | Status |
 |---|---|
-| No secrets in code or images; config via environment, values from the secrets manager | ✅ (by design) / 📋 (platform) |
-| `.env*` files git-ignored; secret scanning (gitleaks) in CI | ✅ |
-| IdP enforces MFA, Conditional Access and short access-token lifetimes (≤ 60 min) | 📋 |
-| Role assignment through IdP groups and access reviews (joiner/mover/leaver) | 📋 |
-| Workload identity for the API (managed identity / IRSA), with no long-lived cloud keys | 📋 |
+| No secrets in code/images; `.env*` ignored; gitleaks in CI | ✅ |
+| CI: unit + API + **API-with-database RLS** tests, Bandit (medium+ fails), pip-audit, npm audit, Trivy | ✅ `.github/workflows/ci.yml` |
+| IdP: MFA, conditional access, short token lifetime, role groups with access reviews | 📋 |
+| Image signing + admission policy; Dependabot/Renovate | 📋 |
+| Ship request + DB audit logs to SIEM; alert on 401/403/429 spikes and RLS refusals | 📋 |
 
-### 4.6 Supply chain & CI/CD
-| Control | Status |
-|---|---|
-| Tests (unit, API security, RLS against real Postgres) on every PR | ✅ `.github/workflows/ci.yml` |
-| SAST (Bandit), dependency audit (`pip-audit`, `npm audit`), secret scan (gitleaks) | ✅ CI |
-| Container image scan (Trivy), fails on HIGH/CRITICAL | ✅ CI |
-| Least-privilege workflow token (`permissions: contents: read`) | ✅ |
-| Branch protection, required reviews, signed commits | 📋 (GitHub settings) |
-| Image signing (cosign) + admission policy that allows only signed images | 📋 |
-| Dependabot / Renovate for dependency updates | 📋 |
-
-### 4.7 Monitoring, detection & response
-| Control | Status |
-|---|---|
-| Structured audit log per request (request ID, subject, path, status, latency) | ✅ |
-| Database audit trail for every data change (old/new values, user, DB role) | ✅ |
-| Ship logs to SIEM; alert on 401/403 spikes, 429 bursts, RLS violations (`42501`) | 📋 |
-| Incident runbook; key / token revocation procedure | 📋 |
-
-## 5. Row-Level Security model (detail)
+## 5. Data model & Row-Level Security
 
 ```
-app.tenants ──< app.planning_groups ──< app.memberships >── app.users
-                       │
-                       ├──< app.forecasts ──< app.forecast_intervals
-                       └──< app.plans
-app.audit_log   (append-only, written by trigger)
+tenants ─< users ─< memberships (business_area | '*', role)
+tenants ─< plans (business_area, …, plan_type, status) ─< plan_tables (name, rows jsonb)
+tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<channel>_<kind>,
+                                                        fte_demand, budget, headcount, roster,
+                                                        new_hire, shrinkage, attrition, registries
+tenants ─< activity (feed)          audit_log (append-only, trigger-written)
 ```
 
-* **Context.** At the start of each transaction the API calls
-  `app.begin_request(issuer, subject)`. This runs only **after** the API has verified the JWT.
-  It maps the IdP identity to an *active* user and sets `app.user_id` / `app.tenant_id` as
-  **transaction-local** settings, so pooled connections can't leak context between requests.
-* **Two policy layers** on every business table:
-  1. `tenant_isolation`: `AS RESTRICTIVE`, `tenant_id = app.current_tenant_id()`
-  2. command-specific permissive policies using `app.has_group_role(group_id, min_role)`
-* **Fails closed.** If the context is missing, the helper functions return `NULL` and every
-  policy evaluates to false.
-* **Known residual risk.** `app.user_id` is a session setting. Code that can run arbitrary SQL
-  as `capacity_app` (for example through SQL injection) could set it to another *real* user in
-  the same database. Mitigations: parameterised queries only (no string-built SQL), Bandit in CI,
-  code review, DB audit. A further hardening option is a context token signed with an
-  HMAC key held only by a `SECURITY DEFINER` function.
+* **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
+  verified the token. It provisions the user just in time and **replaces their memberships with the
+  roles in the token**, so the IdP stays the source of truth. It then sets transaction-local
+  `app.user_id` / `app.tenant_id`.
+* **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
+  (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
+  notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
+* **Known residual risk.** Code able to run arbitrary SQL as `capacity_app` could call
+  `begin_request` with another identity. Mitigations: parameterised queries only (Bandit-checked),
+  no dynamic SQL from input, code review, and the DB audit trail. The next hardening step is a
+  signed context token (HMAC key held only by a SECURITY DEFINER function).
 
-## 6. Threat model (STRIDE summary)
+## 6. Calculation method
 
-| Threat | Example | Primary controls |
+All demand is converted to **hours per day**, then rolled up. FTE for any period = hours ÷ paid
+hours per FTE in that period:
+
+| Grain | Paid hours per FTE |
+|---|---|
+| Interval | interval length (demand = concurrent agents) |
+| Day | Settings "hours per FTE", else FT weekly hours ÷ working days |
+| Week | plan FT weekly hours |
+| Month | FT weekly hours × covered days ÷ 7 |
+
+Coarser inputs are spread evenly over the period's working days (holidays excluded), so totals are
+preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
+at that grain or any coarser one.
+
+**Supply** is a daily FTE built from:
+* the plan roster (part-timers weighted, LOA and leavers excluded, team leaders counted separately);
+* new-hire classes moving through training → nesting (nesting productivity curve) → production,
+  with training and nesting throughput;
+* planned attrition on future weeks (plan override, then settings annual % ÷ 52, then the uploaded
+  history);
+* tactical HC overrides, which re-base the projection;
+* overtime hours.
+
+## 7. Threat model (STRIDE summary)
+
+| Threat | Example | Controls |
 |---|---|---|
-| **S**poofing | Forged or expired token, `alg=none`, key confusion | JWKS signature check, alg allow-list, iss/aud/exp, MFA at IdP |
-| **T**ampering | Move a plan to another group; edit audit rows | RLS WITH CHECK, immutable-column trigger, append-only audit, no grants |
-| **R**epudiation | "I didn't delete that plan" | DB audit trigger (user + db role + old/new), request audit log with request ID |
-| **I**nformation disclosure | Cross-tenant read, stack traces, verbose errors | RESTRICTIVE tenant RLS, group RLS, generic errors, docs off in prod, no-store |
-| **D**enial of service | Huge upload, million-interval plan, request floods | Body/upload caps, 20k-interval limit, MAX_AGENTS bound, rate limits, WAF |
-| **E**levation of privilege | Viewer calls a planner endpoint; app role disables RLS | API RBAC + DB RBAC, FORCE RLS, app role not owner/no BYPASSRLS |
+| Spoofing | forged/expired token, alg confusion, tenant hopping | JWKS + alg allow-list, iss/aud/exp, begin_request tenant check, MFA |
+| Tampering | edit locked plan, move plan to another BA, forge audit rows | RLS WITH CHECK, guard triggers, append-only audit, column grants |
+| Repudiation | "I didn't approve that" | activity feed + DB audit (user, DB role, before/after), request IDs |
+| Information disclosure | cross-tenant/BA reads, PII to third parties, verbose errors | RESTRICTIVE tenant RLS, BA policies, local avatars, generic errors |
+| Denial of service | huge uploads, zip bombs, wide plans | body/upload caps, zip-bomb guard, row caps, plan span cap, rate limits, WAF |
+| Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
 
-## 7. Environments & configuration
+## 8. Configuration
 
-| Variable | Purpose | Default |
-|---|---|---|
-| `APP_ENV` | `development` or `production` | `production` |
-| `AUTH_DISABLED` | Local-only bypass; **refused unless `APP_ENV=development`** | `false` |
-| `OIDC_ISSUER` / `OIDC_AUDIENCE` / `OIDC_JWKS_URL` | Token validation | required |
-| `OIDC_ROLES_CLAIM` | Claim holding role names | `roles` |
-| `CORS_ORIGINS` | Comma-separated allow-list | none (same-origin) |
-| `ALLOWED_HOSTS` | Trusted `Host` headers | `localhost` |
-| `MAX_UPLOAD_BYTES` / `MAX_BODY_BYTES` | Size caps | 2 MB / 5 MB |
-| `RATE_LIMIT_PER_MINUTE` | Per-client backstop | 120 |
+API (`backend`):
 
-Use separate dev, test and prod environments, each with its own IdP app registration, database and
-secrets. Production data is never copied to lower environments unmasked.
+| Variable | Purpose |
+|---|---|
+| `APP_ENV` | `production` (default) or `development` |
+| `AUTH_DISABLED` | local only; refused unless `APP_ENV=development` |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` | token validation |
+| `OIDC_ROLES_CLAIM` / `OIDC_NAME_CLAIM` / `OIDC_EMAIL_CLAIM` | claim names (defaults: roles, name, email) |
+| `OIDC_TENANT_CLAIM` or `TENANT_KEY` | tenant from a token claim (multi-tenant) or a fixed key |
+| `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
+| `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
+| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `DB_POOL_MAX` | limits |
 
-## 8. Roadmap
+Web (`frontend`): `BACKEND_URL` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
+`NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.
 
-1. **Persistence API.** Add `GET/POST/PUT/DELETE /api/groups/{id}/forecasts|plans` on top of the
-   RLS schema, using a `db.session()` helper that always calls `app.begin_request` first.
-2. **Admin API.** Manage memberships, tenant-admin role, and access reviews export.
-3. **Planning features.** Multi-skill / channel (chat, email, back-office with deferred SLAs),
-   forecast models (seasonality, trend), what-if scenarios, attrition and hiring plan.
-4. **Platform.** Infrastructure as code (Terraform/Bicep) for the controls marked 📋 above.
+Database: run `python -m scripts.init_db` once with an admin DSN (creates roles, database, schema,
+tenant). Set the `capacity_app` password from a secrets manager, or use IAM/Entra DB auth.
 
-## 9. Open decisions
+## 9. Roadmap / next enhancements
 
-| Decision | Options | Recommendation |
-|---|---|---|
-| Cloud | Azure · AWS · GCP · on-prem | Whatever your organisation already runs; the design is portable |
-| Identity provider | Entra ID · Okta · Keycloak · Auth0 | Your existing corporate IdP, for MFA and joiner/mover/leaver processes |
-| Tenancy | Single organisation vs. multi-tenant SaaS | Schema supports both; keep RLS either way |
-| Data residency / compliance | GDPR, SOC 2, ISO 27001 | Decide before the first production deploy |
+1. UI enhancements (to be specified).
+2. Queue/backlog modelling for back office ("FTE Required @ Queue", TAT model).
+3. Signed request context in the database (closes the residual risk in §5).
+4. Admin screens: membership overview, audit-log viewer, tenant settings.
+5. Platform controls marked 📋 (IaC for WAF, private networking, KMS, backups, SIEM).

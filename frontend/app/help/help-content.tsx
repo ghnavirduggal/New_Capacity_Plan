@@ -1,0 +1,393 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+
+type Section = {
+  id: string;
+  title: string;
+  body?: string;
+  bullets?: string[];
+  media?: boolean;
+};
+
+const tocItems = [
+  { id: "end-to-end", label: "End-to-End Flow" },
+  { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
+  { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
+  { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
+  { id: "capacity-overview", label: "Capacity Planning Overview" },
+  { id: "advanced-features", label: "Advanced Capacity Features (Recent)" },
+  { id: "calculations", label: "Calculations Reference" },
+  { id: "data-flow", label: "Data Flow (Uploads → Pages)" },
+  { id: "scheduling-staffing", label: "Scheduling and Staffing" },
+  { id: "dataset-ops", label: "Dataset and Ops Views" },
+  { id: "budget-shrink", label: "Budget and Shrink" },
+  { id: "settings-effective", label: "Settings and Effective-Dated Config" },
+  { id: "uploads-storage", label: "Uploads and Storage" },
+  { id: "templates-normalizers", label: "Templates and Normalizers" },
+  { id: "roles-permissions", label: "Roles and Permissions" },
+  { id: "duplicate-uploads", label: "Duplicate Uploads" },
+  { id: "troubleshooting", label: "Troubleshooting" },
+  { id: "security", label: "Security and Data Access" }
+];
+
+const sections: Section[] = [
+  {
+    id: "end-to-end",
+    title: "End-to-End Flow",
+    body: "CAP-CONNECT takes demand (from the forecasting team or volume uploads) and manages supply to meet it.",
+    bullets: [
+      "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays, Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
+      "2. Load demand: FTE Demand page (FTE shared by the forecasting team) or volume/AHT uploads in Default Settings for volume-based plans.",
+      "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
+      "4. In Plan Detail, manage supply: employee roster, new-hire classes (training -> nesting -> production), planned attrition, tactical HC, overtime, seats and ratios.",
+      "5. Review requirement vs supply at interval, day, week or month; run what-ifs, scenarios, the hiring solver, risk bands and Monte Carlo; submit the plan for approval."
+    ]
+  },
+  {
+    id: "fte-demand",
+    title: "FTE Demand Based Plans (New)",
+    body: "For teams where the forecasting team shares FTE demand and planners manage supply.",
+    bullets: [
+      "Load demand on the FTE Demand page for a scope (Business Area | Sub Business Area | Channel | optional Site). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
+      "Provide Productive FTE (on-task, before shrinkage), Total FTE (including shrinkage) or both. When one is missing it is derived: Total = Productive / (1 - shrinkage); Productive = Total x (1 - shrinkage). Editing either value in the grid recalculates the other.",
+      "Granularity is detected from the file: interval (date + interval columns; Voice and Chat only), day (date), week (week column or Monday dates) or month (month column or month-start dates). Back Office demand is never interval level.",
+      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / hours per FTE; week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
+      "Upper summary: FTE Required (total), Productive FTE Required, Projected Supply HC, Projected Productive FTE, FTE Over/Under, FTE Over/Under vs Budgeted and Hiring Need.",
+      "Forecast & Workload shows Productive and Total FTE demand, demand hours, Planned Shrinkage % and the Implied Shrinkage % when both values were supplied."
+    ]
+  },
+  {
+    id: "supply-model",
+    title: "Supply: Roster, Hiring, Training, Attrition",
+    bullets: [
+      "Employee Roster (Plan Detail): each agent counts as 1 FTE (part-timers as FT/PT hours / FT hours). Training, nesting and production dates, LOA and terminate dates move people between states; team leaders feed the TL/Agent ratio.",
+      "New-hire classes: graduates are in training for the training weeks, then nesting (counted at the nesting productivity curve from Settings), then production. Throughput Train % and Nest % reduce the cohort at each step.",
+      "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
+      "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
+      "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "staffing-calculator",
+    title: "Staffing Calculator (Erlang C)",
+    bullets: [
+      "Builds an interval-level requirement for a call forecast (sample or CSV upload) using Erlang C with a service-level target, answer-time threshold and occupancy cap.",
+      "Shows agents per interval, daily hours, weekly required FTE and the gap to current headcount; the quick calculator sizes a single interval.",
+      "It is a what-if tool: nothing is saved."
+    ]
+  },
+  {
+    id: "capacity-overview",
+    title: "Capacity Planning Overview",
+    body: "Planning Workspace manages plans across business areas and tracks history.",
+    bullets: [
+      "Create or duplicate plans, then open Plan Detail.",
+      "Plan Detail includes weekly tables, notes, and validation views.",
+      "Hiring Plan Solver (Plan Detail options): recommends new-hire class start weeks and sizes to close the projected FTE shortfall, accounting for the training + nesting lead time (and optional weekly attrition erosion). Weeks that can't be covered in time are flagged; 'Apply as classes' writes the recommendation into the plan's new-hire classes for review.",
+      "Risk-Based Staffing (Plan Detail options): required FTE if you staffed to a higher percentile of demand (P50/P75/P90). The demand band comes from the scope's forecast error (a coefficient of variation, estimated from tracked forecast MAPE or set manually); each percentile re-runs the capacity engine with volume scaled by 1 + z·CV.",
+      "Monte Carlo (Plan Detail options): simulates uncertain demand (lognormal around the forecast, spread from the scope's forecast error) to show the distribution of required FTE (P50/P90/P95) and the probability that supply covers demand.",
+      "Segment (Plan Detail options): an optional free-text dimension on a plan (e.g. tenure, language, LOB, customer tier). Set it on the plan, then filter the Planning list by segment. It is a tag for organising plans and does not affect any calculation.",
+      "Custom dimensions (Planning workspace → Manage dimensions): define your own ordered dimensions (e.g. tenure band, language) with optional allowed-value lists. Each plan can then be tagged with values for those dimensions (Plan Detail → Dimensions), and the Planning list can filter by any dimension and value. Like Segment, dimensions organise plans and do not affect any calculation or rollup.",
+      "Demand by Dimension (Plan Detail options and BA rollup view): an opt-in view that re-buckets the per-scope FTE balance (required / supply / shortfall / coverage) by a custom dimension. Tag scopes with dimension values in the Planning workspace (Scope tags), via the ingest API (a 'dimensions' object), or the scope-dimensions endpoint; the grouping only re-aggregates already-computed numbers, so it never changes a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
+      "Approval workflow (Plan Detail options): a plan moves Draft → Submitted → Approved or Rejected (with Reopen back to Draft). Each transition is attributed (who + when + optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
+      "Top-Down Allocation (Plan Detail options): spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, supply, or an equal split. Whole-number allocations use largest-remainder rounding so the integer parts sum exactly to the target.",
+      "Cross-Skill Optimiser (Plan Detail options): an opt-in min-cost transportation solver that recommends borrow/lend moves closing the same shortfall as the default suggestion, but preferring transfers within the same business area / channel to reduce disruption. The default greedy suggestion is unchanged.",
+      "BA rollups provide summarized capacity views."
+    ]
+  },
+  {
+    id: "advanced-features",
+    title: "Advanced Capacity Features (Recent)",
+    body: "Recent additions to the planning suite. All of these are additive and opt-in — they never change the default capacity numbers unless you explicitly use them, and none of them alter the core Erlang/coverage calculations.",
+    bullets: [
+      "Cross-Skill Optimiser (Plan Detail → options): an opt-in min-cost transportation solver for borrow/lend moves. It closes the same shortfall as the default greedy suggestion but minimises a transfer-affinity cost, so lends prefer the same sub-business-area, then business area, then channel before crossing the org. Shows the moves plus within-BA% / within-channel% / residual shortfall. The default greedy suggestion is left unchanged.",
+      "Top-Down Allocation (Plan Detail → options): spread an org/BA-level target (a hiring number, an FTE cap, a headcount budget) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, or supply, or an equal split. Whole-number mode uses largest-remainder rounding so the integer parts sum exactly to the target.",
+      "Approval workflow + audit trail (Plan Detail → options): a governed plan lifecycle — Draft → Submitted → Approved or Rejected, with Reopen back to Draft. Every transition is attributed (who, when, optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
+      "Flexible dimensions — registry: define your own ordered, custom dimensions (e.g. tenure band, language, line-of-business, customer tier) with optional allowed-value lists, in the Planning workspace → Manage dimensions. Custom dimensions are stored alongside the fixed Business Area / Sub-BA / Channel / Site hierarchy and need no data migration.",
+      "Flexible dimensions — tag & filter plans: tag each plan with values for the registered dimensions (Plan Detail → Dimensions), then filter the Planning list by any dimension and value. The legacy single 'Segment' tag is preserved as one of these dimensions.",
+      "Flexible dimensions — dimensioned demand: tag demand scopes with dimension values from the Planning workspace → Scope tags, via the REST ingest API (a 'dimensions' object on the payload), or the scope-dimensions endpoint. Tagging is a non-destructive sidecar — it does not rewrite the timeseries scope key.",
+      "Flexible dimensions — Demand by Dimension: an opt-in view (Plan Detail and the BA rollup view) that re-buckets the per-scope FTE balance — required, supply, shortfall and coverage — by a chosen custom dimension. It only re-aggregates numbers the engine already computed, so it can never change a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
+    ]
+  },
+  {
+    id: "calculations",
+    title: "Calculations Reference",
+    body: "Every staffing number in CAP CONNECT comes from the formulas below. Intervals are 30 minutes and the basis is kept consistent across grains. Occupancy is honoured for both Voice and Back Office.",
+    bullets: [
+      "Voice (Erlang C): offered load A = calls × AHT ÷ interval_seconds (erlangs). Required agents are the smallest N meeting the Service Level target (X% answered in T seconds) AND the occupancy cap (busy time ÷ staffed time ≤ cap). Outputs per interval: agents, SL, occupancy, ASA, and PHC (calls a staffed line can handle).",
+      "Chat (Erlang with concurrency): effective AHT = AHT ÷ concurrency (an agent handles ~N chats at once), then the same Erlang C solve. Required FTE, SL and PHC are all Erlang-based.",
+      "Outbound (Erlang): expected contacts = OPC × connect_rate × RPC (or RPC rate), then Erlang C with the outbound SL target / occupancy. Required FTE and SL are Erlang-based (not linear).",
+      "Back Office — Linear (TAT): FTE = items × SUT ÷ (hours_per_day × 3600 × (1 − shrink) × util_bo). Used when the Settings BO capacity model is 'tat'/'linear'.",
+      "Back Office — Erlang: when the Settings BO capacity model is 'erlang', a daily Erlang solve gives agents, FTE, PHC and a true Erlang Service Level. Which method runs is driven entirely by the Settings value.",
+      "Back Office Service Level: Erlang model → true Erlang SL at the supplied agent count; linear model → coverage proxy = min(100, supply ÷ required × 100).",
+      "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ (hours_per_FTE × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
+      "Daily → Weekly / Monthly rollup: required FTE is a LEVEL, so the higher grain is the volume-weighted average of the daily levels (not a sum). PHC sums (throughput); Service Level is volume-weighted.",
+      "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a month is 52 ÷ 12 ≈ 4.333 weeks.",
+      "Shrinkage: overall shrink compounds its two parts — overall = 1 − (1 − OOO) × (1 − INO) — never a simple sum. Productive fraction = 1 − overall_shrink; all values are clamped to 0–100%.",
+      "Attrition: annualized = (weekly leavers ÷ average active FTE) × 52, scoped to the plan's Business Area → Sub Business Area → Modality (Voice/Back Office/etc.) → Site.",
+      "Projected attrition (Upload Shrinkage → Attrition): the weekly attrition rate can be projected forward (Holt level + trend) with a P10/P90 band, so you can see whether attrition is trending up or down and feed a forward view into planning.",
+      "Learning curve (new hires): during Nesting and SDA, agents are partially productive (productivity %) and may handle slower (AHT uplift). Effective agents = headcount × productivity ÷ (1 + uplift). Nesting precedes production; SDA agents are already in supply, so only their shortfall vs a full head is applied.",
+      "Backlog (Back Office, opt-in per plan): backlog = max(0, Actual − Forecast) per period, carried once into the next OPEN period (never stacked onto a completed period). Carried backlog is not amplified by the what-if volume dial.",
+      "What-if dials: volume and AHT deltas are multiplicative (× (1 + delta/100)); shrink delta is additive percentage points (30% + 5 → 35%). Dials apply only to the active/future window, never to past/locked periods.",
+      "Saved scenarios: the current What-If dials can be saved as a named, reusable case (e.g. Base, Downside, Peak season). Apply re-loads a scenario's dials as the live What-If and recomputes the plan; Compare computes a baseline (no dials) plus each saved scenario side by side (weekly-average of each upper-summary metric) without disturbing the live plan.",
+      "FTE Over/Under = Projected Supply − Required @ scenario (positive = surplus, negative = shortfall). Reported vs MTP (Forecast), Tactical and Budgeted requirements.",
+      "Budget vs Actual (BvA): Budgeted FTE uses budget volume/AHT (it does not move with what-if dials); Actual FTE uses the shrink-adjusted actual; Variance = Actual − Budgeted. (Note: BvA Variance is demand-vs-demand, whereas FTE Over/Under is supply-vs-demand — the two use opposite sign ordering by design.)",
+      "Supply projection: future supply = prior supply − attrition + new-hire additions, floored at zero, applied forward in time; learning-curve ramp reduces the effective (capacity) supply, not the displayed headcount."
+    ]
+  },
+  {
+    id: "data-flow",
+    title: "Data Flow (Uploads → Pages)",
+    body: "Which upload feeds which calculation and page. Uploads are normalized and stored per scope (Business Area → Sub BA → Channel → Site), then read by the plan engine and dashboards.",
+    bullets: [
+      "Headcount upload → org directory & hierarchy → Profile/User, manager mapping, and the roster/attrition denominators.",
+      "Voice forecast/actual/tactical (volume + AHT by date/interval) → Voice Erlang calcs → Plan Detail (interval/day/week/month), Ops, and the Capacity rollup.",
+      "Back Office forecast/actual/tactical (items + SUT by date) → BO linear/Erlang calcs → Plan Detail, Ops, BvA, Capacity rollup.",
+      "Chat & Outbound forecast/actual (items/contacts + AHT) → Chat/OB Erlang calcs → Plan Detail and Capacity rollup.",
+      "Roster (WIDE/LONG) → normalized schedule → Supply FTE and Projected Supply HC.",
+      "New Hire classes (training/nesting/production starts, grads, employee type) → learning-curve ramp & supply additions.",
+      "Shrinkage & Attrition raw uploads → normalized weekly series → plan shrinkage/attrition, KPIs.",
+      "Budget upload → Budgeted FTE/AHT → BvA tables and the Budgeted Over/Under.",
+      "Settings (effective-dated) → SL targets, occupancy caps, shrinkage, operating days, capacity model, concurrency, pt_fte_ratio → every calculation above.",
+      "Home page: KPI cards (Staffing Gap, Hiring, Shrinkage, Attrition, Service Level, Handling Capacity) and their embedded trend lines read each plan's upper summary table (Required, Supply, Over/Under, SL, PHC) rolled up across plans. The 'Top Drivers of Staffing Gap' insight ranks what is moving the gap (see Calculations) from the same plan data.",
+      "Ops Dashboard: requirements-vs-supply, Voice and Back Office metrics, and trends are derived from the same per-plan calculations aggregated across the selected scope — no separate data source.",
+      "BA rollup: child plan upper tables are summed/averaged (Over/Under and required by scenario) to a Business-Area capacity view."
+    ]
+  },
+  {
+    id: "scheduling-staffing",
+    title: "Scheduling and Staffing",
+    bullets: [
+      "Roster page: download template, upload schedules, and preview normalized schedule.",
+      "Bulk edits: clear ranges or mark leave/off patterns.",
+      "New Hire page: manage class start dates, levels, and production starts.",
+      "Roster and hiring feed supply FTE calculations."
+    ]
+  },
+  {
+    id: "dataset-ops",
+    title: "Dataset and Ops Views",
+    bullets: [
+      "Dataset page: snapshot of inputs and scope filters for planners.",
+      "Ops page: requirements vs supply, voice and back office metrics.",
+      "Voice uses volume + AHT; back office uses items + SUT."
+    ]
+  },
+  {
+    id: "budget-shrink",
+    title: "Budget and Shrink",
+    bullets: [
+      "Shrink and attrition uploads are normalized to weekly series.",
+      "Budget inputs support planning scenarios and validation."
+    ]
+  },
+  {
+    id: "settings-effective",
+    title: "Settings and Effective-Dated Config",
+    body: "Settings store an Effective Week (Monday). Computations use the latest settings where effective_week <= target date.",
+    bullets: [
+      "Save today -> applies to this and future weeks.",
+      "Change next week -> applies from next week onward; past weeks keep older settings."
+    ]
+  },
+  {
+    id: "uploads-storage",
+    title: "Uploads and Storage",
+    bullets: [
+      "Headcount: upsert by BRID; provides hierarchy and manager mapping.",
+      "Roster: WIDE/LONG; stored as roster_wide and roster_long (dedupe by BRID,date).",
+      "Forecasts/Actuals: Voice (volume + AHT by date/interval), BO (items + SUT by date).",
+      "Shrinkage and Attrition: raw -> weekly series for KPIs.",
+      "Forecast outputs: saved paths in latest_forecast_full_path.txt and latest_forecast_base_dir.txt."
+    ]
+  },
+  {
+    id: "templates-normalizers",
+    title: "Templates and Normalizers",
+    bullets: [
+      "Headcount: BRID, Full Name, Line Manager BRID/Name, Journey, Level 3, Location, Group.",
+      "Voice/BO: Date (+ Interval for Voice), Volume/Items, AHT/SUT.",
+      "Shrinkage/Attrition: Raw -> normalized + weekly series."
+    ]
+  },
+  {
+    id: "roles-permissions",
+    title: "Roles and Permissions",
+    bullets: [
+      "Viewer: read plans, reference data and dashboards; use the Staffing Calculator.",
+      "Planner: everything a Viewer can do, plus create/edit plans and upload reference data, for the business areas granted.",
+      "Admin: everything a Planner can do, plus delete any plan, approve/reject plans (not ones they submitted) and manage dimensions."
+    ]
+  },
+  {
+    id: "duplicate-uploads",
+    title: "Duplicate Uploads",
+    bullets: [
+      "Headcount: upsert by BRID (last wins).",
+      "Timeseries: append by date/week; overlapping dates are replaced.",
+      "Roster snapshots: overwrite; long dedupes by (BRID,date).",
+      "Plan bulk roster: upsert per BRID within a plan.",
+      "Shrinkage weekly: merged; Attrition weekly: overwrite."
+    ]
+  },
+  {
+    id: "troubleshooting",
+    title: "Troubleshooting",
+    bullets: [
+      "If KPIs do not reflect uploads, ensure saves are complete and labels match.",
+      "Effective settings: refresh and re-run for target dates to pick the correct version.",
+      "Role errors on save: verify Admin/Planner permissions."
+    ]
+  },
+  {
+    id: "security",
+    title: "Security and Data Access",
+    bullets: [
+      "Sign-in is through your organisation's identity provider (single sign-on with MFA). Access tokens stay in browser memory only.",
+      "Roles come from the identity provider: Viewer (read), Planner (create and edit), Admin (delete any plan, approve, manage dimensions). Roles can be granted for all business areas or for specific ones.",
+      "The database enforces row-level security: you only ever see plans for business areas you are assigned to, and only your organisation's data.",
+      "Plans that become history are locked. Every change is recorded in an append-only audit trail.",
+      "Exports are protected against spreadsheet formula injection."
+    ]
+  }
+
+];
+
+function matches(section: Section, q: string): boolean {
+  if (!q) return true;
+  const hay = [section.title, section.body || "", ...(section.bullets || [])]
+    .join(" ")
+    .toLowerCase();
+  return q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((term) => hay.includes(term));
+}
+
+function smoothScrollTo(id: string) {
+  const el = typeof document !== "undefined" ? document.getElementById(id) : null;
+  if (el) {
+    el.scrollIntoView({ behavior: "smooth", block: "start" });
+  } else if (typeof window !== "undefined") {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+export default function HelpContent() {
+  const [query, setQuery] = useState("");
+  const [showTop, setShowTop] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => setShowTop(window.scrollY > 400);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Focus the search field when the magnifying-glass reveals the bar.
+  useEffect(() => {
+    if (!searchOpen) return;
+    const t = window.setTimeout(() => inputRef.current?.focus(), 120);
+    return () => window.clearTimeout(t);
+  }, [searchOpen]);
+
+  const visible = useMemo(() => sections.filter((s) => matches(s, query)), [query]);
+  const visibleIds = useMemo(() => new Set(visible.map((s) => s.id)), [visible]);
+  const visibleToc = useMemo(() => tocItems.filter((t) => visibleIds.has(t.id)), [visibleIds]);
+
+  const onNav = (e: MouseEvent, id: string) => {
+    e.preventDefault();
+    smoothScrollTo(id);
+  };
+
+  return (
+    <div id="top" className="help-root">
+      <div className="help-header">
+        <h1>Help &amp; Documentation</h1>
+        <div className={`help-search-wrap ${searchOpen ? "open" : ""}`}>
+          <button
+            type="button"
+            className="help-search-btn"
+            aria-label={searchOpen ? "Hide search" : "Search help"}
+            aria-expanded={searchOpen}
+            onClick={() =>
+              setSearchOpen((prev) => {
+                const next = !prev;
+                if (!next) setQuery("");
+                return next;
+              })
+            }
+          >
+            🔍
+          </button>
+          <div className="help-search-panel">
+            <input
+              ref={inputRef}
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search help… (e.g. Erlang, backlog, shrinkage)"
+              aria-label="Search help"
+            />
+          </div>
+        </div>
+      </div>
+
+      <section className="help-card">
+        <h2>Table of Contents</h2>
+        {visibleToc.length ? (
+          <ul className="help-toc">
+            {visibleToc.map((item) => (
+              <li key={item.id}>
+                <a href={`#${item.id}`} onClick={(e) => onNav(e, item.id)}>
+                  {item.label}
+                </a>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>No topics match “{query}”.</p>
+        )}
+      </section>
+
+      {visible.map((section) => (
+        <section key={section.id} id={section.id} className="help-card">
+          <h2>{section.title}</h2>
+          {section.body ? <p>{section.body}</p> : null}
+          {section.media ? (
+            <div className="help-media">
+              <video controls width="100%">
+                <source src="/assets/help/quickstart.mp4" type="video/mp4" />
+              </video>
+              <div className="help-media-note">
+                Place /assets/help/quickstart.mp4 and /assets/help/screen-*.png to enable media.
+              </div>
+            </div>
+          ) : null}
+          {section.bullets ? (
+            <ul>
+              {section.bullets.map((bullet) => (
+                <li key={bullet}>{bullet}</li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ))}
+
+      {showTop ? (
+        <button
+          type="button"
+          className="help-fab"
+          aria-label="Back to top"
+          onClick={() => smoothScrollTo("top")}
+        >
+          ↑ Top
+        </button>
+      ) : null}
+    </div>
+  );
+}

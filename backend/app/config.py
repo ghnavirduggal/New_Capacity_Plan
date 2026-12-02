@@ -29,11 +29,17 @@ class Settings:
     oidc_audience: str | None = None
     oidc_jwks_url: str | None = None
     roles_claim: str = "roles"
+    name_claim: str = "name"
+    email_claim: str = "email"
+    tenant_claim: str | None = None
+    tenant_key: str = "default"
+    database_url: str | None = None
+    db_pool_max: int = 10
     cors_origins: list[str] = field(default_factory=list)
     allowed_hosts: list[str] = field(default_factory=lambda: ["*"])
-    max_upload_bytes: int = 2 * 1024 * 1024
-    max_body_bytes: int = 5 * 1024 * 1024
-    rate_limit_per_minute: int = 120
+    max_upload_bytes: int = 10 * 1024 * 1024
+    max_body_bytes: int = 25 * 1024 * 1024
+    rate_limit_per_minute: int = 600
 
     @property
     def is_dev(self) -> bool:
@@ -60,9 +66,15 @@ def load_settings() -> Settings:
         oidc_jwks_url=os.environ.get("OIDC_JWKS_URL")
         or (f"{issuer.rstrip('/')}/.well-known/jwks.json" if issuer else None),
         roles_claim=os.environ.get("OIDC_ROLES_CLAIM", "roles"),
-        cors_origins=_list("CORS_ORIGINS", "http://localhost:5173" if env == "development" else ""),
+        name_claim=os.environ.get("OIDC_NAME_CLAIM", "name"),
+        email_claim=os.environ.get("OIDC_EMAIL_CLAIM", "email"),
+        tenant_claim=os.environ.get("OIDC_TENANT_CLAIM") or None,
+        tenant_key=os.environ.get("TENANT_KEY", "default"),
+        database_url=os.environ.get("DATABASE_URL") or None,
+        db_pool_max=int(os.environ.get("DB_POOL_MAX", 10)),
+        cors_origins=_list("CORS_ORIGINS", ""),
         allowed_hosts=_list("ALLOWED_HOSTS", "*" if env == "development" else "localhost"),
-        max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", 2 * 1024 * 1024)),
-        max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 5 * 1024 * 1024)),
-        rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 120)),
+        max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
+        max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
+        rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
     )

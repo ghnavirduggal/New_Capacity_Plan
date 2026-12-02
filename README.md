@@ -1,43 +1,61 @@
-# Capacity Plan
+# CAP-CONNECT — Capacity Planning
 
-Contact-centre workforce capacity planning. Load an interval forecast (calls and AHT), and the app
-works out agents per interval with **Erlang C**, applies an occupancy cap and shrinkage, and rolls
-up to daily hours, **weekly required FTE** and the gap against current headcount.
+Contact-centre capacity planning: the forecasting team shares demand, planners manage supply
+(roster, hiring classes, training and nesting, attrition, shrinkage, overtime, seats, budgets)
+and see requirement against supply at interval, day, week or month.
 
-Built security-first: OIDC/JWT auth and RBAC on every endpoint, hardened HTTP, and PostgreSQL
-**Row-Level Security** enforcing tenant and group isolation in the database itself.
-See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the architecture, layer-by-layer
-security controls, the RLS model and the threat model.
+* UI ported from CAP-CONNECT (Next.js), without the Forecasting workspace.
+* Plan types: Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction, and
+  **FTE Demand Based**. FTE Demand Based takes productive and/or total FTE from the forecasting
+  team at any grain and derives the missing one from shrinkage.
+* Security at every layer: OIDC sign-in with PKCE, per-request CSP, API role gates, and
+  PostgreSQL **row-level security** by tenant and business area, with an append-only audit trail.
+
+See **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for the architecture, security controls,
+data model, calculation method and threat model.
 
 ```
-backend/    FastAPI API: Erlang C engine, planning, auth/RBAC, hardening
-frontend/   React + TypeScript SPA (Vite), OIDC PKCE login
-db/         PostgreSQL migrations with RLS policies, roles and audit trail
+frontend/   Next.js app (pages, components, OIDC auth, API client)
+backend/    FastAPI API: routers, calculation engine (app/calc), RLS-scoped DB access
+db/         PostgreSQL migrations: roles, schema, RLS policies, triggers
 docs/       Architecture & security design
-samples/    Example forecast CSV
+samples/    Example files
 ```
 
 ## Run locally
 
-Requires Python 3.12+ and Node 20+. Authentication is disabled **for local development only**.
-The API refuses to start with auth disabled unless `APP_ENV=development`.
+Requires Python 3.12+, Node 20+ and PostgreSQL 15+. Sign-in is disabled **for local development
+only**: the API refuses to start that way unless `APP_ENV=development`.
 
-**API** (http://localhost:8000, docs at `/docs` in development only):
+**1. Database** (one-off, with an admin connection):
 
 ```bash
 cd backend
 python3 -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
-APP_ENV=development AUTH_DISABLED=true .venv/bin/uvicorn app.main:create_app --factory --reload
+.venv/bin/python -m scripts.init_db --admin-dsn "host=localhost user=postgres dbname=postgres" --db capacity --tenant-key default --app-password devonly
 ```
 
-**Web app** (http://localhost:5173, proxies `/api` to the API):
+**2. API** (http://localhost:8000):
+
+```bash
+cd backend
+APP_ENV=development AUTH_DISABLED=true TENANT_KEY=default DATABASE_URL="host=localhost dbname=capacity user=capacity_app password=devonly" .venv/bin/uvicorn app.main:create_app --factory --reload
+```
+
+**3. Web app** (http://localhost:3000):
 
 ```bash
 cd frontend
-cp .env.example .env.development.local
+cp .env.example .env.local
 npm install
 npm run dev
+```
+
+Or run the whole stack with Docker (local only, sign-in disabled):
+
+```bash
+docker compose up --build
 ```
 
 ## Tests
@@ -46,26 +64,31 @@ npm run dev
 cd backend && .venv/bin/pytest -q
 ```
 
-This runs the Erlang C maths (checked against the closed-form formula), the planning roll-ups,
-CSV parsing, API security (bad and forged tokens, RBAC, headers, size and rate limits, CORS),
-and the **database RLS suite**. The RLS suite starts a throwaway PostgreSQL if one is installed,
-or uses `RLS_TEST_ADMIN_DSN`; otherwise it is skipped.
+The suite covers:
+* the calculation engine, with hand-checked numbers for every plan type and grain;
+* API security: tokens, roles, headers and limits;
+* database RLS, connecting as the real runtime role;
+* end-to-end API-plus-database flows.
 
-## Forecast CSV format
+The database tests start a throwaway PostgreSQL if one is installed, or use `RLS_TEST_ADMIN_DSN`.
 
-```csv
-start,calls,aht
-2026-01-05 08:00,42,290
-2026-01-05 08:30,61,295
-```
+## FTE demand file format
 
-`start` may instead be separate `date` + `time` columns. `aht` (seconds) is optional and falls
-back to the default AHT. Header synonyms such as `volume`, `offered` and `interval` are accepted.
-Max 2 MB, UTF-8.
+| Column | Notes |
+|---|---|
+| `date` / `week` / `month` | Date of the day, the week's Monday, or the month's first day |
+| `interval` | Optional `HH:MM`. Voice and Chat only, never Back Office |
+| `productive_fte` | FTE on task, before shrinkage |
+| `total_fte` | FTE including shrinkage |
+| `shrinkage_pct` | Optional. Falls back to the page's default |
+
+Templates for each grain can be downloaded from the **FTE Demand** page.
 
 ## Production configuration
 
-Set `OIDC_ISSUER`, `OIDC_AUDIENCE` (and optionally `OIDC_JWKS_URL`, `OIDC_ROLES_CLAIM`),
-`ALLOWED_HOSTS` and `CORS_ORIGINS` on the API, and `VITE_OIDC_AUTHORITY` / `VITE_OIDC_CLIENT_ID`
-at frontend build time. Tokens need a `roles` claim containing `capacity.viewer`,
-`capacity.planner` or `capacity.admin`. See `docs/ARCHITECTURE.md` §7.
+* **API:** set `OIDC_ISSUER`, `OIDC_AUDIENCE`, `DATABASE_URL` (as `capacity_app`, TLS),
+  `ALLOWED_HOSTS`, and either `TENANT_KEY` or `OIDC_TENANT_CLAIM`.
+* **Web:** build with `NEXT_PUBLIC_OIDC_AUTHORITY` and `NEXT_PUBLIC_OIDC_CLIENT_ID`, and set
+  `BACKEND_URL` at runtime.
+* **Tokens** carry roles in the `roles` claim: `capacity.viewer`, `capacity.planner` or
+  `capacity.admin`. Each can be scoped to one business area, e.g. `capacity.planner@Retail`.

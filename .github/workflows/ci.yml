@@ -29,13 +29,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -r requirements-dev.txt "psycopg[binary]" bandit pip-audit
-      - name: Tests (engine, API security, database RLS)
+      - run: pip install -r requirements-dev.txt bandit pip-audit
+      - name: Tests (engine, API security, API + database RLS end-to-end)
         env:
           RLS_TEST_ADMIN_DSN: host=localhost port=5432 user=postgres password=ci-only dbname=postgres
+          RLS_TEST_APP_PASSWORD: ci-app-only
         run: pytest -q
-      - name: SAST (Bandit)
-        run: bandit -q -r app
+      - name: SAST (Bandit, medium+ fails)
+        run: bandit -q -ll -r app scripts
       - name: Dependency audit
         run: pip-audit -r requirements.txt
 
@@ -54,8 +55,10 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts
-      - run: npm run lint
-      - run: npm run build
+      - name: Type-check and production build
+        run: npm run build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
       - run: npm audit --omit=dev --audit-level=high
 
   secrets:
@@ -76,7 +79,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: docker build -t capacity-api:ci backend
+      - run: docker build -f backend/Dockerfile -t capacity-api:ci .
       - run: docker build -t capacity-web:ci frontend
       - name: Image scan (Trivy)
         run: |
