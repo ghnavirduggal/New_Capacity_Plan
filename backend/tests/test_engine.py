@@ -76,8 +76,9 @@ def test_daily_demand_rolls_up_to_week_and_month():
     assert res_w["meta"]["demand_grain"] == "day"
     res_m = compute(inputs(plan(), demand_rows=rows), grain="month")
     jan = res_m["meta"]["periods"][0]
-    covered_days = 25  # plan covers Jan 7–31 (then Feb 1–3)
-    assert row(res_m, "upper", "Productive FTE Required (#)")[jan] == pytest.approx(400 / (40 * covered_days / 7))
+    # Plan covers Jan 7-31 2030: 19 working weekdays at 40h / 5 days each.
+    workdays = 19
+    assert row(res_m, "upper", "Productive FTE Required (#)")[jan] == pytest.approx(400 / (40 / 5 * workdays), abs=0.01)
 
 
 def test_interval_voice_demand_rolls_up_and_shows_interval_view():

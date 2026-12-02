@@ -319,10 +319,10 @@ export default function NewHirePage() {
           <h2>New Hire Summary</h2>
           <div className="newhire-actions">
             <label className="upload-box newhire-upload">
-              <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => handleUpload(event.target.files?.[0])} />
+              <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleUpload(event.target.files?.[0]); file.value = ""; }} />
               <span>⬆️ Upload CSV/Excel</span>
             </label>
-            <button type="button" className="btn btn-primary" onClick={handleSave}>
+            <button type="button" className="btn btn-primary" onClick={handleSave} disabled={!tableRows.length}>
               Save
             </button>
             <div className="newhire-message">{message}</div>

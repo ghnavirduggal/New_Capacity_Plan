@@ -52,6 +52,26 @@ export function fillAccessibleNames(root: ParentNode = document) {
     const title = btn.getAttribute("title") || btn.querySelector("[title]")?.getAttribute("title") || "";
     if (title) btn.setAttribute("aria-label", title);
   });
+  // Clickable <div class="tab"> controls: expose as tabs and make them
+  // reachable and operable from the keyboard (Enter / Space).
+  root.querySelectorAll<HTMLElement>("div.tab, span.tab").forEach((tab) => {
+    if (tab.dataset.a11yTab) return;
+    tab.dataset.a11yTab = "1";
+    if (!tab.getAttribute("role")) tab.setAttribute("role", "tab");
+    if (!tab.hasAttribute("tabindex")) tab.tabIndex = 0;
+    tab.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        tab.click();
+      }
+    });
+  });
+  root.querySelectorAll<HTMLElement>("[role=tab]").forEach((tab) => {
+    tab.setAttribute("aria-selected", tab.classList.contains("active") ? "true" : "false");
+  });
+  root.querySelectorAll(".tabs").forEach((list) => {
+    if (list.querySelector("[role=tab]") && !list.getAttribute("role")) list.setAttribute("role", "tablist");
+  });
   root.querySelectorAll(SCROLLERS).forEach((el) => {
     const box = el as HTMLElement;
     if (box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1) {
@@ -74,7 +94,7 @@ export function watchAccessibleNames(): () => void {
       requestAnimationFrame(run);
     }
   });
-  obs.observe(document.body, { childList: true, subtree: true });
+  obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
   run();
   return () => obs.disconnect();
 }

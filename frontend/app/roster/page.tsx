@@ -360,8 +360,8 @@ export default function RosterPage() {
       <section className="section gauravi">
         <h2>Upload Filled Roster</h2>
         <div className="upload-box roster-upload">
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => handleUpload(event.target.files?.[0] ?? null)} />
-          <button type="button" className="btn btn-primary" onClick={saveRoster}>
+          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
+          <button type="button" className="btn btn-primary" onClick={saveRoster} disabled={!wideRows.length}>
             Save
           </button>
         </div>

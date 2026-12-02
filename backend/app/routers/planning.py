@@ -383,6 +383,8 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
         _capture_inputs(db, pid, base, rows)
         save_table(db, pid, name, rows)
     elif name in NON_GRAIN:
+        if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
+            raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
         save_table(db, pid, name, rows)
         if name in ("emp", "nh_classes"):
             db.activity(f"updated {'roster' if name == 'emp' else 'new hire classes'}", name, pid)
@@ -429,6 +431,50 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         save_table(db, pid, f"upper{suffix}", result["upper"])
     return {"status": "ready", "job": {"cached": False, "meta": result["meta"]},
             "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": result["meta"]}}
+
+
+@router.get("/api/planning/plan/debug")
+def plan_dataflow(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    """Which data from the other pages feeds this plan (Options > Dataflow)."""
+    from ..calc.engine import shrinkage_rows_for
+    from ..calc.loader import settings_scope_keys
+    from ..calc.util import plan_channels
+
+    plan = get_plan(db, plan_id)
+    inp = load_inputs(db, plan)
+    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    settings_scopes = []
+    for k in keys:
+        versions = ds_get(db, "settings", k)
+        if versions:
+            settings_scopes.append({"scope": k, "versions": [v.get("effective_date") for v in versions if isinstance(v, dict)][-10:]})
+
+    def span(rows: list[dict], *fields: str) -> dict:
+        dates = sorted(str(r.get(f)) for r in rows for f in fields if r.get(f))
+        return {"rows": len(rows), "from": dates[0] if dates else None, "to": dates[-1] if dates else None}
+
+    shr = shrinkage_rows_for(plan, plan_channels(plan.get("channel")), inp.shrinkage_weekly)
+    return {
+        "plan": {k: plan.get(k) for k in ("id", "plan_name", "plan_type", "business_area", "sub_business_area", "channel", "location", "site",
+                                          "start_week", "end_week")},
+        "sources": {
+            "settings": {"page": "Default Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
+            "fte_demand": {"page": "FTE Demand", **span(inp.demand_rows, "date"),
+                           "grain": inp.demand_rows[0].get("_grain") if inp.demand_rows else None},
+            "volume_aht": {"page": "Uploads (volume / AHT)", **{k: len(v) for k, v in inp.timeseries.items()}},
+            "budget": {"page": "Budget", **span(inp.budget_rows, "week")},
+            "shrinkage": {"page": "Upload Shrinkage", **span(shr, "week"), "all_uploaded_rows": len(inp.shrinkage_weekly)},
+            "attrition": {"page": "Upload Shrinkage (attrition)", **span(inp.attrition_weekly, "week")},
+            "holidays": {"page": "Default Settings (holidays)", "rows": len(inp.holidays)},
+            "roster": {"page": "Plan > Employee Roster", "rows": len(inp.roster)},
+            "schedule": {"page": "Employee Roster (shifts)", **span(inp.schedule, "date")},
+            "new_hire_classes": {"page": "Plan > New Hire", "rows": len(inp.classes),
+                                 "grads": sum(to_float(c.get("grads_needed"), 0.0) or 0.0 for c in inp.classes)},
+            "grid_overrides": {"page": "Plan grid edits", **{t: sum(len(v) for v in m.values()) for t, m in inp.overrides.items()}},
+        },
+        "dep_changed": [],
+    }
 
 
 @router.get("/api/planning/plan/whatif")
@@ -864,6 +910,79 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
     return out
 
 
+# How a metric combines across plans in a business-area roll-up.
+AHT_VOLUME = {"Forecast AHT/SUT": "Forecast", "Actual AHT/SUT": "Actual Volume", "Budgeted AHT/SUT": "Forecast",
+              "AHT/SUT": "Billable Txns"}
+RATIO_OF_SUMS = {"Recruitment Achievement": ("Actual New Hire HC (#)", "Planned New Hire HC (#)"),
+                 "Seat Utilization %": ("Seats Required (#)", "Seats Available (#)")}
+RATE_WORDS = ("%", "Ratio", "Service Level", "Occupancy")
+RATE_INPUTS = {"Shrinkage", "Training", "Efficiency"}   # percentages typed into FTE/billable plans
+
+
+def _combine_kind(table: str, metric: str) -> str:
+    if metric in AHT_VOLUME:
+        return "aht"
+    if metric in RATIO_OF_SUMS:
+        return "ratio_of_sums"
+    if any(w in metric for w in RATE_WORDS) or metric in RATE_INPUTS or (table in ("shr", "attr", "ratio") and "Variance" in metric):
+        return "weighted"
+    return "sum"
+
+
+def combine_plan_results(results: list[dict]) -> dict:
+    """Combine computed plans: sum counts, volume-weight AHT, FTE-weight rates."""
+    def rows_of(res: dict, table: str) -> list[dict]:
+        return res["upper"] if table == "upper" else res["tables"].get(table, [])
+
+    weights: list[dict[str, float]] = []
+    for res in results:
+        req = _series(res["upper"], REQ_METRICS)
+        weights.append(req)
+    tables = sorted({t for res in results for t in res["tables"]})
+    out: dict[str, list[dict]] = {}
+    for table in ["upper", *tables]:
+        order: list[str] = []
+        for res in results:
+            for r in rows_of(res, table):
+                if r["metric"] not in order:
+                    order.append(r["metric"])
+        lookup = [{r["metric"]: r for r in rows_of(res, table)} for res in results]
+        fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
+        combined = []
+        for m in order:
+            kind = _combine_kind(table, m)
+            periods = sorted({k for lk in lookup for k, v in (lk.get(m) or {}).items() if k != "metric" and isinstance(v, (int, float))})
+            row: dict[str, Any] = {"metric": m}
+            for p in periods:
+                vals = [(i, lk[m].get(p)) for i, lk in enumerate(lookup) if m in lk and isinstance(lk[m].get(p), (int, float))]
+                if kind == "sum":
+                    row[p] = round(sum(v for _, v in vals), 2)
+                elif kind == "aht":
+                    vol_m = AHT_VOLUME[m]
+                    num = den = 0.0
+                    for i, v in vals:
+                        w = to_float((fw_lookup[i].get(vol_m) or lookup[i].get(vol_m) or {}).get(p), 0.0) or 0.0
+                        num += v * w
+                        den += w
+                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+                elif kind == "ratio_of_sums":
+                    a_m, b_m = RATIO_OF_SUMS[m]
+                    a = sum(to_float((lookup[i].get(a_m) or {}).get(p), 0.0) or 0.0 for i in range(len(results)))
+                    b = sum(to_float((lookup[i].get(b_m) or {}).get(p), 0.0) or 0.0 for i in range(len(results)))
+                    row[p] = round(a / b * 100, 2) if b else None
+                else:
+                    num = den = 0.0
+                    for i, v in vals:
+                        w = weights[i].get(p, 0.0) or 0.0
+                        num += v * w
+                        den += w
+                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+            combined.append(row)
+        out[table] = combined
+    upper = out.pop("upper")
+    return {"upper": upper, "tables": out}
+
+
 @router.post("/api/planning/rollup")
 def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     ba = text(payload.get("business_area") or payload.get("ba"))
@@ -873,33 +992,15 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     plans = list_plans(db, ba=ba, status=payload.get("status_filter") or "current")
     if not plans:
         return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain}}
-    summed: dict[str, dict[str, dict[str, float]]] = {}
-    upper: dict[str, dict[str, float]] = {}
-    order: dict[str, list[str]] = {}
-    for p in plans:
-        res = compute(load_inputs(db, p), grain)
-        for r in res["upper"]:
-            u = upper.setdefault(r["metric"], {})
-            for k, v in r.items():
-                if k != "metric" and isinstance(v, (int, float)) and "Service Level" not in r["metric"]:
-                    u[k] = u.get(k, 0.0) + v
-        for t, rows in res["tables"].items():
-            order.setdefault(t, [])
-            for r in rows:
-                if r["metric"] not in order[t]:
-                    order[t].append(r["metric"])
-                if "%" in r["metric"] or "Ratio" in r["metric"]:
-                    continue  # percentages/ratios don't sum
-                m = summed.setdefault(t, {}).setdefault(r["metric"], {})
-                for k, v in r.items():
-                    if k != "metric" and isinstance(v, (int, float)):
-                        m[k] = m.get(k, 0.0) + v
-    tables = {t: [{"metric": m, **{k: round(v, 2) for k, v in summed.get(t, {}).get(m, {}).items()}} for m in ms] for t, ms in order.items()}
-    upper_rows = [{"metric": m, **{k: round(v, 2) for k, v in vals.items()}} for m, vals in upper.items()]
-    return {"status": "ready", "data": {"tables": tables, "upper": upper_rows, "grain": grain, "plans": len(plans)}}
+    results = [compute(load_inputs(db, p), grain) for p in plans]
+    combined = combine_plan_results(results)
+    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans)}}
 
 
-def _scope_balance(rows: list[dict]) -> list[dict]:
+def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
+    """Average required/supply per plan. With n_periods, a plan that does not
+    cover every period counts as zero there, so the per-plan figures add up to
+    the portfolio averages."""
     agg: dict[int, dict] = {}
     for r in rows:
         a = agg.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "ba": r["ba"], "sba": r["sba"],
@@ -909,16 +1010,17 @@ def _scope_balance(rows: list[dict]) -> list[dict]:
         a["n"] += 1
     out = []
     for a in agg.values():
-        n = max(a.pop("n"), 1)
+        n = max(n_periods or a.pop("n"), 1)
+        a.pop("n", None)
         req, sup = a["required_fte"] / n, a["supply_fte"] / n
         out.append({**a, "required_fte": round(req, 2), "supply_fte": round(sup, 2), "gap_fte": round(sup - req, 2),
                     "shortfall_fte": round(max(req - sup, 0), 2), "surplus_fte": round(max(sup - req, 0), 2)})
     return out
 
 
-def workforce_preview(rows: list[dict], policy: dict) -> dict:
+def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None) -> dict:
     """Greedy cross-skill rebalancing: surplus scopes lend to shortfall scopes."""
-    balance = _scope_balance(rows)
+    balance = _scope_balance(rows, n_periods)
     eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
     max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
     locked = {str(x).strip().lower() for x in policy.get("lock_critical_teams") or []}
