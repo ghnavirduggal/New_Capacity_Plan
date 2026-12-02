@@ -5627,6 +5627,26 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
   .rollup-tile strong { font-size: 18px; }
   .sd-legend { gap: 8px; }
 }
+/* Phones: the rail becomes an off-canvas drawer opened from the burger.
+   Closed = moved off-screen and visibility:hidden, so its links leave the tab
+   order; content uses the full width. */
+@media (max-width: 720px) {
+  .app-shell.sidebar-collapsed, .app-shell.sidebar-expanded { --sidebar-width: 0px; }
+  .sidebar {
+    width: 280px !important;
+    max-width: 85vw;
+    /* Pin to both edges: the UI-wide zoom makes vh/dvh heights fall short. */
+    top: 0; bottom: 0; height: auto;
+    transition: transform 0.24s var(--ease), visibility 0s linear 0.24s;
+  }
+  .sidebar.collapsed { transform: translateX(-100%); visibility: hidden; box-shadow: none; }
+  .sidebar.expanded { transform: none; visibility: visible; transition: transform 0.24s var(--ease), visibility 0s; z-index: 60; }
+  .sidebar-backdrop { position: fixed; inset: 0; background: rgba(7, 20, 42, 0.45); z-index: 55; }
+  .app-shell.sidebar-expanded .plan-options-toggle { display: none; }
+}
+@media (max-width: 720px) and (prefers-reduced-motion: reduce) {
+  .sidebar, .sidebar.expanded { transition: none; }
+}
 /* Dark-mode contrast fixes (WCAG AA 4.5:1) */
 html[data-theme="dark"] .user-email { opacity: 1; }
 html[data-theme="dark"] .ws-caption { color: var(--muted); }
