@@ -43,17 +43,43 @@ def main() -> None:
     info = psycopg.conninfo.conninfo_to_dict(args.admin_dsn)
     info["dbname"] = args.db
     with psycopg.connect(psycopg.conninfo.make_conninfo(**info), autocommit=True) as c:
-        exists = c.execute("SELECT to_regclass('app.plans') IS NOT NULL").fetchone()[0]
-        if not exists:
-            c.execute("SET ROLE capacity_owner")
-            c.execute((MIGRATIONS / "001_init.sql").read_text())
-            c.execute("RESET ROLE")
-            print("schema created")
+        c.execute("SET ROLE capacity_owner")
+        apply_migrations(c)
+        c.execute("RESET ROLE")
         c.execute(
             "INSERT INTO app.tenants (tenant_key, name) VALUES (%s, %s) ON CONFLICT (tenant_key) DO NOTHING",
             (args.tenant_key, args.tenant_name),
         )
         print(f"tenant '{args.tenant_key}' ready")
+
+
+def migration_files() -> list[Path]:
+    """Schema migrations (001 onwards) in order; 000_bootstrap runs separately."""
+    return sorted(p for p in MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql") if not p.name.startswith("000_"))
+
+
+def apply_migrations(c) -> None:
+    """Apply every migration not yet recorded in app.schema_migrations (run as capacity_owner).
+
+    Databases created before migrations were tracked already contain 001, so it
+    is recorded rather than re-run.
+    """
+    files = migration_files()
+    first, rest = files[0], files[1:]
+    if not c.execute("SELECT to_regclass('app.plans') IS NOT NULL").fetchone()[0]:
+        c.execute(first.read_text())
+        print(f"applied {first.name}")
+    # Bookkeeping only: no grants, so the API role cannot read or change it.
+    c.execute("CREATE TABLE IF NOT EXISTS app.schema_migrations ("
+              " version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
+    c.execute("REVOKE ALL ON app.schema_migrations FROM PUBLIC")
+    c.execute("INSERT INTO app.schema_migrations (version) VALUES (%s) ON CONFLICT DO NOTHING", (first.name,))
+    applied = {r[0] for r in c.execute("SELECT version FROM app.schema_migrations").fetchall()}
+    for path in rest:
+        if path.name not in applied:
+            c.execute(path.read_text())
+            c.execute("INSERT INTO app.schema_migrations (version) VALUES (%s)", (path.name,))
+            print(f"applied {path.name}")
 
 
 if __name__ == "__main__":

@@ -75,7 +75,9 @@ def create_database(admin_dsn: str, tenants: dict[str, str]) -> dict[str, str]:
     su_dsn = psycopg.conninfo.make_conninfo(**base)
     with psycopg.connect(su_dsn, autocommit=True) as c:
         c.execute("SET ROLE capacity_owner")
-        c.execute((MIGRATIONS / "001_init.sql").read_text())
+        for path in sorted(MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql")):
+            if not path.name.startswith("000_"):
+                c.execute(path.read_text())
         c.execute("RESET ROLE")
         for key, label in tenants.items():
             c.execute("INSERT INTO app.tenants (tenant_key, name) VALUES (%s, %s)", (key, label))

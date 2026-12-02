@@ -9,6 +9,7 @@ import Icon from "./Icon";
 import { logPageVisit } from "../../lib/activity";
 import { apiGet, apiPatch } from "../../lib/api";
 import { signOut as oidcSignOut } from "../../lib/auth";
+import { resizePhoto } from "../../lib/image";
 
 interface AppShellProps {
   title?: string;
@@ -95,11 +96,15 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
     { label: "Location", value: userInfo.location || userInfo.site || userInfo.country || "" }
   ].filter((f) => String(f.value || "").trim());
 
-  const onPickPhoto = (file?: File | null) => {
+  const onPickPhoto = async (file?: File | null) => {
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setLocalPhoto(String(reader.result || ""));
-    reader.readAsDataURL(file);
+    setProfileError("");
+    try {
+      // Shrunk and re-encoded in the browser (strips EXIF, stays under the API's 256 KB limit).
+      setLocalPhoto(await resizePhoto(file));
+    } catch (err: any) {
+      setProfileError(err?.message || "Could not use that image.");
+    }
   };
 
   const openProfile = () => {
