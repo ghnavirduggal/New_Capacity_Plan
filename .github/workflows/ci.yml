@@ -8,6 +8,13 @@ on:
 permissions:
   contents: read
 
+# This repository uses SHA-256 object IDs. actions/checkout only recognises
+# 40-character SHA-1 IDs as commits, so checking out by SHA (its default for
+# pull requests) fails with "couldn't find remote ref". Check out by branch
+# name instead: the PR head branch for pull requests, the pushed ref otherwise.
+env:
+  CHECKOUT_REF: ${{ github.head_ref || github.ref_name }}
+
 jobs:
   backend:
     runs-on: ubuntu-latest
@@ -25,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.CHECKOUT_REF }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -48,6 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.CHECKOUT_REF }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -66,6 +75,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.CHECKOUT_REF }}
           fetch-depth: 0
           persist-credentials: false
       - name: Secret scan (gitleaks)
@@ -78,6 +88,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.CHECKOUT_REF }}
           persist-credentials: false
       - run: docker build -f backend/Dockerfile -t capacity-api:ci .
       - run: docker build -t capacity-web:ci frontend
