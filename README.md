@@ -8,6 +8,9 @@ and see requirement against supply at interval, day, week or month.
 * Plan types: Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction, and
   **FTE Demand Based**. FTE Demand Based takes productive and/or total FTE from the forecasting
   team at any grain and derives the missing one from shrinkage.
+* **Capacity Roll-up** by business hierarchy (Business Area › Sub Business Area › LOB › Site) and by
+  location, with net over/under and gross hiring need; charts of required vs supply on plans,
+  roll-ups and the FTE Demand page; light/dark theme; WCAG 2.1 AA checked.
 * Security at every layer: OIDC sign-in with PKCE, per-request CSP, API role gates, and
   PostgreSQL **row-level security** by tenant and business area, with an append-only audit trail.
 

@@ -1,9 +1,10 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "../_components/AppShell";
 import DataTable from "../_components/DataTable";
-import LineChart from "../_components/LineChart";
+import SupplyDemandChart from "../_components/SupplyDemandChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
@@ -66,6 +67,7 @@ export default function DemandPage() {
   const [message, setMessage] = useState("");
   const [scopes, setScopes] = useState<ScopeSummary[]>([]);
   const [dirty, setDirty] = useState(false);
+  const [linkedPlans, setLinkedPlans] = useState<Array<{ id: number; plan_name: string; status: string; start_week: string; end_week: string; site: string }>>([]);
 
   const scopeReady = Boolean(ba.trim() && sba.trim() && channel.trim());
   const isBackOffice = channel === "Back Office";
@@ -100,6 +102,28 @@ export default function DemandPage() {
   useEffect(() => {
     if (isBackOffice && templateGrain === "interval") setTemplateGrain("day");
   }, [isBackOffice, templateGrain]);
+
+  // FTE Demand Based plans that use the demand for the selected scope.
+  useEffect(() => {
+    if (!ba.trim() || !sba.trim() || !channel.trim()) {
+      setLinkedPlans([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ ba: ba.trim(), sba: sba.trim(), channel, status: "current" });
+      if (site.trim()) q.set("site", site.trim());
+      apiGet<{ plans?: Array<Record<string, any>> }>(`/api/planning/plan?${q.toString()}`)
+        .then((res) =>
+          setLinkedPlans(
+            (res.plans ?? [])
+              .filter((p) => p.plan_type === "FTE Demand Based")
+              .map((p) => ({ id: p.id, plan_name: p.plan_name, status: p.status, start_week: p.start_week, end_week: p.end_week, site: p.site }))
+          )
+        )
+        .catch(() => setLinkedPlans([]));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [ba, sba, channel, site]);
 
   const loadSaved = async (key?: string) => {
     const [b, s, c, st] = key ? key.split("|") : [ba, sba, channel, site];
@@ -315,7 +339,7 @@ export default function DemandPage() {
               {rows.length ? <span className="muted"> · {rows.length.toLocaleString()} rows{dirty ? " · unsaved changes" : ""}</span> : null}
             </div>
             <div>
-              <select className="select" value={mode} onChange={(e) => setMode(e.target.value as "replace" | "append")}>
+              <select className="select" aria-label="Save mode" value={mode} onChange={(e) => setMode(e.target.value as "replace" | "append")}>
                 <option value="replace">Replace saved demand</option>
                 <option value="append">Append / update dates</option>
               </select>
@@ -326,10 +350,46 @@ export default function DemandPage() {
           </div>
           {message ? <div className="budget-message">{message}</div> : null}
 
+          {scopeReady ? (
+            <div className="demand-linked">
+              <div className="label" style={{ fontWeight: 600 }}>FTE Demand Based plans using this scope</div>
+              {linkedPlans.length ? (
+                <ul>
+                  {linkedPlans.map((p) => (
+                    <li key={p.id}>
+                      <Link href={`/plan/${p.id}`} className="link-button">{p.plan_name}</Link>
+                      <span className="forecast-muted"> · {p.site || "all sites"} · {p.start_week} to {p.end_week}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="forecast-muted">
+                  No current FTE Demand Based plan for this scope yet. Create one in the Planning Workspace with the same Business Area,
+                  Sub Business Area, Channel{site.trim() ? " and Site" : ""}.
+                </div>
+              )}
+              <Link className="btn btn-light" style={{ marginTop: 8 }}
+                href={`/rollup?dim=business&grain=week&ba=${encodeURIComponent(ba.trim())}&sba=${encodeURIComponent(sba.trim())}`}>
+                View roll-up for {sba.trim()}
+              </Link>
+            </div>
+          ) : null}
+
           {chart ? (
             <div style={{ marginTop: 16 }}>
               <div className="label">{grain === "month" ? "Monthly" : "Weekly"} FTE (assumes 30-min intervals, 8 h day, 40 h week; plan detail uses each plan&apos;s settings)</div>
-              <LineChart data={chart} />
+              <SupplyDemandChart
+                periods={chart.x}
+                series={{
+                  required: chart.series[1].points.map((pt) => pt.y),
+                  supply: chart.series[0].points.map((pt) => pt.y)
+                }}
+                dateMode={grain === "month" ? "month" : "week"}
+                labels={{ required: "Total FTE (incl. shrinkage)", supply: "Productive FTE" }}
+                title="FTE demand"
+                demandOnly
+                height={260}
+              />
             </div>
           ) : null}
 

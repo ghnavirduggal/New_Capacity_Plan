@@ -1,0 +1,140 @@
+"""Hierarchy and location roll-ups.
+
+Business view:  Organisation > Business Area > Sub Business Area > LOB (channel) > Site
+Location view:  Organisation > Location > Site
+
+Each level returns period totals (required, supply, net over/under, gross
+shortfall = hiring need) for every current plan under it, plus a breakdown of
+the next level down for drill-down. Plans are read inside the caller's RLS
+context, so a roll-up only ever includes plans the caller may see.
+
+Net vs gross: net over/under = total supply - total required, which nets a
+surplus in one scope against a shortfall in another. Hiring need is the sum of
+each plan's own shortfall, because people can't always move between scopes.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+
+from ..db import Db, get_db
+from ..store import list_plans, text
+from .planning import _norm_grain, portfolio
+
+router = APIRouter()
+
+LEVELS = {
+    "business": [("ba", "business_area", "Business Area"), ("sba", "sub_business_area", "Sub Business Area"),
+                 ("channel", "channel", "LOB"), ("site", "site", "Site")],
+    "location": [("location", "location", "Location"), ("site", "site", "Site")],
+}
+
+
+def _norm(v: Any) -> str:
+    return str(v or "").strip().lower()
+
+
+def _label(v: Any) -> str:
+    return str(v or "").strip() or "(not set)"
+
+
+@router.post("/api/planning/rollup/hierarchy")
+def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    dimension = str(payload.get("dimension") or "business")
+    if dimension not in LEVELS:
+        raise HTTPException(422, "dimension must be 'business' or 'location'")
+    levels = LEVELS[dimension]
+    path_in = payload.get("path") or {}
+    if not isinstance(path_in, dict):
+        raise HTTPException(422, "path must be an object")
+    grain = _norm_grain(payload.get("grain"))
+    if grain == "interval":
+        grain = "day"
+
+    # The path must be a prefix of the hierarchy (no skipping levels).
+    path: list[tuple[str, str, str, str]] = []
+    for key, col, label in levels:
+        if key not in path_in or path_in.get(key) is None:
+            break
+        path.append((key, col, label, text(path_in.get(key))))
+    depth = len(path)
+    child = levels[depth] if depth < len(levels) else None
+
+    plans = [p for p in list_plans(db, status=payload.get("status") or "current")
+             if all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path)]
+    rows = portfolio(db, plans, grain)
+
+    # Period totals.
+    per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for r in rows:
+        t = per[r["date"]]
+        t["required"] += r["required_fte"]
+        t["supply"] += r["supply_fte"]
+        t["shortfall"] += max(r["required_fte"] - r["supply_fte"], 0.0)
+        if r.get("productive_fte") is not None:
+            t["productive"] += r["productive_fte"]
+    periods = sorted(per)
+    series = {
+        "required": [round(per[p]["required"], 2) for p in periods],
+        "supply": [round(per[p]["supply"], 2) for p in periods],
+        "over_under": [round(per[p]["supply"] - per[p]["required"], 2) for p in periods],
+        "hiring_need": [round(per[p]["shortfall"], 2) for p in periods],
+        "productive_required": [round(per[p]["productive"], 2) for p in periods],
+    }
+
+    # Breakdown of the next level down.
+    children = []
+    if child:
+        key, col, label = child
+        groups: dict[str, dict] = {}
+        plan_groups: dict[str, set[int]] = defaultdict(set)
+        for p in plans:
+            plan_groups[_norm(p[col])].add(p["id"])
+            groups.setdefault(_norm(p[col]), {"value": str(p[col] or "").strip(), "label": _label(p[col])})
+        by_plan_period: dict[int, dict[str, tuple[float, float]]] = defaultdict(dict)
+        for r in rows:
+            by_plan_period[r["plan_id"]][r["date"]] = (r["required_fte"], r["supply_fte"])
+        for gk, g in groups.items():
+            ids = plan_groups[gk]
+            tot: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+            for pid in ids:
+                for d, (rq, sp) in by_plan_period.get(pid, {}).items():
+                    tot[d][0] += rq
+                    tot[d][1] += sp
+                    tot[d][2] += max(rq - sp, 0.0)
+            n = max(len(tot), 1)
+            req = sum(v[0] for v in tot.values()) / n
+            sup = sum(v[1] for v in tot.values()) / n
+            children.append({
+                "key": key, "value": g["value"], "label": g["label"], "plans": len(ids),
+                "avg_required": round(req, 2), "avg_supply": round(sup, 2), "avg_over_under": round(sup - req, 2),
+                "peak_hiring_need": round(max((v[2] for v in tot.values()), default=0.0), 2),
+                "weeks_short": sum(1 for v in tot.values() if v[2] > 0.01),
+            })
+        children.sort(key=lambda c: (c["avg_over_under"], c["label"]))
+
+    plan_list = [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"], "business_area": p["business_area"],
+                  "sub_business_area": p["sub_business_area"], "channel": p["channel"], "location": p["location"], "site": p["site"]}
+                 for p in plans]
+    n = max(len(periods), 1)
+    return {
+        "dimension": dimension,
+        "grain": grain,
+        "path": [{"key": k, "label": lab, "value": v} for k, _c, lab, v in path],
+        "child_level": {"key": child[0], "label": child[2]} if child else None,
+        "periods": periods,
+        "series": series,
+        "summary": {
+            "plans": len(plans),
+            "avg_required": round(sum(series["required"]) / n, 2),
+            "avg_supply": round(sum(series["supply"]) / n, 2),
+            "avg_over_under": round(sum(series["over_under"]) / n, 2),
+            "peak_hiring_need": round(max(series["hiring_need"], default=0.0), 2),
+            "periods_short": sum(1 for v in series["hiring_need"] if v > 0.01),
+        },
+        "children": children,
+        "plan_list": plan_list,
+    }

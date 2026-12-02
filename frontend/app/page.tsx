@@ -134,6 +134,11 @@ function computeStatus(name: string, delta: number | null): string {
       return delta < 0 ? "Risk" : "Met";
     case "Handling Capacity":
       return delta < 0 ? "Risk" : "Met";
+    case "Hiring Need":
+      // A growing hiring need is bad
+      return delta > 0 ? "Risk" : "Met";
+    case "Productive FTE Required":
+      return "Watch";
     default:
       return "Watch";
   }
@@ -689,6 +694,13 @@ export default function HomePage() {
             lastActualCol,
             prevActualCol
           );
+          // FTE Demand Based plans have no volume/service-level metrics; show
+          // hiring need and productive requirement in those two tiles instead.
+          const isDemandPlan = primary.plan_type === "FTE Demand Based";
+          const needValue = metricValue(upper, ["Hiring Need (#)"], lastActualCol || undefined);
+          const needDelta = metricDelta(upper, ["Hiring Need (#)"], lastActualCol, prevActualCol);
+          const prodValue = metricValue(upper, ["Productive FTE Required (#)"], lastActualCol || undefined);
+          const prodDelta = metricDelta(upper, ["Productive FTE Required (#)"], lastActualCol, prevActualCol);
           const slValue = metricValue(upper, ["Projected Service Level"], lastActualCol || undefined);
           const slDelta = metricDelta(upper, ["Projected Service Level"], lastActualCol, prevActualCol);
           const capValue = metricValue(upper, ["Projected Handling Capacity (#)"], lastActualCol || undefined);
@@ -737,25 +749,50 @@ export default function HomePage() {
               status: computeStatus("Attrition", attrDelta),
               trend: metricSeries(attr, ["Actual Attrition %", "Planned Attrition %"], actualColumns)
             },
-            {
-              title: "Service Level",
-              value: formatValue(slValue),
-              delta: formatDelta(slDelta, "%"),
-              meta: kpiMeta,
-              tone: "teal",
-              status: computeStatus("Service Level", slDelta),
-              trend: metricSeries(upper, ["Projected Service Level"], actualColumns)
-            },
-            {
-              title: "Handling Capacity",
-              value: formatValue(capValue),
-              suffix: handlingCapacitySuffix,
-              delta: formatDelta(capDelta),
-              meta: kpiMeta,
-              tone: "sun",
-              status: computeStatus("Handling Capacity", capDelta),
-              trend: metricSeries(upper, ["Projected Handling Capacity (#)"], actualColumns)
-            }
+            ...(isDemandPlan
+              ? [
+                  {
+                    title: "Hiring Need",
+                    value: formatValue(needValue),
+                    suffix: "FTE",
+                    delta: formatDelta(needDelta),
+                    meta: kpiMeta,
+                    tone: "teal",
+                    status: computeStatus("Hiring Need", needDelta),
+                    trend: metricSeries(upper, ["Hiring Need (#)"], actualColumns)
+                  },
+                  {
+                    title: "Productive FTE Required",
+                    value: formatValue(prodValue),
+                    suffix: "FTE",
+                    delta: formatDelta(prodDelta),
+                    meta: kpiMeta,
+                    tone: "sun",
+                    status: computeStatus("Productive FTE Required", prodDelta),
+                    trend: metricSeries(upper, ["Productive FTE Required (#)"], actualColumns)
+                  }
+                ]
+              : [
+                {
+                  title: "Service Level",
+                  value: formatValue(slValue),
+                  delta: formatDelta(slDelta, "%"),
+                  meta: kpiMeta,
+                  tone: "teal",
+                  status: computeStatus("Service Level", slDelta),
+                  trend: metricSeries(upper, ["Projected Service Level"], actualColumns)
+                },
+                {
+                  title: "Handling Capacity",
+                  value: formatValue(capValue),
+                  suffix: handlingCapacitySuffix,
+                  delta: formatDelta(capDelta),
+                  meta: kpiMeta,
+                  tone: "sun",
+                  status: computeStatus("Handling Capacity", capDelta),
+                  trend: metricSeries(upper, ["Projected Handling Capacity (#)"], actualColumns)
+                }
+                ])
           ]);
 
           const missingShrink = !shrinkageUploadRows.length;
@@ -1044,8 +1081,9 @@ export default function HomePage() {
                           right: 0,
                           top: "calc(100% + 0.5rem)",
                           zIndex: 1000,
-                          background: "#fff",
-                          border: "1px solid #ddd",
+                          background: "var(--panel)",
+                          color: "var(--text)",
+                          border: "1px solid var(--border-strong)",
                           borderRadius: "8px",
                           padding: "1rem",
                           width: "320px"
@@ -1269,7 +1307,7 @@ export default function HomePage() {
               <div className="home-card-title-row">
                 <div className="home-card-title">Insight&nbsp;|&nbsp;Top Drivers of Staffing Gap</div>
               </div>
-              <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "#555" }}>
+              <div style={{ marginTop: "0.5rem", fontSize: "0.8rem", color: "var(--muted)" }}>
                 {insightSummary || "No insight available yet."}
               </div>
               <div
@@ -1349,7 +1387,7 @@ export default function HomePage() {
                         <div style={{ fontWeight: 600 }}>
                           {who.name} <span style={{ fontWeight: 400 }}>{act.action}</span>
                         </div>
-                        <div style={{ fontSize: "0.75rem", color: "#666" }}>{act.time}</div>
+                        <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>{act.time}</div>
                       </div>
                     </div>
                     {act.metrics.length ? (
@@ -1364,7 +1402,7 @@ export default function HomePage() {
                     <div
                       style={{
                         fontSize: "0.75rem",
-                        color: "#666",
+                        color: "var(--muted)",
                         marginLeft: "3rem"
                       }}
                     >

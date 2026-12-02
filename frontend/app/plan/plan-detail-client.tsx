@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
+import SupplyDemandChart from "../_components/SupplyDemandChart";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -1130,6 +1131,43 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     () => filterRowsByDateRange(upperRows, viewFrom, viewTo),
     [upperRows, viewFrom, viewTo]
   );
+  // Summary card view: "table" (with per-row trend lines) or "chart". Remembered per browser.
+  const [summaryView, setSummaryView] = useState<"table" | "chart">("table");
+  useEffect(() => {
+    const saved = typeof window !== "undefined" ? window.localStorage.getItem("cap.plan.summaryView") : null;
+    if (saved === "chart" || saved === "table") setSummaryView(saved);
+  }, []);
+  const chooseSummaryView = (view: "table" | "chart") => {
+    setSummaryView(view);
+    try {
+      window.localStorage.setItem("cap.plan.summaryView", view);
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  const summaryChart = useMemo(() => {
+    const rows = filteredUpperRows;
+    const find = (...names: string[]) => names.map((nm) => rows.find((r) => String(r.metric) === nm)).find(Boolean);
+    const reqRow = find("FTE Required (#)", "FTE Required @ Forecast Volume", "Headcount Required With Shrinkage (#)");
+    const supRow = find("Projected Supply HC");
+    if (!reqRow || !supRow) return null;
+    const needRow = find("Hiring Need (#)");
+    const prodRow = find("Productive FTE Required (#)", "Billable FTE Required (#)");
+    const periods = Object.keys(reqRow).filter((k) => DATE_KEY_RE.test(k)).sort();
+    const num = (row: Record<string, any> | undefined, k: string) => {
+      const v = row ? Number(row[k]) : NaN;
+      return Number.isFinite(v) ? v : null;
+    };
+    return {
+      periods,
+      series: {
+        required: periods.map((k) => num(reqRow, k)),
+        supply: periods.map((k) => num(supRow, k)),
+        hiringNeed: needRow ? periods.map((k) => num(needRow, k)) : undefined,
+        productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
+      }
+    };
+  }, [filteredUpperRows]);
   const rebalanceRows = useMemo(() => xskillPreview?.rebalancing ?? [], [xskillPreview?.rebalancing]);
   const scopeBalanceRows = useMemo(() => xskillPreview?.scope_balance ?? [], [xskillPreview?.scope_balance]);
   const orgHiring = xskillPreview?.org_hiring ?? {};
@@ -3230,18 +3268,24 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
-            <label className="plan-toggle">
-              <input
-                type="checkbox"
-                checked={grain === "month"}
-                onChange={(event) => setGrain(event.target.checked ? "month" : "week")}
-                disabled={isRollup}
-                aria-label="Toggle monthly view"
-              />
-              <span className="plan-toggle-track" aria-hidden="true">
-                <span className="plan-toggle-thumb" />
-              </span>
-            </label>
+            <div className="seg plan-grain" role="group" aria-label="View grain">
+              {(["interval", "day", "week", "month"] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  className={grain === g ? "active" : ""}
+                  aria-pressed={grain === g}
+                  disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length))}
+                  title={g === "interval" && isBackOffice ? "Back office plans have no interval view" : undefined}
+                  onClick={() => {
+                    if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
+                    setGrain(g);
+                  }}
+                >
+                  {g[0].toUpperCase() + g.slice(1)}
+                </button>
+              ))}
+            </div>
             {message ? <span className="plan-message">{message}</span> : null}
           </div>
           <div className="plan-header-actions">
@@ -3297,15 +3341,34 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div> */}
 
             <div className="plan-upper-card">
-              <div className="plan-tab-title">
+              <div className="plan-tab-title plan-summary-head">
                 <h3>Upper Summary</h3>
+                {summaryChart && grain !== "interval" ? (
+                  <div className="seg" role="group" aria-label="Summary view">
+                    <button type="button" className={summaryView === "table" ? "active" : ""} aria-pressed={summaryView === "table"} onClick={() => chooseSummaryView("table")}>
+                      Table
+                    </button>
+                    <button type="button" className={summaryView === "chart" ? "active" : ""} aria-pressed={summaryView === "chart"} onClick={() => chooseSummaryView("chart")}>
+                      Chart
+                    </button>
+                  </div>
+                ) : null}
               </div>
-              <DataTable
-                data={filteredUpperRows}
-                emptyLabel="No upper summary yet."
-                dateMode={grain === "month" ? "month" : "day"}
-                wrapperRef={upperTableRef}
-              />
+              {summaryView === "chart" && summaryChart && grain !== "interval" ? (
+                <SupplyDemandChart
+                  periods={summaryChart.periods}
+                  series={summaryChart.series}
+                  dateMode={grain === "month" ? "month" : grain === "day" ? "day" : "week"}
+                />
+              ) : (
+                <DataTable
+                  data={filteredUpperRows}
+                  emptyLabel="No upper summary yet."
+                  dateMode={grain === "month" ? "month" : "day"}
+                  wrapperRef={upperTableRef}
+                  rowTrend={grain !== "interval"}
+                />
+              )}
             </div>
           </>
         ) : null}
@@ -3395,7 +3458,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`}>
             <div className="plan-options-header">
               <h4>Options</h4>
-              <button type="button" className="btn btn-light closeOptions" onClick={() => setOptionsOpen(false)}>
+              <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
                 <svg width="16" height="16" viewBox="0 0 16 16">
                   <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                   <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4293,7 +4356,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
                   <h3>View Plan Between Weeks</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setViewModalOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setViewModalOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4348,7 +4411,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Save Plan As</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setSaveAsOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveAsOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>

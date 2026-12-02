@@ -849,6 +849,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
             continue
         req = _series(res["upper"], REQ_METRICS)
         sup = _series(res["upper"], ("Projected Supply HC",))
+        prod = _series(res["upper"], ("Productive FTE Required (#)", "Billable FTE Required (#)"))
         fw = {r["metric"]: r for r in res["tables"]["fw"]}
         for period in res["meta"]["periods"]:
             d = to_date(period)
@@ -859,7 +860,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
             out.append({"plan_id": p["id"], "plan_name": p["plan_name"], "ba": p["business_area"], "sba": p["sub_business_area"],
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
-                        "volume": vol, "aht": aht})
+                        "productive_fte": prod.get(period), "volume": vol, "aht": aht})
     return out
 
 

@@ -10,6 +10,8 @@ import { logPageVisit } from "../../lib/activity";
 import { apiGet, apiPatch } from "../../lib/api";
 import { signOut as oidcSignOut } from "../../lib/auth";
 import { resizePhoto } from "../../lib/image";
+import { getTheme, setTheme, applyTheme, type ThemeChoice } from "../../lib/theme";
+import { watchAccessibleNames } from "../../lib/a11y";
 
 interface AppShellProps {
   title?: string;
@@ -38,6 +40,22 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   const [localPhoto, setLocalPhoto] = useState<string>("");
   const [localName, setLocalName] = useState<string>("");
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [theme, setThemeState] = useState<ThemeChoice>("light");
+  useEffect(() => {
+    const t = getTheme();
+    setThemeState(t);
+    if (t !== "system") return;
+    // Follow OS changes while "System" is selected.
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyTheme("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  useEffect(() => watchAccessibleNames(), []);
+  const chooseTheme = (t: ThemeChoice) => {
+    setTheme(t);
+    setThemeState(t);
+  };
   const [profileOpen, setProfileOpen] = useState<boolean>(false);
   const pathname = usePathname();
 
@@ -240,6 +258,16 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                   <button type="button" className="user-menu-item" role="menuitem" onClick={openProfile}>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Profile
                   </button>
+                  <div className="user-menu-theme" role="group" aria-label="Theme">
+                    <span>Theme</span>
+                    <div className="seg">
+                      {(["light", "dark", "system"] as const).map((t) => (
+                        <button key={t} type="button" className={theme === t ? "active" : ""} aria-pressed={theme === t} onClick={() => chooseTheme(t)}>
+                          {t[0].toUpperCase() + t.slice(1)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <button type="button" className="user-menu-item user-menu-item--danger" role="menuitem" onClick={signOut}>
                     <span className="user-menu-icon"><Icon name="logout" size={16} /></span> Sign out
                   </button>
@@ -326,11 +354,13 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </div>
           </div>
         ) : null}
-        {children}
+        <main id="main-content" tabIndex={-1} className="main-content">
+          {children}
+        </main>
       </div>
       <style jsx global>{`
         .topbar-user {display: flex; align-items: center; gap: 0.5rem; background: transparent; border: 1px solid transparent; cursor: pointer; padding: 4px 8px; border-radius: 10px; color: inherit; font: inherit; transition: background 150ms ease, border-color 150ms ease; }
-        .topbar-user:hover {background: #f8fafc; border-color: var(--border); }
+        .topbar-user:hover {background: var(--bg-subtle); border-color: var(--border); }
         .avatar {width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
         .avatar-fallback {width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #0b5fff20; color: #0b5fff; font-size: 0.8rem; }
         .user-meta {display: flex; flex-direction: column; line-height: 1.1; }

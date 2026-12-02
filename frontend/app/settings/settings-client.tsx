@@ -117,6 +117,10 @@ const DEFAULT_SCOPE: ScopeState = {
   site: ""
 };
 
+// Fractions from the API (e.g. 0.28) shown as percentages without
+// floating-point noise such as 28.000000000000004.
+const pct2 = (v: number) => Math.round(Number(v) * 100) / 100;
+
 const DEFAULT_SETTINGS: SettingsState = {
   intervalMinutes: 30,
   hoursPerFte: 8,
@@ -560,21 +564,21 @@ export default function SettingsClient({
     setSettings({
       intervalMinutes: Number(data.interval_minutes ?? DEFAULT_SETTINGS.intervalMinutes),
       hoursPerFte: Number(data.hours_per_fte ?? DEFAULT_SETTINGS.hoursPerFte),
-      shrinkagePct: Number((data.shrinkage_pct ?? DEFAULT_SETTINGS.shrinkagePct / 100) * 100),
-      targetSlPct: Number((data.target_sl ?? DEFAULT_SETTINGS.targetSlPct / 100) * 100),
+      shrinkagePct: pct2((data.shrinkage_pct ?? DEFAULT_SETTINGS.shrinkagePct / 100) * 100),
+      targetSlPct: pct2((data.target_sl ?? DEFAULT_SETTINGS.targetSlPct / 100) * 100),
       slSeconds: Number(data.sl_seconds ?? DEFAULT_SETTINGS.slSeconds),
-      occupancyCapVoicePct: Number((data.occupancy_cap_voice ?? DEFAULT_SETTINGS.occupancyCapVoicePct / 100) * 100),
-      utilBoPct: Number((data.util_bo ?? DEFAULT_SETTINGS.utilBoPct / 100) * 100),
-      utilObPct: Number((data.util_ob ?? DEFAULT_SETTINGS.utilObPct / 100) * 100),
-      chatShrinkPct: Number((data.chat_shrinkage_pct ?? DEFAULT_SETTINGS.chatShrinkPct / 100) * 100),
-      obShrinkPct: Number((data.ob_shrinkage_pct ?? DEFAULT_SETTINGS.obShrinkPct / 100) * 100),
-      utilChatPct: Number((data.util_chat ?? DEFAULT_SETTINGS.utilChatPct / 100) * 100),
+      occupancyCapVoicePct: pct2((data.occupancy_cap_voice ?? DEFAULT_SETTINGS.occupancyCapVoicePct / 100) * 100),
+      utilBoPct: pct2((data.util_bo ?? DEFAULT_SETTINGS.utilBoPct / 100) * 100),
+      utilObPct: pct2((data.util_ob ?? DEFAULT_SETTINGS.utilObPct / 100) * 100),
+      chatShrinkPct: pct2((data.chat_shrinkage_pct ?? DEFAULT_SETTINGS.chatShrinkPct / 100) * 100),
+      obShrinkPct: pct2((data.ob_shrinkage_pct ?? DEFAULT_SETTINGS.obShrinkPct / 100) * 100),
+      utilChatPct: pct2((data.util_chat ?? DEFAULT_SETTINGS.utilChatPct / 100) * 100),
       chatConcurrency: Number(data.chat_concurrency ?? DEFAULT_SETTINGS.chatConcurrency),
       boCapacityModel: (data.bo_capacity_model || DEFAULT_SETTINGS.boCapacityModel).toLowerCase() === "erlang" ? "erlang" : "tat",
       boTatDays: Number(data.bo_tat_days ?? DEFAULT_SETTINGS.boTatDays),
       boWorkdaysPerWeek: Number(data.bo_workdays_per_week ?? DEFAULT_SETTINGS.boWorkdaysPerWeek),
       boHoursPerDay: Number(data.bo_hours_per_day ?? DEFAULT_SETTINGS.boHoursPerDay),
-      boShrinkPct: Number((data.bo_shrinkage_pct ?? DEFAULT_SETTINGS.boShrinkPct / 100) * 100),
+      boShrinkPct: pct2((data.bo_shrinkage_pct ?? DEFAULT_SETTINGS.boShrinkPct / 100) * 100),
       nestingWeeks,
       sdaWeeks,
       nestingLoginPct: nestingLogin,

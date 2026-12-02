@@ -98,6 +98,9 @@ code cannot expose another tenant's or business area's data.
 | No external calls with personal data (replaced ui-avatars.com with local initials) | ✅ `frontend/lib/avatar.ts` |
 | CSV exports neutralise spreadsheet formula injection (CWE-1236) | ✅ `frontend/lib/csv.ts`, all export paths |
 | No production source maps; `x-powered-by` off | ✅ |
+| Fonts self-hosted (`@fontsource-variable/*`); no third-party font CDN, so CSP needs no external origins | ✅ `frontend/app/layout.tsx` |
+| Theme boot script carries the per-request CSP nonce | ✅ `frontend/app/layout.tsx` |
+| WCAG 2.1 AA checked with axe-core on every page in light and dark themes (0 violations) | ✅ `frontend/lib/a11y.ts` |
 
 ### 4.2 Edge & network
 | Control | Status |
@@ -198,6 +201,23 @@ at that grain or any coarser one.
 * tactical HC overrides, which re-base the projection;
 * overtime hours.
 
+### 6.1 Roll-ups (Capacity Roll-up page)
+
+`POST /api/planning/rollup/hierarchy` sums current plans along one of two hierarchies:
+
+* **Business:** Organisation › Business Area › Sub Business Area › LOB (channel) › Site
+* **Location:** Organisation › Location › Site
+
+Each plan is first computed at week or month grain, then added up per period:
+
+* required and supply are summed, and **net over/under** = Σ supply − Σ required, so a surplus in
+  one plan offsets a shortfall in another;
+* **hiring need** = Σ per-plan max(required − supply, 0), so a shortfall is never hidden by a
+  surplus elsewhere (people can't always move between scopes).
+
+The query runs inside the caller's RLS context, so a planner scoped to one business area sees a
+roll-up of only that area's plans; nothing is aggregated server-side across scopes they can't read.
+
 ## 7. Threat model (STRIDE summary)
 
 | Threat | Example | Controls |
@@ -232,7 +252,7 @@ tenant). Set the `capacity_app` password from a secrets manager, or use IAM/Entr
 
 ## 9. Roadmap / next enhancements
 
-1. UI enhancements (to be specified).
+1. ~~UI enhancements~~ done: summary charts, grain switch, roll-ups, plan-type badges, dark mode, responsive layout, accessibility.
 2. Queue/backlog modelling for back office ("FTE Required @ Queue", TAT model).
 3. Signed request context in the database (closes the residual risk in §5).
 4. Admin screens: membership overview, audit-log viewer, tenant settings.
