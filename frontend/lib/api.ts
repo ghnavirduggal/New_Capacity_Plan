@@ -1,5 +1,5 @@
 /**
- * API client. All calls are same-origin (`/api/...`); Next.js rewrites them to
+ * API client. All calls are same-origin (`/api/...`); a Next.js proxy route forwards them to
  * the FastAPI service, so the browser never talks to the backend directly and
  * no CORS is needed. Every request carries the OIDC access token as a Bearer
  * header and a request ID for tracing; cookies are never sent.

@@ -254,3 +254,26 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         )
         response.headers["X-Request-ID"] = rid
         return response
+
+
+class HealthAwareTrustedHostMiddleware:
+    """TrustedHostMiddleware that lets the liveness probe through.
+
+    Container health checks call the API on 127.0.0.1, which is not (and should
+    not be) in ALLOWED_HOSTS. /api/health returns only {"status": "ok"}, so it
+    is safe to answer for any Host; every other path is host-checked.
+    """
+
+    HEALTH_PATH = "/api/health"
+
+    def __init__(self, app, allowed_hosts: list[str]):
+        from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+        self.app = app
+        self.checked = TrustedHostMiddleware(app, allowed_hosts=allowed_hosts)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") == self.HEALTH_PATH and scope.get("method") == "GET":
+            await self.app(scope, receive, send)
+        else:
+            await self.checked(scope, receive, send)

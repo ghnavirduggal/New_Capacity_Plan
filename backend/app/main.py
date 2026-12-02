@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import errors as pg
 
@@ -16,6 +15,7 @@ from .routers import data, insights, planning, staffing, users
 from .security import (
     ROLE_VIEWER,
     BodySizeLimitMiddleware,
+    HealthAwareTrustedHostMiddleware,
     Principal,
     RateLimitMiddleware,
     RequestContextMiddleware,
@@ -65,7 +65,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             max_age=600,
         )
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(HealthAwareTrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(RequestContextMiddleware)
 
     def _rid(request: Request) -> str:

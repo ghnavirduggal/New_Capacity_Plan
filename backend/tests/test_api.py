@@ -136,7 +136,14 @@ def test_docs_hidden_in_production(secured):
 
 
 def test_untrusted_host_rejected(secured):
-    assert secured.get("/api/health", headers={"host": "evil.test"}).status_code == 400
+    assert secured.get("/api/me", headers={"host": "evil.test"}).status_code == 400
+    assert secured.post("/api/health", headers={"host": "evil.test"}).status_code == 400
+
+
+def test_health_probe_answers_any_host(secured):
+    # Container health checks call 127.0.0.1, which is not an allowed host.
+    r = secured.get("/api/health", headers={"host": "127.0.0.1:8000"})
+    assert r.status_code == 200 and r.json() == {"status": "ok"}
 
 
 def test_validation_errors_do_not_echo_input(secured):
