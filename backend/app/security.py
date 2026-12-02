@@ -28,9 +28,11 @@ log = logging.getLogger("capacity.security")
 audit = logging.getLogger("capacity.audit")
 
 ROLE_VIEWER = "capacity.viewer"
+ROLE_RECRUITER = "capacity.recruiter"   # HR: reads like a viewer, writes hiring results only
 ROLE_PLANNER = "capacity.planner"
 ROLE_ADMIN = "capacity.admin"
-_ROLE_RANK = {ROLE_VIEWER: 1, ROLE_PLANNER: 2, ROLE_ADMIN: 3}
+# Same order as app.role_rank() in the database (migration 003).
+_ROLE_RANK = {ROLE_VIEWER: 1, ROLE_RECRUITER: 2, ROLE_PLANNER: 3, ROLE_ADMIN: 4}
 
 _ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 

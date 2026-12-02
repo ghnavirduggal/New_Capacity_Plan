@@ -1,0 +1,215 @@
+"""Hiring cadence: what to hire (from the plans) vs what HR has delivered.
+
+* Requirement comes from the plans: each plan's new-hire classes (planned
+  graduates, training start) and its remaining hiring need after those classes.
+* HR (capacity.recruiter) records hiring results per class in
+  app.hiring_actuals; RLS limits writes to plans in the recruiter's business
+  areas. Recorded joiners then replace planned graduates in the plan's supply.
+
+Definitions (also shown on the page):
+  achievement % = joined / planned graduates, over classes whose training has started
+  in pipeline   = offers accepted, not yet joined, for classes that have not started
+  RAG per class = joined (started) or accepted offers (not started) / planned graduates:
+                  green >= 95%, amber >= alert threshold (Settings, default 80%), red below.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+from collections import defaultdict
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException
+
+from ..calc.loader import hiring_actuals_for, make_settings_resolver
+from ..calc.util import monday, to_date, to_float
+from ..db import Db, get_db
+from ..security import ROLE_RECRUITER, require_role
+from ..store import get_plan, load_table
+from .insights import _filtered_plans
+from .planning import portfolio
+
+router = APIRouter()
+recruiter = require_role(ROLE_RECRUITER)
+
+ACTUAL_FIELDS = ("requisitions", "offers", "offers_accepted", "joined", "early_dropouts")
+DEFAULT_ALERTS = {"alert_achievement_pct": 80.0, "alert_shortfall_fte": 5.0, "alert_stale_days": 14.0}
+
+
+def alert_settings(db: Db) -> dict[str, float]:
+    s = make_settings_resolver(db, ["global"])(dt.date.today())
+    return {k: float(to_float(s.get(k), v) or v) for k, v in DEFAULT_ALERTS.items()}
+
+
+def _window(f: dict) -> tuple[dt.date, dt.date]:
+    today = dt.date.today()
+    start = to_date(f.get("start_date")) or monday(today) - dt.timedelta(weeks=12)
+    end = to_date(f.get("end_date")) or monday(today) + dt.timedelta(weeks=26)
+    if end < start:
+        start, end = end, start
+    if (end - start).days > 3 * 366:
+        raise HTTPException(422, "Date range is limited to 3 years")
+    return start, end
+
+
+def _rag(planned: float, started: bool, joined: float | None, accepted: float | None, start: dt.date, threshold: float) -> tuple[str, float | None]:
+    if planned <= 0:
+        return "n/a", None
+    got = joined if started else accepted
+    if got is None:
+        if not started and (start - dt.date.today()).days > 28:
+            return "upcoming", None
+        got = 0.0
+    pct = got / planned * 100.0
+    if pct >= 95.0:
+        return "green", round(pct, 1)
+    return ("amber" if pct >= threshold else "red"), round(pct, 1)
+
+
+def cadence(db: Db, f: dict) -> dict[str, Any]:
+    start, end = _window(f)
+    plans = _filtered_plans(db, f)
+    if f.get("plan_type"):
+        wanted = {str(t).strip().lower() for t in (f["plan_type"] if isinstance(f["plan_type"], list) else str(f["plan_type"]).split(","))}
+        plans = [p for p in plans if p["plan_type"].lower() in wanted]
+    alerts = alert_settings(db)
+    today = dt.date.today()
+    actuals = {(a["plan_id"], str(a["class_reference"]).strip().lower()): a for a in hiring_actuals_for(db, [p["id"] for p in plans])}
+    rows: list[dict] = []
+    weekly: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for p in plans:
+        classes = load_table(db, p["id"], "nh_classes")
+        for c in classes if isinstance(classes, list) else []:
+            st = str(c.get("status") or "").lower()
+            tr_s = to_date(c.get("training_start"))
+            if not tr_s or st in ("cancelled", "canceled") or not (start <= tr_s <= end):
+                continue
+            ref = str(c.get("class_reference") or "")
+            a = actuals.get((p["id"], ref.strip().lower()), {})
+            planned = to_float(c.get("grads_needed"), 0.0) or 0.0
+            started = tr_s <= today
+            joined = a.get("joined")
+            rag, pct = _rag(planned, started, joined, a.get("offers_accepted"), tr_s, alerts["alert_achievement_pct"])
+            rows.append({
+                "plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"],
+                "sub_business_area": p["sub_business_area"], "channel": p["channel"], "location": p["location"], "site": p["site"],
+                "class_reference": ref, "class_status": st or "tentative", "training_start": tr_s.isoformat(),
+                "production_start": c.get("production_start") or "", "planned": planned,
+                **{k: a.get(k) for k in ACTUAL_FIELDS},
+                "join_date": a["join_date"].isoformat() if a.get("join_date") else None, "notes": a.get("notes") or "",
+                "started": started, "achievement_pct": pct, "rag": rag,
+                "updated_at": a["updated_at"].isoformat(timespec="minutes") if a.get("updated_at") else None,
+            })
+            weekly[monday(tr_s).isoformat()]["planned"] += planned
+            if joined is not None:
+                jd = a.get("join_date") or tr_s
+                weekly[monday(jd).isoformat()]["joined"] += joined
+    # Remaining hiring need after the classes already planned (gross: per plan).
+    need_by_plan: dict[int, float] = defaultdict(float)
+    for r in portfolio(db, plans, "week", monday(start), end):
+        gap = max(r["required_fte"] - r["supply_fte"], 0.0)
+        weekly[r["date"]]["hiring_need"] += gap
+        need_by_plan[r["plan_id"]] = max(need_by_plan[r["plan_id"]], gap)
+    due = [r for r in rows if r["started"]]
+    planned_due = sum(r["planned"] for r in due)
+    joined_due = sum(r["joined"] or 0 for r in due)
+    total = lambda k: sum((r[k] or 0) for r in rows)  # noqa: E731
+    weeks = sorted(w for w in weekly if monday(start).isoformat() <= w <= end.isoformat())
+    return {
+        "window": {"start": start.isoformat(), "end": end.isoformat()},
+        "alerts": alerts,
+        "kpis": {
+            "planned_hires": round(total("planned"), 1),
+            "further_hiring_need": round(sum(need_by_plan.values()), 1),
+            # Accepted offers for classes that have not started yet (after the start, a missing joiner is a no-show).
+            "in_pipeline": round(sum(max((r["offers_accepted"] or 0) - (r["joined"] or 0), 0) for r in rows if not r["started"]), 1),
+            "joined": round(total("joined"), 1),
+            "achievement_pct": round(joined_due / planned_due * 100.0, 1) if planned_due else None,
+            "classes": len(rows),
+            "classes_at_risk": sum(1 for r in rows if r["rag"] == "red"),
+        },
+        "funnel": [
+            {"stage": "Planned hires", "value": total("planned")},
+            {"stage": "Requisitions", "value": total("requisitions")},
+            {"stage": "Offers", "value": total("offers")},
+            {"stage": "Offers accepted", "value": total("offers_accepted")},
+            {"stage": "Joined", "value": total("joined")},
+            {"stage": "Retained after early drop-outs", "value": total("joined") - total("early_dropouts")},
+        ],
+        "weekly": [{"week": w, "planned": round(weekly[w]["planned"], 1), "joined": round(weekly[w]["joined"], 1),
+                    "hiring_need": round(weekly[w]["hiring_need"], 1)} for w in weeks],
+        "classes": sorted(rows, key=lambda r: (r["training_start"], r["plan_name"], r["class_reference"])),
+        "can_edit": db.principal.has_at_least(ROLE_RECRUITER),
+    }
+
+
+@router.post("/api/hiring/cadence")
+def hiring_cadence(payload: dict = Body(default={}), db: Db = Depends(get_db)) -> dict:
+    return cadence(db, payload if isinstance(payload, dict) else {})
+
+
+def _int(v: Any, field: str) -> int | None:
+    if v in (None, ""):
+        return None
+    f = to_float(v)
+    if f is None or f < 0 or f > 100000 or abs(f - round(f)) > 1e-9:
+        raise HTTPException(422, f"{field} must be a whole number between 0 and 100000")
+    return int(round(f))
+
+
+@router.post("/api/hiring/actuals")
+def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(recruiter)) -> dict:
+    """Record hiring results for one or more classes (HR, planners and admins).
+
+    Body: {"rows": [{"plan_id", "class_reference", "requisitions", "offers",
+    "offers_accepted", "joined", "early_dropouts", "join_date", "notes"}]}.
+    Fields left out keep their saved value; an empty value clears it.
+    """
+    rows = payload.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise HTTPException(422, "rows must be a non-empty list")
+    if len(rows) > 2000:
+        raise HTTPException(413, "At most 2000 classes per upload")
+    classes_cache: dict[int, dict[str, str]] = {}
+    saved = 0
+    for i, r in enumerate(rows, start=1):
+        if not isinstance(r, dict):
+            raise HTTPException(422, f"Row {i}: expected an object")
+        plan = get_plan(db, r.get("plan_id"))
+        ref = str(r.get("class_reference") or "").strip()
+        if plan["id"] not in classes_cache:
+            cls = load_table(db, plan["id"], "nh_classes")
+            classes_cache[plan["id"]] = {str(c.get("class_reference") or "").strip().lower(): str(c.get("class_reference") or "").strip()
+                                         for c in (cls if isinstance(cls, list) else [])}
+        if not ref or ref.lower() not in classes_cache[plan["id"]]:
+            raise HTTPException(422, f"Row {i}: class '{ref[:60]}' is not a new-hire class of plan {plan['id']}")
+        ref = classes_cache[plan["id"]][ref.lower()]   # store the class's own spelling
+        existing = db.one("SELECT requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes"
+                          " FROM app.hiring_actuals WHERE plan_id = %s AND class_reference = %s", (plan["id"], ref)) or {}
+        rec: dict[str, Any] = {k: existing.get(k) for k in (*ACTUAL_FIELDS, "join_date", "notes")}
+        for k in ACTUAL_FIELDS:
+            if k in r:
+                rec[k] = _int(r[k], k.replace("_", " "))
+        if "join_date" in r:
+            rec["join_date"] = to_date(r["join_date"]) if r["join_date"] not in (None, "") else None
+            if r["join_date"] not in (None, "") and rec["join_date"] is None:
+                raise HTTPException(422, f"Row {i}: join date is not a valid date")
+        if "notes" in r:
+            rec["notes"] = str(r["notes"] or "")[:1000]
+        if rec["offers"] is not None and rec["offers_accepted"] is not None and rec["offers_accepted"] > rec["offers"]:
+            raise HTTPException(422, f"Row {i}: offers accepted cannot exceed offers")
+        if rec["joined"] is not None and rec["early_dropouts"] is not None and rec["early_dropouts"] > rec["joined"]:
+            raise HTTPException(422, f"Row {i}: early drop-outs cannot exceed joined")
+        db.run(
+            "INSERT INTO app.hiring_actuals (plan_id, class_reference, requisitions, offers, offers_accepted, joined, early_dropouts,"
+            " join_date, notes) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            " ON CONFLICT (plan_id, class_reference) DO UPDATE SET requisitions = EXCLUDED.requisitions, offers = EXCLUDED.offers,"
+            " offers_accepted = EXCLUDED.offers_accepted, joined = EXCLUDED.joined, early_dropouts = EXCLUDED.early_dropouts,"
+            " join_date = EXCLUDED.join_date, notes = EXCLUDED.notes",
+            (plan["id"], ref, rec["requisitions"], rec["offers"], rec["offers_accepted"], rec["joined"], rec["early_dropouts"],
+             rec["join_date"], rec["notes"]),
+        )
+        db.activity(f"updated hiring results for {ref[:60]}", "hiring", plan["id"],
+                    payload={k: rec[k] for k in ACTUAL_FIELDS})
+        saved += 1
+    return {"status": "saved", "rows": saved}
