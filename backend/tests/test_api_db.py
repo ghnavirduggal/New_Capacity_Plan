@@ -343,8 +343,8 @@ def test_saveas_starts_as_unapproved_draft(client):
     st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
     assert st["status"] == "draft" and st["history"] == []
     assert client.get(f"/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
-    # Other tables (what-if) are still copied.
-    assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {"vol_delta": 5.0}
+    # A what-if is a personal view of the source plan (decision R-18): the copy starts without one.
+    assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {}
 
 
 def test_promoting_a_plan_demotes_the_current_one(client):
@@ -479,7 +479,7 @@ def test_tenant_wide_reference_data_needs_tenant_admin(client):
     writes = [
         ("/api/forecast/settings", {"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}),
         ("/api/forecast/settings", {"scope": {"scope_type": "location", "location": "UK"}, "settings": {"target_sl": 0.8}}),
-        ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": MON, "name": "x"}]}),
+        ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": "2040-12-25", "name": "x"}]}),
         ("/api/forecast/roster", {"wide": [{"BRID": "R1", "Business Area": "Retail"}]}),
         ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
         ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
@@ -638,3 +638,43 @@ def test_making_a_plan_current_asks_for_confirmation(client):
     r = client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin's plan", "is_current": True, "confirm_demote": True})
     assert r.status_code == 200
     assert client.get(f"/api/planning/plan?plan_id={a}", headers=ALICE).json()["plan"]["status"] == "history"
+
+
+def test_whatif_is_a_personal_view(client):
+    """Decision R-18: an applied what-if is visible only to the person who applied it; the saved
+    snapshot, compare, export, roll-ups and the hiring solver use the plan of record."""
+    pid = new_plan(client, ALICE, name="personal whatif").json()["id"]
+    other = new_plan(client, ALICE, name="personal whatif peer", channel="Chat").json()["id"]
+    client.post("/api/demand", headers=ALICE, json={
+        "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "total_fte": 20}]})
+    base = upper(client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json(), "FTE Required (#)")[MON]
+    r = client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"fte_delta": 10}})
+    assert r.status_code == 200 and r.json()["personal"] is True
+    mine = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()
+    assert upper(mine, "FTE Required (#)")[MON] == pytest.approx(base + 10)
+    assert mine["data"]["meta"]["whatif_personal"] is True and mine["data"]["meta"]["whatif"] == {"fte_delta": 10.0}
+    # Everyone else, and every shared view, sees the plan of record.
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=BOB).json()["overrides"] == {}
+    theirs = client.post("/api/planning/plan/detail/compute", headers=BOB, json={"plan_id": pid}).json()
+    assert upper(theirs, "FTE Required (#)")[MON] == pytest.approx(base) and theirs["data"]["meta"]["whatif_personal"] is False
+    snap = client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"]
+    assert next(r for r in snap if r["metric"] == "FTE Required (#)")[MON] == pytest.approx(base)
+    cmp = client.post("/api/planning/plan/compare", headers=ALICE, json={"plan_id": pid, "compare_id": other}).json()
+    assert next(r for r in cmp["current"] if r["metric"] == "FTE Required (#)")[MON] == pytest.approx(base)
+    hp = client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": {"training_weeks": 0, "nesting_weeks": 0}}).json()
+    assert hp["shortfall_before"][0] == pytest.approx(base)                # empty roster: shortfall = requirement
+    roll = client.post("/api/planning/plan/rollup-view", headers=ALICE, json={"plan_id": pid, "level": "sba"}).json()
+    assert roll["status"] == "ready"
+    import io as _io
+
+    from openpyxl import load_workbook
+    ws = load_workbook(_io.BytesIO(client.post("/api/planning/plan/export", headers=ALICE, json={"plan_id": pid}).content))["Summary"]
+    hdr = [c.value for c in ws[1]]
+    req_row = next(r for r in ws.iter_rows(values_only=True) if r[0] == "FTE Required (#)")
+    assert req_row[hdr.index(MON)] == pytest.approx(base)
+    # A viewer may use their own what-if; it is not an edit and does not touch Alice's.
+    assert client.post("/api/planning/plan/whatif", headers=BOB, json={"plan_id": pid, "overrides": {"fte_delta": -5}}).status_code == 200
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=ALICE).json()["overrides"] == {"fte_delta": 10.0}
+    assert client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "action": "clear"}).json()["overrides"] == {}
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=BOB).json()["overrides"] == {"fte_delta": -5.0}

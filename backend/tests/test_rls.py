@@ -403,3 +403,45 @@ def test_business_area_admin_tags_own_scopes_only(db):
     with Session(db, "alice") as s:  # a planner is not an admin
         with pytest.raises(errors.InsufficientPrivilege):
             s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('scope_dimensions', 'retail|cards|voice', '[{}]')")
+
+
+def test_personal_whatif_rows_are_private(db):
+    """Decision R-18: a what-if row belongs to one person and is invisible to everyone else."""
+    pid = db["ids"]["retail"]
+    with Session(db, "alice") as s:
+        s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{\"vol_delta\": 5}')", (pid,))
+        s.conn.commit()
+    with Session(db, "bob") as s:  # viewer of the plan, but not Alice
+        assert s.q("SELECT overrides FROM app.plan_whatif") == []
+        assert s.q("UPDATE app.plan_whatif SET overrides='{}' RETURNING plan_id") == []
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, (SELECT id FROM app.users WHERE idp_subject='alice'), '{}')", (pid,))
+        s.conn.rollback()
+    with Session(db, "bob") as s:  # but may keep their own
+        s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{}')", (pid,))
+    with Session(db, "alice") as s:
+        assert s.q("SELECT overrides FROM app.plan_whatif") == [({"vol_delta": 5},)]
+    with Session(db, "carol") as s:  # other tenant
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{}')", (pid,))
+
+
+def test_personal_whatif_migration_keeps_existing_whatifs(admin_dsn):
+    """Migration 006 copies a plan-wide what-if to the person who applied it."""
+    from pathlib import Path
+
+    dsns = create_database(admin_dsn, {"org-a": "Org A"})
+    with Session(dsns, "alice") as s:
+        pid = s.one("INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, created_by)"
+                    " VALUES ('Retail', 'm', 'FTE Demand Based', '2026-01-05', '2026-03-30', app.current_user_id()) RETURNING id")
+        s.q("INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, 'whatif', '{\"vol_delta\": 7}')", (pid,))
+        s.conn.commit()
+    with psycopg.connect(dsns["su"], autocommit=True) as c:  # back to the pre-006 state, then apply 006
+        c.execute("DROP TABLE app.plan_whatif")
+        c.execute("SET ROLE capacity_owner")
+        c.execute((Path(__file__).resolve().parents[2] / "db" / "migrations" / "006_personal_whatif.sql").read_text())
+    with Session(dsns, "alice") as s:
+        assert s.q("SELECT plan_id, overrides FROM app.plan_whatif") == [(pid, {"vol_delta": 7})]
+        assert s.one("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.plan_tables'::regclass") is True
+    with Session(dsns, "bob") as s:
+        assert s.q("SELECT 1 FROM app.plan_whatif") == []

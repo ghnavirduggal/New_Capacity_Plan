@@ -312,9 +312,10 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(plann
         (name, src["id"]),
     )["id"]
     db.run(
-        # The copy is a new draft: never carry the source's approval state over.
+        # The copy is a new draft: never carry the source's approval state over (nor the
+        # pre-R-18 plan-wide what-if, which is no longer read).
         "INSERT INTO app.plan_tables (plan_id, name, rows) SELECT %s, name, rows FROM app.plan_tables"
-        " WHERE plan_id=%s AND name <> 'approval'",
+        " WHERE plan_id=%s AND name NOT IN ('approval', 'whatif')",
         (new_id, src["id"]),
     )
     db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
@@ -561,8 +562,19 @@ def _can_write_plan(db: Db, pid: int) -> bool:
 
 
 def _stored_whatif(db: Db, pid: int) -> dict | None:
-    wf = load_table(db, pid, "whatif")
+    """The caller's own applied what-if for this plan (decision R-18: a personal view)."""
+    row = db.one("SELECT overrides FROM app.plan_whatif WHERE plan_id=%s AND user_id=app.current_user_id()", (pid,))
+    wf = row["overrides"] if row else None
     return wf if isinstance(wf, dict) and wf else None
+
+
+def _set_personal_whatif(db: Db, pid: int, overrides: dict) -> None:
+    if not overrides:
+        db.run("DELETE FROM app.plan_whatif WHERE plan_id=%s AND user_id=app.current_user_id()", (pid,))
+        return
+    db.run("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), %s)"
+           " ON CONFLICT (plan_id, user_id) DO UPDATE SET overrides = EXCLUDED.overrides, updated_at = now()",
+           (pid, jsonb(clean(overrides))))
 
 
 @router.post("/api/planning/plan/detail/compute")
@@ -578,16 +590,20 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         if not upper:
             raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
         return {"status": "ready", "job": {"locked": True, "cached": True}, "data": {"grain": grain, "tables": tables, "upper": upper}}
-    # A what-if sent with the request gets the same validation as an applied one.
+    # A what-if sent with the request gets the same validation as an applied one. The
+    # applied what-if is the caller's personal view (decision R-18).
     whatif = _clean_whatif(payload["whatif"]) if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
+    whatif = whatif or None
     result = _run(db, plan, grain, whatif, interval_date)
-    can_write = _can_write_plan(db, pid)
-    if payload.get("persist", True) and not isinstance(payload.get("whatif"), dict) and can_write:
-        for k, rows in result["tables"].items():
+    if payload.get("persist", True) and _can_write_plan(db, pid):
+        # The saved snapshot (workspace cards, history) is always the plan of record.
+        record = _run(db, plan, grain, None, interval_date) if whatif else result
+        for k, rows in record["tables"].items():
             save_table(db, pid, f"{k}{suffix}", rows)
-        save_table(db, pid, f"upper{suffix}", result["upper"])
-    return {"status": "ready", "job": {"cached": False, "meta": result["meta"]},
-            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": result["meta"]}}
+        save_table(db, pid, f"upper{suffix}", record["upper"])
+    meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif)}
+    return {"status": "ready", "job": {"cached": False, "meta": meta},
+            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": meta}}
 
 
 @router.get("/api/planning/plan/debug")
@@ -665,16 +681,19 @@ def _clean_whatif(o: Any) -> dict:
 
 
 @router.post("/api/planning/plan/whatif")
-def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Apply or clear YOUR what-if on a plan you can read. It is a personal view: it is not
+    an edit of the plan and nobody else sees it."""
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
+    if plan["status"] == "history":
+        raise HTTPException(409, "Plan is locked (history).")
     if str(payload.get("action") or "apply") == "clear":
-        save_table(db, pid, "whatif", {})
-        return {"status": "cleared", "overrides": {}}
+        _set_personal_whatif(db, pid, {})
+        return {"status": "cleared", "overrides": {}, "personal": True}
     o = _clean_whatif(payload.get("overrides"))
-    save_table(db, pid, "whatif", o)
-    db.activity("applied what-if", "whatif", pid, o)
-    return {"status": "applied", "overrides": o}
+    _set_personal_whatif(db, pid, o)
+    return {"status": "applied", "overrides": o, "personal": True}
 
 
 # ---------------------------------------------------------------------------
@@ -718,14 +737,16 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/planning/plan/scenarios/apply")
-def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Load a saved scenario's dials as YOUR what-if (personal view)."""
     pid = _pid(payload)
     get_plan(db, pid)
     sc = next((s for s in _scenarios(db, pid) if s.get("scenario_id") == payload.get("scenario_id")), None)
     if not sc:
         raise HTTPException(404, "Scenario not found")
-    save_table(db, pid, "whatif", sc.get("overrides") or {})
-    return {"status": "applied", "overrides": sc.get("overrides") or {}}
+    o = _clean_whatif(sc.get("overrides") or {})
+    _set_personal_whatif(db, pid, o)
+    return {"status": "applied", "overrides": o, "personal": True}
 
 
 @router.post("/api/planning/plan/scenarios/compare")
