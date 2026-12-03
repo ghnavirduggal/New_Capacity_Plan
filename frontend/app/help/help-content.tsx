@@ -57,7 +57,7 @@ const sections: Section[] = [
       "Load demand in Settings › Data uploads › FTE demand for a scope (Business Area | Sub Business Area | Channel | optional Site, chosen in Settings › Scope). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
       "Provide Productive FTE (on-task, before shrinkage), Total FTE (including shrinkage) or both. When one is missing it is derived: Total = Productive / (1 - shrinkage); Productive = Total x (1 - shrinkage). Editing either value in the grid recalculates the other.",
       "Granularity is detected from the file: interval (date + interval columns; Voice and Chat only), day (date), week (week column or Monday dates) or month (month column or month-start dates). Back Office demand is never interval level.",
-      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / hours per FTE; week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
+      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / paid hours per FTE per day (the plan's FT weekly hours ÷ working days per week, so day and week views agree); week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
       "Upper summary: FTE Required (total), Productive FTE Required, Projected Supply HC, Projected Productive FTE, FTE Over/Under, FTE Over/Under vs Budgeted and Hiring Need.",
       "Forecast & Workload shows Productive and Total FTE demand, demand hours, Planned Shrinkage % and the Implied Shrinkage % when both values were supplied."
     ]
@@ -74,6 +74,8 @@ const sections: Section[] = [
       "Headcount (Planned/Tactical HC) counts nesting staff in full; only Projected Supply is reduced by the ramp-up, which is why supply can be below headcount.",
       "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
+      "Actual Agent HC (and BvA Actual FTE) count roster agents in production on each day up to today. For the week or month in progress the figure is the average over the days elapsed so far, not over the whole period; future periods are blank.",
+      "Paid hours per FTE per day always come from the plan: FT weekly hours ÷ working days per week (e.g. 37.5 h ÷ 5 = 7.5 h). The day, week and month views therefore agree.",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
     ]
   },
@@ -210,7 +212,7 @@ const sections: Section[] = [
       "Back Office — Linear (TAT): FTE = items × SUT ÷ (hours_per_day × 3600 × (1 − shrink) × util_bo). Used when the Settings BO capacity model is 'tat'/'linear'.",
       "Back Office — Erlang: when the Settings BO capacity model is 'erlang', a daily Erlang solve gives agents, FTE, PHC and a true Erlang Service Level. Which method runs is driven entirely by the Settings value.",
       "Back Office Service Level: Erlang model → true Erlang SL at the supplied agent count; linear model → coverage proxy = min(100, supply ÷ required × 100).",
-      "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ (hours_per_FTE × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
+      "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ ((plan FT weekly hours ÷ working days) × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
       "Daily → Weekly / Monthly rollup: required FTE is a LEVEL, so the higher grain is the volume-weighted average of the daily levels (not a sum). PHC sums (throughput); Service Level is volume-weighted.",
       "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a month is 52 ÷ 12 ≈ 4.333 weeks.",
       "Shrinkage: overall shrink compounds its two parts — overall = 1 − (1 − OOO) × (1 − INO) — never a simple sum. Productive fraction = 1 − overall_shrink; all values are clamped to 0–100%.",
@@ -221,7 +223,7 @@ const sections: Section[] = [
       "What-if dials: volume and AHT deltas are multiplicative (× (1 + delta/100)); shrink delta is additive percentage points (30% + 5 → 35%). Dials apply only to the active/future window, never to past/locked periods.",
       "Saved scenarios: the current What-If dials can be saved as a named, reusable case (e.g. Base, Downside, Peak season). Apply re-loads a scenario's dials as the live What-If and recomputes the plan; Compare computes a baseline (no dials) plus each saved scenario side by side (weekly-average of each upper-summary metric) without disturbing the live plan.",
       "FTE Over/Under = Projected Supply − Required @ scenario (positive = surplus, negative = shortfall). Reported vs MTP (Forecast), Tactical and Budgeted requirements.",
-      "Budget vs Actual (BvA): Budgeted FTE uses budget volume/AHT (it does not move with what-if dials); Actual FTE uses the shrink-adjusted actual; Variance = Actual − Budgeted. (Note: BvA Variance is demand-vs-demand, whereas FTE Over/Under is supply-vs-demand — the two use opposite sign ordering by design.)",
+      "Budget vs Actual (BvA): Budgeted FTE uses budget volume/AHT (it does not move with what-if dials); Actual FTE is the roster headcount: agents in production on the plan's Employee Roster (part-timers FTE-weighted), the same figure as Actual Agent HC; Variance = Actual − Budgeted.",
       "Supply projection: future supply = prior supply − attrition + new-hire additions, floored at zero, applied forward in time; learning-curve ramp reduces the effective (capacity) supply, not the displayed headcount."
     ]
   },

@@ -643,7 +643,6 @@ export default function SettingsClient({
     }
     const payload = {
       interval_minutes: settings.intervalMinutes,
-      hours_per_fte: settings.hoursPerFte,
       shrinkage_pct: settings.shrinkagePct / 100,
       target_sl: settings.targetSlPct / 100,
       sl_seconds: settings.slSeconds,
@@ -1012,8 +1011,10 @@ export default function SettingsClient({
               : "Pick a channel to see its parameters. Values apply to every plan of that channel in the chosen scope."}
           </span>
         </div>
+        <p className="forecast-muted">
+          Paid hours per FTE per day come from each plan: its FT weekly hours ÷ working days per week.
+        </p>
         <div className="grid grid-2 settings-params">
-          {numField("hoursPerFte", "Work hours per FTE / day", { step: 0.25, min: 0, hint: "All channels" })}
           {paramChannel === "Voice" || paramChannel === "Chat" ? (
             <>
               {numField("intervalMinutes", "Interval minutes", { step: 15, min: 15, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
