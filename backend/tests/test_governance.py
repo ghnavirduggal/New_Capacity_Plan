@@ -147,6 +147,14 @@ def test_history_shows_old_and_new_values_and_masks_people(client, plan):  # noq
     assert any(e["type"] == "approval" and "Note: FY27 sign-off" in e["details"] for e in h["entries"])
     assert any(e["type"] == "baseline" for e in h["entries"])
     assert not any("what-if" in t.lower() for t in text)
+    # Reference data feeding the plan appears only when asked for.
+    r = client.post("/api/forecast/settings", headers=PLANNER, json={
+        "scope": {"scope_type": "hier", "business_area": "GovBA", "sub_business_area": "Cards", "channel": "Back Office"},
+        "settings": {"bo_shrinkage_pct": 0.3}})
+    assert r.status_code == 200, r.text
+    assert not any(e["type"] == "data" for e in client.get(f"/api/planning/plan/history?plan_id={plan}", headers=VIEWER).json()["entries"])
+    data = client.get(f"/api/planning/plan/history?plan_id={plan}&type=data", headers=VIEWER).json()["entries"]
+    assert data and "Scope: GovBA|Cards|Back Office" in data[0]["details"]
     # Planners see who changed in the roster; viewers and recruiters do not.
     planner_roster = " ".join(t for e, t in zip(h["entries"], text) if e["type"] == "roster")
     assert "E18" in planner_roster

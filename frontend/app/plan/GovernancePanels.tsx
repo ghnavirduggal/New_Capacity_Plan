@@ -51,13 +51,15 @@ const when = (iso: string) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 const tone = (v: number | null | undefined) => (v === null || v === undefined || Math.abs(v) < 0.05 ? "" : v > 0 ? "gov-pos" : "gov-neg");
+/** A higher requirement is bad news, so its colour is the reverse of supply / over-under. */
+const reqTone = (v: number | null | undefined) => tone(v === null || v === undefined ? v : -v);
 
 /* ------------------------------------------------------------------ chart */
 
 /** Per-period change in FTE Required and Projected Supply (bars) and in Over/Under (line). */
 export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | "month" }) {
   const [active, setActive] = useState<number | null>(null);
-  const width = 760, height = 240, pad = { top: 14, right: 12, bottom: 28, left: 46 };
+  const width = 1100, height = 260, pad = { top: 14, right: 12, bottom: 28, left: 46 };
   const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
   const vals = rows.flatMap((r) => [r.d_req, r.d_sup, r.d_over]).filter((v) => Number.isFinite(v));
   const max = Math.max(1, ...vals.map((v) => Math.abs(v)));
@@ -118,9 +120,10 @@ function DriverBars({ drivers, field, title }: { drivers: Driver[]; field: "avg_
   const items = drivers.filter((d) => Math.abs(d[field] ?? 0) >= 0.005);
   const max = Math.max(0.01, ...items.map((d) => Math.abs(d[field] ?? 0)));
   const total = drivers.reduce((s, d) => s + (d[field] ?? 0), 0);
+  const t = field === "avg_d_req" ? reqTone : tone;
   return (
     <div className="gov-drivers">
-      <h5>{title} <span className={`gov-total ${tone(total)}`}>{fmt(total, true, 2)} FTE</span></h5>
+      <h5>{title} <span className={`gov-total ${t(total)}`}>{fmt(total, true, 2)} FTE</span></h5>
       {items.length ? (
         <ul>
           {items.map((d) => {
@@ -132,7 +135,7 @@ function DriverBars({ drivers, field, title }: { drivers: Driver[]; field: "avg_
                 <span className="gov-driver-track" aria-hidden="true">
                   <span className={`gov-driver-bar ${v >= 0 ? "up" : "down"}`} style={v >= 0 ? { left: "50%", width: `${pct}%` } : { left: `${50 - pct}%`, width: `${pct}%` }} />
                 </span>
-                <span className={`gov-driver-value ${tone(v)}`}>{fmt(v, true, 2)}</span>
+                <span className={`gov-driver-value ${t(v)}`}>{fmt(v, true, 2)}</span>
               </li>
             );
           })}
@@ -351,7 +354,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
         {drift && !busy ? (
           <>
             <div className="gov-kpis" role="list">
-              <div role="listitem" className="gov-kpi"><span>FTE Required</span><strong className={tone(drift.totals.avg_d_req)}>{fmt(drift.totals.avg_d_req, true, 2)}</strong><small>avg change per {grain}</small></div>
+              <div role="listitem" className="gov-kpi"><span>FTE Required</span><strong className={reqTone(drift.totals.avg_d_req)}>{fmt(drift.totals.avg_d_req, true, 2)}</strong><small>avg change per {grain}</small></div>
               <div role="listitem" className="gov-kpi"><span>Projected Supply</span><strong className={tone(drift.totals.avg_d_sup)}>{fmt(drift.totals.avg_d_sup, true, 2)}</strong><small>avg change per {grain}</small></div>
               <div role="listitem" className="gov-kpi"><span>Over/Under</span><strong className={tone(drift.totals.avg_d_over)}>{fmt(drift.totals.avg_d_over, true, 2)}</strong><small>avg change per {grain}</small></div>
               <div role="listitem" className="gov-kpi"><span>{grain === "week" ? "Weeks" : "Months"} short</span><strong>{drift.totals.periods_short_base} → {drift.totals.periods_short_now}</strong><small>baseline → now</small></div>
@@ -457,7 +460,8 @@ export function HistoryPanel({ planId }: { planId: number }) {
         </div>
       </div>
       <p className="forecast-muted gov-note">
-        Who changed what and when. Grid edits show the old and new value; personal what-ifs are not recorded.
+        Who changed what and when. Grid edits show the old and new value; personal what-ifs are not recorded. Pick
+        &quot;Reference data&quot; to also see settings and uploads that feed this plan.
         {data?.pii_hidden ? " Employee names and ids are hidden: you have view-only access to this business area." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}

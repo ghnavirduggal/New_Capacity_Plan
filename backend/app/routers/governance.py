@@ -177,7 +177,7 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     res = drift_for(db, plan, base, grain)
     names = user_names(db, [base["created_by"]])
     since = base["created_at"]
-    res["changes"] = _history(db, plan, date_from=since, limit=200)["entries"]
+    res["changes"] = _history(db, plan, date_from=since, limit=200, include_data=True)["entries"]
     res["baseline"] = _baseline_out(base, names)
     res["method"] = ("Sequential substitution: starting from the baseline inputs, each driver is switched to its value "
                      "now, in a fixed order, and the plan is recalculated; the change at each step is that driver's "
@@ -190,7 +190,9 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 # ---------------------------------------------------------------------------
 
 def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None = None,
-             date_from: Any = None, date_to: Any = None, limit: int = 200) -> dict:
+             date_from: Any = None, date_to: Any = None, limit: int = 200, include_data: bool = False) -> dict:
+    """History entries for a plan. Reference-data changes (settings and uploads feeding the plan)
+    are included when asked for by type or with ``include_data``; personal what-ifs never are."""
     pid = int(plan["id"])
     where = ["(a.plan_id = %s OR (a.plan_id IS NULL AND a.entity_type = ANY(%s)))"]
     params: list[Any] = [pid, list(DATA_ENTITY_TYPES)]
@@ -219,8 +221,12 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             if not scope_matches(payload.get("scope"), plan, keys, r["entity_type"]):
                 continue
+        if "what-if" in str(r["action"]):
+            continue   # personal view (decision R-18); older rows may still record it
         e = render(r, pii)
         users[r["actor_key"]] = r["actor"]
+        if e["type"] == "data" and not include_data and not (types and "data" in types):
+            continue
         if e["type"] == "export" and not (types and "export" in types):
             continue
         if types and e["type"] not in types:
