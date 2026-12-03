@@ -699,7 +699,7 @@ summary:focus-visible,
 .btn-workstatus {
   background: #ffffff;
   border: 1px solid #f59d0d;
-  color: #f59d0d;
+  color: #92400e;
   font-weight: 600;
 }
 
@@ -5706,6 +5706,9 @@ html[data-theme="dark"] .alert-amber { color: #fbbf24; }
 .delta-pos { color: var(--pos); font-size: 11px; margin-left: 4px; }
 .delta-neg { color: var(--neg); font-size: 11px; margin-left: 4px; }
 
+.req { color: var(--neg); margin-left: 2px; }
+tr.row-input td:first-child { font-weight: 700; }
+tr.row-input .table-input { background: color-mix(in srgb, var(--primary) 6%, var(--panel)); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
 .ws-type-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .plan-view-pick .select { min-width: 190px; max-width: 280px; padding: 6px 10px; }
@@ -5775,6 +5778,7 @@ html[data-theme="dark"] .seg button.active { color: #0b1220; }
 html[data-theme="dark"] .budget-message { color: #4ade80; }
 html[data-theme="dark"] .budget-message--warn { color: #fbbf24; }
 html[data-theme="dark"] .help-root a:not(.btn) { color: #7aa7ff; }
+html[data-theme="dark"] .plan-toolbar-meta { color: var(--muted); }
 html[data-theme="dark"] .ws-col-head { color: var(--text-2) !important; }
 /* Keep brand-orange affordances in dark mode (overridden by the generic panel rules above). */
 html[data-theme="dark"] .plan-tab.active { background-color: #f59d0d !important; border-color: #f59d0d !important; color: #1f1300 !important; }
@@ -5794,7 +5798,7 @@ html[data-theme="dark"] .multi-select-option:hover { background-color: var(--pan
 html[data-theme="dark"] .btn-light { background-color: var(--panel) !important; }
 html[data-theme="dark"] .btn-light:hover { background-color: var(--panel) !important; border-color: var(--border) !important; }
 html[data-theme="dark"] .btn-outline:hover { background-color: var(--panel) !important; border-color: var(--border) !important; }
-html[data-theme="dark"] .btn-workstatus { background-color: var(--panel) !important; }
+html[data-theme="dark"] .btn-workstatus { background-color: var(--panel) !important; color: #fbbf24 !important; }
 html[data-theme="dark"] .table th { background: var(--panel) !important; }
 html[data-theme="dark"] .table tbody tr:hover td { background-color: var(--panel) !important; }
 html[data-theme="dark"] .table tbody tr:hover td:first-child { background-color: var(--panel-2) !important; }

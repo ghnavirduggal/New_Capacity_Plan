@@ -141,19 +141,32 @@ type PlanComputeResponse = {
 };
 
 const TABLES: PlanTableConfig[] = [
-  { key: "fw", label: "Forecast & Workload"},
-  { key: "hc", label: "Headcount" },
+  { key: "fw", label: "Forecast & Workload", editable: true },
+  { key: "hc", label: "Headcount", editable: true },
   { key: "attr", label: "Attrition", editable: true },
-  { key: "shr", label: "Shrinkage" },
+  { key: "shr", label: "Shrinkage", editable: true },
   { key: "train", label: "Training Lifecycle"},
   { key: "ratio", label: "Ratios", editable: true },
   { key: "seat", label: "Seat Utilization", editable: true },
-  { key: "bva", label: "Budget vs Actual" },
+  { key: "bva", label: "Budget vs Actual", editable: true },
   { key: "nh", label: "New Hire"},
   { key: "xskill", label: "Borrow / Lend" },
   { key: "emp", label: "Employee Roster"},
   { key: "notes", label: "Notes" },
 ];
+
+/** Rows a planner may type into: exactly the inputs the server stores
+ *  (backend INPUT_METRICS). Every other row is calculated and read-only. */
+const EDITABLE_METRICS: Record<string, Set<string>> = {
+  fw: new Set(["Overtime Hours (#)", "Tactical Forecast", "Billable Hours", "AHT/SUT", "Shrinkage", "Training",
+    "Billable FTE Required", "Billable Txns", "Efficiency", "Planned Shrinkage %"]),
+  hc: new Set(["Budgeted HC (#)", "Planned/Tactical HC (#)", "SME Billable HC (#)"]),
+  attr: new Set(["Planned Attrition HC (#)", "Planned Attrition %"]),
+  shr: new Set(["Planned Shrinkage %"]),
+  ratio: new Set(["Planned TL/Agent Ratio"]),
+  seat: new Set(["Seats Available (#)"]),
+  bva: new Set(["Budgeted FTE (#)"])
+};
 
 const EDITABLE_TABLES = new Set(TABLES.filter((t) => t.editable).map((t) => t.key));
 const PERSIST_TABLE_KEYS = [
@@ -1029,6 +1042,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [noteText, setNoteText] = useState("");
   const [rosterTab, setRosterTab] = useState<"roster" | "bulk">("roster");
   const rosterSnapshotRef = useRef<Array<Record<string, any>> | null>(null);
+  // Undo history for the roster: the rows before each change (last 10 changes).
+  const rosterUndoRef = useRef<Array<Array<Record<string, any>>>>([]);
+  const [rosterUndoCount, setRosterUndoCount] = useState(0);
   const upperTableRef = useRef<HTMLDivElement | null>(null);
   const lowerTableRef = useRef<HTMLDivElement | null>(null);
   const prevGrainRef = useRef<string>("week");
@@ -1055,6 +1071,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [rosterSaveTick, setRosterSaveTick] = useState(0);
   const lastRosterSaveAtRef = useRef<number | null>(null);
   const rosterSavingRef = useRef(false);
+  // When each locally-edited table last changed on screen. A table reload that
+  // started before that moment must not overwrite it with older server rows.
+  const localEditAtRef = useRef<Record<string, number>>({});
+  const pushRosterUndo = () => {
+    rosterUndoRef.current = [...rosterUndoRef.current, (tables.emp ?? []).map((row) => ({ ...row }))].slice(-10);
+    setRosterUndoCount(rosterUndoRef.current.length);
+  };
+  const markLocalEdit = (...names: string[]) => {
+    const now = Date.now();
+    names.forEach((n) => { localEditAtRef.current[n] = now; });
+  };
   const lastRosterSavedRowsRef = useRef<Array<Record<string, any>>>([]);
   const lastBulkSaveAtRef = useRef<number | null>(null);
   const bulkSavingRef = useRef(false);
@@ -1295,6 +1322,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (!planId) return;
       const reqId = tablesReqRef.current + 1;
       tablesReqRef.current = reqId;
+      const startedAt = Date.now();
       const suffix = tableSuffix(targetGrain, targetInterval);
       const entries = await Promise.all(
         PERSIST_TABLE_KEYS.map(async (table) => {
@@ -1316,6 +1344,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (tablesReqRef.current === reqId) {
         setTables((prev) => {
           const merged = { ...next };
+          // Locally edited after this load started (e.g. a bulk upload while the
+          // reload was in flight): keep what is on screen.
+          for (const name of ["emp", "bulk_files", "notes"]) {
+            if ((localEditAtRef.current[name] ?? 0) >= startedAt && prev?.[name]) merged[name] = prev[name];
+          }
           const lastSaveAt = lastRosterSaveAtRef.current ?? 0;
           const keepRecentRoster = Date.now() - lastSaveAt < 7000 || rosterSavingRef.current;
           if (keepRecentRoster && (next.emp?.length ?? 0) === 0) {
@@ -2054,6 +2087,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [tables.emp]);
 
   useEffect(() => {
+    rosterUndoRef.current = [];
+    setRosterUndoCount(0);
     rosterSnapshotRef.current = null;
     lastBulkSavedRowsRef.current = [];
     lastBulkSaveAtRef.current = null;
@@ -2696,6 +2731,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         site: rosterForm.site || planMeta?.site || ""
       }
     ];
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: nextRows }));
     pendingRosterSaveRef.current = nextRows;
     lastRosterSaveAtRef.current = Date.now();
@@ -2752,6 +2789,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         // Keep optimistic rows if fetch fails
       }
       lastRosterSavedRowsRef.current = savedRows;
+      markLocalEdit("emp");
       setTables((prev) => ({ ...prev, emp: savedRows }));
       lastRosterSaveAtRef.current = Date.now();
       setMessage("Roster saved.");
@@ -2765,16 +2803,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterUndo = () => {
-    if (!rosterSnapshotRef.current) return;
-    const nextRows = rosterSnapshotRef.current ?? [];
-    setTables((prev) => ({ ...prev, emp: nextRows }));
+    const prevRows = rosterUndoRef.current.pop();
+    setRosterUndoCount(rosterUndoRef.current.length);
+    if (!prevRows) return;
     if (rosterSaveTimeoutRef.current) {
       window.clearTimeout(rosterSaveTimeoutRef.current);
+      rosterSaveTimeoutRef.current = null;
     }
-    rosterSaveTimeoutRef.current = window.setTimeout(() => {
-      pendingRosterSaveRef.current = nextRows;
-      setRosterSaveTick((v) => v + 1);
-    }, 400);
+    markLocalEdit("emp");
+    setTables((prev) => ({ ...prev, emp: prevRows }));
+    pendingRosterSaveRef.current = prevRows;
+    setRosterSaveTick((v) => v + 1);
+    notify("success", "Last roster change undone.");
   };
 
   const handleRosterUpload = async (file: File) => {
@@ -2826,12 +2866,36 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }
 
       if (!validUpload) {
+        markLocalEdit("bulk_files");
         setTables((prev) => ({ ...prev, bulk_files: nextBulkRows }));
         notify("error", "Upload failed. Please upload the correct roster template format.");
         return;
       }
 
-      const nextRows = [...(tables.emp ?? []), ...rosterRows];
+      // Upsert by BRID: an uploaded employee replaces the existing row with the
+      // same BRID (fields left blank in the file keep their current value).
+      const key = (r: Record<string, any>) => String(r?.brid ?? "").trim().toLowerCase();
+      const byBrid = new Map<string, Record<string, any>>();
+      (tables.emp ?? []).forEach((r) => { if (key(r)) byBrid.set(key(r), r); });
+      let added = 0;
+      let updated = 0;
+      const nextRows = [...(tables.emp ?? [])];
+      rosterRows.forEach((r) => {
+        const k = key(r);
+        const existing = k ? byBrid.get(k) : undefined;
+        if (existing) {
+          const merged = { ...existing, ...Object.fromEntries(Object.entries(r).filter(([, v]) => hasAnyValue(v))) };
+          nextRows[nextRows.indexOf(existing)] = merged;
+          byBrid.set(k, merged);
+          updated += 1;
+        } else {
+          nextRows.push(r);
+          if (k) byBrid.set(k, r);
+          added += 1;
+        }
+      });
+      pushRosterUndo();
+      markLocalEdit("emp", "bulk_files");
       setTables((prev) => ({
         ...prev,
         emp: nextRows,
@@ -2839,7 +2903,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }));
       pendingRosterSaveRef.current = nextRows;
       setRosterSaveTick((v) => v + 1);
-      notify("success", `Roster rows added (${rosterRows.length}).`);
+      notify("success", `Roster updated: ${added} added, ${updated} updated (matched by BRID).`);
     } catch (error: any) {
       const detail = error?.message ? ` (${error.message})` : "";
       notify("error", `Upload failed. Please upload the correct roster template format.${detail}`);
@@ -2858,6 +2922,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       note: noteText.trim()
     };
     const nextNotes = [...(tables.notes ?? []), nextNote];
+    markLocalEdit("notes");
     setTables((prev) => ({ ...prev, notes: nextNotes }));
     setNoteText("");
     if (!planId) return;
@@ -2921,12 +2986,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const handleRosterCellChange = (rowIdx: number, colId: string, value: any) => {
     const rows = [...(tables.emp ?? [])];
     if (!rows[rowIdx]) return;
+    if (!rosterSaveTimeoutRef.current) pushRosterUndo();
     rows[rowIdx] = { ...rows[rowIdx], [colId]: value };
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     if (rosterSaveTimeoutRef.current) {
       window.clearTimeout(rosterSaveTimeoutRef.current);
     }
     rosterSaveTimeoutRef.current = window.setTimeout(() => {
+      rosterSaveTimeoutRef.current = null;
       pendingRosterSaveRef.current = rows;
       setRosterSaveTick((v) => v + 1);
     }, 600);
@@ -2942,6 +3010,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         row.class_ref = rosterActionValue.class_ref || row.class_ref;
       } else if (rosterAction === "ftpt") {
         row.ftpt_status = rosterActionValue.ftpt_status || row.ftpt_status;
+        // Hours follow the status (the plan counts FTE from hours): use the plan's
+        // standard full-time / part-time weekly hours.
+        const meta = planMeta as (PlanRecord & { ft_weekly_hours?: number; pt_weekly_hours?: number }) | null;
+        const std = /part/i.test(String(row.ftpt_status)) ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
+        if (std) row.ftpt_hours = String(std);
       } else if (rosterAction === "loa") {
         row.work_status = "LOA";
         row.current_status = "LOA";
@@ -2987,6 +3060,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }
       rows[idx] = row;
     });
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     pendingRosterSaveRef.current = rows;
     setRosterSaveTick((v) => v + 1);
@@ -2997,6 +3072,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const removeSelectedRoster = () => {
     if (!rosterSelected.size) return;
     const rows = (tables.emp ?? []).filter((_row, idx) => !rosterSelected.has(idx));
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     pendingRosterSaveRef.current = rows;
     setRosterSaveTick((v) => v + 1);
@@ -3093,10 +3170,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <button
                 type="button"
                 className="btn btn-light"
-                disabled={!rosterHasSelection}
+                disabled={!rosterUndoCount}
                 onClick={handleRosterUndo}
+                title={rosterUndoCount ? `Undo the last roster change (${rosterUndoCount} available)` : "Nothing to undo"}
               >
-                Undo
+                Undo{rosterUndoCount ? ` (${rosterUndoCount})` : ""}
               </button>
               <div className="plan-toolbar-spacer" />
               <span className="plan-toolbar-meta">
@@ -3120,6 +3198,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <th>
                         <input
                           type="checkbox"
+                          aria-label="Select all employees"
                           checked={rosterSelected.size === rosterRows.length && rosterRows.length > 0}
                           onChange={(event) => {
                             if (event.target.checked) {
@@ -3141,6 +3220,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <td>
                           <input
                             type="checkbox"
+                            aria-label={`Select ${row?.brid || row?.name || `employee ${idx + 1}`}`}
                             checked={rosterSelected.has(idx)}
                             onChange={(event) => {
                               setRosterSelected((prev) => {
@@ -3156,6 +3236,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           <td key={col.id}>
                             <input
                               className="table-input"
+                              aria-label={`${col.label} for ${row?.brid || `employee ${idx + 1}`}`}
                               value={row?.[col.id] ?? ""}
                               onChange={(event) => handleRosterCellChange(idx, col.id, event.target.value)}
                             />
@@ -3486,6 +3567,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <EditableTable
               data={filteredRows}
               editableColumns={editableColumns}
+              isRowEditable={(row) => Boolean(EDITABLE_METRICS[activeConfig.key]?.has(String(row?.metric ?? "")))}
               onChange={handleFilteredChange}
               wrapperRef={lowerTableRef}
             />
@@ -4830,7 +4912,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       />
                     </label>
                     <label>
-                      Training Start
+                      Training Start <span aria-hidden="true" className="req">*</span>
                       <input
                         className="input"
                         type="date"
@@ -4877,6 +4959,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </div>
                 </div>
                 <div className="ws-modal-footer">
+                  {nhMessage ? <span className="plan-message" role="alert">{nhMessage}</span> : null}
                   <button type="button" className="btn btn-primary" onClick={handleNewHireSave}>
                     Save
                   </button>

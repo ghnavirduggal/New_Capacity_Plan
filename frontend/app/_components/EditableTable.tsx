@@ -8,6 +8,8 @@ type EditableTableProps = {
   maxRows?: number;
   className?: string;
   editableColumns?: string[];
+  /** Only these rows get inputs (e.g. planner inputs); other rows are calculated and read-only. */
+  isRowEditable?: (row: Record<string, any>) => boolean;
   onChange?: (rows: Array<Record<string, any>>) => void;
   wrapperRef?: Ref<HTMLDivElement>;
 };
@@ -52,6 +54,7 @@ export default function EditableTable({
   maxRows,
   className,
   editableColumns,
+  isRowEditable,
   onChange,
   wrapperRef
 }: EditableTableProps) {
@@ -87,13 +90,16 @@ export default function EditableTable({
           </tr>
         </thead>
         <tbody>
-          {visibleRows.map((row, idx) => (
-            <tr key={`${idx}-${columns[0] || "row"}`}>
+          {visibleRows.map((row, idx) => {
+            const rowEditable = isRowEditable ? isRowEditable(row) : true;
+            return (
+            <tr key={`${idx}-${columns[0] || "row"}`} className={isRowEditable && rowEditable ? "row-input" : undefined}>
               {columns.map((col) => (
                 <td key={col} data-col={col}>
-                  {editableSet.has(col) ? (
+                  {rowEditable && editableSet.has(col) ? (
                     <input
                       className="table-input"
+                      aria-label={`${row?.metric ?? "Row " + (idx + 1)} ${col}`}
                       value={row?.[col] ?? ""}
                       onChange={(event) => handleChange(idx, col, event)}
                     />
@@ -103,7 +109,8 @@ export default function EditableTable({
                 </td>
               ))}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
       {maxRows && rows.length > maxRows ? (
