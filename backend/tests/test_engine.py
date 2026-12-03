@@ -384,3 +384,32 @@ def test_mixed_rollup_has_total_requirement():
     same = combine_plan_results([fte, fte])
     assert row(same, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(2 * f_req, abs=0.02)
     assert not any(r["metric"] == "FTE Over/Under vs MTP" for r in same["upper"])
+
+
+def test_interval_projected_sl_uses_scheduled_staffing():
+    """R-13: 'Projected Service Level' is the SL the scheduled agents deliver."""
+    ts = {"voice_forecast": [{"date": iso(W0), "interval": "09:00", "volume": 100, "aht_sec": 300}]}
+    p = plan(ptype="Volume Based", channel="Voice")
+    one = compute(inputs(p, timeseries=ts, schedule=[{"date": iso(W0), "brid": "A1", "entry": "08:00-17:00"}]),
+                  grain="interval", interval_date=iso(W0))
+    assert row(one, "upper", "Agents Required (#)")["09:00"] >= 15
+    assert row(one, "upper", "Projected Service Level")["09:00"] < 5
+    many = compute(inputs(p, timeseries=ts, schedule=[{"date": iso(W0), "brid": f"A{i}", "entry": "08:00-17:00"} for i in range(40)]),
+                   grain="interval", interval_date=iso(W0))
+    assert row(many, "upper", "Projected Service Level")["09:00"] > 80
+    # Without a schedule the row says what it is: the SL at the required staffing.
+    none = compute(inputs(p, timeseries=ts), grain="interval", interval_date=iso(W0))
+    assert row(none, "upper", "SL at Required Staffing")["09:00"] >= 80
+    assert not any(r["metric"] == "Projected Service Level" for r in none["upper"])
+
+
+def test_schedule_counts_overnight_and_partial_shifts():
+    """R-14: shifts past midnight count the next day; partly covered intervals count pro rata."""
+    sched = [{"date": iso(W0), "brid": "A1", "entry": "22:00-06:00"}, {"date": iso(W1 - dt.timedelta(days=6)), "brid": "A2", "entry": "08:15-16:15"}]
+    res = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval",
+                  interval_date=iso(W0 + dt.timedelta(days=1)))
+    up = row(res, "upper", "Scheduled Agents (#)")
+    assert [up["00:00"], up["02:00"], up["05:30"], up["06:00"]] == [1, 1, 1, 0]
+    assert [up["08:00"], up["08:30"], up["16:00"], up["16:30"]] == [0.5, 1, 0.5, 0]
+    first = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval", interval_date=iso(W0))
+    assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1

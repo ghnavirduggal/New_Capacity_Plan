@@ -418,7 +418,11 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + res.agents
                         slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + res.agents / (1 - shr)
                         slot["Occupancy"] = res.occupancy * 100
-                        slot["Projected Service Level"] = res.service_level * 100
+                        slot["SL at Required Staffing"] = res.service_level * 100
+                        # Kept for the SL at scheduled staffing (interval view); not shown.
+                        slot["_traffic"] = slot.get("_traffic", 0.0) + res.traffic
+                        slot["_aht"] = max(eff_aht, 1.0)
+                        slot["_sl_seconds"] = float(to_float(s.get("sl_seconds"), 20) or 20)
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -1312,10 +1316,17 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
     else:
         fw_spec = ["Forecast", "Forecast AHT/SUT", "Agents Required (#)", "Occupancy"]
         req = metrics.get("FTE Required (#)", {})
-        upper_spec = ["FTE Required (#)", "Agents Required (#)", "Scheduled Agents (#)", "Scheduled Productive Agents (#)", "FTE Over/Under (#)", "Projected Service Level"]
+        # Projected SL is the SL the scheduled agents deliver; without a schedule only
+        # the SL at the required staffing is known (always at or above target).
+        sl_row = "Projected Service Level" if scheduled is not None else "SL at Required Staffing"
+        upper_spec = ["FTE Required (#)", "Agents Required (#)", "Scheduled Agents (#)", "Scheduled Productive Agents (#)", "FTE Over/Under (#)", sl_row]
         up = {"FTE Required (#)": req, "Agents Required (#)": metrics.get("Agents Required (#)", {}),
-              "Projected Service Level": metrics.get("Projected Service Level", {})}
+              "SL at Required Staffing": metrics.get("SL at Required Staffing", {})}
         prod_req = metrics.get("Agents Required (#)", {})
+        if scheduled is not None:
+            up["Projected Service Level"] = {
+                i: service_level(int(math.floor(scheduled.get(i, 0.0) * (1 - shr) + 1e-9)), v["_traffic"], v["_aht"], v["_sl_seconds"]) * 100
+                for i, v in slots.items() if "_traffic" in v}
     if scheduled is not None:
         up["Scheduled Agents (#)"] = scheduled
         up["Scheduled Productive Agents (#)"] = {i: v * (1 - shr) for i, v in scheduled.items()}
@@ -1339,23 +1350,42 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
 
 
 def _scheduled_agents(ctx: Ctx, day: dt.date, ids: list[str], ivl_min: int) -> dict[str, float] | None:
-    rows = [r_ for r_ in ctx.inputs.schedule if to_date(pick(r_, "date")) == day]
-    if not rows:
+    """Agents on shift per interval: the day's shifts plus the previous day's shifts
+    that run past midnight. A shift covering part of an interval counts pro rata."""
+    prev = day - dt.timedelta(days=1)
+    rows = [(r_, 0 if d_ == day else -24 * 60) for r_ in ctx.inputs.schedule
+            if (d_ := to_date(pick(r_, "date"))) in (day, prev)]
+    if not any(off == 0 for _, off in rows) and not any(_overnight(r_) for r_, _ in rows):
         return None
     out = {i: 0.0 for i in ids}
-    for row in rows:
-        entry = str(pick(row, "entry", "shift") or "").strip()
-        if "-" not in entry:
+    for row, offset in rows:
+        span = _shift_minutes(row)
+        if span is None:
             continue
-        a, b = entry.split("-", 1)
-        a, b = to_hhmm(a), to_hhmm(b)
-        if not a or not b:
-            continue
-        start, end = hhmm_minutes(a), hhmm_minutes(b)
-        if end <= start:
-            end += 24 * 60
+        start, end = span[0] + offset, span[1] + offset
         for i in ids:
             m = hhmm_minutes(i)
-            if start <= m and m + ivl_min <= end:
-                out[i] += 1.0
+            overlap = min(end, m + ivl_min) - max(start, m)
+            if overlap > 0:
+                out[i] += overlap / ivl_min
     return out
+
+
+def _shift_minutes(row: dict) -> tuple[int, int] | None:
+    """(start, end) minutes from the shift date's midnight; end > 24h for overnight shifts."""
+    entry = str(pick(row, "entry", "shift") or "").strip()
+    if "-" not in entry:
+        return None
+    a, b = entry.split("-", 1)
+    a, b = to_hhmm(a), to_hhmm(b)
+    if not a or not b:
+        return None
+    start, end = hhmm_minutes(a), hhmm_minutes(b)
+    if end <= start:
+        end += 24 * 60
+    return start, end
+
+
+def _overnight(row: dict) -> bool:
+    span = _shift_minutes(row)
+    return span is not None and span[1] > 24 * 60
