@@ -28,6 +28,64 @@ type PlanRecord = {
   segment?: string;
   plan_type?: string;
   dimensions?: Record<string, string>;
+  start_week?: string;
+  end_week?: string;
+  owner?: string;
+  updated_by?: string;
+  updated_at?: string;
+};
+
+type PlanSummary = { approval?: string; gap?: number | null; required?: number | null; weeks?: number };
+type WorkspaceSummary = {
+  plans: Record<string, PlanSummary>;
+  business_areas: Record<string, { plans: number; short: number; pending: number }>;
+};
+
+const APPROVAL_LABEL: Record<string, [string, string]> = {
+  submitted: ["Pending approval", "amber"],
+  approved: ["Approved", "green"],
+  rejected: ["Changes requested", "red"],
+  draft: ["Draft", ""]
+};
+const DAY_MS = 86_400_000;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const shortDate = (iso?: string) => {
+  const d = iso ? new Date(`${iso.slice(0, 10)}T00:00:00`) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : "—";
+};
+function timeline(start?: string, end?: string) {
+  const s = start ? new Date(`${start.slice(0, 10)}T00:00:00`).getTime() : NaN;
+  const e = end ? new Date(`${end.slice(0, 10)}T00:00:00`).getTime() + 7 * DAY_MS : NaN;
+  if (Number.isNaN(s)) return { pct: 0, label: "No dates" };
+  const now = Date.now();
+  if (now < s) {
+    const days = Math.ceil((s - now) / DAY_MS);
+    return { pct: 0, label: `starts in ${days} day${days === 1 ? "" : "s"}` };
+  }
+  if (Number.isNaN(e)) return { pct: 0, label: "open-ended" };
+  const total = Math.max(1, Math.round((e - s) / (7 * DAY_MS)));
+  if (now >= e) return { pct: 100, label: `ended · ${total} wks` };
+  const wk = Math.min(total, Math.floor((now - s) / (7 * DAY_MS)) + 1);
+  return { pct: Math.round(((now - s) / (e - s)) * 100), label: `wk ${wk} of ${total}` };
+}
+function ago(iso?: string) {
+  const t = iso ? new Date(iso).getTime() : NaN;
+  if (Number.isNaN(t)) return "";
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000));
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  if (m < 60 * 24) return `${Math.round(m / 60)}h ago`;
+  return `${Math.round(m / 1440)}d ago`;
+}
+const initials = (name?: string) =>
+  (name || "?").split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
+const AVATAR_COLORS = ["#0e7490", "#7c3aed", "#b45309", "#be185d", "#15803d", "#1d4ed8"];
+const avatarColor = (name?: string) =>
+  AVATAR_COLORS[[...(name || "")].reduce((a, c) => a + c.charCodeAt(0), 0) % AVATAR_COLORS.length];
+const fmtGap = (g: number) => `${g > 0 ? "+" : g < 0 ? "−" : ""}${Math.abs(g).toFixed(1)}`;
+const csvCell = (v: unknown) => {
+  const t = String(v ?? "");
+  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 
 const TYPE_SHORT: Record<string, string> = {
@@ -94,6 +152,16 @@ const DEFAULT_NEW_PLAN = {
 
 const ADMIN_DELETE_ENABLED = false;
 
+function channelLabel(plan: { channel?: string }) {
+  const list = [...new Set((plan.channel || "").split(",").map((c) => c.trim()).filter(Boolean).map(displayChannel))];
+  return list.length ? list.join(" + ") : "Unspecified";
+}
+
+function displayChannel(label: string) {
+  const c = canonicalChannel(label);
+  return c === "Backoffice" ? "Back Office" : c;
+}
+
 function canonicalChannel(label?: string) {
   if (!label) return "Backoffice";
   const key = label.trim().toLowerCase();
@@ -115,17 +183,14 @@ export default function PlanningClient() {
   const [dimRegistry, setDimRegistry] = useState<DimensionDef[]>([]);
   const [dimFilterKey, setDimFilterKey] = useState<string>("");
   const [dimFilterVal, setDimFilterVal] = useState<string>("All");
-  const [dimEditorOpen, setDimEditorOpen] = useState(false);
-  const [dimEditorRows, setDimEditorRows] = useState<DimensionDef[]>([]);
-  const [dimEditorBusy, setDimEditorBusy] = useState(false);
-  const [scopeTagsOpen, setScopeTagsOpen] = useState(false);
-  const [scopeTagsRows, setScopeTagsRows] = useState<{ scope_key: string; dims: Record<string, string> }[]>([]);
-  const [scopeTagsOrig, setScopeTagsOrig] = useState<string[]>([]);
-  const [scopeTagsBusy, setScopeTagsBusy] = useState(false);
   const [headcountSbas, setHeadcountSbas] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [newPlanMsg, setNewPlanMsg] = useState("");
 
+  const [summary, setSummary] = useState<WorkspaceSummary>({ plans: {}, business_areas: {} });
+  const [stateFilter, setStateFilter] = useState<"all" | "short" | "pending">("all");
+  const [planQuery, setPlanQuery] = useState("");
+  const [view, setView] = useState<"board" | "list">("board");
   const [newPlanOpen, setNewPlanOpen] = useState(false);
   const [deletePlanId, setDeletePlanId] = useState<number | null>(null);
   const [planForm, setPlanForm] = useState({ ...DEFAULT_NEW_PLAN });
@@ -178,6 +243,19 @@ export default function PlanningClient() {
   useEffect(() => {
     void loadBusinessAreas();
   }, [loadBusinessAreas]);
+
+  const loadSummary = useCallback(async () => {
+    try {
+      const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${statusFilter}`);
+      setSummary({ plans: res.plans ?? {}, business_areas: res.business_areas ?? {} });
+    } catch {
+      setSummary({ plans: {}, business_areas: {} });
+    }
+  }, [statusFilter]);
+
+  useEffect(() => {
+    void loadSummary();
+  }, [loadSummary]);
 
   useEffect(() => {
     if (!selectedBa) return;
@@ -262,8 +340,17 @@ export default function PlanningClient() {
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [plans, dimFilterKey]);
 
+  const sumOf = useCallback((p: PlanRecord): PlanSummary => summary.plans[String(p.id)] ?? {}, [summary]);
+  const isShort = useCallback((p: PlanRecord) => typeof sumOf(p).gap === "number" && (sumOf(p).gap as number) < 0, [sumOf]);
+  const isPending = useCallback((p: PlanRecord) => sumOf(p).approval === "submitted", [sumOf]);
+
   const visiblePlans = useMemo(() => {
+    const q = planQuery.trim().toLowerCase();
     return plans.filter((p) => {
+      if (stateFilter === "short" && !isShort(p)) return false;
+      if (stateFilter === "pending" && !isPending(p)) return false;
+      if (q && ![p.plan_name, p.site, p.location, p.channel, p.sub_business_area, p.segment]
+        .some((v) => String(v || "").toLowerCase().includes(q))) return false;
       if (typeFilter !== "All" && String(p.plan_type || "") !== typeFilter) return false;
       if (segmentFilter !== "All" && String(p.segment || "").trim() !== segmentFilter) return false;
       if (dimFilterKey && dimFilterVal !== "All") {
@@ -271,85 +358,70 @@ export default function PlanningClient() {
       }
       return true;
     });
-  }, [plans, typeFilter, segmentFilter, dimFilterKey, dimFilterVal]);
+  }, [plans, typeFilter, segmentFilter, dimFilterKey, dimFilterVal, stateFilter, planQuery, isShort, isPending]);
 
-  const openDimEditor = useCallback(() => {
-    setDimEditorRows(dimRegistry.map((d) => ({ ...d, values: [...(d.values || [])] })));
-    setDimEditorOpen(true);
-  }, [dimRegistry]);
+  const kpis = useMemo(() => {
+    const byChannel = new Map<string, number>();
+    const sites = new Set<string>();
+    let gap = 0;
+    let gapPlans = 0;
+    const short: PlanRecord[] = [];
+    const pending: PlanRecord[] = [];
+    plans.forEach((p) => {
+      const ch = channelLabel(p);
+      byChannel.set(ch, (byChannel.get(ch) ?? 0) + 1);
+      if (p.site?.trim()) sites.add(p.site.trim());
+      const g = sumOf(p).gap;
+      if (typeof g === "number") { gap += g; gapPlans += 1; }
+      if (isShort(p)) short.push(p);
+      if (isPending(p)) pending.push(p);
+    });
+    return {
+      channels: [...byChannel.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} ${c}`).join(" · "),
+      sites: [...sites].sort(),
+      gap: gapPlans ? gap : null,
+      gapPlans,
+      short,
+      pending
+    };
+  }, [plans, sumOf, isShort, isPending]);
 
-  const saveDimRegistry = useCallback(async () => {
-    const payload = dimEditorRows
-      .map((r) => ({
-        key: String(r.key || r.label || "").trim(),
-        label: String(r.label || "").trim(),
-        values: Array.isArray(r.values) ? r.values : []
-      }))
-      .filter((r) => r.key || r.label);
-    setDimEditorBusy(true);
-    try {
-      const res = await apiPost<{ dimensions?: DimensionDef[] }>("/api/planning/dimensions", {
-        dimensions: payload
-      });
-      setDimRegistry(res.dimensions ?? []);
-      setDimEditorOpen(false);
-      notify("success", "Dimensions saved.");
-    } catch (error: any) {
-      notify("error", error?.message || "Could not save dimensions.");
-    } finally {
-      setDimEditorBusy(false);
-    }
-  }, [dimEditorRows, notify]);
+  const exportList = () => {
+    const head = ["ID", "Plan", "Sub business area", "Channel", "Site", "Location", "Type", "Start", "End", "Approval",
+      "Next 4 wks FTE gap", "Owner", "Updated by", "Updated at"];
+    const rows = visiblePlans.map((p) => [p.id, p.plan_name, p.sub_business_area, p.channel, p.site, p.location, p.plan_type,
+      p.start_week, p.end_week, (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0], sumOf(p).gap ?? "",
+      p.owner, p.updated_by, p.updated_at]);
+    const csv = [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(selectedBa || "plans").replace(/[^\w-]+/g, "_")}_${statusFilter}_plans.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
-  // Scope-dimension tags (the Phase 2 demand sidecar) — assign dimension values
-  // to a timeseries scope so demand can be grouped by them.
-  const openScopeTags = useCallback(async () => {
-    try {
-      const res = await apiGet<{ scopes?: Record<string, Record<string, string>> }>("/api/planning/scope/dimensions");
-      const rows = Object.entries(res.scopes || {}).map(([scope_key, dims]) => ({ scope_key, dims: { ...dims } }));
-      setScopeTagsRows(rows.length ? rows : [{ scope_key: "", dims: {} }]);
-      setScopeTagsOrig(rows.map((r) => r.scope_key.trim().toLowerCase()).filter(Boolean));
-    } catch {
-      setScopeTagsRows([{ scope_key: "", dims: {} }]);
-      setScopeTagsOrig([]);
-    }
-    setScopeTagsOpen(true);
-  }, []);
+  // Plan-type filter is automatic: chips for the types that exist (hidden when there is only one).
+  const planTypesPresent = useMemo(() => {
+    const counts = new Map<string, number>();
+    plans.forEach((p) => { const t = String(p.plan_type || ""); if (t) counts.set(t, (counts.get(t) ?? 0) + 1); });
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [plans]);
+  useEffect(() => {
+    if (typeFilter !== "All" && !planTypesPresent.some(([t]) => t === typeFilter)) setTypeFilter("All");
+  }, [planTypesPresent, typeFilter]);
 
-  const saveScopeTags = useCallback(async () => {
-    const rows = scopeTagsRows.filter((r) => r.scope_key.trim());
-    const present = new Set(rows.map((r) => r.scope_key.trim().toLowerCase()));
-    // Scopes that were loaded but the user removed a row for → clear them (empty map).
-    const removed = scopeTagsOrig.filter((k) => !present.has(k));
-    setScopeTagsBusy(true);
-    try {
-      for (const r of rows) {
-        await apiPost("/api/planning/scope/dimensions", { scope_key: r.scope_key.trim(), dimensions: r.dims });
-      }
-      for (const key of removed) {
-        await apiPost("/api/planning/scope/dimensions", { scope_key: key, dimensions: {} });
-      }
-      setScopeTagsOpen(false);
-      notify("success", "Scope tags saved.");
-    } catch (error: any) {
-      notify("error", error?.message || "Could not save scope tags.");
-    } finally {
-      setScopeTagsBusy(false);
-    }
-  }, [scopeTagsRows, scopeTagsOrig, notify]);
 
+  // Each plan sits in exactly one channel group (a multi-channel plan is grouped as
+  // "Voice + Chat"), so a plan is never listed twice.
   const groupedKanban = useMemo(() => {
     const grouped: Record<string, Record<string, PlanRecord[]>> = {};
     visiblePlans.forEach((plan) => {
       const sba = (plan.sub_business_area || "Overall").trim() || "Overall";
-      const channels = (plan.channel || "").split(",").map((c) => c.trim()).filter(Boolean);
-      const channelList = channels.length ? channels : ["Unspecified"];
-      channelList.forEach((raw) => {
-        const canonical = canonicalChannel(raw);
-        grouped[sba] = grouped[sba] || {};
-        grouped[sba][canonical] = grouped[sba][canonical] || [];
-        grouped[sba][canonical].push(plan);
-      });
+      const ch = channelLabel(plan);
+      grouped[sba] = grouped[sba] || {};
+      grouped[sba][ch] = grouped[sba][ch] || [];
+      grouped[sba][ch].push(plan);
     });
     return grouped;
   }, [visiblePlans]);
@@ -382,12 +454,13 @@ export default function PlanningClient() {
     return order.length ? order : ["Overall"];
   }, [headcountSbas, visiblePlans]);
 
-  const openNewPlan = () => {
+  const openNewPlan = (sba?: string) => {
     setMessage("");
     setNewPlanMsg("");
     setPlanForm((prev) => ({
       ...DEFAULT_NEW_PLAN,
-      business_area: selectedBa || prev.business_area
+      business_area: selectedBa || prev.business_area,
+      sub_business_area: sba && sba !== "Overall" ? sba : ""
     }));
     setNewPlanOpen(true);
   };
@@ -495,6 +568,7 @@ export default function PlanningClient() {
       setSearch("");
       await loadBusinessAreas();
       await loadPlans(planForm.business_area, nextStatus);
+      void loadSummary();
     } catch (error: any) {
       const errMsg = String(error?.message || "");
       const friendly = errMsg.includes("(409)") ? "That plan already exists for this scope." : errMsg;
@@ -523,273 +597,297 @@ export default function PlanningClient() {
     }
   };
 
+  const renderCard = (plan: PlanRecord) => {
+    const name = plan.plan_name?.trim() || "Untitled";
+    const sm = sumOf(plan);
+    const [apprLabel, apprTone] = APPROVAL_LABEL[sm.approval ?? "draft"] ?? [String(sm.approval), ""];
+    const tl = timeline(plan.start_week, plan.end_week);
+    const owner = plan.owner || plan.updated_by || "";
+    const dims = filterableDims
+      .map((d) => ({ d, v: String((plan.dimensions || {})[d.key] || "").trim() }))
+      .filter((x) => x.v);
+    return (
+      <article key={plan.id} className={`wsx-plan ${isShort(plan) ? "is-short" : ""}`}>
+        <div className="wsx-plan-r1">
+          <Link href={`/plan/${plan.id}`} className="wsx-plan-name">{name}</Link>
+          {ADMIN_DELETE_ENABLED ? (
+            <button type="button" className="ws-del-btn" aria-label={`Delete ${name}`} onClick={() => setDeletePlanId(plan.id)}>
+              <Icon name="trash" size={14} />
+            </button>
+          ) : null}
+        </div>
+        <div className="wsx-plan-meta">
+          <Icon name="pin" size={12} /> {[plan.site, plan.location].filter((v) => v && v.trim()).join(" · ") || "Site not set"}
+        </div>
+        <div className="wsx-tags">
+          {plan.plan_type ? (
+            <span className={`wsx-tag ${plan.plan_type === "FTE Demand Based" ? "violet" : ""}`} title={plan.plan_type}>
+              {TYPE_SHORT[plan.plan_type] ?? plan.plan_type}
+            </span>
+          ) : null}
+          <span className={`wsx-tag ${apprTone}`}>{apprLabel}</span>
+          {String(plan.segment || "").trim() ? <span className="wsx-tag" title="Segment">{plan.segment}</span> : null}
+          {dims.map(({ d, v }) => <span key={d.key} className="wsx-tag" title={d.label}>{v}</span>)}
+        </div>
+        <div className="wsx-tl" title={`${shortDate(plan.start_week)} – ${shortDate(plan.end_week)}`}>
+          <div className="wsx-bar"><i style={{ width: `${tl.pct}%` }} /></div>
+          <div className="wsx-tl-lab"><span>{shortDate(plan.start_week)}</span><span>{tl.label}</span><span>{shortDate(plan.end_week)}</span></div>
+        </div>
+        <div className="wsx-foot">
+          <span className="wsx-av" style={{ background: avatarColor(owner) }} title={owner ? `Owner: ${owner}` : undefined} aria-hidden="true">
+            {initials(owner)}
+          </span>
+          <span className="wsx-upd">{plan.updated_at ? `Updated ${ago(plan.updated_at)}` : owner}</span>
+          <span className="wsx-sp" />
+          {typeof sm.gap === "number" ? (
+            <span className="wsx-gap" title="Average FTE over/under for the next 4 weeks, from the last saved calculation">
+              Gap <b className={sm.gap < 0 ? "neg" : "pos"}>{fmtGap(sm.gap)} FTE</b>
+            </span>
+          ) : (
+            <span className="wsx-gap muted" title="Open the plan to calculate it">Not calculated</span>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const baStats = (ba: string) => summary.business_areas[ba];
+  const lettersWithBa = new Set(businessAreas.map((ba) => ba[0]?.toUpperCase()));
+
   return (
     <AppShell crumbs="CAP-CONNECT / Planning Workspace">
-      <div className="ws-root">
-        <div className="ws-toolbar">
-          <div className="ws-tabs">
-            <button
-              type="button"
-              className={`btn ws-tab ${statusFilter === "current" ? "ws-tab--active" : ""}`}
-              onClick={() => setStatusFilter("current")}
-            >
-              Current
-            </button>
-            <button
-              type="button"
-              className={`btn ws-tab ${statusFilter === "history" ? "ws-tab--active" : ""}`}
-              onClick={() => setStatusFilter("history")}
-            >
-              History
-            </button>
+      <div className="ws-root wsx">
+        <header className="wsx-hero">
+          <div>
+            <h1>Planning Workspace</h1>
+            <p>Every capacity plan by business area, sub-area and channel.</p>
           </div>
-          <button type="button" className="btn btn-primary" onClick={openNewPlan}>
-            + New Cap Plan
-          </button>
-          <select
-            className="input ws-segment-filter"
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            aria-label="Filter by plan type"
-          >
-            <option value="All">All plan types</option>
-            {PLAN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-          <Link
-            href={selectedBa ? `/rollup?dim=business&grain=week&ba=${encodeURIComponent(selectedBa)}` : "/rollup?dim=business&grain=week"}
-            className="btn btn-light"
-          >
-            Roll-up
-          </Link>
-          {segmentOptions.length ? (
-            <select
-              className="input ws-segment-filter"
-              value={segmentFilter}
-              onChange={(e) => setSegmentFilter(e.target.value)}
-              aria-label="Filter by segment"
-            >
-              <option value="All">All segments</option>
-              {segmentOptions.map((seg) => (
-                <option key={seg} value={seg}>
-                  {seg}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          {filterableDims.length ? (
-            <select
-              className="input ws-segment-filter"
-              value={dimFilterKey}
-              onChange={(e) => {
-                setDimFilterKey(e.target.value);
-                setDimFilterVal("All");
-              }}
-              aria-label="Filter by dimension"
-            >
-              <option value="">No dimension</option>
-              {filterableDims.map((d) => (
-                <option key={d.key} value={d.key}>
-                  {d.label}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          {dimFilterKey && dimValueOptions.length ? (
-            <select
-              className="input ws-segment-filter"
-              value={dimFilterVal}
-              onChange={(e) => setDimFilterVal(e.target.value)}
-              aria-label="Filter by dimension value"
-            >
-              <option value="All">All values</option>
-              {dimValueOptions.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-          ) : null}
-          <button type="button" className="btn btn-light" onClick={openDimEditor}>
-            Manage dimensions
-          </button>
-          {filterableDims.length ? (
-            <button type="button" className="btn btn-light" onClick={openScopeTags}>
-              Scope tags
-            </button>
-          ) : null}
-          <div className="ws-search">
-            <input
-              className="input"
-              type="text"
-              placeholder="Search Business Area"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
+          <span className="wsx-sp" />
+          <div className="seg-toggle" role="group" aria-label="Plan status">
+            <button type="button" className={statusFilter === "current" ? "on" : ""} aria-pressed={statusFilter === "current"}
+              onClick={() => setStatusFilter("current")}>Current</button>
+            <button type="button" className={statusFilter === "history" ? "on" : ""} aria-pressed={statusFilter === "history"}
+              onClick={() => setStatusFilter("history")}>History</button>
           </div>
-          <div className="ws-message">{message}</div>
-        </div>
+          <button type="button" className="btn btn-primary" onClick={() => openNewPlan()}>+ New capacity plan</button>
+        </header>
+        {message ? <div className="ws-message" role="status">{message}</div> : null}
 
-        <div className="ws-workspace">
-          <div className="ws-left-card">
-            <div className="card">
-              <div className="card-body">
-                <div className="ws-caption">{statusFilter === "current" ? "Current" : "History"}</div>
-                <div className="ws-left-grid">
-                  <div className="ws-alpha-col">
-                    <div className="ws-alpha-wrapper">
-                      {ALPHABET.map((letter) => (
-                        <label key={letter} className="ws-alpha-option">
-                          <input
-                            className="ws-alpha-input"
-                            type="radio"
-                            name="alpha-filter"
-                            value={letter}
-                            checked={alphaFilter === letter}
-                            onChange={() => setAlphaFilter(letter)}
-                          />
-                          <span className="ws-alpha-label">{letter}</span>
-                        </label>
-                      ))}
-                    </div>
+        <div className="wsx-layout">
+          <aside className="card wsx-left" aria-label="Business areas">
+            <input className="input" type="search" placeholder="Search business areas" aria-label="Search business areas"
+              value={search} onChange={(event) => setSearch(event.target.value)} />
+            <div className="wsx-az" role="group" aria-label="Filter business areas by first letter">
+              {ALPHABET.map((letter) => (
+                <button key={letter} type="button" aria-pressed={alphaFilter === letter}
+                  className={`${alphaFilter === letter ? "on" : ""} ${letter === "All" || lettersWithBa.has(letter) ? "has" : ""}`}
+                  onClick={() => setAlphaFilter(letter)}>
+                  {letter}
+                </button>
+              ))}
+            </div>
+            <div className="wsx-cap">Business areas</div>
+            {filteredAreas.length ? (
+              <ul className="wsx-ba-list">
+                {filteredAreas.map((ba) => {
+                  const st = baStats(ba);
+                  const attention = st && (st.short > 0 || st.pending > 0);
+                  return (
+                    <li key={ba}>
+                      <button type="button" className={selectedBa === ba ? "on" : ""} aria-current={selectedBa === ba ? "true" : undefined}
+                        onClick={() => setSelectedBa(ba)}>
+                        <Icon name="briefcase" size={15} />
+                        <span className="wsx-ba-nm">{ba}</span>
+                        {attention ? (
+                          <span className="wsx-dot" title={`${st.short} short of FTE, ${st.pending} awaiting approval`}>
+                            <span className="sr-only">needs attention</span>
+                          </span>
+                        ) : null}
+                        {st ? <span className="wsx-ct" aria-label={`${st.plans} plans`}>{st.plans}</span> : null}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="ws-card-empty">No business areas found.</div>
+            )}
+          </aside>
+
+          <section className="card wsx-right" aria-label={selectedBa ? `Plans in ${selectedBa}` : "Plans"}>
+            {selectedBa ? (
+              <>
+                <div className="wsx-bahead">
+                  <Icon name="briefcase" size={18} />
+                  <h2>{selectedBa}</h2>
+                  <Link href={`/plan/ba/${encodeURIComponent(selectedBa)}`}>Open business-area roll-up →</Link>
+                  <span className="wsx-sp" />
+                  <button type="button" className="btn" onClick={exportList} disabled={!visiblePlans.length}>Export list</button>
+                </div>
+
+                <div className="wsx-kpis">
+                  <div className="wsx-kpi">
+                    <small>{statusFilter === "current" ? "Active plans" : "Plans in history"}</small>
+                    <div>{plans.length}</div>
+                    <em>{kpis.channels || "—"}</em>
                   </div>
-                  <div className="ws-ba-col">
-                    {filteredAreas.length ? (
-                      <ul className="ws-ba-list">
-                        {filteredAreas.map((ba) => (
-                          <li
-                            key={ba}
-                            className={`ws-ba-item ${selectedBa === ba ? "active" : ""}`}
-                            onClick={() => setSelectedBa(ba)}
-                          >
-                            <span className="ba-ico"><Icon name="briefcase" size={16} /></span>
-                            <span>{ba}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <div className="ws-card-empty">No Business Areas found.</div>
-                    )}
+                  <div className="wsx-kpi">
+                    <small>Sites</small>
+                    <div>{kpis.sites.length}</div>
+                    <em title={kpis.sites.join(", ")}>{kpis.sites.join(", ") || "—"}</em>
+                  </div>
+                  <div className="wsx-kpi">
+                    <small>Next 4 wks FTE gap</small>
+                    <div className={kpis.gap === null ? "" : kpis.gap < 0 ? "neg" : "pos"}>{kpis.gap === null ? "—" : fmtGap(kpis.gap)}</div>
+                    <em className={kpis.short.length ? "neg" : ""}>
+                      {kpis.gap === null ? "No plan calculated yet"
+                        : kpis.short.length ? `${kpis.short.length} plan${kpis.short.length === 1 ? "" : "s"} short`
+                        : `${kpis.gapPlans} plan${kpis.gapPlans === 1 ? "" : "s"} calculated, none short`}
+                    </em>
+                  </div>
+                  <div className="wsx-kpi">
+                    <small>Awaiting approval</small>
+                    <div>{kpis.pending.length}</div>
+                    <em className={kpis.pending.length ? "amber" : ""}>
+                      {kpis.pending.length ? kpis.pending.map((p) => p.plan_name).join(", ") : "Nothing waiting"}
+                    </em>
                   </div>
                 </div>
-              </div>
-            </div>
-          </div>
 
-          <div className="ws-right-card">
-            <div className="card">
-              <div className="card-body">
-                <div className="ws-right-stack">
-                  {selectedBa ? (
-                    <Link href={`/plan/ba/${encodeURIComponent(selectedBa)}`} className="ws-ba-card-link">
-                      <div className="ws-ba-card">
-                        <span className="ba-ico"><Icon name="briefcase" size={16} /></span>
-                        <span className="fw-semibold">{selectedBa}</span>
-                      </div>
-                    </Link>
+                <div className="wsx-tools">
+                  {planTypesPresent.length > 1 ? (
+                    <div className="wsx-chips" role="group" aria-label="Filter by plan type">
+                      <span className="wsx-lbl">Type</span>
+                      <button type="button" className="hub-chip" aria-pressed={typeFilter === "All"} onClick={() => setTypeFilter("All")}>
+                        All {plans.length}
+                      </button>
+                      {planTypesPresent.map(([t, n]) => (
+                        <button key={t} type="button" className="hub-chip" aria-pressed={typeFilter === t} onClick={() => setTypeFilter(t)}>
+                          {TYPE_SHORT[t] ?? t} {n}
+                        </button>
+                      ))}
+                    </div>
                   ) : null}
-                  <div className="ws-kanban">
+                  <div className="wsx-chips" role="group" aria-label="Filter by status">
+                    <span className="wsx-lbl">Status</span>
+                    <button type="button" className="hub-chip" aria-pressed={stateFilter === "all"} onClick={() => setStateFilter("all")}>All</button>
+                    <button type="button" className="hub-chip" aria-pressed={stateFilter === "short"} onClick={() => setStateFilter("short")}>
+                      Short of FTE {kpis.short.length}
+                    </button>
+                    <button type="button" className="hub-chip" aria-pressed={stateFilter === "pending"} onClick={() => setStateFilter("pending")}>
+                      Pending approval {kpis.pending.length}
+                    </button>
+                  </div>
+                  {segmentOptions.length ? (
+                    <select className="input ws-segment-filter" value={segmentFilter} onChange={(e) => setSegmentFilter(e.target.value)}
+                      aria-label="Filter by segment">
+                      <option value="All">All segments</option>
+                      {segmentOptions.map((seg) => <option key={seg} value={seg}>{seg}</option>)}
+                    </select>
+                  ) : null}
+                  {filterableDims.length ? (
+                    <select className="input ws-segment-filter" value={dimFilterKey}
+                      onChange={(e) => { setDimFilterKey(e.target.value); setDimFilterVal("All"); }} aria-label="Filter by dimension">
+                      <option value="">No dimension</option>
+                      {filterableDims.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+                    </select>
+                  ) : null}
+                  {dimFilterKey && dimValueOptions.length ? (
+                    <select className="input ws-segment-filter" value={dimFilterVal} onChange={(e) => setDimFilterVal(e.target.value)}
+                      aria-label="Filter by dimension value">
+                      <option value="All">All values</option>
+                      {dimValueOptions.map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  ) : null}
+                  <span className="wsx-sp" />
+                  <input className="input wsx-find" type="search" placeholder="Find a plan" aria-label="Find a plan"
+                    value={planQuery} onChange={(e) => setPlanQuery(e.target.value)} />
+                  <div className="seg-toggle" role="group" aria-label="Layout">
+                    <button type="button" className={view === "board" ? "on" : ""} aria-pressed={view === "board"} onClick={() => setView("board")}>Board</button>
+                    <button type="button" className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+                  </div>
+                </div>
+
+                {view === "board" ? (
+                  <div className="wsx-board">
                     {sbaOrder.map((sba) => {
                       const channels = groupedKanban[sba] || {};
                       const channelKeys = Object.keys(channels).sort((a, b) => a.localeCompare(b));
+                      const count = channelKeys.reduce((n, ch) => n + channels[ch].length, 0);
                       return (
-                        <div key={sba} className="ws-kanban-col">
-                          <div className="ws-col-head">{sba || "Overall"}</div>
-                          <div className="ws-col-body">
-                            {channelKeys.length ? (
-                              channelKeys.map((ch) => {
-                                const channelPlans = channels[ch] || [];
-                                const siteGroups: Record<string, PlanRecord[]> = {};
-                                channelPlans.forEach((plan) => {
-                                  const siteLabel = plan.site?.trim() || "Sites not specified";
-                                  siteGroups[siteLabel] = siteGroups[siteLabel] || [];
-                                  siteGroups[siteLabel].push(plan);
-                                });
-                                const siteKeys = Object.keys(siteGroups).sort((a, b) => a.localeCompare(b));
-                                return (
-                                  <div key={ch} className="ws-kanban-card">
-                                    <div className="ws-card-title">
-                                      <span className="me-2"><Icon name={channelIconName(ch)} size={14} /></span>
-                                      <span className="fw-semibold">{canonicalChannel(ch)}</span>
-                                    </div>
-                                    <div className="ws-card-body">
-                                      {siteKeys.map((siteLabel) => {
-                                        const sitePlans = siteGroups[siteLabel] || [];
-                                        const seen = new Set<string>();
-                                        return (
-                                          <div key={siteLabel}>
-                                            <div className="ws-card-row ws-l1">
-                                              <span className="me-2"><Icon name={channelIconName(ch)} size={14} /></span>
-                                              <span>{canonicalChannel(ch)}</span>
-                                            </div>
-                                            <div className="ws-card-row ws-l2">
-                                              <span className="me-2"><Icon name="pin" size={14} /></span>
-                                              <span>{siteLabel}</span>
-                                            </div>
-                                            {sitePlans.map((plan) => {
-                                              const name = plan.plan_name?.trim() || "Untitled";
-                                              const key = `${name.toLowerCase()}-${canonicalChannel(ch)}-${siteLabel.toLowerCase()}`;
-                                              if (seen.has(key)) return null;
-                                              seen.add(key);
-                                              return (
-                                                <div key={`${plan.id}-${name}`} className="ws-card-row ws-l3">
-                                                  <span className="me-2"><Icon name="edit" size={14} /></span>
-                                                  <Link href={`/plan/${plan.id}`} className="ws-plan-link">
-                                                    {name}
-                                                  </Link>
-                                                  {plan.plan_type ? (
-                                                    <span
-                                                      className={`type-badge ${plan.plan_type === "FTE Demand Based" ? "type-badge--demand" : ""}`}
-                                                      title={plan.plan_type}
-                                                    >
-                                                      {TYPE_SHORT[plan.plan_type] ?? plan.plan_type}
-                                                    </span>
-                                                  ) : null}
-                                                  {String(plan.segment || "").trim() ? (
-                                                    <span className="ws-segment-tag">{plan.segment}</span>
-                                                  ) : null}
-                                                  {filterableDims.map((d) => {
-                                                    const v = String((plan.dimensions || {})[d.key] || "").trim();
-                                                    return v ? (
-                                                      <span key={d.key} className="ws-segment-tag" title={d.label}>
-                                                        {v}
-                                                      </span>
-                                                    ) : null;
-                                                  })}
-                                                  {ADMIN_DELETE_ENABLED ? (
-                                                    <button
-                                                      type="button"
-                                                      className="ws-del-btn"
-                                                      onClick={() => setDeletePlanId(plan.id)}
-                                                    >
-                                                      <Icon name="trash" size={16} title="Delete plan" />
-                                                    </button>
-                                                  ) : null}
-                                                </div>
-                                              );
-                                            })}
-                                          </div>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <div className="ws-card-empty">No plans yet</div>
-                            )}
+                        <div key={sba} className="wsx-col">
+                          <div className="wsx-colh">
+                            <h3>{sba || "Overall"}</h3>
+                            <span>{count} plan{count === 1 ? "" : "s"}</span>
+                            <span className="wsx-sp" />
+                            <button type="button" className="wsx-add" aria-label={`New plan in ${sba}`} title={`New plan in ${sba}`}
+                              onClick={() => openNewPlan(sba)}>+</button>
                           </div>
+                          {channelKeys.length ? (
+                            channelKeys.map((ch) => (
+                              <div key={ch} className="wsx-ch-group">
+                                <div className="wsx-ch">
+                                  <span className="wsx-ci"><Icon name={channelIconName(ch.split(" + ")[0])} size={12} /></span>
+                                  {ch} <em>{channels[ch].length}</em>
+                                </div>
+                                {channels[ch]
+                                  .slice()
+                                  .sort((a, b) => String(a.plan_name).localeCompare(String(b.plan_name)))
+                                  .map(renderCard)}
+                              </div>
+                            ))
+                          ) : (
+                            <div className="wsx-empty">
+                              {plans.length && visiblePlans.length !== plans.length
+                                ? "No plans here match the filters."
+                                : `Headcount is loaded for ${sba} but there is no plan yet.`}
+                              <button type="button" className="btn btn-link" onClick={() => openNewPlan(sba)}>+ Create a plan here</button>
+                            </div>
+                          )}
                         </div>
                       );
                     })}
                   </div>
-                </div>
-              </div>
-            </div>
-          </div>
+                ) : (
+                  <div className="wsx-list-wrap">
+                    <table className="table wsx-list">
+                      <thead>
+                        <tr>
+                          <th scope="col">Plan</th><th scope="col">Sub-area</th><th scope="col">Channel</th><th scope="col">Site</th>
+                          <th scope="col">Type</th><th scope="col">Approval</th><th scope="col">Timeline</th>
+                          <th scope="col" className="num">Next 4 wks gap</th><th scope="col">Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visiblePlans.map((p) => {
+                          const sm = sumOf(p);
+                          const [al, at] = APPROVAL_LABEL[sm.approval ?? "draft"] ?? [String(sm.approval), ""];
+                          return (
+                            <tr key={p.id}>
+                              <th scope="row"><Link href={`/plan/${p.id}`}>{p.plan_name || "Untitled"}</Link></th>
+                              <td>{p.sub_business_area || "Overall"}</td>
+                              <td>{channelLabel(p)}</td>
+                              <td>{[p.site, p.location].filter(Boolean).join(" · ")}</td>
+                              <td>{TYPE_SHORT[p.plan_type || ""] ?? p.plan_type}</td>
+                              <td><span className={`wsx-tag ${at}`}>{al}</span></td>
+                              <td>{shortDate(p.start_week)} – {shortDate(p.end_week)} <small className="forecast-muted">({timeline(p.start_week, p.end_week).label})</small></td>
+                              <td className={`num ${typeof sm.gap === "number" ? (sm.gap < 0 ? "neg" : "pos") : ""}`}>
+                                {typeof sm.gap === "number" ? fmtGap(sm.gap) : "—"}
+                              </td>
+                              <td>{ago(p.updated_at)}{p.updated_by ? ` · ${p.updated_by}` : ""}</td>
+                            </tr>
+                          );
+                        })}
+                        {!visiblePlans.length ? <tr><td colSpan={9} className="forecast-muted">No plans match the filters.</td></tr> : null}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="ws-card-empty">Choose a business area, or create the first capacity plan.</div>
+            )}
+          </section>
         </div>
 
         {newPlanOpen ? (
@@ -1026,145 +1124,7 @@ export default function PlanningClient() {
           </div>
         ) : null}
 
-        {dimEditorOpen ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal">
-              <div className="ws-modal-header">
-                <h3>Manage dimensions</h3>
-              </div>
-              <div className="ws-modal-body">
-                <div className="text-muted" style={{ marginBottom: 10 }}>
-                  Custom dimensions are optional tags you can set on plans and filter by. They organise plans and do not
-                  affect any calculation. Values are optional (leave blank to allow free text).
-                </div>
-                {dimEditorRows.map((row, idx) => (
-                  <div key={idx} className="ws-dim-row">
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Label (e.g. Tenure band)"
-                      value={row.label || ""}
-                      onChange={(e) =>
-                        setDimEditorRows((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, label: e.target.value } : r))
-                        )
-                      }
-                    />
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Allowed values, comma-separated (optional)"
-                      value={(row.values || []).join(", ")}
-                      onChange={(e) =>
-                        setDimEditorRows((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? { ...r, values: e.target.value.split(",").map((v) => v.trim()).filter(Boolean) }
-                              : r
-                          )
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-light"
-                      aria-label="Remove dimension"
-                      onClick={() => setDimEditorRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-light"
-                  onClick={() => setDimEditorRows((prev) => [...prev, { key: "", label: "", values: [] }])}
-                >
-                  + Add dimension
-                </button>
-              </div>
-              <div className="ws-modal-footer">
-                <button type="button" className="btn btn-primary" onClick={saveDimRegistry} disabled={dimEditorBusy}>
-                  {dimEditorBusy ? "Saving…" : "Save"}
-                </button>
-                <button type="button" className="btn" onClick={() => setDimEditorOpen(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
 
-        {scopeTagsOpen ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal">
-              <div className="ws-modal-header">
-                <h3>Scope tags</h3>
-              </div>
-              <div className="ws-modal-body">
-                <div className="text-muted" style={{ marginBottom: 10 }}>
-                  Tag a demand scope (<code>business_area|sub_business_area|channel|site</code>) with custom dimension
-                  values so capacity can be grouped by them (Plan Detail / BA rollup → Demand by Dimension). This does
-                  not change any calculation.
-                </div>
-                {scopeTagsRows.map((row, idx) => (
-                  <div key={idx} className="ws-scopetag-row">
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Cards|Servicing|Voice|TX"
-                      value={row.scope_key}
-                      onChange={(e) =>
-                        setScopeTagsRows((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, scope_key: e.target.value } : r))
-                        )
-                      }
-                    />
-                    {filterableDims.map((d) => (
-                      <input
-                        key={d.key}
-                        className="input"
-                        type="text"
-                        placeholder={d.label}
-                        value={row.dims[d.key] || ""}
-                        onChange={(e) =>
-                          setScopeTagsRows((prev) =>
-                            prev.map((r, i) =>
-                              i === idx ? { ...r, dims: { ...r.dims, [d.key]: e.target.value } } : r
-                            )
-                          )
-                        }
-                      />
-                    ))}
-                    <button
-                      type="button"
-                      className="btn btn-light"
-                      aria-label="Remove scope tag"
-                      onClick={() => setScopeTagsRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-light"
-                  onClick={() => setScopeTagsRows((prev) => [...prev, { scope_key: "", dims: {} }])}
-                >
-                  + Add scope
-                </button>
-              </div>
-              <div className="ws-modal-footer">
-                <button type="button" className="btn btn-primary" onClick={saveScopeTags} disabled={scopeTagsBusy}>
-                  {scopeTagsBusy ? "Saving…" : "Save"}
-                </button>
-                <button type="button" className="btn" onClick={() => setScopeTagsOpen(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
       </div>
     </AppShell>
   );

@@ -87,6 +87,52 @@ def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
 
 
+def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
+    """Average FTE Over/Under and FTE Required over the next few weeks, from a saved
+    week-grain summary grid (no recompute)."""
+    rows = upper if isinstance(upper, list) else []
+    def series(metric: str) -> dict[str, float]:
+        r = next((x for x in rows if isinstance(x, dict) and x.get("metric") == metric), None) or {}
+        return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
+    gap, req = series("FTE Over/Under (#)"), series("FTE Required (#)")
+    start = monday(today).isoformat()
+    keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
+    if not keys:
+        return {"gap": None, "required": None, "weeks": 0}
+    return {"gap": round(sum(gap[k] for k in keys) / len(keys), 1),
+            "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 1) if req else None,
+            "weeks": len(keys), "from": keys[0], "to": keys[-1]}
+
+
+@router.get("/api/planning/workspace-summary")
+def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
+    """Card data for the Planning Workspace: per plan approval state and the FTE gap
+    over the next 4 weeks (from the last saved calculation), plus per business area
+    counts. Read-only; plans never calculated show no gap."""
+    plans = list_plans(db, status=status)
+    ids = [int(p["id"]) for p in plans]
+    saved: dict[tuple[int, str], Any] = {}
+    if ids:
+        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s) AND name IN ('upper', 'approval')",
+                        (ids,)):
+            saved[(int(r["plan_id"]), r["name"])] = r["rows"]
+    today = dt.date.today()
+    out: dict[str, dict] = {}
+    by_ba: dict[str, dict] = {}
+    for p in plans:
+        pid = int(p["id"])
+        appr = saved.get((pid, "approval")) or {}
+        g = _gap_next_weeks(saved.get((pid, "upper")), today)
+        st = str(appr.get("status") or "draft") if isinstance(appr, dict) else "draft"
+        out[str(pid)] = {"approval": st, **g}
+        ba = text(p.get("business_area")) or "Unassigned"
+        b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
+        b["plans"] += 1
+        b["short"] += 1 if (g["gap"] is not None and g["gap"] < 0) else 0
+        b["pending"] += 1 if st == "submitted" else 0
+    return {"plans": out, "business_areas": by_ba, "as_of": today.isoformat()}
+
+
 @router.get("/api/planning/business-areas")
 def business_areas(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
     return {"business_areas": sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})}
@@ -177,13 +223,24 @@ def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 @router.get("/api/planning/plan/scope-options")
 def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    """Other plans to switch to or compare with: every plan in the same business
+    area, closest scope first (same sub-area, channel, site), newest within that."""
     plan = get_plan(db, plan_id)
-    rows = list_plans(db, plan["business_area"], plan["sub_business_area"], None, plan["location"], plan["site"])
-    return {"options": [
-        {"id": p["id"], "plan_name": p["plan_name"], "status": p["status"], "is_current": p["is_current"],
-         "label": f"{p['plan_name']} (id {p['id']}, status {p['status']})"}
-        for p in rows if p["id"] != plan_id
-    ]}
+    rows = [p for p in list_plans(db, plan["business_area"]) if p["id"] != plan_id]
+
+    def same(col: str, p: dict) -> bool:
+        return text(p.get(col)).lower() == text(plan.get(col)).lower()
+
+    rows.sort(key=lambda p: (not same("sub_business_area", p), not same("channel", p), not same("site", p)))
+    out = []
+    for p in rows:
+        where = " · ".join(x for x in (text(p.get("sub_business_area")), text(p.get("channel")), text(p.get("site"))) if x)
+        out.append({
+            "id": p["id"], "plan_name": p["plan_name"], "status": p["status"], "is_current": p["is_current"],
+            "scope": where, "same_scope": same("sub_business_area", p) and same("channel", p) and same("site", p),
+            "label": f"{p['plan_name']} ({where}; {p['status']})" if where else f"{p['plan_name']} ({p['status']})",
+        })
+    return {"options": out}
 
 
 @router.post("/api/planning/plan/save-as")
@@ -459,16 +516,16 @@ def plan_dataflow(plan_id: int, db: Db = Depends(get_db)) -> dict:
         "plan": {k: plan.get(k) for k in ("id", "plan_name", "plan_type", "business_area", "sub_business_area", "channel", "location", "site",
                                           "start_week", "end_week")},
         "sources": {
-            "settings": {"page": "Default Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
-            "fte_demand": {"page": "FTE Demand", **span(inp.demand_rows, "date"),
+            "settings": {"page": "Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
+            "fte_demand": {"page": "Settings › Data uploads (FTE demand)", **span(inp.demand_rows, "date"),
                            "grain": inp.demand_rows[0].get("_grain") if inp.demand_rows else None},
-            "volume_aht": {"page": "Uploads (volume / AHT)", **{k: len(v) for k, v in inp.timeseries.items()}},
-            "budget": {"page": "Budget", **span(inp.budget_rows, "week")},
+            "volume_aht": {"page": "Settings › Data uploads (Volume & AHT)", **{k: len(v) for k, v in inp.timeseries.items()}},
+            "budget": {"page": "Budget / Settings › Data uploads", **span(inp.budget_rows, "week")},
             "shrinkage": {"page": "Upload Shrinkage", **span(shr, "week"), "all_uploaded_rows": len(inp.shrinkage_weekly)},
             "attrition": {"page": "Upload Shrinkage (attrition)", **span(inp.attrition_weekly, "week")},
-            "holidays": {"page": "Default Settings (holidays)", "rows": len(inp.holidays)},
+            "holidays": {"page": "Settings › Data uploads (Holidays)", "rows": len(inp.holidays)},
             "roster": {"page": "Plan > Employee Roster", "rows": len(inp.roster)},
-            "schedule": {"page": "Employee Roster (shifts)", **span(inp.schedule, "date")},
+            "schedule": {"page": "Settings › Data uploads (Shift schedule)", **span(inp.schedule, "date")},
             "new_hire_classes": {"page": "Plan > New Hire", "rows": len(inp.classes),
                                  "grads": sum(to_float(c.get("grads_needed"), 0.0) or 0.0 for c in inp.classes)},
             "grid_overrides": {"page": "Plan grid edits", **{t: sum(len(v) for v in m.values()) for t, m in inp.overrides.items()}},
@@ -703,32 +760,36 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
     added = [0.0] * len(weeks)
     classes = []
+    too_soon: list[str] = []  # gaps before a class starting this week could reach production
     for i, w in enumerate(weeks):
         gap = shortfall[i] - added[i]
         if gap <= 0.01:
             continue
-        grads = math.ceil(gap)
         prod_w = dt.date.fromisoformat(w)
         start_w = prod_w - dt.timedelta(weeks=lead)
-        late = start_w < today_w
-        if late:
-            start_w = today_w
-            prod_w = today_w + dt.timedelta(weeks=lead)
+        if start_w < today_w:
+            # Hiring cannot close this gap in time; recommending a class for it
+            # would only add people after the gap has passed.
+            too_soon.append(w)
+            continue
+        grads = math.ceil(gap)
         classes.append({"start_week": start_w.isoformat(), "production_week": prod_w.isoformat(), "grads_needed": grads,
-                        "addresses_week": w, "uncoverable_in_time": late})
+                        "addresses_week": w, "uncoverable_in_time": False})
         for j in range(len(weeks)):
             wj = dt.date.fromisoformat(weeks[j])
             if wj >= prod_w:
                 added[j] += grads * ((1 - attr) ** ((wj - prod_w).days // 7))
     residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(weeks))]
-    unc = [c["addresses_week"] for c in classes if c["uncoverable_in_time"]]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
             "residual_after": [round(x, 2) for x in residual], "classes": classes,
+            "too_soon_weeks": too_soon, "lead_weeks": lead,
+            "earliest_production_week": (today_w + dt.timedelta(weeks=lead)).isoformat(),
             "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
                         "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
                         "weeks_short_after": sum(1 for x in residual if x > 0.01),
+                        "weeks_too_soon": len(too_soon),
                         "peak_shortfall_before": round(max(shortfall), 2), "peak_shortfall_after": round(max(residual), 2),
-                        "first_uncoverable_week": unc[0] if unc else None}}
+                        "first_uncoverable_week": too_soon[0] if too_soon else None}}
 
 
 def _next_class_ref(classes: list[dict], pid: int) -> str:
@@ -856,6 +917,12 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
                           for r in db.principal.roles)
     if not is_admin_for_ba:
         acts = [a for a in acts if a not in ("approve", "reject", "reopen")]
+    submitter = state.get("submitted_by")
+    if submitter is not None and submitter == db.user_id:
+        # Separation of duties: whoever submitted cannot approve or reject it.
+        acts = [a for a in acts if a not in ("approve", "reject")]
+    elif "withdraw" in acts and not is_admin_for_ba:
+        acts = [a for a in acts if a != "withdraw"]  # only the submitter (or an admin) can withdraw
     if not db.principal.has_at_least(ROLE_PLANNER):
         acts = []
     return acts
@@ -899,8 +966,12 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     a = get_plan(db, _pid(payload))
     b = get_plan(db, payload.get("compare_id"))
-    ua = compute(load_inputs(db, a), "week")["upper"]
-    ub = compute(load_inputs(db, b), "week")["upper"]
+    grain = str(payload.get("grain") or "week").lower()
+    grain = grain if grain in ("interval", "day", "week", "month") else "week"
+    ivl_date = text(payload.get("interval_date")) or None
+    res_a = compute(load_inputs(db, a), grain, interval_date=ivl_date)
+    res_b = compute(load_inputs(db, b), grain, interval_date=ivl_date)
+    ua, ub = res_a["upper"], res_b["upper"]
     delta = []
     for ra in ua:
         rb = next((r for r in ub if r["metric"] == ra["metric"]), None)
@@ -911,7 +982,8 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             if k != "metric" and isinstance(v, (int, float)) and isinstance(rb.get(k), (int, float)):
                 row[k] = round(v - rb[k], 2)
         delta.append(row)
-    return {"current": ua, "compare": ub, "delta": delta}
+    return {"current": ua, "compare": ub, "delta": delta, "grain": grain,
+            "interval_date": (res_a.get("meta") or {}).get("interval_date") if grain == "interval" else None}
 
 
 def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:
@@ -1011,6 +1083,39 @@ def combine_plan_results(results: list[dict]) -> dict:
         out[table] = combined
     upper = out.pop("upper")
     return {"upper": upper, "tables": out}
+
+
+ROLLUP_LEVELS = {
+    "sba": ("Sub business area", ("business_area", "sub_business_area")),
+    "ba": ("Business area", ("business_area",)),
+    "location": ("Location", ("location",)),
+    "site": ("Site", ("location", "site")),
+}
+
+
+@router.post("/api/planning/plan/rollup-view")
+def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """This plan rolled up with its peers (same SBA / BA / location / site), for the
+    plan page's View selector. Combines with the weighting rules; read-only."""
+    plan = get_plan(db, payload.get("plan_id"))
+    level = str(payload.get("level") or "")
+    if level not in ROLLUP_LEVELS:
+        raise HTTPException(422, "level must be one of sba, ba, location, site")
+    label, keys = ROLLUP_LEVELS[level]
+    grain = _norm_grain(payload.get("grain"))
+    if grain == "interval":
+        grain = "day"
+    want = {k: str(plan.get(k) or "").strip().lower() for k in keys}
+    peers = [p for p in list_plans(db, status="current")
+             if all(str(p.get(k) or "").strip().lower() == v for k, v in want.items())]
+    if plan["id"] not in {p["id"] for p in peers}:
+        peers.append(plan)   # a history plan still rolls up with the current ones
+    results = [compute(load_inputs(db, p), grain) for p in peers]
+    combined = combine_plan_results(results)
+    return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
+                                        "value": " / ".join(str(plan.get(k) or "") for k in keys),
+                                        "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
+                                                  for p in sorted(peers, key=lambda x: x["plan_name"])]}}
 
 
 @router.post("/api/planning/rollup")

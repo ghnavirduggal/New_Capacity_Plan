@@ -8,6 +8,7 @@ import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
+import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -86,6 +87,7 @@ type WhatIfState = {
   shrinkDelta: number;
   attrDelta: number;
   volDelta: number;
+  fteDelta: number;
   backlogCarryover: boolean;
   rebalanceEnabled: boolean;
   xskillEfficiencyPct: number;
@@ -141,19 +143,32 @@ type PlanComputeResponse = {
 };
 
 const TABLES: PlanTableConfig[] = [
-  { key: "fw", label: "Forecast & Workload"},
-  { key: "hc", label: "Headcount" },
+  { key: "fw", label: "Forecast & Workload", editable: true },
+  { key: "hc", label: "Headcount", editable: true },
   { key: "attr", label: "Attrition", editable: true },
-  { key: "shr", label: "Shrinkage" },
+  { key: "shr", label: "Shrinkage", editable: true },
   { key: "train", label: "Training Lifecycle"},
   { key: "ratio", label: "Ratios", editable: true },
   { key: "seat", label: "Seat Utilization", editable: true },
-  { key: "bva", label: "Budget vs Actual" },
+  { key: "bva", label: "Budget vs Actual", editable: true },
   { key: "nh", label: "New Hire"},
   { key: "xskill", label: "Borrow / Lend" },
   { key: "emp", label: "Employee Roster"},
   { key: "notes", label: "Notes" },
 ];
+
+/** Rows a planner may type into: exactly the inputs the server stores
+ *  (backend INPUT_METRICS). Every other row is calculated and read-only. */
+const EDITABLE_METRICS: Record<string, Set<string>> = {
+  fw: new Set(["Overtime Hours (#)", "Tactical Forecast", "Billable Hours", "AHT/SUT", "Shrinkage", "Training",
+    "Billable FTE Required", "Billable Txns", "Efficiency", "Planned Shrinkage %"]),
+  hc: new Set(["Budgeted HC (#)", "Planned/Tactical HC (#)", "SME Billable HC (#)"]),
+  attr: new Set(["Planned Attrition HC (#)", "Planned Attrition %"]),
+  shr: new Set(["Planned Shrinkage %"]),
+  ratio: new Set(["Planned TL/Agent Ratio"]),
+  seat: new Set(["Seats Available (#)"]),
+  bva: new Set(["Budgeted FTE (#)"])
+};
 
 const EDITABLE_TABLES = new Set(TABLES.filter((t) => t.editable).map((t) => t.key));
 const PERSIST_TABLE_KEYS = [
@@ -336,6 +351,7 @@ const WHATIF_DEFAULT: WhatIfState = {
   shrinkDelta: 0,
   attrDelta: 0,
   volDelta: 0,
+  fteDelta: 0,
   backlogCarryover: true,
   rebalanceEnabled: true,
   xskillEfficiencyPct: 85,
@@ -375,7 +391,11 @@ type HiringPlan = {
     peak_shortfall_before?: number;
     peak_shortfall_after?: number;
     first_uncoverable_week?: string | null;
+    weeks_too_soon?: number;
   };
+  too_soon_weeks?: string[];
+  lead_weeks?: number;
+  earliest_production_week?: string;
 };
 
 type ScenarioColumn = {
@@ -451,6 +471,7 @@ function whatIfToOverrides(w: WhatIfState): Record<string, any> {
     shrink_delta: w.shrinkDelta,
     attr_delta: w.attrDelta,
     vol_delta: w.volDelta,
+    fte_delta: w.fteDelta,
     backlog_carryover: w.backlogCarryover,
     rebalance_enabled: w.rebalanceEnabled,
     cross_skill_efficiency_pct: (Number(w.xskillEfficiencyPct) || WHATIF_DEFAULT.xskillEfficiencyPct) / 100,
@@ -483,6 +504,7 @@ function overridesToWhatIf(overrides: Record<string, any>): WhatIfState {
     shrinkDelta: Number(o.shrink_delta ?? 0),
     attrDelta: Number(o.attr_delta ?? 0),
     volDelta: Number(o.vol_delta ?? 0),
+    fteDelta: Number(o.fte_delta ?? 0),
     backlogCarryover: Boolean(o.backlog_carryover ?? true),
     rebalanceEnabled: Boolean(o.rebalance_enabled ?? true),
     xskillEfficiencyPct: Math.round(Number(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? 0.85) * 100),
@@ -949,6 +971,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     };
   }, [tables.notes]);
   const [upperRows, setUpperRows] = useState<Array<Record<string, any>>>([]);
+  // "View": this plan, or this plan rolled up with its peers (same SBA / BA / location / site).
+  const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
+  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }> } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const [message, setMessage] = useState("");
   const [computeStatus, setComputeStatus] = useState<"idle" | "running">("idle");
@@ -975,6 +1000,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [viewDraftFrom, setViewDraftFrom] = useState("");
   const [viewDraftTo, setViewDraftTo] = useState("");
   const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  // Interval view: where its numbers come from, and which days have interval demand.
+  const [intervalMeta, setIntervalMeta] = useState<{
+    has_interval_demand?: boolean;
+    has_schedule?: boolean;
+    requirement_source?: string | null;
+    interval_days?: string[];
+    demand_grain?: string | null;
+  } | null>(null);
+  const intervalAutoPickedRef = useRef(false);
   const [saveAsName, setSaveAsName] = useState("");
   const [saveAsMessage, setSaveAsMessage] = useState("");
   const [extendOpen, setExtendOpen] = useState(false);
@@ -988,6 +1023,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [comparePlanId, setComparePlanId] = useState<number | "">("");
   const [compareWarning, setCompareWarning] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
+  const [compareName, setCompareName] = useState("");
+  const [compareGrain, setCompareGrain] = useState<CompareGrain>("week");
+  const [compareIntervalDate, setCompareIntervalDate] = useState("");
+  const [compareBusy, setCompareBusy] = useState(false);
   const [whatIf, setWhatIf] = useState<WhatIfState>(WHATIF_DEFAULT);
   const [scenarios, setScenarios] = useState<SavedScenario[]>([]);
   const [scenarioName, setScenarioName] = useState("");
@@ -1026,6 +1065,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [noteText, setNoteText] = useState("");
   const [rosterTab, setRosterTab] = useState<"roster" | "bulk">("roster");
   const rosterSnapshotRef = useRef<Array<Record<string, any>> | null>(null);
+  // Undo history for the roster: the rows before each change (last 10 changes).
+  const rosterUndoRef = useRef<Array<Array<Record<string, any>>>>([]);
+  const [rosterUndoCount, setRosterUndoCount] = useState(0);
   const upperTableRef = useRef<HTMLDivElement | null>(null);
   const lowerTableRef = useRef<HTMLDivElement | null>(null);
   const prevGrainRef = useRef<string>("week");
@@ -1052,6 +1094,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [rosterSaveTick, setRosterSaveTick] = useState(0);
   const lastRosterSaveAtRef = useRef<number | null>(null);
   const rosterSavingRef = useRef(false);
+  // When each locally-edited table last changed on screen. A table reload that
+  // started before that moment must not overwrite it with older server rows.
+  const localEditAtRef = useRef<Record<string, number>>({});
+  const pushRosterUndo = () => {
+    rosterUndoRef.current = [...rosterUndoRef.current, (tables.emp ?? []).map((row) => ({ ...row }))].slice(-10);
+    setRosterUndoCount(rosterUndoRef.current.length);
+  };
+  const markLocalEdit = (...names: string[]) => {
+    const now = Date.now();
+    names.forEach((n) => { localEditAtRef.current[n] = now; });
+  };
   const lastRosterSavedRowsRef = useRef<Array<Record<string, any>>>([]);
   const lastBulkSaveAtRef = useRef<number | null>(null);
   const bulkSavingRef = useRef(false);
@@ -1119,6 +1172,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const isRollup = Boolean(rollupBa);
   const planChannel = String(planMeta?.channel || "").split(",")[0].trim().toLowerCase();
+  const ahtApplies = String(planMeta?.plan_type || "Volume Based") === "Volume Based";
+  const isFteDemandPlan = String(planMeta?.plan_type || "") === "FTE Demand Based";
   const isBackOffice = ["back office", "backoffice", "bo"].includes(planChannel);
   const isLocked = String(planMeta?.status || "").toLowerCase() === "history";
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
@@ -1180,7 +1235,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, whatIf.lockCriticalTeams]);
-  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked;
+  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked && viewLevel === "plan";
   const editableColumns = useMemo(() => {
     const cols = new Set<string>();
     filteredRows.forEach((row) => {
@@ -1292,6 +1347,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (!planId) return;
       const reqId = tablesReqRef.current + 1;
       tablesReqRef.current = reqId;
+      const startedAt = Date.now();
       const suffix = tableSuffix(targetGrain, targetInterval);
       const entries = await Promise.all(
         PERSIST_TABLE_KEYS.map(async (table) => {
@@ -1313,6 +1369,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (tablesReqRef.current === reqId) {
         setTables((prev) => {
           const merged = { ...next };
+          // Locally edited after this load started (e.g. a bulk upload while the
+          // reload was in flight): keep what is on screen.
+          for (const name of ["emp", "bulk_files", "notes"]) {
+            if ((localEditAtRef.current[name] ?? 0) >= startedAt && prev?.[name]) merged[name] = prev[name];
+          }
           const lastSaveAt = lastRosterSaveAtRef.current ?? 0;
           const keepRecentRoster = Date.now() - lastSaveAt < 7000 || rosterSavingRef.current;
           if (keepRecentRoster && (next.emp?.length ?? 0) === 0) {
@@ -1420,6 +1481,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             });
           }
         setUpperRows(res.data?.upper ?? []);
+        if (String(res.data?.grain || "") === "interval") {
+          const meta = (res.data as any)?.meta ?? null;
+          setIntervalMeta(meta);
+          // Open on a day the uploaded interval demand covers (today or later first).
+          const days: string[] = Array.isArray(meta?.interval_days) ? meta.interval_days : [];
+          if (meta && !meta.has_interval_demand && days.length && !intervalAutoPickedRef.current) {
+            intervalAutoPickedRef.current = true;
+            const today = toIsoDate(new Date());
+            setIntervalDate(days.find((d) => d >= today) ?? days[days.length - 1]);
+          }
+        }
         setComputeStatus("idle");
         if (!silent) {
           setLoading(false);
@@ -1668,6 +1740,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         shrinkDelta: Number(overrides.shrink_delta ?? 0),
         attrDelta: Number(overrides.attr_delta ?? 0),
         volDelta: Number(overrides.vol_delta ?? 0),
+        fteDelta: Number(overrides.fte_delta ?? 0),
         backlogCarryover: Boolean(overrides.backlog_carryover ?? true),
         rebalanceEnabled: Boolean(overrides.rebalance_enabled ?? true),
         xskillEfficiencyPct: toPct(
@@ -1951,7 +2024,24 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [grain, intervalDate, intervalOptions]);
 
   useEffect(() => {
-    if (!planId || isRollup) return;
+    if (!planId || isRollup || viewLevel === "plan") return;
+    let active = true;
+    setLoading(true);
+    apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
+      plans: Array<{ id: number; plan_name: string }> } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
+      .then((res) => {
+        if (!active) return;
+        setTables((prev) => ({ ...prev, ...res.data.tables }));
+        setUpperRows(res.data.upper);
+        setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans });
+      })
+      .catch((error: any) => active && notify("error", error?.message || "Could not load the roll-up."))
+      .finally(() => active && setLoading(false));
+    return () => { active = false; };
+  }, [grain, isRollup, notify, planId, setLoading, viewLevel]);
+
+  useEffect(() => {
+    if (!planId || isRollup || viewLevel !== "plan") return;
     if (grain === "interval" && !intervalDate) return;
     // A deliberate grain/interval change reloads tables from the store, so any
     // unsaved editable edits are intentionally dropped here — clear the dirty
@@ -1959,7 +2049,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     dirtyEditableKeysRef.current.clear();
     void loadTablesWithLoader();
     void warmPlanCompute();
-  }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId]);
+    setRollupInfo(null);
+  }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId, viewLevel]);
 
   useEffect(() => {
     if (grain === "day" || grain === "interval") {
@@ -2033,6 +2124,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [tables.emp]);
 
   useEffect(() => {
+    rosterUndoRef.current = [];
+    setRosterUndoCount(0);
     rosterSnapshotRef.current = null;
     lastBulkSavedRowsRef.current = [];
     lastBulkSaveAtRef.current = null;
@@ -2579,7 +2672,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleSaveAs = async () => {
-    if (!planId || !saveAsName.trim()) return;
+    if (!planId) return;
+    if (!saveAsName.trim()) {
+      setSaveAsMessage("Enter a name for the copy.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiPost<{ id?: number }>("/api/planning/plan/save-as", {
@@ -2627,6 +2724,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleDeletePlan = async () => {
     if (!planId) return;
+    setDeleteConfirmOpen(false);
     setLoading(true);
     try {
       await apiPost("/api/planning/plan/delete", { plan_id: planId });
@@ -2645,15 +2743,30 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     router.push(`/plan/${switchPlanId}`);
   };
 
+  const runCompare = async (g: CompareGrain, ivlDate?: string) => {
+    if (!planId || !comparePlanId) return null;
+    const res = await apiPost<CompareResult & { interval_date?: string | null }>("/api/planning/plan/compare", {
+      plan_id: planId,
+      compare_id: comparePlanId,
+      grain: g,
+      ...(g === "interval" ? { interval_date: ivlDate || intervalDate || intervalOptions[0]?.value } : {})
+    });
+    return res;
+  };
+
   const handleCompare = async () => {
     if (!planId || !comparePlanId) return;
     setLoading(true);
     try {
-      const res = await apiPost<CompareResult>("/api/planning/plan/compare", {
-        plan_id: planId,
-        compare_id: comparePlanId
-      });
+      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable).
+      const g: CompareGrain = grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
+      const res = await runCompare(g);
+      if (!res) return;
       setCompareResult(res);
+      setCompareGrain(g);
+      setCompareIntervalDate(res.interval_date || intervalDate || "");
+      const picked = scopeOptions.find((o) => o.id === comparePlanId);
+      setCompareName(picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
       setCompareWarning("");
       setCompareResultOpen(true);
       setCompareOpen(false);
@@ -2661,6 +2774,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setCompareWarning(error?.message || "Compare failed.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const changeCompareGrain = async (g: CompareGrain, ivlDate?: string) => {
+    setCompareBusy(true);
+    try {
+      const res = await runCompare(g, ivlDate ?? compareIntervalDate);
+      if (res) {
+        setCompareResult(res);
+        setCompareGrain(g);
+        if (g === "interval") setCompareIntervalDate(res.interval_date || ivlDate || compareIntervalDate);
+      }
+    } catch (error: any) {
+      notify("error", error?.message || "Compare failed.");
+    } finally {
+      setCompareBusy(false);
     }
   };
 
@@ -2675,6 +2804,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         site: rosterForm.site || planMeta?.site || ""
       }
     ];
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: nextRows }));
     pendingRosterSaveRef.current = nextRows;
     lastRosterSaveAtRef.current = Date.now();
@@ -2731,6 +2862,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         // Keep optimistic rows if fetch fails
       }
       lastRosterSavedRowsRef.current = savedRows;
+      markLocalEdit("emp");
       setTables((prev) => ({ ...prev, emp: savedRows }));
       lastRosterSaveAtRef.current = Date.now();
       setMessage("Roster saved.");
@@ -2744,16 +2876,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterUndo = () => {
-    if (!rosterSnapshotRef.current) return;
-    const nextRows = rosterSnapshotRef.current ?? [];
-    setTables((prev) => ({ ...prev, emp: nextRows }));
+    const prevRows = rosterUndoRef.current.pop();
+    setRosterUndoCount(rosterUndoRef.current.length);
+    if (!prevRows) return;
     if (rosterSaveTimeoutRef.current) {
       window.clearTimeout(rosterSaveTimeoutRef.current);
+      rosterSaveTimeoutRef.current = null;
     }
-    rosterSaveTimeoutRef.current = window.setTimeout(() => {
-      pendingRosterSaveRef.current = nextRows;
-      setRosterSaveTick((v) => v + 1);
-    }, 400);
+    markLocalEdit("emp");
+    setTables((prev) => ({ ...prev, emp: prevRows }));
+    pendingRosterSaveRef.current = prevRows;
+    setRosterSaveTick((v) => v + 1);
+    notify("success", "Last roster change undone.");
   };
 
   const handleRosterUpload = async (file: File) => {
@@ -2805,12 +2939,36 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }
 
       if (!validUpload) {
+        markLocalEdit("bulk_files");
         setTables((prev) => ({ ...prev, bulk_files: nextBulkRows }));
         notify("error", "Upload failed. Please upload the correct roster template format.");
         return;
       }
 
-      const nextRows = [...(tables.emp ?? []), ...rosterRows];
+      // Upsert by BRID: an uploaded employee replaces the existing row with the
+      // same BRID (fields left blank in the file keep their current value).
+      const key = (r: Record<string, any>) => String(r?.brid ?? "").trim().toLowerCase();
+      const byBrid = new Map<string, Record<string, any>>();
+      (tables.emp ?? []).forEach((r) => { if (key(r)) byBrid.set(key(r), r); });
+      let added = 0;
+      let updated = 0;
+      const nextRows = [...(tables.emp ?? [])];
+      rosterRows.forEach((r) => {
+        const k = key(r);
+        const existing = k ? byBrid.get(k) : undefined;
+        if (existing) {
+          const merged = { ...existing, ...Object.fromEntries(Object.entries(r).filter(([, v]) => hasAnyValue(v))) };
+          nextRows[nextRows.indexOf(existing)] = merged;
+          byBrid.set(k, merged);
+          updated += 1;
+        } else {
+          nextRows.push(r);
+          if (k) byBrid.set(k, r);
+          added += 1;
+        }
+      });
+      pushRosterUndo();
+      markLocalEdit("emp", "bulk_files");
       setTables((prev) => ({
         ...prev,
         emp: nextRows,
@@ -2818,7 +2976,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }));
       pendingRosterSaveRef.current = nextRows;
       setRosterSaveTick((v) => v + 1);
-      notify("success", `Roster rows added (${rosterRows.length}).`);
+      notify("success", `Roster updated: ${added} added, ${updated} updated (matched by BRID).`);
     } catch (error: any) {
       const detail = error?.message ? ` (${error.message})` : "";
       notify("error", `Upload failed. Please upload the correct roster template format.${detail}`);
@@ -2837,6 +2995,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       note: noteText.trim()
     };
     const nextNotes = [...(tables.notes ?? []), nextNote];
+    markLocalEdit("notes");
     setTables((prev) => ({ ...prev, notes: nextNotes }));
     setNoteText("");
     if (!planId) return;
@@ -2900,12 +3059,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const handleRosterCellChange = (rowIdx: number, colId: string, value: any) => {
     const rows = [...(tables.emp ?? [])];
     if (!rows[rowIdx]) return;
+    if (!rosterSaveTimeoutRef.current) pushRosterUndo();
     rows[rowIdx] = { ...rows[rowIdx], [colId]: value };
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     if (rosterSaveTimeoutRef.current) {
       window.clearTimeout(rosterSaveTimeoutRef.current);
     }
     rosterSaveTimeoutRef.current = window.setTimeout(() => {
+      rosterSaveTimeoutRef.current = null;
       pendingRosterSaveRef.current = rows;
       setRosterSaveTick((v) => v + 1);
     }, 600);
@@ -2921,6 +3083,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         row.class_ref = rosterActionValue.class_ref || row.class_ref;
       } else if (rosterAction === "ftpt") {
         row.ftpt_status = rosterActionValue.ftpt_status || row.ftpt_status;
+        // Hours follow the status (the plan counts FTE from hours): use the plan's
+        // standard full-time / part-time weekly hours.
+        const meta = planMeta as (PlanRecord & { ft_weekly_hours?: number; pt_weekly_hours?: number }) | null;
+        const std = /part/i.test(String(row.ftpt_status)) ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
+        if (std) row.ftpt_hours = String(std);
       } else if (rosterAction === "loa") {
         row.work_status = "LOA";
         row.current_status = "LOA";
@@ -2966,6 +3133,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       }
       rows[idx] = row;
     });
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     pendingRosterSaveRef.current = rows;
     setRosterSaveTick((v) => v + 1);
@@ -2976,6 +3145,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const removeSelectedRoster = () => {
     if (!rosterSelected.size) return;
     const rows = (tables.emp ?? []).filter((_row, idx) => !rosterSelected.has(idx));
+    pushRosterUndo();
+    markLocalEdit("emp");
     setTables((prev) => ({ ...prev, emp: rows }));
     pendingRosterSaveRef.current = rows;
     setRosterSaveTick((v) => v + 1);
@@ -3072,10 +3243,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <button
                 type="button"
                 className="btn btn-light"
-                disabled={!rosterHasSelection}
+                disabled={!rosterUndoCount}
                 onClick={handleRosterUndo}
+                title={rosterUndoCount ? `Undo the last roster change (${rosterUndoCount} available)` : "Nothing to undo"}
               >
-                Undo
+                Undo{rosterUndoCount ? ` (${rosterUndoCount})` : ""}
               </button>
               <div className="plan-toolbar-spacer" />
               <span className="plan-toolbar-meta">
@@ -3099,6 +3271,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <th>
                         <input
                           type="checkbox"
+                          aria-label="Select all employees"
                           checked={rosterSelected.size === rosterRows.length && rosterRows.length > 0}
                           onChange={(event) => {
                             if (event.target.checked) {
@@ -3120,6 +3293,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <td>
                           <input
                             type="checkbox"
+                            aria-label={`Select ${row?.brid || row?.name || `employee ${idx + 1}`}`}
                             checked={rosterSelected.has(idx)}
                             onChange={(event) => {
                               setRosterSelected((prev) => {
@@ -3135,6 +3309,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           <td key={col.id}>
                             <input
                               className="table-input"
+                              aria-label={`${col.label} for ${row?.brid || `employee ${idx + 1}`}`}
                               value={row?.[col.id] ?? ""}
                               onChange={(event) => handleRosterCellChange(idx, col.id, event.target.value)}
                             />
@@ -3264,12 +3439,29 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup}>
+            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup || viewLevel !== "plan"}>
               <Icon name="save" size={16} title="Save" />
             </button>
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
+            {!isRollup ? (
+              <label className="plan-view-pick">
+                <span className="visually-hidden">View</span>
+                <select className="select" aria-label="View: this plan or a roll-up" value={viewLevel}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof viewLevel;
+                    if (next !== "plan" && grain === "interval") setGrain("day");
+                    setViewLevel(next);
+                  }}>
+                  <option value="plan">This plan</option>
+                  {planMeta?.sub_business_area ? <option value="sba">Roll-up: {planMeta.business_area} / {planMeta.sub_business_area}</option> : null}
+                  {planMeta?.business_area ? <option value="ba">Roll-up: {planMeta.business_area}</option> : null}
+                  {planMeta?.location ? <option value="location">Roll-up: {planMeta.location}</option> : null}
+                  {planMeta?.site ? <option value="site">Roll-up: {planMeta.location} / {planMeta.site}</option> : null}
+                </select>
+              </label>
+            ) : null}
             <div className="seg plan-grain" role="group" aria-label="View grain">
               {(["interval", "day", "week", "month"] as const).map((g) => (
                 <button
@@ -3277,7 +3469,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   type="button"
                   className={grain === g ? "active" : ""}
                   aria-pressed={grain === g}
-                  disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length))}
+                  disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length || viewLevel !== "plan"))}
                   title={g === "interval" && isBackOffice ? "Back office plans have no interval view" : undefined}
                   onClick={() => {
                     if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
@@ -3310,15 +3502,39 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <select
                   className="select"
                   value={intervalDate}
-                  onChange={(event) => setIntervalDate(event.target.value)}
+                  onChange={(event) => {
+                    intervalAutoPickedRef.current = true;
+                    setIntervalDate(event.target.value);
+                  }}
                 >
                   {intervalOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
+                      {intervalMeta?.interval_days?.includes(option.value) ? " · interval demand" : ""}
                     </option>
                   ))}
                 </select>
               </div>
+              {intervalMeta ? (
+                <ul className="plan-interval-sources" aria-label="Where the interval view gets its numbers">
+                  <li>
+                    <strong>Requirement:</strong>{" "}
+                    {intervalMeta.has_interval_demand
+                      ? intervalMeta.requirement_source === "interval_volume"
+                        ? "interval volume and AHT forecast (Settings › Data uploads › Volume & AHT/SUT)"
+                        : "your interval FTE demand upload (Settings › Data uploads › FTE demand)"
+                      : intervalMeta.interval_days?.length
+                        ? `no interval demand for this day; uploaded days run ${intervalMeta.interval_days[0]} to ${intervalMeta.interval_days[intervalMeta.interval_days.length - 1]}`
+                        : `no interval-level demand uploaded (the demand file is ${intervalMeta.demand_grain || "not"} level), so there is no requirement by interval`}
+                  </li>
+                  <li>
+                    <strong>Scheduled agents:</strong>{" "}
+                    {intervalMeta.has_schedule
+                      ? "shift schedule (Settings › Data uploads › Shift schedule), compared against the requirement"
+                      : "no shift schedule for this day, so supply by interval is not shown"}
+                  </li>
+                </ul>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -3342,6 +3558,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div> */}
 
+            {viewLevel !== "plan" && rollupInfo ? (
+              <div className="plan-rollup-banner" role="status">
+                <strong>Roll-up: {rollupInfo.label} {rollupInfo.value}</strong> — {rollupInfo.plans.length} plan{rollupInfo.plans.length === 1 ? "" : "s"} combined
+                (FTE, hours and counts summed; AHT volume-weighted; percentages FTE-weighted). Read-only:{" "}
+                {rollupInfo.plans.map((p, i) => (
+                  <span key={p.id}>{i ? ", " : ""}<Link className="link-button" href={`/plan/${p.id}`}>{p.plan_name}</Link></span>
+                ))}
+                . <button type="button" className="link-button" onClick={() => setViewLevel("plan")}>Back to this plan</button>
+              </div>
+            ) : null}
             <div className="plan-upper-card">
               <div className="plan-tab-title plan-summary-head">
                 <h3>Upper Summary</h3>
@@ -3438,6 +3664,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <EditableTable
               data={filteredRows}
               editableColumns={editableColumns}
+              isRowEditable={(row) => Boolean(EDITABLE_METRICS[activeConfig.key]?.has(String(row?.metric ?? "")))}
               onChange={handleFilteredChange}
               wrapperRef={lowerTableRef}
             />
@@ -3457,7 +3684,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <button type="button" className="plan-options-toggle" onClick={() => setOptionsOpen((prev) => !prev)}>
             <Icon name="settings" size={14} /> Options
           </button>
-          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`}>
+          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}>
             <div className="plan-options-header">
               <h4>Options</h4>
               <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
@@ -3545,32 +3772,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 <Icon name="plus" size={16} /><span>Extend</span>
               </button>
-              <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
+              <button type="button" className="btn btn-danger" onClick={() => setDeleteConfirmOpen(true)}>
                 Delete Plan
               </button>
             </div>
 
-            <div className="plan-options-grain">
-              <span>View Grain</span>
-              <div>
-                <button type="button" className="btn btn-light day" onClick={() => setGrain("day")}>
-                  Day
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-light interval"
-                  onClick={() => {
-                    if (intervalOptions.length && !intervalDate) {
-                      setIntervalDate(intervalOptions[0].value);
-                    }
-                    setGrain("interval");
-                  }}
-                  disabled={isBackOffice}
-                >
-                  Interval
-                </button>
-              </div>
-            </div>
 
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
@@ -3582,10 +3788,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     type="number"
                     value={whatIf.ahtDelta}
                     step={5}
+                    aria-describedby="aht-hint"
                     onChange={(event) => setWhatIf((prev) => ({ ...prev, ahtDelta: Number(event.target.value) }))}
                   />
-                </label>
-                <label>
+                  <small id="aht-hint" className="forecast-muted">
+                    {ahtApplies
+                      ? isBackOffice ? "Changes the SUT (minutes per item)" : "Changes the handling time"
+                      : "More time per item = proportionally more FTE"}
+                  </small>
+                </label>                <label>
                   Shrink Delta (%)
                   <input
                     className="input"
@@ -3596,7 +3807,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                 </label>
                 <label>
-                  Attrition Delta (HC)
+                  Attrition Delta (% pts per week)
                   <input
                     className="input"
                     type="number"
@@ -3606,7 +3817,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                 </label>
                 <label>
-                  Forecast Delta (%)
+                  {isFteDemandPlan ? "FTE Demand Delta (%)" : "Forecast Delta (%)"}
                   <input
                     className="input"
                     type="number"
@@ -3615,6 +3826,20 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     onChange={(event) => setWhatIf((prev) => ({ ...prev, volDelta: Number(event.target.value) }))}
                   />
                 </label>
+                {isFteDemandPlan ? (
+                  <label>
+                    FTE Demand Delta (± FTE)
+                    <input
+                      className="input"
+                      type="number"
+                      value={whatIf.fteDelta}
+                      step={1}
+                      aria-describedby="fte-delta-hint"
+                      onChange={(event) => setWhatIf((prev) => ({ ...prev, fteDelta: Number(event.target.value) }))}
+                    />
+                    <small id="fte-delta-hint" className="forecast-muted">Adds or removes this many FTE every period</small>
+                  </label>
+                ) : null}
                 <label>
                   Cross-Skill Efficiency (%)
                   <input
@@ -3754,49 +3979,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     >
                       Compare scenarios
                     </button>
-                    {scenarioCompare ? (
-                      <button
-                        type="button"
-                        className="btn btn-light"
-                        onClick={() => setScenarioCompare(null)}
-                      >
-                        Hide compare
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {scenarioCompare && scenarioCompare.length ? (
-                  <div className="plan-scenarios-compare table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>Metric (weekly avg)</th>
-                          {scenarioCompare.map((col) => (
-                            <th key={col.scenario_id}>{col.name}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(scenarioCompare[0]?.upper || [])
-                          .map((row) => String(row.metric || ""))
-                          .filter(Boolean)
-                          .map((metric) => (
-                            <tr key={metric}>
-                              <td>{metric}</td>
-                              {scenarioCompare.map((col) => {
-                                const match = (col.upper || []).find(
-                                  (r) => String(r.metric || "") === metric
-                                );
-                                return (
-                                  <td key={col.scenario_id} className="num">
-                                    {fmtScenarioNum(match ? rowNumericAvg(match) : null)}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
                   </div>
                 ) : null}
               </div>
@@ -3938,9 +4120,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
                         <strong>{hiringPlan.summary?.peak_shortfall_after ?? 0}</strong>
                       </span>
-                      {hiringPlan.summary?.first_uncoverable_week ? (
-                        <span className="plan-hiring-warn">
-                          ⚠ Shortfall from {hiringPlan.summary.first_uncoverable_week} can&apos;t be fully covered in time.
+                      {hiringPlan.too_soon_weeks?.length ? (
+                        <span className="plan-hiring-warn" role="note">
+                          ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
+                          {hiringPlan.too_soon_weeks[0]}
+                          {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
+                          before a class starting now could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
+                          so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
+                          other levers.
                         </span>
                       ) : null}
                     </div>
@@ -3956,8 +4143,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             </tr>
                           </thead>
                           <tbody>
-                            {hiringPlan.classes.map((c) => (
-                              <tr key={`${c.start_week}-${c.production_week}`}>
+                            {hiringPlan.classes.map((c, idx) => (
+                              <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
                                 <td>{c.start_week}</td>
                                 <td>{c.production_week}</td>
                                 <td className="num">{c.grads_needed}</td>
@@ -3968,7 +4155,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         </table>
                       </div>
                     ) : (
-                      <div className="plan-scenarios-empty">No shortfall — no hiring needed.</div>
+                      <div className="plan-scenarios-empty">
+                        {hiringPlan.too_soon_weeks?.length
+                          ? "No new classes would help: every short week comes before new hires could be productive."
+                          : "No shortfall — no hiring needed."}
+                      </div>
                     )}
                   </div>
                 ) : null}
@@ -4079,7 +4270,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-dimensions">
                 <h5>Dimensions</h5>
                 <p className="plan-scenarios-hint">
-                  Optional custom tags for this plan (configured in the Planning workspace). They organise and filter
+                  Optional custom tags for this plan (set up in Settings → Plan dimensions). They organise and filter
                   plans and do not affect any calculation.
                 </p>
                 <div className="plan-dim-controls">
@@ -4153,7 +4344,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           submit: "Submit for approval",
                           approve: "Approve",
                           reject: "Reject",
-                          reopen: "Reopen"
+                          reopen: "Reopen",
+                          withdraw: "Withdraw submission"
                         };
                         const primary = action === "submit" || action === "approve";
                         return (
@@ -4431,6 +4623,112 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           ) : null}
 
+          {scenarioCompare && scenarioCompare.length ? (
+            <div className="ws-modal-backdrop">
+              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="scn-cmp-title">
+                <div className="ws-modal-header">
+                  <h3 id="scn-cmp-title">Compare scenarios</h3>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
+                    <svg width="16" height="16" viewBox="0 0 16 16">
+                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+                    </svg>
+                  </button>
+                </div>
+                <div className="ws-modal-body plan-compare">
+                  <p className="forecast-muted pcmp-note">
+                    Weekly averages across the plan. Each scenario shows its value and, underneath, the difference from
+                    the baseline (the plan with no What-If dials).
+                  </p>
+                  <div className="pcmp-scroll" tabIndex={0} aria-label="Scenario comparison table">
+                    <table className="table pcmp-table">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="pcmp-sticky">Metric (weekly avg)</th>
+                          {scenarioCompare.map((col) => (
+                            <th key={col.scenario_id} scope="col">
+                              {col.name}
+                              {col.overrides && Object.keys(col.overrides).length ? (
+                                <div className="scn-dials">
+                                  {Object.entries(col.overrides)
+                                    .filter(([, v]) => v !== null && v !== "" && v !== 0 && v !== false)
+                                    .slice(0, 4)
+                                    .map(([k, v]) => (
+                                      <span key={k}>{k.replace(/_/g, " ")}: {String(v)}</span>
+                                    ))}
+                                </div>
+                              ) : null}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(scenarioCompare[0]?.upper || [])
+                          .map((row) => String(row.metric || ""))
+                          .filter(Boolean)
+                          .map((metric) => {
+                            const valOf = (col: ScenarioColumn) => {
+                              const match = (col.upper || []).find((r) => String(r.metric || "") === metric);
+                              return match ? rowNumericAvg(match) : null;
+                            };
+                            const base = valOf(scenarioCompare[0]);
+                            return (
+                              <tr key={metric} className="pcmp-first">
+                                <th scope="row" className="pcmp-sticky pcmp-metric">{metric}</th>
+                                {scenarioCompare.map((col, idx) => {
+                                  const v = valOf(col);
+                                  const d = idx > 0 && v !== null && base !== null ? v - base : null;
+                                  return (
+                                    <td key={col.scenario_id}>
+                                      {fmtScenarioNum(v)}
+                                      {d !== null ? (
+                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 ? "pos" : "neg"}`}>
+                                          {d > 0 ? "+" : ""}{fmtScenarioNum(d)}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="ws-modal-footer">
+                  <button type="button" className="btn btn-primary" onClick={() => setScenarioCompare(null)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {deleteConfirmOpen ? (
+            <div className="ws-modal-backdrop">
+              <div className="ws-modal ws-modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="del-plan-title">
+                <div className="ws-modal-header">
+                  <h3 id="del-plan-title">Delete this plan?</h3>
+                </div>
+                <div className="ws-modal-body">
+                  <p style={{ margin: 0 }}>
+                    <strong>{planMeta?.plan_name || `Plan ${planId}`}</strong> and its roster, new-hire classes, notes and
+                    saved scenarios will be removed from the Planning Workspace. This cannot be undone from the app.
+                  </p>
+                </div>
+                <div className="ws-modal-footer">
+                  <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
+                    Delete plan
+                  </button>
+                  <button type="button" className="btn btn-light" autoFocus onClick={() => setDeleteConfirmOpen(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {saveAsOpen ? (
             <div className="ws-modal-backdrop">
               <div className="ws-modal ws-modal-sm">
@@ -4471,7 +4769,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Extend Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setExtendOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setExtendOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4509,7 +4807,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Switch Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setSwitchOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSwitchOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4554,7 +4852,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Compare Plans</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setCompareOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4606,10 +4904,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
           {compareResultOpen && compareResult ? (
             <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-label="Comparison result">
                 <div className="ws-modal-header">
                   <h3>Comparison Result</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setCompareResultOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareResultOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4617,35 +4915,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </button>
                 </div>
                 <div className="ws-modal-body plan-compare">
-                  <section className="compare-section">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--current">Current</span>
-                      <span className="compare-section-name">{planMeta?.plan_name || `Plan ${planId}`}</span>
-                    </header>
-                    <DataTable data={compareResult.current} emptyLabel="No data." />
-                  </section>
-                  <section className="compare-section">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--compare">Comparison</span>
-                      <span className="compare-section-name">
-                        {scopeOptions.find((o) => o.id === comparePlanId)?.plan_name ||
-                          scopeOptions.find((o) => o.id === comparePlanId)?.label ||
-                          "Selected plan"}
-                      </span>
-                    </header>
-                    <DataTable data={compareResult.compare} emptyLabel="No data." />
-                  </section>
-                  <section className="compare-section compare-section--delta">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--delta">Δ Delta</span>
-                      <span className="compare-section-name">Current − Comparison</span>
-                      <span className="compare-legend">
-                        <span className="compare-legend-pos">▲ higher</span>
-                        <span className="compare-legend-neg">▼ lower</span>
-                      </span>
-                    </header>
-                    <DataTable data={compareResult.delta} emptyLabel="No data." valueTone="signed" />
-                  </section>
+                  <PlanCompareView
+                    current={compareResult.current ?? []}
+                    compare={compareResult.compare ?? []}
+                    currentName={planMeta?.plan_name || `Plan ${planId}`}
+                    compareName={compareName || "Selected plan"}
+                    grain={compareGrain}
+                    onGrainChange={(g) => void changeCompareGrain(g)}
+                    intervalDate={compareIntervalDate}
+                    intervalOptions={intervalOptions}
+                    onIntervalDateChange={(d) => void changeCompareGrain("interval", d)}
+                    busy={compareBusy}
+                  />
                 </div>
                 <div className="ws-modal-footer">
                   <button type="button" className="btn btn-primary" onClick={() => setCompareResultOpen(false)}>
@@ -4661,7 +4942,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Add New Hire Class</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setNhModalOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhModalOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4782,7 +5063,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       />
                     </label>
                     <label>
-                      Training Start
+                      Training Start <span aria-hidden="true" className="req">*</span>
                       <input
                         className="input"
                         type="date"
@@ -4829,6 +5110,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </div>
                 </div>
                 <div className="ws-modal-footer">
+                  {nhMessage ? <span className="plan-message" role="alert">{nhMessage}</span> : null}
                   <button type="button" className="btn btn-primary" onClick={handleNewHireSave}>
                     Save
                   </button>
@@ -4845,7 +5127,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Training Details</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setNhDetailsOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhDetailsOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4914,7 +5196,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Transfer & Promotion</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterAction("")}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -5267,7 +5549,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     {rosterAction === "term" && "Terminate"}
                     {rosterAction === "remove" && "Remove Employees"}
                   </h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterAction("")}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -5371,7 +5653,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Add Employee</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterModalOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterModalOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>

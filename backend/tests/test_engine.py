@@ -200,3 +200,82 @@ def test_all_grids_present_for_every_type_and_grain():
             res = compute(inputs(plan(ptype)), grain=grain)
             assert set(res["tables"]) == {"fw", "hc", "attr", "shr", "train", "ratio", "seat", "bva", "nh"}
             assert [r_["metric"] for r_ in res["upper"]] == engine.UPPER_SPEC[ptype]
+
+
+# ---- ramp-up: nesting and SDA productivity from settings --------------------
+
+def test_part_time_nesting_counts_productivity_share_of_pt_hours():
+    # 10 part-timers (20h of a 40h FTE) nesting at 60% then 80%.
+    cls = {"class_reference": "P1", "grads_needed": 10, "emp_type": "part-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 2}
+    res = compute(inputs(plan(), settings={"nesting_productivity_pct": [60, 80]}, classes=[cls]))
+    assert row(res, "train", "In Nesting (#)")[iso(W1)] == pytest.approx(5)          # 10 × 0.5 FTE
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(3)    # 5 × 60%
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(4)    # 5 × 80%
+    assert row(res, "upper", "Projected Supply HC")[iso(W3)] == pytest.approx(5)    # production
+
+
+def test_nesting_aht_uplift_reduces_output():
+    cls = {"class_reference": "U1", "grads_needed": 10, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    s = {"nesting_productivity_pct": [100], "nesting_aht_uplift_pct": [25]}
+    res = compute(inputs(plan(), settings=s, classes=[cls]))
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(8)  # 10 / 1.25
+
+
+def test_sda_phase_ramps_production_after_nesting():
+    cls = {"class_reference": "S1", "grads_needed": 10, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    s = {"nesting_productivity_pct": [50], "sda_weeks": 1, "sda_productivity_pct": [90]}
+    res = compute(inputs(plan(), settings=s, classes=[cls]))
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(9)   # SDA week at 90%
+    assert row(res, "upper", "Projected Supply HC")[iso(W3)] == pytest.approx(10)  # fully productive
+    assert row(res, "hc", "Planned/Tactical HC (#)")[iso(W2)] == pytest.approx(10)  # headcount unaffected
+
+
+def test_roster_agent_without_dates_follows_its_class():
+    cls = {"class_reference": "R1", "grads_needed": 1, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    roster = [{"brid": "N1", "role": "Agent", "ftpt_status": "PT", "class_ref": "R1"}]
+    res = compute(inputs(plan(), settings={"nesting_productivity_pct": [40]}, classes=[cls], roster=roster))
+    assert row(res, "train", "In Training (#)")[iso(W0)] == pytest.approx(0.5)
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(0.2)  # 0.5 FTE × 40%
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(0.5)
+
+
+def test_interval_requirement_comes_from_uploaded_interval_demand_not_schedule():
+    rows = [{"date": iso(W0), "interval": "09:00", "total_fte": 12}, {"date": iso(W0), "interval": "09:30", "total_fte": 8}]
+    sched = [{"date": iso(W0), "entry": "09:00-10:00"}] * 5  # five agents scheduled 09:00-10:00
+    ivl = compute(inputs(plan(channel="Voice"), demand_rows=rows, schedule=sched), grain="interval", interval_date=iso(W0))
+    assert row(ivl, "upper", "FTE Required (#)")["09:00"] == pytest.approx(12)   # demand upload, not schedule
+    assert row(ivl, "upper", "FTE Required (#)")["09:30"] == pytest.approx(8)
+    assert row(ivl, "upper", "Scheduled Agents (#)")["09:00"] == pytest.approx(5)  # schedule only adds supply
+    assert ivl["meta"]["requirement_source"] == "interval_fte_demand"
+    assert ivl["meta"]["interval_days"] == [iso(W0)]
+
+
+def test_fte_demand_whatif_flat_and_percent_and_aht():
+    rows = [{"week": iso(W0), "total_fte": 20}]
+    base = row(compute(inputs(plan(), demand_rows=rows)), "upper", "FTE Required (#)")[iso(W0)]
+    assert base == pytest.approx(20)
+    up = compute(inputs(plan(), demand_rows=rows), whatif={"fte_delta": 5})
+    assert row(up, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(25)
+    assert row(up, "upper", "FTE Required (#)")[iso(W1)] == pytest.approx(5)  # flat delta applies to every week
+    down = compute(inputs(plan(), demand_rows=rows), whatif={"fte_delta": -5})
+    assert row(down, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(15)
+    pct = compute(inputs(plan(), demand_rows=rows), whatif={"vol_delta": 10})
+    assert row(pct, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(22)
+    # Back Office SUT +20% -> 20% more workload behind the same items.
+    aht = compute(inputs(plan(), demand_rows=rows), whatif={"aht_delta": 20})
+    assert row(aht, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(24)
+    month = compute(inputs(plan(), demand_rows=rows), grain="month", whatif={"fte_delta": 5})
+    assert month["upper"]  # month view still computes with the delta
+
+
+def test_back_office_uses_its_own_default_sut():
+    rows = [{"date": iso(W0 + dt.timedelta(days=i)), "items": 100} for i in range(5)]  # no SUT column
+    s = {"default_aht_sec": 300, "bo_default_sut_sec": 1800}
+    bo = compute(inputs(plan("Volume Based", channel="Back Office"), settings=s, timeseries={"bo_forecast": rows}))
+    vo = compute(inputs(plan("Volume Based", channel="Voice"), settings=s, timeseries={"voice_forecast": rows}))
+    assert row(bo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(1800)
+    assert row(vo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(300)

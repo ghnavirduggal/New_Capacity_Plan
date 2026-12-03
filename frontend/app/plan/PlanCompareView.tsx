@@ -1,0 +1,226 @@
+"use client";
+
+import { useMemo, useState } from "react";
+
+type Row = Record<string, any>;
+
+const KEY_METRICS = ["FTE Required (#)", "Projected Supply HC", "FTE Over/Under (#)"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const isPeriod = (k: string) => /^\d{4}-\d{2}(-\d{2})?$/.test(k) || /^\d{2}:\d{2}$/.test(k);
+export type CompareGrain = "interval" | "day" | "week" | "month";
+const GRAIN_LABEL: Record<CompareGrain, string> = { interval: "interval", day: "day", week: "week", month: "month" };
+const num = (v: any) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const fmt = (v: number | null, signed = false) =>
+  v === null ? "—" : `${signed && v > 0 ? "+" : ""}${v.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })}`;
+
+function weekLabel(k: string, grain: CompareGrain = "week") {
+  if (/^\d{2}:\d{2}$/.test(k)) return k;
+  const d = new Date(`${k.length === 7 ? `${k}-01` : k}T00:00:00`);
+  if (!Number.isNaN(d.getTime()) && grain === "month") return `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+  if (Number.isNaN(d.getTime())) return k;
+  return k.length === 7 ? `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+}
+
+function span(keys: string[], grain: CompareGrain = "week") {
+  return keys.length ? `${weekLabel(keys[0], grain)} – ${weekLabel(keys[keys.length - 1], grain)}` : "no data";
+}
+
+/** One aligned view of two plans' summary grids: key-metric cards, then a single
+ *  table on the union (or overlap) of their weeks, side by side or difference only. */
+export default function PlanCompareView({
+  current,
+  compare,
+  currentName,
+  compareName,
+  grain = "week",
+  onGrainChange,
+  intervalDate,
+  intervalOptions = [],
+  onIntervalDateChange,
+  busy = false
+}: {
+  current: Row[];
+  compare: Row[];
+  currentName: string;
+  compareName: string;
+  grain?: CompareGrain;
+  onGrainChange?: (g: CompareGrain) => void;
+  intervalDate?: string;
+  intervalOptions?: Array<{ value: string; label: string }>;
+  onIntervalDateChange?: (d: string) => void;
+  busy?: boolean;
+}) {
+  const unit = GRAIN_LABEL[grain];
+  const [mode, setMode] = useState<"side" | "delta">("side");
+  const [metric, setMetric] = useState("all");
+  const [overlapOnly, setOverlapOnly] = useState(true);
+
+  const curByMetric = useMemo(() => new Map(current.map((r) => [String(r.metric), r])), [current]);
+  const cmpByMetric = useMemo(() => new Map(compare.map((r) => [String(r.metric), r])), [compare]);
+  const metrics = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    [...current, ...compare].forEach((r) => {
+      const m = String(r.metric ?? "");
+      if (m && !seen.has(m)) { seen.add(m); out.push(m); }
+    });
+    return out;
+  }, [current, compare]);
+
+  const periodsOf = (rows: Row[]) => {
+    const s = new Set<string>();
+    rows.forEach((r) => Object.keys(r).forEach((k) => { if (isPeriod(k)) s.add(k); }));
+    return [...s].sort();
+  };
+  const curPeriods = useMemo(() => periodsOf(current), [current]);
+  const cmpPeriods = useMemo(() => periodsOf(compare), [compare]);
+  const overlap = useMemo(() => curPeriods.filter((p) => cmpPeriods.includes(p)), [curPeriods, cmpPeriods]);
+  const union = useMemo(() => [...new Set([...curPeriods, ...cmpPeriods])].sort(), [curPeriods, cmpPeriods]);
+  const cols = overlapOnly && overlap.length ? overlap : union;
+
+  const val = (map: Map<string, Row>, m: string, p: string) => num(map.get(m)?.[p]);
+  const delta = (m: string, p: string) => {
+    const a = val(curByMetric, m, p);
+    const b = val(cmpByMetric, m, p);
+    return a === null || b === null ? null : a - b;
+  };
+  const avg = (map: Map<string, Row>, m: string) => {
+    const xs = overlap.map((p) => val(map, m, p)).filter((x): x is number => x !== null);
+    return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
+  };
+
+  const shown = metric === "all" ? metrics : [metric];
+  const cards = KEY_METRICS.filter((m) => curByMetric.has(m) || cmpByMetric.has(m));
+  const tone = (v: number | null) => (v === null || Math.abs(v) < 0.05 ? "" : v > 0 ? "pos" : "neg");
+
+  return (
+    <div className="pcmp">
+      <div className="pcmp-names">
+        <span className="pcmp-name"><span className="compare-chip compare-chip--current">Current</span>{currentName}<small>{span(curPeriods, grain)}</small></span>
+        <span className="pcmp-vs">vs</span>
+        <span className="pcmp-name"><span className="compare-chip compare-chip--compare">Comparison</span>{compareName}<small>{span(cmpPeriods, grain)}</small></span>
+      </div>
+
+      {!overlap.length ? (
+        <div className="plan-message plan-message--error" role="status">
+          These plans share no {unit}s, so differences cannot be worked out. Both are shown {unit} by {unit}.
+        </div>
+      ) : overlap.length < union.length ? (
+        <p className="forecast-muted pcmp-note">
+          Both plans cover {overlap.length} of {union.length} {unit}s ({span(overlap, grain)}). Averages and differences use those shared {unit}s.
+        </p>
+      ) : null}
+
+      {cards.length && overlap.length ? (
+        <div className="pcmp-cards">
+          {cards.map((m) => {
+            const a = avg(curByMetric, m);
+            const b = avg(cmpByMetric, m);
+            const d = a !== null && b !== null ? a - b : null;
+            return (
+              <div key={m} className="pcmp-card">
+                <div className="pcmp-card-title">{m.replace(" (#)", "")} <small>avg / {unit}</small></div>
+                <div className="pcmp-card-vals">
+                  <span><small>Current</small>{fmt(a)}</span>
+                  <span><small>Comparison</small>{fmt(b)}</span>
+                  <span className={`pcmp-d ${tone(d)}`}><small>Difference</small>{fmt(d, true)}</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+
+      {onGrainChange ? (
+        <div className="pcmp-tools">
+          <div className="seg-toggle" role="group" aria-label="Compare by">
+            {(["interval", "day", "week", "month"] as CompareGrain[]).map((g) => (
+              <button key={g} type="button" className={grain === g ? "on" : ""} aria-pressed={grain === g} disabled={busy}
+                onClick={() => onGrainChange(g)}>
+                {g[0].toUpperCase() + g.slice(1)}
+              </button>
+            ))}
+          </div>
+          {grain === "interval" && intervalOptions.length && onIntervalDateChange ? (
+            <label className="pcmp-field">
+              <span>Date</span>
+              <select className="select" value={intervalDate} disabled={busy} onChange={(e) => onIntervalDateChange(e.target.value)}>
+                {intervalOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {busy ? <span className="forecast-muted" role="status">Loading…</span> : null}
+        </div>
+      ) : null}
+
+      {grain === "interval" && !current.some((r) => Object.keys(r).some(isPeriod) && Object.values(r).some((v) => typeof v === "number")) ? (
+        <p className="forecast-muted pcmp-note">
+          No interval-level demand for the current plan on this date. Interval comparison needs interval FTE demand (or
+          interval volume) uploaded in Settings › Data uploads; Back Office plans have no interval view.
+        </p>
+      ) : null}
+
+      <div className="pcmp-tools">
+        <div className="seg-toggle" role="group" aria-label="Comparison layout">
+          <button type="button" className={mode === "side" ? "on" : ""} aria-pressed={mode === "side"} onClick={() => setMode("side")}>Side by side</button>
+          <button type="button" className={mode === "delta" ? "on" : ""} aria-pressed={mode === "delta"} onClick={() => setMode("delta")} disabled={!overlap.length}>Difference only</button>
+        </div>
+        <label className="pcmp-field">
+          <span>Metric</span>
+          <select className="select" value={metric} onChange={(e) => setMetric(e.target.value)}>
+            <option value="all">All metrics</option>
+            {metrics.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </label>
+        {overlap.length && overlap.length < union.length ? (
+          <label className="pcmp-check">
+            <input type="checkbox" checked={overlapOnly} onChange={(e) => setOverlapOnly(e.target.checked)} />
+            Only {unit}s both plans cover
+          </label>
+        ) : null}
+        <span className="pcmp-legend"><span className="pos">+ Current higher</span><span className="neg">− Current lower</span></span>
+      </div>
+
+      <div className="pcmp-scroll" tabIndex={0} aria-label="Comparison table">
+        <table className="table pcmp-table">
+          <thead>
+            <tr>
+              <th scope="col" className="pcmp-sticky">Metric</th>
+              {mode === "side" ? <th scope="col" className="pcmp-sticky2">Plan</th> : null}
+              {cols.map((p) => <th key={p} scope="col">{weekLabel(p, grain)}</th>)}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map((m) =>
+              mode === "side" ? (
+                [
+                  ["Current", (p: string) => fmt(val(curByMetric, m, p)), ""],
+                  ["Comparison", (p: string) => fmt(val(cmpByMetric, m, p)), ""],
+                  ["Difference", (p: string) => fmt(delta(m, p), true), "d"]
+                ].map(([label, get, kind], i) => (
+                  <tr key={`${m}-${label}`} className={`pcmp-r${i} ${i === 0 ? "pcmp-first" : ""}`}>
+                    {i === 0 ? <th scope="rowgroup" rowSpan={3} className="pcmp-sticky pcmp-metric">{m}</th> : null}
+                    <td className="pcmp-sticky2 pcmp-sub">{label as string}</td>
+                    {cols.map((p) => {
+                      const d = kind === "d" ? delta(m, p) : null;
+                      return <td key={p} className={kind === "d" ? `pcmp-d ${tone(d)}` : ""}>{(get as (p: string) => string)(p)}</td>;
+                    })}
+                  </tr>
+                ))
+              ) : (
+                <tr key={m} className="pcmp-first">
+                  <th scope="row" className="pcmp-sticky pcmp-metric">{m}</th>
+                  {cols.map((p) => {
+                    const d = delta(m, p);
+                    return <td key={p} className={`pcmp-d ${tone(d)}`}>{fmt(d, true)}</td>;
+                  })}
+                </tr>
+              )
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

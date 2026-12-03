@@ -194,6 +194,16 @@ def period_ids(span: Span, grain: str) -> list[str]:
     return [w.isoformat() for w in span.weeks]
 
 
+def default_aht(s: dict, channel: str | None) -> float:
+    """Handling time (seconds) to use when the upload has none: Back Office has its own,
+    usually much longer, standard unit time; other channels use the general default."""
+    if canon_channel(channel or "") == "Back Office":
+        bo = to_float(s.get("bo_default_sut_sec"))
+        if bo and bo > 0:
+            return float(bo)
+    return to_float(s.get("default_aht_sec"), 300.0) or 300.0
+
+
 def period_of(d: dt.date, grain: str) -> str:
     if grain == "day":
         return d.isoformat()
@@ -373,7 +383,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 aht = to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None)
                 s = ctx.settings(start)
                 if aht is None:
-                    aht = to_float(s.get("default_aht_sec"), 300.0) or 300.0
+                    aht = default_aht(s, channel)
                 if which != "actual":
                     aht *= aht_mult
                 shr = ctx.shrink(start, channel)
@@ -460,7 +470,7 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
             txns = to_float(ctx.override("fw", "Billable Txns", w), None)
             if txns is None:
                 txns = _weekly_ts_sum(ctx, w, ("billable_txns", "txns", "transactions", "items", "volume"))
-            sut = to_float(ctx.override("fw", "AHT/SUT", w), None) or to_float(s.get("default_aht_sec"), 300.0) or 300.0
+            sut = to_float(ctx.override("fw", "AHT/SUT", w), None) or default_aht(s, ctx.channels[0] if ctx.channels else "")
             eff_raw = to_float(ctx.override("fw", "Efficiency", w), 85.0) or 85.0
             eff = min(max(eff_raw / 100.0 if eff_raw > 1.5 else eff_raw, 0.05), 1.5)
             weekly_prod_hours = (txns or 0.0) * sut / 3600.0 / max(eff, 0.05)
@@ -468,6 +478,7 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
             dem.fw_day.setdefault("AHT/SUT", {})[w] = sut
             dem.fw_day.setdefault("Efficiency", {})[w] = eff * 100
         weekly_prod_hours *= 1.0 + (to_float(ctx.whatif.get("vol_delta"), 0.0) or 0.0) / 100.0
+        weekly_prod_hours *= max(1.0 + (to_float(ctx.whatif.get("aht_delta"), 0.0) or 0.0) / 100.0, 0.0)
         weekly_prod_hours += training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
         dem.fw_day.setdefault("Shrinkage", {})[w] = shr * 100
         dem.fw_day.setdefault("Training", {})[w] = training
@@ -500,6 +511,9 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     """
     rows = ctx.inputs.demand_rows
     vol_mult = 1.0 + (to_float(ctx.whatif.get("vol_delta"), 0.0) or 0.0) / 100.0
+    # Handling time scales the workload behind the FTE (FTE = items x time per item),
+    # so an AHT/SUT what-if moves the FTE demand in proportion.
+    vol_mult *= max(1.0 + (to_float(ctx.whatif.get("aht_delta"), 0.0) or 0.0) / 100.0, 0.0)
     parsed = []
     for row in rows:
         d = to_date(pick(row, "date", "week", "month", "start_date"))
@@ -560,7 +574,26 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
         for day, h in spread(ctx, start, g, total * factor, workdays).items():
             if day in span_days:
                 dem.add(dem.total_hours, day, h)
+    _apply_fte_delta(ctx, dem)
     # Budget requirement from the budget dataset (headcount) is handled in supply/bva.
+
+
+def _apply_fte_delta(ctx: Ctx, dem: Demand) -> None:
+    """What-if: add (or remove) a flat number of FTE to the demand in every period.
+
+    The delta is total FTE (including shrinkage). It is added as paid hours on each
+    working day, so it shows as the same +/- FTE at day, week and month grain."""
+    delta = to_float(ctx.whatif.get("fte_delta"), 0.0) or 0.0
+    if not delta:
+        return
+    workdays = ctx.workdays(ctx.channels[0] if ctx.channels else None)
+    for d in ctx.span.days:
+        if not ctx.is_workday(d, workdays):
+            continue
+        hours = delta * ctx.day_hours(d)
+        shr = ctx.shrink(d)
+        dem.total_hours[d] = max(dem.total_hours.get(d, 0.0) + hours, 0.0)
+        dem.prod_hours[d] = max(dem.prod_hours.get(d, 0.0) + hours * (1 - shr), 0.0)
 
 
 def build_demand(ctx: Ctx) -> Demand:
@@ -583,6 +616,7 @@ class Supply:
     production: dict[dt.date, float] = field(default_factory=dict)    # FTE in production (after attrition)
     nesting: dict[dt.date, float] = field(default_factory=dict)       # FTE in nesting (headcount)
     nesting_eff: dict[dt.date, float] = field(default_factory=dict)   # productivity-weighted nesting FTE
+    sda_loss: dict[dt.date, float] = field(default_factory=dict)      # FTE lost to the SDA (phase 2) ramp-up
     training: dict[dt.date, float] = field(default_factory=dict)
     actual_hc: dict[dt.date, float] = field(default_factory=dict)     # roster agents in production (past)
     tl_count: dict[dt.date, float] = field(default_factory=dict)
@@ -607,13 +641,43 @@ def _fte_weight(ctx: Ctx, row: dict, emp_type: Any = None) -> float:
     return 1.0
 
 
-def _nesting_productivity(ctx: Ctx, d: dt.date, nest_start: dt.date) -> float:
-    curve = ctx.settings(d).get("nesting_productivity_pct") or []
-    week_idx = max((d - nest_start).days // 7, 0)
+def _curve_value(curve: Any, idx: int, default: float) -> float | None:
     if isinstance(curve, list) and curve:
-        v = to_float(curve[min(week_idx, len(curve) - 1)], 50.0) or 50.0
-        return min(max(v / 100.0, 0.0), 1.0)
-    return 0.5
+        return to_float(curve[min(idx, len(curve) - 1)], default)
+    return None
+
+
+def _ramp_productivity(ctx: Ctx, d: dt.date, phase_start: dt.date, phase: str) -> float:
+    """Share of a full-time-equivalent's output an agent gives in a ramp-up week.
+
+    Settings hold, per week of the phase, a productivity % (of the agent's own
+    FT or PT hours: the caller has already applied the FT/PT weighting) and an
+    AHT uplift %. Handling each item slower is the same as producing less, so
+    output = productivity / (1 + uplift). Nesting with no weekly values set
+    counts at 50%; SDA with none set counts at 100%.
+    """
+    s = ctx.settings(d)
+    idx = max((d - phase_start).days // 7, 0)
+    prod = _curve_value(s.get(f"{phase}_productivity_pct"), idx, 100.0)
+    if prod is None:
+        prod = 50.0 if phase == "nesting" else 100.0
+    uplift = _curve_value(s.get(f"{phase}_aht_uplift_pct"), idx, 0.0) or 0.0
+    eff = (prod / 100.0) / max(1.0 + uplift / 100.0, 0.01)
+    return min(max(eff, 0.0), 1.0)
+
+
+def _nesting_productivity(ctx: Ctx, d: dt.date, nest_start: dt.date) -> float:
+    return _ramp_productivity(ctx, d, nest_start, "nesting")
+
+
+def _sda_loss(ctx: Ctx, d: dt.date, prod_start: dt.date | None) -> float:
+    """Fraction of output still missing in the SDA weeks after production starts."""
+    if prod_start is None or d < prod_start:
+        return 0.0
+    weeks = to_float(ctx.settings(prod_start).get("sda_weeks"), 0.0) or 0.0
+    if weeks <= 0 or d >= prod_start + dt.timedelta(weeks=weeks):
+        return 0.0
+    return 1.0 - _ramp_productivity(ctx, d, prod_start, "sda")
 
 
 def _event(sup: Supply, name: str, d: dt.date | None, n: float) -> None:
@@ -623,12 +687,30 @@ def _event(sup: Supply, name: str, d: dt.date | None, n: float) -> None:
     bucket[d] = bucket.get(d, 0.0) + n
 
 
+def _class_dates(ctx: Ctx, c: dict):
+    """(training start, training end, nesting start, nesting end, production start) for a class."""
+    tr_s = to_date(c.get("training_start"))
+    if tr_s is None:
+        return None
+    s = ctx.settings(tr_s)
+    tr_w = to_float(c.get("training_weeks"), None)
+    ne_w = to_float(c.get("nesting_weeks"), None)
+    tr_e = to_date(c.get("training_end")) or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1) if tr_w else tr_s)
+    ne_s = to_date(c.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
+    ne_weeks = ne_w if ne_w is not None else to_float(s.get("nesting_weeks"), 0.0) or 0.0
+    ne_e = to_date(c.get("nesting_end")) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
+    prod_s = to_date(c.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
+    return tr_s, tr_e, ne_s, ne_e, prod_s
+
+
 def build_supply(ctx: Ctx) -> Supply:
     sup = Supply()
     days = ctx.span.days
     today = ctx.today
     roster = ctx.inputs.roster or []
     roster_classes = {str(pick(r, "class_ref", "class_reference") or "").strip().lower() for r in roster} - {""}
+    class_by_ref = {str(c.get("class_reference") or "").strip().lower(): c for c in ctx.inputs.classes}
+    class_by_ref.pop("", None)
 
     # Weekly attrition % applied to future weeks. Sources, in priority order:
     # the plan's "Planned Attrition %" (weekly, per week), the settings
@@ -672,6 +754,13 @@ def build_supply(ctx: Ctx) -> Supply:
         ne_s = to_date(pick(row, "nesting_start"))
         ne_e = to_date(pick(row, "nesting_end"))
         prod_s = to_date(pick(row, "production_start"))
+        # Agents linked to a new-hire class take any dates the roster row lacks
+        # from that class, so they ramp up through training and nesting.
+        cls = class_by_ref.get(str(pick(row, "class_ref", "class_reference") or "").strip().lower())
+        if cls and not (tr_s or ne_s or prod_s):
+            cd = _class_dates(ctx, cls)
+            if cd:
+                tr_s, tr_e, ne_s, ne_e, prod_s = cd
         if term:
             if term in survival or ctx.span.days[0] <= term <= ctx.span.days[-1]:
                 add(sup.leavers, term, weight)
@@ -703,6 +792,9 @@ def build_supply(ctx: Ctx) -> Supply:
             if d <= today:
                 add(sup.actual_hc, d, weight)
             add(sup.production, d, weight * survival[d])
+            loss = _sda_loss(ctx, d, prod_s)
+            if loss:
+                add(sup.sda_loss, d, weight * survival[d] * loss)
 
     # --- new-hire classes ----------------------------------------------------
     for c in ctx.inputs.classes:
@@ -727,13 +819,7 @@ def build_supply(ctx: Ctx) -> Supply:
             continue
         weight = _fte_weight(ctx, {}, c.get("emp_type")) * n
         s = ctx.settings(tr_s)
-        tr_w = to_float(c.get("training_weeks"), None)
-        ne_w = to_float(c.get("nesting_weeks"), None)
-        tr_e = to_date(c.get("training_end")) or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1) if tr_w else tr_s)
-        ne_s = to_date(c.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
-        ne_weeks = ne_w if ne_w is not None else to_float(s.get("nesting_weeks"), 0.0) or 0.0
-        ne_e = to_date(c.get("nesting_end")) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
-        prod_s = to_date(c.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
+        tr_s, tr_e, ne_s, ne_e, prod_s = _class_dates(ctx, c)  # type: ignore[misc]
         tp_train = min(max((to_float(s.get("throughput_train_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
         tp_nest = min(max((to_float(s.get("throughput_nest_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
         _event(sup, "Planned New Hire HC (#)", tr_s, planned)
@@ -751,7 +837,11 @@ def build_supply(ctx: Ctx) -> Supply:
                 add(sup.nesting, d, weight * tp_train)
                 add(sup.nesting_eff, d, weight * tp_train * _nesting_productivity(ctx, d, ne_s))
             elif d >= prod_s:
-                add(sup.production, d, weight * tp_train * (tp_nest if ne_e else 1.0) * survival[d] / max(survival.get(prod_s, 1.0), 1e-9))
+                prod_fte = weight * tp_train * (tp_nest if ne_e else 1.0) * survival[d] / max(survival.get(prod_s, 1.0), 1e-9)
+                add(sup.production, d, prod_fte)
+                loss = _sda_loss(ctx, d, prod_s)
+                if loss:
+                    add(sup.sda_loss, d, prod_fte * loss)
 
     # --- planned leavers (future) --------------------------------------------
     for d in days:
@@ -875,7 +965,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     nesting = _mean(sup.nesting, ctx, ids, grain)
     nesting_eff = _mean(sup.nesting_eff, ctx, ids, grain)
     training = _mean(sup.training, ctx, ids, grain)
-    supply = {p: production[p] + nesting_eff[p] + ot_fte[p] for p in ids}
+    sda_loss = _mean(sup.sda_loss, ctx, ids, grain)
+    supply = {p: max(production[p] - sda_loss[p], 0.0) + nesting_eff[p] + ot_fte[p] for p in ids}
     planned_hc = {p: production[p] + nesting[p] for p in ids}
 
     # ---- budget ------------------------------------------------------------
@@ -1210,7 +1301,13 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
         "upper": upper_rows,
         "tables": {"fw": fw_rows, **empty},
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "interval_date": day.isoformat(),
-                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype},
+                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype,
+                 # The requirement always comes from interval demand (the uploaded interval FTE
+                 # demand, or interval volume for volume plans); the shift schedule only adds
+                 # scheduled agents (supply) for comparison.
+                 "requirement_source": (("interval_fte_demand" if ctx.ptype == "FTE Demand Based" else "interval_volume")
+                                        if slots else None),
+                 "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
     }
 
 

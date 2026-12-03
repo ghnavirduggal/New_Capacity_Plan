@@ -1,5 +1,8 @@
 "use client";
 
+import DataUploads from "./DataUploads";
+import DimensionSettings from "./DimensionSettings";
+
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
 import DataTable from "../_components/DataTable";
@@ -75,6 +78,7 @@ type SettingsState = {
   boTatDays: number;
   boWorkdaysPerWeek: number;
   boHoursPerDay: number;
+  boDefaultSutSec: number;
   boShrinkPct: number;
   nestingWeeks: number;
   sdaWeeks: number;
@@ -142,6 +146,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   boTatDays: 5,
   boWorkdaysPerWeek: 5,
   boHoursPerDay: 8,
+  boDefaultSutSec: 600,
   boShrinkPct: 30,
   nestingWeeks: 0,
   sdaWeeks: 0,
@@ -271,6 +276,21 @@ type SettingsClientProps = {
   onChanged?: () => void;
 };
 
+const CHANNELS_FOR_PARAMS = ["Voice", "Back Office", "Chat", "Outbound"];
+function canonicalChannel(ch: string) {
+  const c = ch.toLowerCase();
+  if (c.includes("back") || c === "bo") return "Back Office";
+  if (c.includes("chat") || c.includes("message")) return "Chat";
+  if (c.includes("out") || c === "ob") return "Outbound";
+  return "Voice";
+}
+
+const SETTINGS_NAV: Array<[string, string]> = [
+  ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
+  ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
+  ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
+];
+
 export default function SettingsClient({
   initialScopeMode,
   initialScope,
@@ -281,6 +301,7 @@ export default function SettingsClient({
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [scopeMode, setScopeMode] = useState<ScopeMode>(initialScopeMode ?? "global");
+  const [paramChannelPick, setParamChannelPick] = useState<string>("Voice");
   const [scope, setScope] = useState<ScopeState>({ ...DEFAULT_SCOPE, ...(initialScope || {}) });
   const [options, setOptions] = useState<HeadcountOptions>({
     businessAreas: [],
@@ -586,6 +607,7 @@ export default function SettingsClient({
       boTatDays: Number(data.bo_tat_days ?? DEFAULT_SETTINGS.boTatDays),
       boWorkdaysPerWeek: Number(data.bo_workdays_per_week ?? DEFAULT_SETTINGS.boWorkdaysPerWeek),
       boHoursPerDay: Number(data.bo_hours_per_day ?? DEFAULT_SETTINGS.boHoursPerDay),
+      boDefaultSutSec: Number(data.bo_default_sut_sec ?? data.default_aht_sec ?? DEFAULT_SETTINGS.boDefaultSutSec),
       boShrinkPct: pct2((data.bo_shrinkage_pct ?? DEFAULT_SETTINGS.boShrinkPct / 100) * 100),
       nestingWeeks,
       sdaWeeks,
@@ -636,6 +658,7 @@ export default function SettingsClient({
       bo_tat_days: settings.boTatDays,
       bo_workdays_per_week: settings.boWorkdaysPerWeek,
       bo_hours_per_day: settings.boHoursPerDay,
+      bo_default_sut_sec: settings.boDefaultSutSec,
       bo_shrinkage_pct: settings.boShrinkPct / 100,
       nesting_weeks: settings.nestingWeeks,
       sda_weeks: settings.sdaWeeks,
@@ -814,10 +837,29 @@ export default function SettingsClient({
     ? "Uploads are saved to the plan scope below."
     : "Uploads are saved to the selected scope. Choose scope before uploading.";
 
+  // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
+  const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
+  const paramChannel = scopeChannel || paramChannelPick;
+  const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => (
+    <div key={String(key)}>
+      <div className="label">{label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}</div>
+      <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max} value={settings[key] as number}
+        onChange={(event) => setSettings({ ...settings, [key]: Number(event.target.value) || 0 })} />
+    </div>
+  );
+
   return (
-    <div className={embedded ? "settings-embedded" : undefined}>
-      <section className="section gauravi">
-        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Default Settings - Scope"}</h2>
+    <div className={embedded ? "settings-embedded" : "settings-layout"}>
+      {!embedded ? (
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SETTINGS_NAV.map(([id, label]) => (
+            <a key={id} href={`#${id}`} className="settings-nav-link">{label}</a>
+          ))}
+        </nav>
+      ) : null}
+      <div className="settings-main">
+      <section id="settings-scope" className="section gauravi settings-block">
+        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Scope and effective date"}</h2>
         <div className="grid grid-2">
           <label className="label">
             <input
@@ -953,251 +995,80 @@ export default function SettingsClient({
         </div>
       </section>
 
-      <section className="section gauravi">
-        <h2>Parameters</h2>
-        <div className="grid grid-2">
-          <div>
-            <div className="label">Interval Minutes (Voice)</div>
-            <input
-              className="input"
-              type="number"
-              min={5}
-              max={120}
-              step={5}
-              value={settings.intervalMinutes}
-              onChange={(event) =>
-                setSettings({ ...settings, intervalMinutes: Number(event.target.value) || 0 })
-              }
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Work Hours per FTE / Day
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={12}
-              step={0.25}
-              value={settings.hoursPerFte}
-              onChange={(event) => setSettings({ ...settings, hoursPerFte: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Shrinkage % (0-100)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.shrinkagePct}
-              onChange={(event) => setSettings({ ...settings, shrinkagePct: Number(event.target.value) || 0 })}
-            />
+      <section id="settings-parameters" className="section gauravi settings-block">
+        <h2>Channel parameters</h2>
+        <div className="settings-channel-head">
+          <div className="seg" role="group" aria-label="Channel">
+            {CHANNELS_FOR_PARAMS.map((ch) => (
+              <button key={ch} type="button" className={paramChannel === ch ? "active" : ""} aria-pressed={paramChannel === ch}
+                disabled={Boolean(scopeChannel) && scopeChannel !== ch} onClick={() => setParamChannelPick(ch)}>
+                {ch}
+              </button>
+            ))}
           </div>
-
-          <div>
-            <div className="label">Service Level % (0-100)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={99}
-              step={1}
-              value={settings.targetSlPct}
-              onChange={(event) => setSettings({ ...settings, targetSlPct: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Service Level T (seconds)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={120}
-              step={1}
-              value={settings.slSeconds}
-              onChange={(event) => setSettings({ ...settings, slSeconds: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Max Occupancy % (Voice)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={60}
-              max={100}
-              step={1}
-              value={settings.occupancyCapVoicePct}
-              onChange={(event) =>
-                setSettings({ ...settings, occupancyCapVoicePct: Number(event.target.value) || 0 })
-              }
-            />
-          </div>
+          <span className="forecast-muted">
+            {scopeChannel
+              ? `Scope is ${scope.businessArea} › ${scope.subBusinessArea} › ${scopeChannel}: showing ${scopeChannel} parameters.`
+              : "Pick a channel to see its parameters. Values apply to every plan of that channel in the chosen scope."}
+          </span>
         </div>
-
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
-          Back Office (TAT / Capacity)
+        <div className="grid grid-2 settings-params">
+          {numField("hoursPerFte", "Work hours per FTE / day", { step: 0.25, min: 0, hint: "All channels" })}
+          {paramChannel === "Voice" || paramChannel === "Chat" ? (
+            <>
+              {numField("intervalMinutes", "Interval minutes", { step: 15, min: 15, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+              {numField("targetSlPct", "Service level %", { min: 0, max: 100, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+              {numField("slSeconds", "Service level threshold (seconds)", { min: 0, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+            </>
+          ) : null}
+          {paramChannel === "Voice" ? (
+            <>
+              {numField("occupancyCapVoicePct", "Max occupancy %", { min: 0, max: 100 })}
+              {numField("shrinkagePct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Chat" ? (
+            <>
+              {numField("chatConcurrency", "Chat concurrency", { step: 0.1, min: 1 })}
+              {numField("utilChatPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("chatShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Back Office" ? (
+            <>
+              <div>
+                <div className="label">Capacity model</div>
+                <select className="input" value={settings.boCapacityModel}
+                  onChange={(event) => setSettings({ ...settings, boCapacityModel: event.target.value as typeof settings.boCapacityModel })}>
+                  <option value="tat">TAT (within X days)</option>
+                  <option value="erlang">Erlang (queueing)</option>
+                </select>
+              </div>
+              {numField("boTatDays", "TAT (days)", { min: 0 })}
+              {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
+              {numField("boHoursPerDay", "Hours per day for TAT capacity", { step: 0.25, min: 0 })}
+              {numField("boDefaultSutSec", "Default SUT (seconds per item)", { min: 0, hint: "used when the volume upload has no SUT; usually longer than voice AHT" })}
+              {numField("utilBoPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("boShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Outbound" ? (
+            <>
+              {numField("utilObPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("obShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
         </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">Capacity Model</div>
-            <select
-              className="select"
-              value={settings.boCapacityModel}
-              onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  boCapacityModel: event.target.value === "erlang" ? "erlang" : "tat"
-                })
-              }
-            >
-              <option value="tat">TAT (Within X days)</option>
-              <option value="erlang">Erlang (queueing)</option>
-            </select>
-          </div>
-          <div>
-            <div className="label">TAT (days)</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={30}
-              step={1}
-              value={settings.boTatDays}
-              onChange={(event) => setSettings({ ...settings, boTatDays: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Workdays per Week</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={7}
-              step={1}
-              value={settings.boWorkdaysPerWeek}
-              onChange={(event) =>
-                setSettings({ ...settings, boWorkdaysPerWeek: Number(event.target.value) || 0 })
-              }
-            />
-          </div>
-          <div>
-            <div className="label">Work Hours / Day (BO)</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={12}
-              step={0.25}
-              value={settings.boHoursPerDay}
-              onChange={(event) => setSettings({ ...settings, boHoursPerDay: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
-          Productivity Targets
-        </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">Utilization % (Back Office)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilBoPct}
-              onChange={(event) => setSettings({ ...settings, utilBoPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Utilization % (Outbound)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilObPct}
-              onChange={(event) => setSettings({ ...settings, utilObPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Chat Concurrency</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={10}
-              step={0.1}
-              value={settings.chatConcurrency}
-              onChange={(event) => setSettings({ ...settings, chatConcurrency: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Utilization % (Chat)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilChatPct}
-              onChange={(event) => setSettings({ ...settings, utilChatPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
-          Shrinkage Targets
-        </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">BO Shrinkage % (0-100)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.boShrinkPct}
-              onChange={(event) => setSettings({ ...settings, boShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Shrinkage % (Chat)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.chatShrinkPct}
-              onChange={(event) => setSettings({ ...settings, chatShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Shrinkage % (Outbound)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.obShrinkPct}
-              onChange={(event) => setSettings({ ...settings, obShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-learning" style={{ marginTop: 18 }} className="forecast-section-title">
           Learning Curve & SDA
         </div>
+        <p className="forecast-muted" style={{ margin: "4px 0 0", maxWidth: 820 }}>
+          How productive new starters are while they ramp up. Productivity % is a share of each person&apos;s own
+          contracted hours, so a part-timer at 60% gives 60% of their part-time hours. AHT uplift % means they handle
+          each item that much slower, which reduces output further (output = productivity ÷ (1 + uplift)). Headcount
+          is not affected, only Projected Supply. If no weekly values are set, nesting staff count at 50% and SDA at
+          100%. A week beyond the last value set uses the last value.
+        </p>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
             <div className="label">Nesting (OJT) Weeks</div>
@@ -1211,7 +1082,7 @@ export default function SettingsClient({
             />
             {settings.nestingLoginPct.map((val, idx) => (
               <div key={`nest-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} Login %</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
                 <input
                   className="input"
                   type="number"
@@ -1227,7 +1098,7 @@ export default function SettingsClient({
             ))}
             {settings.nestingAhtPct.map((val, idx) => (
               <div key={`nest-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT Uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %</div>
                 <input
                   className="input"
                   type="number"
@@ -1243,7 +1114,7 @@ export default function SettingsClient({
             ))}
           </div>
           <div>
-            <div className="label">SDA (Phase 2) Weeks</div>
+            <div className="label">SDA (Phase 2) Weeks, after nesting</div>
             <input
               className="input"
               type="number"
@@ -1254,7 +1125,7 @@ export default function SettingsClient({
             />
             {settings.sdaLoginPct.map((val, idx) => (
               <div key={`sda-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} Login %</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
                 <input
                   className="input"
                   type="number"
@@ -1270,7 +1141,7 @@ export default function SettingsClient({
             ))}
             {settings.sdaAhtPct.map((val, idx) => (
               <div key={`sda-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT Uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %</div>
                 <input
                   className="input"
                   type="number"
@@ -1314,7 +1185,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-alerts" style={{ marginTop: 18 }} className="forecast-section-title">
           Dashboard alerts
         </div>
         <p className="forecast-muted" style={{ margin: "4px 0 0" }}>
@@ -1343,7 +1214,7 @@ export default function SettingsClient({
               onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
           </div>
         </div>
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-supply" style={{ marginTop: 18 }} className="forecast-section-title">
           Supply Planning Defaults
         </div>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
@@ -1392,7 +1263,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Default AHT/SUT (sec)</div>
+            <div className="label">Default AHT (sec) <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own SUT</span></div>
             <input
               className="input"
               type="number"
@@ -1404,7 +1275,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-rebalancing" style={{ marginTop: 18 }} className="forecast-section-title">
           Cross-Skill Rebalancing Policy
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1458,7 +1329,7 @@ export default function SettingsClient({
           />
         </div>
 
-        <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="settings-savebar">
           <button type="button" className="btn btn-primary" onClick={saveSettings}>
             Save Settings
           </button>
@@ -1466,356 +1337,14 @@ export default function SettingsClient({
         </div>
       </section>
 
-      <section className="section gauravi">
-        <h2>Upload Volume & AHT/SUT (by scope)</h2>
-        <div className="forecast-muted">Voice uses 30-min intervals; Back Office uses daily totals.</div>
-        <div className="forecast-muted" style={{ marginTop: 6 }}>
-          {headerNote}
-        </div>
-        <div className="tabs" style={{ marginTop: 12 }}>
-          {FORECAST_TABS.map((tab) => (
-            <div
-              key={tab.key}
-              className={`tab ${activeTab === tab.key ? "active" : ""}`}
-              onClick={() => setActiveTab(tab.key)}
-            >
-              {tab.label}
-            </div>
-          ))}
-        </div>
-
-        {activeTab === "voice" ? (
-          <>
-            <UploadCard
-              title="Voice Forecast"
-              state={uploads.voiceForecast}
-              onFile={(file) => handleFile("voiceForecast", file)}
-              onSave={() => saveTimeseries("voiceForecast", "voice_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "voice_forecast_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      Interval: "09:00",
-                      "Forecast Volume": 120,
-                      "Forecast AHT": 300,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Voice"
-                    }
-                  ]
-                )
-              }
-            />
-            <UploadCard
-              title="Voice Actual"
-              state={uploads.voiceActual}
-              onFile={(file) => handleFile("voiceActual", file)}
-              onSave={() => saveTimeseries("voiceActual", "voice_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "voice_actual_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      Interval: "09:00",
-                      "Actual Volume": 115,
-                      "Actual AHT": 310,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Voice"
-                    }
-                  ]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "bo" ? (
-          <>
-            <UploadCard
-              title="Back Office Forecast"
-              state={uploads.boForecast}
-              onFile={(file) => handleFile("boForecast", file)}
-              onSave={() => saveTimeseries("boForecast", "bo_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "backoffice_forecast_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      "Forecast Volume": 550,
-                      "Forecast SUT": 600,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Back Office"
-                    }
-                  ]
-                )
-              }
-            />
-            <UploadCard
-              title="Back Office Actual"
-              state={uploads.boActual}
-              onFile={(file) => handleFile("boActual", file)}
-              onSave={() => saveTimeseries("boActual", "bo_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "backoffice_actual_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      "Actual Volume": 520,
-                      "Actual SUT": 610,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Back Office"
-                    }
-                  ]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "chat" ? (
-          <>
-            <UploadCard
-              title="Chat Forecast"
-              state={uploads.chatForecast}
-              onFile={(file) => handleFile("chatForecast", file)}
-              onSave={() => saveTimeseries("chatForecast", "chat_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "chat_template.csv",
-                  [],
-                  ["date", "items", "aht_sec"]
-                )
-              }
-            />
-            <UploadCard
-              title="Chat Actual"
-              state={uploads.chatActual}
-              onFile={(file) => handleFile("chatActual", file)}
-              onSave={() => saveTimeseries("chatActual", "chat_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "chat_actual_template.csv",
-                  [],
-                  ["date", "items", "aht_sec"]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "ob" ? (
-          <>
-            <UploadCard
-              title="Outbound Forecast"
-              state={uploads.obForecast}
-              onFile={(file) => handleFile("obForecast", file)}
-              onSave={() => saveTimeseries("obForecast", "ob_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "outbound_template.csv",
-                  [],
-                  ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-                )
-              }
-            />
-            <UploadCard
-              title="Outbound Actual"
-              state={uploads.obActual}
-              onFile={(file) => handleFile("obActual", file)}
-              onSave={() => saveTimeseries("obActual", "ob_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "outbound_actual_template.csv",
-                  [],
-                  ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-                )
-              }
-            />
-          </>
-        ) : null}
+      <section id="settings-uploads" className="section gauravi settings-block">
+        <h2>Data uploads</h2>
+        <DataUploads scopeMode={scopeMode} scope={scope} scopePayload={scopePayload} />
       </section>
 
-      <section className="section gauravi">
-        <h2>Upload Tactical Volume (by scope)</h2>
-        <div className="forecast-muted">Voice uses 30-min intervals; Back Office uses daily totals.</div>
-        <div className="forecast-muted" style={{ marginTop: 6 }}>
-          {headerNote}
-        </div>
-        <div className="tabs" style={{ marginTop: 12 }}>
-          {TACTICAL_TABS.map((tab) => (
-            <div
-              key={tab.key}
-              className={`tab ${activeTacticalTab === tab.key ? "active" : ""}`}
-              onClick={() => setActiveTacticalTab(tab.key)}
-            >
-              {tab.label}
-            </div>
-          ))}
-        </div>
-
-        {activeTacticalTab === "voice" ? (
-          <UploadCard
-            title="Voice Tactical Forecast"
-            state={uploads.voiceTactical}
-            onFile={(file) => handleFile("voiceTactical", file)}
-            onSave={() => saveTimeseries("voiceTactical", "voice_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "voice_tactical_template.csv",
-                [
-                  {
-                    date: new Date().toISOString().slice(0, 10),
-                    interval: "09:00",
-                    volume: 120,
-                    aht_sec: 360
-                  }
-                ]
-              )
-            }
-          />
-        ) : null}
-
-        {activeTacticalTab === "bo" ? (
-          <UploadCard
-            title="Back Office Tactical Forecast"
-            state={uploads.boTactical}
-            onFile={(file) => handleFile("boTactical", file)}
-            onSave={() => saveTimeseries("boTactical", "bo_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "bo_tactical_template.csv",
-                [
-                  {
-                    date: new Date().toISOString().slice(0, 10),
-                    items: 5000,
-                    sut_sec: 540
-                  }
-                ]
-              )
-            }
-          />
-        ) : null}
-
-        {activeTacticalTab === "chat" ? (
-          <UploadCard
-            title="Chat Tactical Forecast"
-            state={uploads.chatTactical}
-            onFile={(file) => handleFile("chatTactical", file)}
-            onSave={() => saveTimeseries("chatTactical", "chat_tactical")}
-            onTemplate={() => downloadCsv("chat_tactical_template.csv", [], ["date", "items", "aht_sec"])}
-          />
-        ) : null}
-
-        {activeTacticalTab === "ob" ? (
-          <UploadCard
-            title="Outbound Tactical Forecast"
-            state={uploads.obTactical}
-            onFile={(file) => handleFile("obTactical", file)}
-            onSave={() => saveTimeseries("obTactical", "ob_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "outbound_tactical_template.csv",
-                [],
-                ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-              )
-            }
-          />
-        ) : null}
-      </section>
-
-      <section className="section gauravi">
-        <h2>Holiday Calendar</h2>
-        <div className="forecast-muted">Upload site/location specific holidays to exclude from working days.</div>
-        <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHolidayUpload(event.target.files?.[0]); file.value = ""; }} />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHolidays} disabled={!holidaysRows.length}>
-              Save Holidays
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() =>
-                downloadCsv(
-                  "holiday_template.csv",
-                  [
-                    {
-                      date: new Date().toISOString().slice(0, 10),
-                      name: "Holiday 1"
-                    }
-                  ]
-                )
-              }
-            >
-              Download Template
-            </button>
-          </div>
-        </div>
-        {holidaysMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{holidaysMessage}</div> : null}
-        <DataTable data={holidaysRows} maxRows={10} />
-      </section>
-
-      <section className="section gauravi">
-        <h2>Headcount Update - BRID Mapping</h2>
-        <div className="forecast-muted">Upload the latest headcount file to keep BRID mappings in sync.</div>
-        <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHeadcountUpload(event.target.files?.[0]); file.value = ""; }} />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHeadcount} disabled={!headcountRows.length}
-            title={headcountRows.length ? undefined : "Upload a headcount file first"}>
-              Save Headcount
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() =>
-                downloadCsv(
-                  "headcount_template.csv",
-                  [
-                    {
-                      "Level 0": "BUK",
-                      "Level 1": "COO",
-                      "Level 2": "Business Services",
-                      "Level 3": "BFA",
-                      "Level 4": "Refers",
-                      "Level 5": "",
-                      "Level 6": "",
-                      BRID: "IN0001",
-                      "Full Name": "Asha Rao",
-                      "Position Description": "Agent",
-                      "Headcount Operational Status Description": "Active",
-                      "Employee Group Description": "FT",
-                      "Corporate Grade Description": "BA4",
-                      "Line Manager BRID": "IN9999",
-                      "Line Manager Full Name": "Priyanka Menon",
-                      "Current Organisation Unit": "Ops|BFA|Refers",
-                      "Current Organisation Unit Description": "Ops BFA Refers",
-                      "Position Location Country": "India",
-                      "Position Location City": "Chennai",
-                      "Position Location Building Description": "DLF IT Park",
-                      CCID: "12345",
-                      "CC Name": "Complaints",
-                      Journey: "Onboarding",
-                      "Position Group": "Back Office"
-                    }
-                  ]
-                )
-              }
-            >
-              Download Template
-            </button>
-          </div>
-        </div>
-        {headcountMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{headcountMessage}</div> : null}
-        <DataTable data={headcountRows} maxRows={8} />
+      <section id="settings-dimensions" className="section gauravi settings-block">
+        <h2>Plan dimensions</h2>
+        <DimensionSettings />
       </section>
 
       {saveUploadModalOpen ? (
@@ -1864,6 +1393,7 @@ export default function SettingsClient({
           </div>
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

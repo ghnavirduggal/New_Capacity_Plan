@@ -1,0 +1,322 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import DataTable from "../_components/DataTable";
+import SupplyDemandChart from "../_components/SupplyDemandChart";
+import { useGlobalLoader } from "../_components/GlobalLoader";
+import { useToast } from "../_components/ToastProvider";
+import { apiGet, apiPost } from "../../lib/api";
+import { downloadCsv } from "../../lib/csv";
+import { parseFile } from "../../lib/parse";
+
+/**
+ * One place to upload every kind of planning data. Pick what you are
+ * updating, then the same steps for all: template -> upload -> preview -> save.
+ * Shrinkage/attrition and shift rosters stay on their own pages because they
+ * process raw WFM exports.
+ */
+
+type ScopeMode = "global" | "location" | "hier";
+type Scope = { location: string; businessArea: string; subBusinessArea: string; channel: string; site: string };
+type ItemKey = "volume" | "fte_demand" | "billable" | "budget" | "holidays" | "headcount" | "shift";
+
+const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boolean }> = [
+  { key: "volume", label: "Volume & AHT/SUT", help: "Calls, chats or items with handle time, by interval or day: forecast, actual or tactical. Feeds Volume Based plans.", needsHier: true },
+  { key: "fte_demand", label: "FTE demand", help: "Productive and/or total FTE from the forecasting team at interval (voice/chat), day, week or month. Feeds FTE Demand Based plans.", needsHier: true },
+  { key: "billable", label: "Billable hours / transactions", help: "Billable hours, transactions or FTE by day or week. Feeds Billable Hours and Billable Transaction plans.", needsHier: true },
+  { key: "budget", label: "Budget", help: "Weekly budgeted headcount and AHT/SUT. Feeds Budget vs Actual and the budget variance alert.", needsHier: true },
+  { key: "holidays", label: "Holidays", help: "Non-working dates for the chosen scope (global, location or team). Demand is not spread onto holidays.", needsHier: false },
+  { key: "shift", label: "Shift schedule (optional)", help: "Who works which hours on which day (one row per agent, one column per date: 09:00-17:30, Leave). Shows scheduled vs required agents in the interval view, and maps leavers to business areas for attrition.", needsHier: false },
+  { key: "headcount", label: "Headcount hierarchy", help: "Organisation file (BRID, business area, LOB, site…). Drives the business area / LOB / site pickers everywhere.", needsHier: false }
+];
+const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", Chat: "chat", Outbound: "ob" };
+
+function dayIso(offsetDays: number) {
+  const d = new Date();
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + 7 + offsetDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function mondayIso(offsetWeeks = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + offsetWeeks * 7);
+  return d.toISOString().slice(0, 10);
+}
+
+export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeMode: ScopeMode; scope: Scope; scopePayload: Record<string, unknown> }) {
+  const { setLoading } = useGlobalLoader();
+  const { notify } = useToast();
+  const [item, setItem] = useState<ItemKey>("volume");
+  useEffect(() => {
+    // Deep link, e.g. /settings?upload=fte_demand (the old FTE Demand page redirects here).
+    const want = new URLSearchParams(window.location.search).get("upload");
+    if (want && ITEMS.some((i) => i.key === want)) {
+      setItem(want as ItemKey);
+      window.setTimeout(() => document.getElementById("settings-uploads")?.scrollIntoView({ block: "start" }), 400);
+    }
+  }, []);
+  const [series, setSeries] = useState<"forecast" | "actual" | "tactical">("forecast");
+  const [grain, setGrain] = useState<"interval" | "day" | "week" | "month">("week");
+  const [defaultShrink, setDefaultShrink] = useState(30);
+  const [mode, setMode] = useState<"replace" | "append">("replace");
+  const [rows, setRows] = useState<Array<Record<string, any>>>([]);
+  const [preview, setPreview] = useState<Array<Record<string, any>>>([]);
+  const [fileName, setFileName] = useState("");
+  const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string } | null>(null);
+
+  const meta = ITEMS.find((i) => i.key === item)!;
+  const channel = scope.channel;
+  const isBo = channel === "Back Office";
+  const hierReady = scopeMode === "hier" && Boolean(scope.businessArea && scope.subBusinessArea && channel);
+  const blocked = meta.needsHier && !hierReady;
+  const scopeKey = [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter((x, i) => i < 3 || x).join("|");
+  const scopeLabel = scopeMode === "hier" ? [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter(Boolean).join(" › ")
+    : scopeMode === "location" ? `Location ${scope.location}` : "Global";
+
+  useEffect(() => {
+    // Billable figures share dates with volume: default to updating rows, not replacing them.
+    setMode(item === "billable" ? "append" : "replace");
+  }, [item]);
+  useEffect(() => {
+    setRows([]); setPreview([]); setFileName("");
+    if (item === "fte_demand" && grain === "interval" && isBo) setGrain("week");
+  }, [item, scopeKey, isBo, grain]);
+
+  const loadCurrent = useCallback(async () => {
+    setCurrent(null);
+    try {
+      if (item === "fte_demand" && hierReady) {
+        const q = new URLSearchParams({ ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
+        const r = await apiGet<{ rows: any[]; grain?: string }>(`/api/demand/rows?${q}`);
+        setCurrent({ rows: r.rows ?? [], grain: r.grain });
+      } else if (item === "budget" && hierReady) {
+        const q = new URLSearchParams({ ba: scope.businessArea, subba: scope.subBusinessArea, channel, site: scope.site });
+        setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/budget?${q}`)).rows ?? [] });
+      } else if (item === "holidays") {
+        const q = new URLSearchParams({ scope_type: scopeMode, location: scope.location, ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
+        setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/holidays?${q}`)).rows ?? [] });
+      } else if (item === "headcount") {
+        setCurrent({ rows: (await apiGet<{ rows: any[] }>("/api/forecast/headcount?rows=50")).rows ?? [] });
+      } else if (item === "shift") {
+        const r = await apiGet<{ wide: any[]; long: any[] }>("/api/forecast/roster");
+        setCurrent({ rows: r.wide ?? [] });
+      }
+    } catch {
+      setCurrent(null);
+    }
+  }, [item, hierReady, scope, channel, scopeMode]);
+  useEffect(() => { void loadCurrent(); }, [loadCurrent]);
+
+  const template = async () => {
+    try {
+      let t: Array<Record<string, any>> = [];
+      const wk = (i: number) => mondayIso(i + 1);
+      if (item === "volume") {
+        t = isBo ? [0, 1, 2].map((i) => ({ date: dayIso(i), items: 1200, sut_sec: 600 }))
+          : ["09:00", "09:30", "10:00"].map((iv) => ({ date: wk(0), interval: iv, volume: 120, aht_sec: 300 }));
+      } else if (item === "billable") {
+        t = [0, 1, 2].map((i) => ({ date: wk(i), billable_hours: 1600, billable_txns: "", billable_fte: "" }));
+      } else if (item === "budget") {
+        t = [0, 1, 2, 3].map((i) => ({ week: wk(i), budget_headcount: 40, [isBo ? "budget_sut_sec" : "budget_aht_sec"]: isBo ? 600 : 300 }));
+      } else if (item === "holidays") {
+        t = [{ date: `${new Date().getFullYear()}-12-25`, name: "Christmas Day" }];
+      } else if (item === "fte_demand") {
+        t = (await apiGet<{ rows: any[] }>(`/api/demand/template?grain=${grain}&channel=${encodeURIComponent(channel || "Voice")}`)).rows;
+      } else if (item === "headcount") {
+        t = (await apiGet<{ rows: any[] }>("/api/forecast/headcount/template")).rows;
+      } else if (item === "shift") {
+        const q = new URLSearchParams({ start: mondayIso(1), end: dayIso(13), sample: "true" });
+        t = (await apiGet<{ rows: any[] }>(`/api/forecast/roster/template?${q}`)).rows;
+      }
+      downloadCsv(`${item}_template.csv`, t);
+    } catch (e: any) {
+      notify("error", e?.message || "Could not build the template.");
+    }
+  };
+
+  const onFile = async (file: File) => {
+    setLoading(true);
+    try {
+      const parsed = await parseFile(file);
+      setFileName(file.name);
+      setRows(parsed);
+      if (item === "volume" || item === "billable") {
+        const kind = `${CH_KIND[channel] ?? "voice"}_${series}`;
+        setPreview((await apiPost<{ rows: any[] }>("/api/uploads/timeseries/preview", { kind, rows: parsed })).rows);
+      } else if (item === "shift") {
+        setPreview((await apiPost<{ rows: any[] }>("/api/forecast/roster/normalize", { rows: parsed })).rows.slice(0, 200));
+      } else if (item === "fte_demand") {
+        const r = await apiPost<{ rows: any[]; grain: string }>("/api/demand/preview", { scope: { channel }, rows: parsed, default_shrinkage_pct: defaultShrink });
+        setPreview(r.rows.map(({ _grain, _given, _shrink_source, ...rest }) => ({ ...rest, grain: _grain, supplied: _given })));
+      } else {
+        setPreview(parsed.slice(0, 200));
+      }
+    } catch (e: any) {
+      notify("error", e?.message || "Could not read the file.");
+      setRows([]); setPreview([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const save = async () => {
+    if (!rows.length) return;
+    setLoading(true);
+    try {
+      const hier = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
+      if (item === "volume" || item === "billable") {
+        await apiPost("/api/uploads/timeseries", { kind: `${CH_KIND[channel] ?? "voice"}_${series}`, scope_key: scopeKey, mode, rows });
+      } else if (item === "fte_demand") {
+        await apiPost("/api/demand", { scope: hier, rows, default_shrinkage_pct: defaultShrink, mode });
+      } else if (item === "budget") {
+        await apiPost("/api/forecast/budget", { scope: hier, rows });
+      } else if (item === "holidays") {
+        await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
+      } else if (item === "shift") {
+        await apiPost("/api/forecast/roster", { wide: rows });
+      } else if (item === "headcount") {
+        await apiPost("/api/forecast/headcount", { rows });
+        window.dispatchEvent(new Event("cap:settings-updated"));
+      }
+      notify("success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${rows.length} rows).`);
+      setRows([]); setPreview([]); setFileName("");
+      await loadCurrent();
+    } catch (e: any) {
+      notify("error", e?.message || `Could not save ${meta.label.toLowerCase()}.`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const demandChart = useMemo(() => {
+    if (item !== "fte_demand" || !current?.rows.length || current.grain === "interval") return null;
+    const by = new Map<string, { t: number; p: number }>();
+    current.rows.forEach((r) => {
+      const k = String(r.date);
+      const v = by.get(k) ?? { t: 0, p: 0 };
+      v.t += Number(r.total_fte) || 0;
+      v.p += Number(r.productive_fte) || 0;
+      by.set(k, v);
+    });
+    const periods = [...by.keys()].sort();
+    return { periods, total: periods.map((p) => by.get(p)!.t), prod: periods.map((p) => by.get(p)!.p) };
+  }, [item, current]);
+
+  const supportsMode = item === "volume" || item === "billable" || item === "fte_demand";
+  return (
+    <div className="uploads">
+      <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
+        {ITEMS.map((i) => (
+          <button key={i.key} type="button" role="radio" aria-checked={item === i.key} className={`uploads-item${item === i.key ? " active" : ""}`}
+            onClick={() => setItem(i.key)}>
+            <strong>{i.label}</strong>
+            <span>{i.help}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="uploads-panel">
+        <div className="uploads-scope">
+          Saving to: <strong>{meta.needsHier || item === "holidays" ? scopeLabel : "Organisation (all scopes)"}</strong>
+          {blocked ? <span className="uploads-warn"> — choose Business Area, Sub Business Area and Channel in <a href="#settings-scope">Scope</a> first.</span> : null}
+        </div>
+        <div className="uploads-options">
+          {item === "volume" || item === "billable" ? (
+            <label className="hub-filter"><span>Series</span>
+              <select className="select" aria-label="Series" value={series} onChange={(e) => setSeries(e.target.value as typeof series)}>
+                <option value="forecast">Forecast</option><option value="actual">Actual</option><option value="tactical">Tactical</option>
+              </select>
+            </label>
+          ) : null}
+          {item === "billable" || item === "volume" ? (
+          <p className="forecast-muted hub-hint">
+            Volume and billable figures for the same dates are kept together: “Add / update rows” changes only the columns in your file;
+            “Replace existing” clears this scope&apos;s {series} series first.
+          </p>
+        ) : null}
+        {item === "shift" ? (
+          <p className="forecast-muted hub-hint">
+            Saving replaces the whole schedule for the organisation. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
+            counts as supply). Only needed if you look at the interval view of voice/chat plans or upload attrition from raw files.
+          </p>
+        ) : null}
+        {item === "fte_demand" ? (
+            <>
+              <label className="hub-filter"><span>Template grain</span>
+                <select className="select" aria-label="Template grain" value={grain} onChange={(e) => setGrain(e.target.value as typeof grain)}>
+                  {!isBo ? <option value="interval">Interval</option> : null}
+                  <option value="day">Day</option><option value="week">Week</option><option value="month">Month</option>
+                </select>
+              </label>
+              <label className="hub-filter"><span>Shrinkage % for preview</span>
+                <input className="input" type="number" min={0} max={95} aria-label="Shrinkage % for preview" value={defaultShrink}
+                  onChange={(e) => setDefaultShrink(Math.min(Math.max(Number(e.target.value) || 0, 0), 95))} />
+              </label>
+            </>
+          ) : null}
+          {supportsMode ? (
+            <label className="hub-filter"><span>When saving</span>
+              <select className="select" aria-label="When saving" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+                <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
+              </select>
+            </label>
+          ) : null}
+        </div>
+
+        <ol className="uploads-steps">
+          <li>
+            <span>Download the template</span>
+            <button type="button" className="btn btn-light" onClick={() => void template()} disabled={item !== "headcount" && item !== "holidays" && blocked && item !== "fte_demand"}>
+              Download template
+            </button>
+          </li>
+          <li>
+            <span>Upload your file (CSV or Excel)</span>
+            <label className={`btn btn-light hub-upload${blocked ? " disabled" : ""}`} aria-disabled={blocked}>
+              {fileName || "Choose file"}
+              <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden" disabled={blocked}
+                onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void onFile(f); }} />
+            </label>
+          </li>
+          <li>
+            <span>Check the preview, then save</span>
+            <button type="button" className="btn btn-primary" disabled={!rows.length || blocked} onClick={() => void save()}>
+              Save {meta.label}
+            </button>
+          </li>
+        </ol>
+        {item === "fte_demand" ? (
+          <p className="forecast-muted hub-hint">
+            Give productive FTE, total FTE or both. If your file has a shrinkage % column it is used as given; otherwise each plan derives the
+            missing figure from its own Settings shrinkage (the % above is only for this preview).
+          </p>
+        ) : null}
+
+        {preview.length ? (
+          <div style={{ marginTop: 12 }}>
+            <div className="echart-title">Preview: {rows.length} rows{preview.length < rows.length ? ` (first ${preview.length} shown)` : ""}</div>
+            <DataTable data={preview} maxRows={12} />
+          </div>
+        ) : null}
+
+        {current ? (
+          <div style={{ marginTop: 16 }}>
+            <div className="echart-title">
+              Currently saved: {current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{item === "headcount" && current.rows.length === 50 ? " (first 50 shown)" : ""}
+            </div>
+            {demandChart ? (
+              <SupplyDemandChart periods={demandChart.periods} series={{ required: demandChart.total, supply: demandChart.prod }}
+                labels={{ required: "Total FTE", supply: "Productive FTE" }} demandOnly
+                dateMode={current.grain === "month" ? "month" : current.grain === "day" ? "day" : "week"} title="Saved FTE demand" height={240} />
+            ) : current.rows.length ? <DataTable data={current.rows} maxRows={8} /> : <p className="forecast-muted">Nothing saved for this scope yet.</p>}
+          </div>
+        ) : null}
+
+        <p className="forecast-muted hub-hint" style={{ marginTop: 16 }}>
+          Shrinkage and attrition are uploaded on <Link className="link-button" href="/shrinkage">Upload Shrinkage</Link>, because it converts raw WFM exports.
+        </p>
+      </div>
+    </div>
+  );
+}

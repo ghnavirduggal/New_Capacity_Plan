@@ -205,7 +205,7 @@ at that grain or any coarser one.
 Monthly demand is converted with the same paid hours, so a monthly FTE figure round-trips exactly and a
 flat weekly requirement reads the same in every month.
 
-**FTE demand: productive vs total.** The FTE Demand page records which figure the forecasting team
+**FTE demand: productive vs total.** Settings › Data uploads (FTE demand) records which figure the forecasting team
 supplied. If the file carries its own shrinkage %, both figures are kept as given. Otherwise the other
 figure is derived inside each plan from that plan's effective-dated Settings shrinkage, so a Settings
 change flows straight into the plan.
