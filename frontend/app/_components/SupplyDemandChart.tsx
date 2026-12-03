@@ -31,6 +31,8 @@ type Props = {
   labels?: { required?: string; supply?: string };
   /** Hide the shortfall band and hiring-need strip (for demand-only charts). */
   demandOnly?: boolean;
+  /** Extra per-period figures shown in the hover read-out only (e.g. service level). */
+  extras?: Array<{ label: string; values: Array<number | null>; suffix?: string; digits?: number }>;
 };
 
 const PAD = { top: 16, right: 16, bottom: 28, left: 48 };
@@ -57,7 +59,7 @@ function niceMax(v: number) {
 }
 
 export default function SupplyDemandChart({
-  periods, series, dateMode = "week", height = 300, title = "Required vs projected supply", labels, demandOnly = false
+  periods, series, dateMode = "week", height = 300, title = "Required vs projected supply", labels, demandOnly = false, extras
 }: Props) {
   const reqLabel = labels?.required ?? "Required FTE";
   const supLabel = labels?.supply ?? "Projected supply";
@@ -207,6 +209,9 @@ export default function SupplyDemandChart({
                 <div><span>Hiring need</span><b>{fmt(need[a])}</b></div>
               </>
             )}
+            {(extras ?? []).map((ex) => (
+              <div key={ex.label}><span>{ex.label}</span><b>{fmt(ex.values[a], ex.digits ?? 1)}{ex.values[a] !== null && ex.values[a] !== undefined ? ex.suffix ?? "" : ""}</b></div>
+            ))}
           </div>
         ) : null}
       </div>

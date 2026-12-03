@@ -1,6 +1,7 @@
 "use client";
 
 import DataUploads from "./DataUploads";
+import CostSettings from "./CostSettings";
 import DimensionSettings from "./DimensionSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
@@ -301,7 +302,7 @@ function canonicalChannel(ch: string) {
 const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
   ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
-  ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
+  ["settings-cost", "Cost"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
 ];
 
 export default function SettingsClient({
@@ -1406,6 +1407,13 @@ export default function SettingsClient({
           {settingsMessage ? <span className="forecast-muted">{settingsMessage}</span> : null}
         </div>
       </section>
+
+      {!embedded ? (
+        <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
+          <h2 id="settings-cost-title">Cost</h2>
+          <CostSettings />
+        </section>
+      ) : null}
 
       <section id="settings-uploads" className="section gauravi settings-block">
         <h2>Data uploads</h2>

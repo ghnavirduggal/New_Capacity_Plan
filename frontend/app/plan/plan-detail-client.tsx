@@ -8,6 +8,8 @@ import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
+import PlanCostCard from "./PlanCostCard";
+import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
@@ -80,6 +82,8 @@ type CompareResult = {
   current?: Array<Record<string, any>>;
   compare?: Array<Record<string, any>>;
   delta?: Array<Record<string, any>>;
+  cost?: { currency: string | null; current_total: number | null; compare_total: number | null; difference: number | null;
+    gap_current: number | null; gap_compare: number | null; note: string | null };
 };
 
 type WhatIfState = {
@@ -403,6 +407,8 @@ type ScenarioColumn = {
   name: string;
   overrides?: Record<string, any>;
   upper: Array<Record<string, any>>;
+  /** total_cost / gap_cost only for planners and admins once costs are set up. */
+  summary?: Record<string, number | null>;
 };
 
 type MonteCarloResult = {
@@ -1031,6 +1037,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [scenarios, setScenarios] = useState<SavedScenario[]>([]);
   const [scenarioName, setScenarioName] = useState("");
   const [scenarioCompare, setScenarioCompare] = useState<ScenarioColumn[] | null>(null);
+  const [scenarioCurrency, setScenarioCurrency] = useState<string | null>(null);
+  // Cost view: only sent by the API to planners/admins of the plan's business area.
+  const [planCost, setPlanCost] = useState<PlanCost | null>(null);
+  const [rollupCost, setRollupCost] = useState<RollupCost | null>(null);
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const [hiringPlan, setHiringPlan] = useState<HiringPlan | null>(null);
   const [hiringBusy, setHiringBusy] = useState(false);
@@ -1223,7 +1233,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         supply: periods.map((k) => num(supRow, k)),
         hiringNeed: needRow ? periods.map((k) => num(needRow, k)) : undefined,
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
-      }
+      },
+      // Staff-to-target: the service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang).
+      extras: [["SL @ Projected Supply %", "SL at projected supply", "%", 1], ["ASA @ Projected Supply (s)", "ASA at projected supply", " s", 0]]
+        .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
+        .filter((e) => e.row)
+        .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))
     };
   }, [filteredUpperRows]);
   const rebalanceRows = useMemo(() => xskillPreview?.rebalancing ?? [], [xskillPreview?.rebalancing]);
@@ -1485,6 +1500,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             });
           }
         setUpperRows(res.data?.upper ?? []);
+        setPlanCost(((res.data as any)?.cost as PlanCost | undefined) ?? null);
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
           setIntervalMeta(meta);
@@ -1554,12 +1570,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>> };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so rebalance-preview tables (xskill/
       // xskill_balance) written into the same map aren't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
       setUpperRows(res.data?.upper ?? []);
+      setRollupCost(res.data?.cost ?? null);
     } catch (error: any) {
       notify("error", error?.message || "Could not load rollup data.");
     }
@@ -2032,11 +2049,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     let active = true;
     setLoading(true);
     apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
-      plans: Array<{ id: number; plan_name: string }> } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
+      plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
       .then((res) => {
         if (!active) return;
         setTables((prev) => ({ ...prev, ...res.data.tables }));
         setUpperRows(res.data.upper);
+        setRollupCost(res.data.cost ?? null);
         setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans });
       })
       .catch((error: any) => active && notify("error", error?.message || "Could not load the roll-up."))
@@ -2054,6 +2072,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     void loadTablesWithLoader();
     void warmPlanCompute();
     setRollupInfo(null);
+    setRollupCost(null);
   }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId, viewLevel]);
 
   useEffect(() => {
@@ -2387,10 +2406,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
     setScenarioBusy(true);
     try {
-      const res = await apiPost<{ columns?: ScenarioColumn[] }>(
+      const res = await apiPost<{ columns?: ScenarioColumn[]; currency?: string | null }>(
         "/api/planning/plan/scenarios/compare",
         { plan_id: planId, include_baseline: true }
       );
+      setScenarioCurrency(res.currency ?? null);
       setScenarioCompare(Array.isArray(res.columns) ? res.columns : []);
     } catch (error: any) {
       notify("error", error?.message || "Could not compare scenarios.");
@@ -3607,6 +3627,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <SupplyDemandChart
                   periods={summaryChart.periods}
                   series={summaryChart.series}
+                  extras={summaryChart.extras}
                   dateMode={grain === "month" ? "month" : grain === "day" ? "day" : "week"}
                 />
               ) : (
@@ -3619,6 +3640,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 />
               )}
             </div>
+            {grain !== "interval" && ((viewLevel === "plan" && !isRollup) ? planCost : rollupCost) ? (
+              <PlanCostCard
+                planId={planId ?? 0}
+                businessArea={String(planMeta?.business_area ?? rollupBa ?? "")}
+                cost={viewLevel === "plan" && !isRollup ? planCost : null}
+                rollupCost={viewLevel === "plan" && !isRollup ? null : rollupCost}
+                filterRows={(rows) => filterRowsByDateRange(rows, viewFrom, viewTo)}
+                dateMode={grain === "month" ? "month" : "day"}
+              />
+            ) : null}
           </>
         ) : null}
 
@@ -4731,6 +4762,30 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                               </tr>
                             );
                           })}
+                        {scenarioCurrency
+                          ? ([["total_cost", "Total cost over the plan"], ["gap_cost", "Cost of the FTE gap"]] as const).map(([key, label]) => {
+                              const base = scenarioCompare[0]?.summary?.[key] ?? null;
+                              return (
+                                <tr key={key} className="pcmp-first">
+                                  <th scope="row" className="pcmp-sticky pcmp-metric">{label} ({scenarioCurrency})</th>
+                                  {scenarioCompare.map((col, idx) => {
+                                    const v = col.summary?.[key] ?? null;
+                                    const d = idx > 0 && v !== null && base !== null ? v - base : null;
+                                    return (
+                                      <td key={col.scenario_id}>
+                                        {fmtMoney(v, scenarioCurrency)}
+                                        {d !== null ? (
+                                          <div className={`scn-delta ${Math.abs(d) < 0.5 ? "" : d > 0 ? "neg" : "pos"}`}>
+                                            {d > 0 ? "+" : ""}{fmtMoney(d, scenarioCurrency)}
+                                          </div>
+                                        ) : null}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })
+                          : null}
                       </tbody>
                     </table>
                   </div>
@@ -4965,6 +5020,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     intervalOptions={intervalOptions}
                     onIntervalDateChange={(d) => void changeCompareGrain("interval", d)}
                     busy={compareBusy}
+                    cost={compareResult.cost ?? null}
                   />
                 </div>
                 <div className="ws-modal-footer">
