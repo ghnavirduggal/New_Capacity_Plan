@@ -1057,6 +1057,13 @@ export default function SettingsClient({
         <div id="settings-learning" style={{ marginTop: 18 }} className="forecast-section-title">
           Learning Curve & SDA
         </div>
+        <p className="forecast-muted" style={{ margin: "4px 0 0", maxWidth: 820 }}>
+          How productive new starters are while they ramp up. Productivity % is a share of each person&apos;s own
+          contracted hours, so a part-timer at 60% gives 60% of their part-time hours. AHT uplift % means they handle
+          each item that much slower, which reduces output further (output = productivity ÷ (1 + uplift)). Headcount
+          is not affected, only Projected Supply. If no weekly values are set, nesting staff count at 50% and SDA at
+          100%. A week beyond the last value set uses the last value.
+        </p>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
             <div className="label">Nesting (OJT) Weeks</div>
@@ -1070,7 +1077,7 @@ export default function SettingsClient({
             />
             {settings.nestingLoginPct.map((val, idx) => (
               <div key={`nest-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} Login %</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
                 <input
                   className="input"
                   type="number"
@@ -1086,7 +1093,7 @@ export default function SettingsClient({
             ))}
             {settings.nestingAhtPct.map((val, idx) => (
               <div key={`nest-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT Uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %</div>
                 <input
                   className="input"
                   type="number"
@@ -1102,7 +1109,7 @@ export default function SettingsClient({
             ))}
           </div>
           <div>
-            <div className="label">SDA (Phase 2) Weeks</div>
+            <div className="label">SDA (Phase 2) Weeks, after nesting</div>
             <input
               className="input"
               type="number"
@@ -1113,7 +1120,7 @@ export default function SettingsClient({
             />
             {settings.sdaLoginPct.map((val, idx) => (
               <div key={`sda-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} Login %</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
                 <input
                   className="input"
                   type="number"
@@ -1129,7 +1136,7 @@ export default function SettingsClient({
             ))}
             {settings.sdaAhtPct.map((val, idx) => (
               <div key={`sda-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT Uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %</div>
                 <input
                   className="input"
                   type="number"

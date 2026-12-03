@@ -8,6 +8,7 @@ import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
+import PlanCompareView from "./PlanCompareView";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -388,7 +389,11 @@ type HiringPlan = {
     peak_shortfall_before?: number;
     peak_shortfall_after?: number;
     first_uncoverable_week?: string | null;
+    weeks_too_soon?: number;
   };
+  too_soon_weeks?: string[];
+  lead_weeks?: number;
+  earliest_production_week?: string;
 };
 
 type ScenarioColumn = {
@@ -991,6 +996,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [viewDraftFrom, setViewDraftFrom] = useState("");
   const [viewDraftTo, setViewDraftTo] = useState("");
   const [saveAsOpen, setSaveAsOpen] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [saveAsName, setSaveAsName] = useState("");
   const [saveAsMessage, setSaveAsMessage] = useState("");
   const [extendOpen, setExtendOpen] = useState(false);
@@ -1004,6 +1010,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [comparePlanId, setComparePlanId] = useState<number | "">("");
   const [compareWarning, setCompareWarning] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
+  const [compareName, setCompareName] = useState("");
   const [whatIf, setWhatIf] = useState<WhatIfState>(WHATIF_DEFAULT);
   const [scenarios, setScenarios] = useState<SavedScenario[]>([]);
   const [scenarioName, setScenarioName] = useState("");
@@ -1149,6 +1156,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const isRollup = Boolean(rollupBa);
   const planChannel = String(planMeta?.channel || "").split(",")[0].trim().toLowerCase();
+  const ahtApplies = String(planMeta?.plan_type || "Volume Based") === "Volume Based";
   const isBackOffice = ["back office", "backoffice", "bo"].includes(planChannel);
   const isLocked = String(planMeta?.status || "").toLowerCase() === "history";
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
@@ -2635,7 +2643,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleSaveAs = async () => {
-    if (!planId || !saveAsName.trim()) return;
+    if (!planId) return;
+    if (!saveAsName.trim()) {
+      setSaveAsMessage("Enter a name for the copy.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiPost<{ id?: number }>("/api/planning/plan/save-as", {
@@ -2683,6 +2695,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleDeletePlan = async () => {
     if (!planId) return;
+    setDeleteConfirmOpen(false);
     setLoading(true);
     try {
       await apiPost("/api/planning/plan/delete", { plan_id: planId });
@@ -2710,6 +2723,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         compare_id: comparePlanId
       });
       setCompareResult(res);
+      const picked = scopeOptions.find((o) => o.id === comparePlanId);
+      setCompareName(picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
       setCompareWarning("");
       setCompareResultOpen(true);
       setCompareOpen(false);
@@ -3587,7 +3602,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <button type="button" className="plan-options-toggle" onClick={() => setOptionsOpen((prev) => !prev)}>
             <Icon name="settings" size={14} /> Options
           </button>
-          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`}>
+          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}>
             <div className="plan-options-header">
               <h4>Options</h4>
               <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
@@ -3675,7 +3690,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 <Icon name="plus" size={16} /><span>Extend</span>
               </button>
-              <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
+              <button type="button" className="btn btn-danger" onClick={() => setDeleteConfirmOpen(true)}>
                 Delete Plan
               </button>
             </div>
@@ -3705,15 +3720,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
               <div className="plan-whatif-grid">
-                <label>
+                <label title={ahtApplies ? undefined : "Only Volume Based plans use AHT/SUT. This plan's demand is entered as FTE, so use Forecast Delta instead."}>
                   AHT/SUT Delta (%)
                   <input
                     className="input"
                     type="number"
-                    value={whatIf.ahtDelta}
+                    value={ahtApplies ? whatIf.ahtDelta : 0}
                     step={5}
+                    disabled={!ahtApplies}
+                    aria-describedby={ahtApplies ? undefined : "aht-na"}
                     onChange={(event) => setWhatIf((prev) => ({ ...prev, ahtDelta: Number(event.target.value) }))}
                   />
+                  {ahtApplies ? null : <small id="aht-na" className="forecast-muted">Volume Based plans only</small>}
                 </label>
                 <label>
                   Shrink Delta (%)
@@ -3726,7 +3744,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                 </label>
                 <label>
-                  Attrition Delta (HC)
+                  Attrition Delta (% pts per week)
                   <input
                     className="input"
                     type="number"
@@ -3884,49 +3902,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     >
                       Compare scenarios
                     </button>
-                    {scenarioCompare ? (
-                      <button
-                        type="button"
-                        className="btn btn-light"
-                        onClick={() => setScenarioCompare(null)}
-                      >
-                        Hide compare
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {scenarioCompare && scenarioCompare.length ? (
-                  <div className="plan-scenarios-compare table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>Metric (weekly avg)</th>
-                          {scenarioCompare.map((col) => (
-                            <th key={col.scenario_id}>{col.name}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(scenarioCompare[0]?.upper || [])
-                          .map((row) => String(row.metric || ""))
-                          .filter(Boolean)
-                          .map((metric) => (
-                            <tr key={metric}>
-                              <td>{metric}</td>
-                              {scenarioCompare.map((col) => {
-                                const match = (col.upper || []).find(
-                                  (r) => String(r.metric || "") === metric
-                                );
-                                return (
-                                  <td key={col.scenario_id} className="num">
-                                    {fmtScenarioNum(match ? rowNumericAvg(match) : null)}
-                                  </td>
-                                );
-                              })}
-                            </tr>
-                          ))}
-                      </tbody>
-                    </table>
                   </div>
                 ) : null}
               </div>
@@ -4068,9 +4043,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
                         <strong>{hiringPlan.summary?.peak_shortfall_after ?? 0}</strong>
                       </span>
-                      {hiringPlan.summary?.first_uncoverable_week ? (
-                        <span className="plan-hiring-warn">
-                          ⚠ Shortfall from {hiringPlan.summary.first_uncoverable_week} can&apos;t be fully covered in time.
+                      {hiringPlan.too_soon_weeks?.length ? (
+                        <span className="plan-hiring-warn" role="note">
+                          ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
+                          {hiringPlan.too_soon_weeks[0]}
+                          {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
+                          before a class starting now could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
+                          so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
+                          other levers.
                         </span>
                       ) : null}
                     </div>
@@ -4086,8 +4066,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             </tr>
                           </thead>
                           <tbody>
-                            {hiringPlan.classes.map((c) => (
-                              <tr key={`${c.start_week}-${c.production_week}`}>
+                            {hiringPlan.classes.map((c, idx) => (
+                              <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
                                 <td>{c.start_week}</td>
                                 <td>{c.production_week}</td>
                                 <td className="num">{c.grads_needed}</td>
@@ -4098,7 +4078,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         </table>
                       </div>
                     ) : (
-                      <div className="plan-scenarios-empty">No shortfall — no hiring needed.</div>
+                      <div className="plan-scenarios-empty">
+                        {hiringPlan.too_soon_weeks?.length
+                          ? "No new classes would help: every short week comes before new hires could be productive."
+                          : "No shortfall — no hiring needed."}
+                      </div>
                     )}
                   </div>
                 ) : null}
@@ -4283,7 +4267,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           submit: "Submit for approval",
                           approve: "Approve",
                           reject: "Reject",
-                          reopen: "Reopen"
+                          reopen: "Reopen",
+                          withdraw: "Withdraw submission"
                         };
                         const primary = action === "submit" || action === "approve";
                         return (
@@ -4561,6 +4546,112 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           ) : null}
 
+          {scenarioCompare && scenarioCompare.length ? (
+            <div className="ws-modal-backdrop">
+              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="scn-cmp-title">
+                <div className="ws-modal-header">
+                  <h3 id="scn-cmp-title">Compare scenarios</h3>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
+                    <svg width="16" height="16" viewBox="0 0 16 16">
+                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+                    </svg>
+                  </button>
+                </div>
+                <div className="ws-modal-body plan-compare">
+                  <p className="forecast-muted pcmp-note">
+                    Weekly averages across the plan. Each scenario shows its value and, underneath, the difference from
+                    the baseline (the plan with no What-If dials).
+                  </p>
+                  <div className="pcmp-scroll" tabIndex={0} aria-label="Scenario comparison table">
+                    <table className="table pcmp-table">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="pcmp-sticky">Metric (weekly avg)</th>
+                          {scenarioCompare.map((col) => (
+                            <th key={col.scenario_id} scope="col">
+                              {col.name}
+                              {col.overrides && Object.keys(col.overrides).length ? (
+                                <div className="scn-dials">
+                                  {Object.entries(col.overrides)
+                                    .filter(([, v]) => v !== null && v !== "" && v !== 0 && v !== false)
+                                    .slice(0, 4)
+                                    .map(([k, v]) => (
+                                      <span key={k}>{k.replace(/_/g, " ")}: {String(v)}</span>
+                                    ))}
+                                </div>
+                              ) : null}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(scenarioCompare[0]?.upper || [])
+                          .map((row) => String(row.metric || ""))
+                          .filter(Boolean)
+                          .map((metric) => {
+                            const valOf = (col: ScenarioColumn) => {
+                              const match = (col.upper || []).find((r) => String(r.metric || "") === metric);
+                              return match ? rowNumericAvg(match) : null;
+                            };
+                            const base = valOf(scenarioCompare[0]);
+                            return (
+                              <tr key={metric} className="pcmp-first">
+                                <th scope="row" className="pcmp-sticky pcmp-metric">{metric}</th>
+                                {scenarioCompare.map((col, idx) => {
+                                  const v = valOf(col);
+                                  const d = idx > 0 && v !== null && base !== null ? v - base : null;
+                                  return (
+                                    <td key={col.scenario_id}>
+                                      {fmtScenarioNum(v)}
+                                      {d !== null ? (
+                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 ? "pos" : "neg"}`}>
+                                          {d > 0 ? "+" : ""}{fmtScenarioNum(d)}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })}
+                              </tr>
+                            );
+                          })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+                <div className="ws-modal-footer">
+                  <button type="button" className="btn btn-primary" onClick={() => setScenarioCompare(null)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {deleteConfirmOpen ? (
+            <div className="ws-modal-backdrop">
+              <div className="ws-modal ws-modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="del-plan-title">
+                <div className="ws-modal-header">
+                  <h3 id="del-plan-title">Delete this plan?</h3>
+                </div>
+                <div className="ws-modal-body">
+                  <p style={{ margin: 0 }}>
+                    <strong>{planMeta?.plan_name || `Plan ${planId}`}</strong> and its roster, new-hire classes, notes and
+                    saved scenarios will be removed from the Planning Workspace. This cannot be undone from the app.
+                  </p>
+                </div>
+                <div className="ws-modal-footer">
+                  <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
+                    Delete plan
+                  </button>
+                  <button type="button" className="btn btn-light" autoFocus onClick={() => setDeleteConfirmOpen(false)}>
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
           {saveAsOpen ? (
             <div className="ws-modal-backdrop">
               <div className="ws-modal ws-modal-sm">
@@ -4601,7 +4692,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Extend Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setExtendOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setExtendOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4639,7 +4730,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Switch Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setSwitchOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSwitchOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4684,7 +4775,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal ws-modal-sm">
                 <div className="ws-modal-header">
                   <h3>Compare Plans</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setCompareOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4736,10 +4827,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
           {compareResultOpen && compareResult ? (
             <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-label="Comparison result">
                 <div className="ws-modal-header">
                   <h3>Comparison Result</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setCompareResultOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareResultOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4747,35 +4838,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </button>
                 </div>
                 <div className="ws-modal-body plan-compare">
-                  <section className="compare-section">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--current">Current</span>
-                      <span className="compare-section-name">{planMeta?.plan_name || `Plan ${planId}`}</span>
-                    </header>
-                    <DataTable data={compareResult.current} emptyLabel="No data." />
-                  </section>
-                  <section className="compare-section">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--compare">Comparison</span>
-                      <span className="compare-section-name">
-                        {scopeOptions.find((o) => o.id === comparePlanId)?.plan_name ||
-                          scopeOptions.find((o) => o.id === comparePlanId)?.label ||
-                          "Selected plan"}
-                      </span>
-                    </header>
-                    <DataTable data={compareResult.compare} emptyLabel="No data." />
-                  </section>
-                  <section className="compare-section compare-section--delta">
-                    <header className="compare-section-head">
-                      <span className="compare-chip compare-chip--delta">Δ Delta</span>
-                      <span className="compare-section-name">Current − Comparison</span>
-                      <span className="compare-legend">
-                        <span className="compare-legend-pos">▲ higher</span>
-                        <span className="compare-legend-neg">▼ lower</span>
-                      </span>
-                    </header>
-                    <DataTable data={compareResult.delta} emptyLabel="No data." valueTone="signed" />
-                  </section>
+                  <PlanCompareView
+                    current={compareResult.current ?? []}
+                    compare={compareResult.compare ?? []}
+                    currentName={planMeta?.plan_name || `Plan ${planId}`}
+                    compareName={compareName || "Selected plan"}
+                  />
                 </div>
                 <div className="ws-modal-footer">
                   <button type="button" className="btn btn-primary" onClick={() => setCompareResultOpen(false)}>
@@ -4791,7 +4859,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Add New Hire Class</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setNhModalOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhModalOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -4976,7 +5044,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Training Details</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setNhDetailsOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhDetailsOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -5045,7 +5113,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Transfer & Promotion</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterAction("")}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -5398,7 +5466,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     {rosterAction === "term" && "Terminate"}
                     {rosterAction === "remove" && "Remove Employees"}
                   </h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterAction("")}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
@@ -5502,7 +5570,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="ws-modal">
                 <div className="ws-modal-header">
                   <h3>Add Employee</h3>
-                  <button type="button" className="btn btn-light closeOptions" onClick={() => setRosterModalOpen(false)}>
+                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterModalOpen(false)}>
                     <svg width="16" height="16" viewBox="0 0 16 16">
                       <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
                       <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>

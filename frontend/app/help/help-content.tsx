@@ -14,6 +14,7 @@ const tocItems = [
   { id: "end-to-end", label: "End-to-End Flow" },
   { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
+  { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
@@ -66,10 +67,40 @@ const sections: Section[] = [
     title: "Supply: Roster, Hiring, Training, Attrition",
     bullets: [
       "Employee Roster (Plan Detail): each agent counts as 1 FTE (part-timers as FT/PT hours / FT hours). Training, nesting and production dates, LOA and terminate dates move people between states; team leaders feed the TL/Agent ratio.",
-      "New-hire classes: graduates are in training for the training weeks, then nesting (counted at the nesting productivity curve from Settings), then production. Throughput Train % and Nest % reduce the cohort at each step.",
+      "New-hire classes: graduates are in training for the training weeks (no output), then nesting, then production. Throughput Train % and Nest % reduce the cohort at each step.",
+      "Ramp-up (Settings › Learning curve): each nesting week has a productivity % and an AHT uplift %. Productivity is a share of the person's own contracted hours, so a part-timer at 60% gives 60% of their part-time hours. Output = productivity ÷ (1 + AHT uplift). Example: 10 part-timers on 20 of 40 hours at 60% = 10 × 0.5 × 0.6 = 3 FTE of supply.",
+      "SDA (phase 2) weeks follow nesting: people count fully in headcount but give the SDA productivity % (and AHT uplift) of their output until the SDA weeks end. With no weekly values set, nesting counts at 50% and SDA at 100%; a week past the last value uses the last value.",
+      "Roster agents linked to a new-hire class (Class Ref) with no training/nesting/production dates of their own take the class's dates, so they ramp up with the class instead of counting as fully productive.",
+      "Headcount (Planned/Tactical HC) counts nesting staff in full; only Projected Supply is reduced by the ramp-up, which is why supply can be below headcount.",
       "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "plan-options",
+    title: "Plan Options Panel: What Each Option Does",
+    body: "Open a plan and click Options (top right) to slide the panel in. Nothing in the What-If area changes the saved plan until you apply it; the tools further down are read-only analysis unless they say Apply.",
+    bullets: [
+      "Switch: jump to another plan in the same business area (closest matches first: same sub-area, channel and site).",
+      "Compare: pick another plan in the business area and see both side by side. The result lines the two plans up week by week, shows average FTE Required, Projected Supply and Over/Under with the difference, and lets you switch to 'Difference only', pick one metric, or include weeks only one plan covers.",
+      "View range: show only the weeks between two dates in the grids. Display only; no data changes.",
+      "Save as: copy this plan under a new name (as a draft) to try ideas without touching the original.",
+      "Export: download the plan's grids to Excel.",
+      "Extend: add weeks to the end of the plan.",
+      "Delete Plan: asks for confirmation, then removes the plan with its roster, classes, notes and scenarios. This cannot be undone from the app.",
+      "View grain Day / Interval: show the grids by day, or by interval for one day (Voice and Chat only; interval uses the shift schedule from Settings › Data uploads). Week and Month are on the plan's top bar.",
+      "Live What-If dials: Forecast Delta % scales demand; AHT/SUT Delta % changes handling time (Volume Based plans only, disabled otherwise); Shrink Delta adds shrinkage percentage points; Attrition Delta adds percentage points to the weekly attrition rate (0.1 ≈ 5% a year more leavers). Click Apply What-If to see the effect in the grids, Clear to go back.",
+      "Rebalancing dials: Cross-Skill Efficiency % (how productive borrowed staff are), Max Lend % (most of a team you will lend), Apply backlog to next week (Back Office), Enable cross-skill borrowing/lending and Lock Critical Teams (never lend from them). Preview Rebalance shows the suggested moves without changing anything.",
+      "Saved Scenarios: type a name and click Save current dials. Apply puts a scenario's dials back; Delete removes it; Compare scenarios opens a table of every scenario against the baseline (no dials), with the difference under each value.",
+      "Risk-Based Staffing: Compute risk band shows the FTE you would need to staff for busier-than-forecast weeks (P75, P90, P95). Leave Demand CV blank to use this team's own forecast accuracy.",
+      "Hiring Plan Solver: enter training weeks, nesting weeks, buffer % and weekly attrition %, then Recommend hiring plan. It suggests class start weeks and sizes that close the shortfall in time. Short weeks that come before a class starting now could be productive are listed separately: cover those with overtime, borrowing or other levers. Apply as classes adds the suggestions to the New Hire tab.",
+      "Monte Carlo (Demand Risk): Run simulation draws thousands of possible demand outcomes and shows the chance that current supply covers demand and the range of FTE needed.",
+      "Segment: an optional label (e.g. Tenured, Spanish, Premier) used to filter plans in the Planning Workspace. It does not change any numbers.",
+      "Approval: planners click Submit for approval and can Withdraw submission while it waits. Admins for the business area Approve, Reject or Reopen; whoever submitted a plan cannot approve or reject it.",
+      "Top-Down Allocation: enter a business-area target (a hiring number or an FTE cap), choose the basis (Required FTE, Shortfall, Supply FTE or Equal split), tick Whole numbers if needed, then Allocate to see each team's share. Read-only.",
+      "Cross-Skill Optimiser: Optimise transfers suggests borrow/lend moves that close the same gap but prefer moves within the same business area or channel. Uses the rebalancing dials above. Read-only.",
+      "Data sources: Show lists which uploads feed this plan, how many rows and which dates they cover; Refresh reloads that list after a new upload."
     ]
   },
   {

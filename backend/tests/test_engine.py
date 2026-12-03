@@ -200,3 +200,44 @@ def test_all_grids_present_for_every_type_and_grain():
             res = compute(inputs(plan(ptype)), grain=grain)
             assert set(res["tables"]) == {"fw", "hc", "attr", "shr", "train", "ratio", "seat", "bva", "nh"}
             assert [r_["metric"] for r_ in res["upper"]] == engine.UPPER_SPEC[ptype]
+
+
+# ---- ramp-up: nesting and SDA productivity from settings --------------------
+
+def test_part_time_nesting_counts_productivity_share_of_pt_hours():
+    # 10 part-timers (20h of a 40h FTE) nesting at 60% then 80%.
+    cls = {"class_reference": "P1", "grads_needed": 10, "emp_type": "part-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 2}
+    res = compute(inputs(plan(), settings={"nesting_productivity_pct": [60, 80]}, classes=[cls]))
+    assert row(res, "train", "In Nesting (#)")[iso(W1)] == pytest.approx(5)          # 10 × 0.5 FTE
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(3)    # 5 × 60%
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(4)    # 5 × 80%
+    assert row(res, "upper", "Projected Supply HC")[iso(W3)] == pytest.approx(5)    # production
+
+
+def test_nesting_aht_uplift_reduces_output():
+    cls = {"class_reference": "U1", "grads_needed": 10, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    s = {"nesting_productivity_pct": [100], "nesting_aht_uplift_pct": [25]}
+    res = compute(inputs(plan(), settings=s, classes=[cls]))
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(8)  # 10 / 1.25
+
+
+def test_sda_phase_ramps_production_after_nesting():
+    cls = {"class_reference": "S1", "grads_needed": 10, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    s = {"nesting_productivity_pct": [50], "sda_weeks": 1, "sda_productivity_pct": [90]}
+    res = compute(inputs(plan(), settings=s, classes=[cls]))
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(9)   # SDA week at 90%
+    assert row(res, "upper", "Projected Supply HC")[iso(W3)] == pytest.approx(10)  # fully productive
+    assert row(res, "hc", "Planned/Tactical HC (#)")[iso(W2)] == pytest.approx(10)  # headcount unaffected
+
+
+def test_roster_agent_without_dates_follows_its_class():
+    cls = {"class_reference": "R1", "grads_needed": 1, "emp_type": "full-time", "status": "confirmed",
+           "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 1}
+    roster = [{"brid": "N1", "role": "Agent", "ftpt_status": "PT", "class_ref": "R1"}]
+    res = compute(inputs(plan(), settings={"nesting_productivity_pct": [40]}, classes=[cls], roster=roster))
+    assert row(res, "train", "In Training (#)")[iso(W0)] == pytest.approx(0.5)
+    assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(0.2)  # 0.5 FTE × 40%
+    assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(0.5)

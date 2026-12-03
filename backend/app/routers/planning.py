@@ -177,13 +177,24 @@ def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 @router.get("/api/planning/plan/scope-options")
 def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
+    """Other plans to switch to or compare with: every plan in the same business
+    area, closest scope first (same sub-area, channel, site), newest within that."""
     plan = get_plan(db, plan_id)
-    rows = list_plans(db, plan["business_area"], plan["sub_business_area"], None, plan["location"], plan["site"])
-    return {"options": [
-        {"id": p["id"], "plan_name": p["plan_name"], "status": p["status"], "is_current": p["is_current"],
-         "label": f"{p['plan_name']} (id {p['id']}, status {p['status']})"}
-        for p in rows if p["id"] != plan_id
-    ]}
+    rows = [p for p in list_plans(db, plan["business_area"]) if p["id"] != plan_id]
+
+    def same(col: str, p: dict) -> bool:
+        return text(p.get(col)).lower() == text(plan.get(col)).lower()
+
+    rows.sort(key=lambda p: (not same("sub_business_area", p), not same("channel", p), not same("site", p)))
+    out = []
+    for p in rows:
+        where = " · ".join(x for x in (text(p.get("sub_business_area")), text(p.get("channel")), text(p.get("site"))) if x)
+        out.append({
+            "id": p["id"], "plan_name": p["plan_name"], "status": p["status"], "is_current": p["is_current"],
+            "scope": where, "same_scope": same("sub_business_area", p) and same("channel", p) and same("site", p),
+            "label": f"{p['plan_name']} ({where}; {p['status']})" if where else f"{p['plan_name']} ({p['status']})",
+        })
+    return {"options": out}
 
 
 @router.post("/api/planning/plan/save-as")
@@ -703,32 +714,36 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
     added = [0.0] * len(weeks)
     classes = []
+    too_soon: list[str] = []  # gaps before a class starting this week could reach production
     for i, w in enumerate(weeks):
         gap = shortfall[i] - added[i]
         if gap <= 0.01:
             continue
-        grads = math.ceil(gap)
         prod_w = dt.date.fromisoformat(w)
         start_w = prod_w - dt.timedelta(weeks=lead)
-        late = start_w < today_w
-        if late:
-            start_w = today_w
-            prod_w = today_w + dt.timedelta(weeks=lead)
+        if start_w < today_w:
+            # Hiring cannot close this gap in time; recommending a class for it
+            # would only add people after the gap has passed.
+            too_soon.append(w)
+            continue
+        grads = math.ceil(gap)
         classes.append({"start_week": start_w.isoformat(), "production_week": prod_w.isoformat(), "grads_needed": grads,
-                        "addresses_week": w, "uncoverable_in_time": late})
+                        "addresses_week": w, "uncoverable_in_time": False})
         for j in range(len(weeks)):
             wj = dt.date.fromisoformat(weeks[j])
             if wj >= prod_w:
                 added[j] += grads * ((1 - attr) ** ((wj - prod_w).days // 7))
     residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(weeks))]
-    unc = [c["addresses_week"] for c in classes if c["uncoverable_in_time"]]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
             "residual_after": [round(x, 2) for x in residual], "classes": classes,
+            "too_soon_weeks": too_soon, "lead_weeks": lead,
+            "earliest_production_week": (today_w + dt.timedelta(weeks=lead)).isoformat(),
             "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
                         "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
                         "weeks_short_after": sum(1 for x in residual if x > 0.01),
+                        "weeks_too_soon": len(too_soon),
                         "peak_shortfall_before": round(max(shortfall), 2), "peak_shortfall_after": round(max(residual), 2),
-                        "first_uncoverable_week": unc[0] if unc else None}}
+                        "first_uncoverable_week": too_soon[0] if too_soon else None}}
 
 
 def _next_class_ref(classes: list[dict], pid: int) -> str:
@@ -856,6 +871,12 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
                           for r in db.principal.roles)
     if not is_admin_for_ba:
         acts = [a for a in acts if a not in ("approve", "reject", "reopen")]
+    submitter = state.get("submitted_by")
+    if submitter is not None and submitter == db.user_id:
+        # Separation of duties: whoever submitted cannot approve or reject it.
+        acts = [a for a in acts if a not in ("approve", "reject")]
+    elif "withdraw" in acts and not is_admin_for_ba:
+        acts = [a for a in acts if a != "withdraw"]  # only the submitter (or an admin) can withdraw
     if not db.principal.has_at_least(ROLE_PLANNER):
         acts = []
     return acts

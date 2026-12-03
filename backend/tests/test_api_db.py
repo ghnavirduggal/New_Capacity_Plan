@@ -92,6 +92,12 @@ def test_fte_demand_plan_end_to_end(client):
     # Hiring solver proposes classes for the shortfall.
     hp = client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": {"training_weeks": 0, "nesting_weeks": 0}}).json()
     assert hp["status"] == "ok" and hp["summary"]["total_grads"] >= 10
+    # With a lead time longer than the gap is away, hiring cannot help: no classes,
+    # the gap weeks are reported as too soon instead.
+    hp = client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": {"training_weeks": 10, "nesting_weeks": 2}}).json()
+    assert MON in hp["too_soon_weeks"]
+    assert all(c["production_week"] > MON for c in hp["classes"])
+    assert hp["lead_weeks"] == 12
 
 
 def test_reference_form_payload_shape(client):
@@ -259,3 +265,18 @@ def test_hierarchy_and_location_rollups(client):
     seen = client.post("/api/planning/rollup/hierarchy", headers=mort, json={"dimension": "business", "path": {}}).json()
     assert seen["summary"]["plans"] == 1 and [c["label"] for c in seen["children"]] == ["Mortgages"]
     assert client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "galaxy"}).status_code == 422
+
+
+def test_submitter_sees_withdraw_not_approve(client):
+    pid = new_plan(client, DAVE, name="own submission").json()["id"]
+    st = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "submit"}).json()
+    assert st["available_actions"] == ["withdraw"]
+    st = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "withdraw"}).json()
+    assert st["status"] == "draft"
+
+
+def test_scope_options_cover_whole_business_area(client):
+    a = new_plan(client, DAVE, name="scope A").json()["id"]
+    b = new_plan(client, DAVE, name="scope B", channel="Voice").json()["id"]
+    opts = client.get(f"/api/planning/plan/scope-options?plan_id={a}", headers=DAVE).json()["options"]
+    assert b in [o["id"] for o in opts] and a not in [o["id"] for o in opts]
