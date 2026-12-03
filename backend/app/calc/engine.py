@@ -32,11 +32,25 @@ Everything is modelled per **day**, then rolled up:
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..erlang import required_agents, service_level
+from .supply_model import (
+    LEAVE_KEYS,
+    TENURE_KEY,
+    Band,
+    LeaveYear,
+    band_for,
+    calendar_configured,
+    leave_configured,
+    leave_year,
+    leave_year_bounds,
+    parse_bands,
+    training_hours,
+)
 from .util import (
     canon_channel,
     detect_grain,
@@ -239,6 +253,8 @@ class Ctx:
         self.pt_hours = float(to_float(self.plan.get("pt_weekly_hours"), 20.0) or 20.0)
         self.channels = plan_channels(self.plan.get("channel"))
         self._settings_cache: dict[dt.date, dict] = {}
+        self._cal_cache: dict[dt.date, tuple[float, float] | None] = {}
+        self._leave_cache: dict[tuple, LeaveYear] = {}
         self.today = TODAY()
         # What-if dials apply to the active (current) week and the future only,
         # never to past periods.
@@ -281,8 +297,50 @@ class Ctx:
             ch = channel or self.channels[0]
             key = {"Chat": "chat_shrinkage_pct", "Outbound": "ob_shrinkage_pct", "Back Office": "bo_shrinkage_pct"}.get(ch, "shrinkage_pct")
             base = frac(s.get(key, s.get("shrinkage_pct")), 0.3)
+            cal = self.calendar(d)
+            if cal is not None:
+                # With a leave/training calendar the channel % is the "other" shrinkage
+                # (breaks, sickness, coaching …); planned leave and training add to it.
+                base += cal[0] + cal[1]
         delta = self.wf("shrink_delta", d) / 100.0
         return min(max(base + delta, 0.0), 0.95)
+
+    def calendar(self, d: dt.date) -> tuple[float, float] | None:
+        """(planned leave, training) shrinkage fractions for the week of ``d``, or None
+        when no leave allowance or training events are configured for that week."""
+        w = monday(d)
+        if w in self._cal_cache:
+            return self._cal_cache[w]
+        s = self.settings(w)
+        out: tuple[float, float] | None = None
+        if calendar_configured(s):
+            wd = self.workdays()
+            leave_days = 0.0
+            if leave_configured(s):
+                for i in range(7):
+                    day = w + dt.timedelta(days=i)
+                    leave_days += self._leave_year(s, day, wd).daily.get(day, 0.0)
+            training = training_hours(s, w, wd, self.inputs.holidays) / self.ft_hours if self.ft_hours else 0.0
+            out = (leave_days / wd, min(training, 1.0))
+        self._cal_cache[w] = out
+        return out
+
+    def _leave_year(self, s: dict, day: dt.date, wd: int) -> LeaveYear:
+        key = (leave_year_bounds(day, int(to_float(s.get("leave_year_start_month"), 1) or 1))[0],
+               json.dumps({k: s.get(k) for k in LEAVE_KEYS}, sort_keys=True, default=str))
+        if key not in self._leave_cache:
+            self._leave_cache[key] = leave_year(s, day, wd, self.inputs.holidays)
+        return self._leave_cache[key]
+
+    def calendar_warnings(self) -> list[str]:
+        for w in self.span.weeks:
+            self.calendar(w)
+        out: list[str] = []
+        for ly in self._leave_cache.values():
+            for msg in ly.warnings:
+                if msg not in out:
+                    out.append(msg)
+        return out
 
     def workdays(self, channel: str | None = None) -> int:
         s = self.settings(self.span.weeks[0])
@@ -885,6 +943,10 @@ class Supply:
     leavers: dict[dt.date, float] = field(default_factory=dict)       # actual (roster)
     planned_leavers: dict[dt.date, float] = field(default_factory=dict)
     planned_attr_pct: dict[dt.date, float] = field(default_factory=dict)  # by week
+    tenure_on: bool = False                                            # tenure-band attrition in use
+    leavers_by_band: dict[str, dict[dt.date, float]] = field(default_factory=dict)  # band label -> Monday -> FTE
+    hc_no_attr: dict[dt.date, float] = field(default_factory=dict)    # production + nesting before any planned attrition
+    production_natural: dict[dt.date, float] = field(default_factory=dict)  # production before tactical HC overrides
     events: dict[str, dict[dt.date, float]] = field(default_factory=dict)  # train/nest start/end, nh
 
 
@@ -964,6 +1026,87 @@ def _class_dates(ctx: Ctx, c: dict):
     return tr_s, tr_e, ne_s, ne_e, prod_s
 
 
+class AttritionModel:
+    """Planned attrition rates for future weeks.
+
+    Flat (the default): one weekly % per week from, in priority order, the plan's
+    "Planned Attrition %" (typed per week), the settings "planned_attrition_annual_pct"
+    (annualised, ÷ 52) or the recent average of the uploaded attrition history.
+
+    Tenure bands (when Settings › Tenure attrition has rates for the week): each cohort
+    leaves at the rate of the band its tenure falls in that week; a week the planner
+    typed a "Planned Attrition %" for still uses that flat figure. The what-if
+    attrition dial adds its points to every band.
+    """
+
+    def __init__(self, ctx: "Ctx"):
+        self.ctx = ctx
+        hist = [to_float(pick(a, "attrition_pct", "attr_pct")) for a in ctx.inputs.attrition_weekly]
+        hist = [h for h in hist if h is not None]
+        self.hist_default = (sum(hist[-8:]) / len(hist[-8:]) / 52.0) if hist else None
+        self._bands: dict[dt.date, list[Band]] = {}
+        self._curves: dict[dt.date | None, dict[dt.date, float]] = {}
+        self.today = ctx.today
+        self.tenure_on = any(self.bands(w) for w in ctx.span.weeks)
+
+    def bands(self, w: dt.date) -> list[Band]:
+        w = monday(w)
+        if w not in self._bands:
+            self._bands[w] = parse_bands(self.ctx.settings(w).get(TENURE_KEY))
+        return self._bands[w]
+
+    def _base_flat(self, w: dt.date) -> float:
+        annual = to_float(self.ctx.settings(w).get("planned_attrition_annual_pct"))
+        return (annual / 52.0) if annual else (self.hist_default or 0.0)
+
+    def flat_rate(self, w: dt.date) -> float:
+        ov = self.ctx.override("attr", "Planned Attrition %", w)
+        pct = ov if ov is not None else self._base_flat(w)
+        return max(pct + self.ctx.wf("attr_delta", w), 0.0)
+
+    def rate(self, w: dt.date, hire: dt.date | None) -> float:
+        """Weekly % leaving in week ``w`` for a cohort hired in the week of ``hire``
+        (None = tenure unknown, treated as the longest-serving band)."""
+        if self.ctx.override("attr", "Planned Attrition %", w) is not None or not self.bands(w):
+            return self.flat_rate(w)
+        b = band_for(self.bands(w), self.tenure_week(w, hire))
+        return max((b.weekly_pct if b else 0.0) + self.ctx.wf("attr_delta", w), 0.0)
+
+    @staticmethod
+    def tenure_week(w: dt.date, hire: dt.date | None) -> float:
+        return 10.0 ** 6 if hire is None else (monday(w) - monday(hire)).days / 7.0
+
+    def label_for(self, w: dt.date, hire: dt.date | None) -> str:
+        if self.ctx.override("attr", "Planned Attrition %", w) is not None or not self.bands(w):
+            return "Flat rate"
+        b = band_for(self.bands(w), self.tenure_week(w, hire))
+        return b.label if b else "Flat rate"
+
+    def survival(self, hire: dt.date | None) -> dict[dt.date, float]:
+        """Share of a cohort still there in each week (keyed by Monday).
+
+        Attrition is applied on each Monday after today (the current week is never
+        eroded) and after the cohort's hire week: week k of tenure (k = 1, 2, …) uses the
+        band containing k weeks, so with 0–3 months at 3%/week a class keeps 0.97^13 of
+        its people after 13 weeks.
+        """
+        hm = monday(hire) if hire else None
+        if hm in self._curves:
+            return self._curves[hm]
+        span = self.ctx.span
+        curve: dict[dt.date, float] = {}
+        f = 1.0
+        m = monday(self.today) + dt.timedelta(weeks=1)
+        last = span.weeks[-1] if span.weeks else m
+        while m <= last:
+            if hm is None or m > hm:
+                f *= max(1.0 - self.rate(m, hm) / 100.0, 0.0)
+            curve[m] = f
+            m += dt.timedelta(weeks=1)
+        self._curves[hm] = curve
+        return curve
+
+
 def build_supply(ctx: Ctx) -> Supply:
     sup = Supply()
     days = ctx.span.days
@@ -973,25 +1116,11 @@ def build_supply(ctx: Ctx) -> Supply:
     class_by_ref = {str(c.get("class_reference") or "").strip().lower(): c for c in ctx.inputs.classes}
     class_by_ref.pop("", None)
 
-    # Weekly attrition % applied to future weeks. Sources, in priority order:
-    # the plan's "Planned Attrition %" (weekly, per week), the settings
-    # "planned_attrition_annual_pct" (annualised), or the recent average of the
-    # uploaded attrition history (annualised, as produced by the upload page).
-    hist = [to_float(pick(a, "attrition_pct", "attr_pct")) for a in ctx.inputs.attrition_weekly]
-    hist = [h for h in hist if h is not None]
-    hist_default = (sum(hist[-8:]) / len(hist[-8:]) / 52.0) if hist else None
-
-    def weekly_attr(w: dt.date) -> float:
-        ov = ctx.override("attr", "Planned Attrition %", w)
-        if ov is not None:
-            pct = ov
-        else:
-            annual = to_float(ctx.settings(w).get("planned_attrition_annual_pct"))
-            pct = (annual / 52.0) if annual else (hist_default or 0.0)
-        return max(pct + ctx.wf("attr_delta", w), 0.0)
-
+    # Weekly attrition % applied to future weeks (see AttritionModel).
+    model = AttritionModel(ctx)
+    sup.tenure_on = model.tenure_on
     for w in ctx.span.weeks:
-        sup.planned_attr_pct[w] = weekly_attr(w)
+        sup.planned_attr_pct[w] = model.flat_rate(w)
 
     # Cumulative survival factor for future days (planned attrition applies after today).
     # For a plan that starts in the future, the roster also erodes over the weeks
@@ -1001,13 +1130,40 @@ def build_supply(ctx: Ctx) -> Supply:
     if days:
         w = monday(today) + dt.timedelta(weeks=1)
         while w < days[0]:
-            f *= max(1.0 - weekly_attr(w) / 100.0, 0.0)
+            f *= max(1.0 - model.flat_rate(w) / 100.0, 0.0)
             w += dt.timedelta(weeks=1)
     for d in days:
         w = monday(d)
         if d > today and d.weekday() == 0:
             f *= max(1.0 - sup.planned_attr_pct.get(w, 0.0) / 100.0, 0.0)
         survival[d] = f
+
+    # Tenure attrition: every cohort (roster agent by hire date, new-hire class by its
+    # training start) erodes at the rate of its own tenure band, in every phase.
+    tenure = model.tenure_on
+    hc_before: dict[dt.date, float] = {}
+
+    def cohort(hire: dt.date | None):
+        """(survival on day d, record leavers for a value counted on day d)."""
+        curve = model.survival(hire)
+
+        def surv(d: dt.date) -> float:
+            return curve.get(monday(d), 1.0)
+
+        def leave(d: dt.date, base: float) -> None:
+            # Leavers are booked on the Monday the week's attrition is applied.
+            if d.weekday() != 0 or d not in curve or base <= 0:
+                return
+            prev = curve.get(d - dt.timedelta(weeks=1), 1.0)
+            hc_before[d] = hc_before.get(d, 0.0) + base * prev
+            gone = base * (prev - curve[d])
+            if gone <= 0:
+                return
+            label = model.label_for(d, hire)
+            bucket = sup.leavers_by_band.setdefault(label, {})
+            bucket[d] = bucket.get(d, 0.0) + gone
+
+        return surv, leave
 
     def add(bucket: dict[dt.date, float], d: dt.date, v: float) -> None:
         bucket[d] = bucket.get(d, 0.0) + v
@@ -1040,6 +1196,11 @@ def build_supply(ctx: Ctx) -> Supply:
         is_tl = any(k in role for k in ("team leader", "team lead", "tl", "manager", "supervisor"))
         is_sme = "sme" in role
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
+        if tenure:
+            hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "joining_date")) or tr_s or ne_s or prod_s
+            surv, leave = cohort(hire)
+        else:
+            surv, leave = (lambda d: survival[d]), None
         for d in days:
             if inactive_status or (term and d >= term):
                 continue
@@ -1053,19 +1214,26 @@ def build_supply(ctx: Ctx) -> Supply:
                 continue
             if is_sme:
                 add(sup.sme, d, weight)
+            # Flat attrition erodes agents in production only; tenure attrition every phase.
+            k = surv(d) if tenure else 1.0
+            if leave:
+                leave(d, weight)
             if tr_s and d >= tr_s and (tr_e is None or d <= tr_e) and not (ne_s and d >= ne_s):
-                add(sup.training, d, weight)
+                add(sup.training, d, weight * k)
                 continue
             if ne_s and d >= ne_s and (ne_e is None or d <= ne_e) and not (prod_s and d >= prod_s):
-                add(sup.nesting, d, weight)
-                add(sup.nesting_eff, d, weight * _nesting_productivity(ctx, d, ne_s))
+                add(sup.nesting, d, weight * k)
+                add(sup.nesting_eff, d, weight * k * _nesting_productivity(ctx, d, ne_s))
+                add(sup.hc_no_attr, d, weight)
                 continue
             if d <= today:
                 add(sup.actual_hc, d, weight)
-            add(sup.production, d, weight * survival[d])
+            k = surv(d)
+            add(sup.production, d, weight * k)
+            add(sup.hc_no_attr, d, weight)
             loss = _sda_loss(ctx, d, prod_s)
             if loss:
-                add(sup.sda_loss, d, weight * survival[d] * loss)
+                add(sup.sda_loss, d, weight * k * loss)
 
     # --- new-hire classes ----------------------------------------------------
     for c in ctx.inputs.classes:
@@ -1099,27 +1267,58 @@ def build_supply(ctx: Ctx) -> Supply:
         if ne_e:
             _event(sup, "Nesting Start (#)", ne_s, n * tp_train)
             _event(sup, "Nesting End (#)", ne_e, n * tp_train * tp_nest)
+        surv, leave = cohort(tr_s) if tenure else ((lambda d: 1.0), None)
         for d in days:
             if d < tr_s:
                 continue
+            k = surv(d)
             if d <= tr_e:
-                add(sup.training, d, weight)
+                if leave:
+                    leave(d, weight)
+                add(sup.training, d, weight * k)
             elif ne_e and d <= ne_e:
-                add(sup.nesting, d, weight * tp_train)
-                add(sup.nesting_eff, d, weight * tp_train * _nesting_productivity(ctx, d, ne_s))
+                if leave:
+                    leave(d, weight * tp_train)
+                add(sup.nesting, d, weight * tp_train * k)
+                add(sup.nesting_eff, d, weight * tp_train * k * _nesting_productivity(ctx, d, ne_s))
+                add(sup.hc_no_attr, d, weight * tp_train)
             elif d >= prod_s:
-                prod_fte = weight * tp_train * (tp_nest if ne_e else 1.0) * survival[d] / max(survival.get(prod_s, 1.0), 1e-9)
+                base = weight * tp_train * (tp_nest if ne_e else 1.0)
+                if tenure:
+                    if leave:
+                        leave(d, base)
+                    prod_fte = base * k
+                else:
+                    prod_fte = base * survival[d] / max(survival.get(prod_s, 1.0), 1e-9)
                 add(sup.production, d, prod_fte)
+                add(sup.hc_no_attr, d, base)
                 loss = _sda_loss(ctx, d, prod_s)
                 if loss:
                     add(sup.sda_loss, d, prod_fte * loss)
 
     # --- planned leavers (future) --------------------------------------------
-    for d in days:
-        if d > today and d.weekday() == 0:
-            w = monday(d)
-            prev = sup.production.get(d - dt.timedelta(days=1), sup.production.get(d, 0.0))
-            sup.planned_leavers[d] = prev * sup.planned_attr_pct.get(w, 0.0) / 100.0
+    if tenure:
+        # Sum of every cohort's leavers; the effective weekly % is leavers ÷ headcount
+        # before that week's attrition, and the aggregate curve re-bases tactical HC.
+        f = 1.0
+        for d in days:
+            if d > today and d.weekday() == 0:
+                gone = sum(b.get(d, 0.0) for b in sup.leavers_by_band.values())
+                sup.planned_leavers[d] = gone
+                if hc_before.get(d):
+                    sup.planned_attr_pct[d] = gone / hc_before[d] * 100.0
+                else:
+                    sup.planned_attr_pct[d] = model.rate(d, None)
+                f *= max(1.0 - sup.planned_attr_pct[d] / 100.0, 0.0)
+            survival[d] = f
+    else:
+        for d in days:
+            if d > today and d.weekday() == 0:
+                w = monday(d)
+                prev = sup.production.get(d - dt.timedelta(days=1), sup.production.get(d, 0.0))
+                sup.planned_leavers[d] = prev * sup.planned_attr_pct.get(w, 0.0) / 100.0
+
+    sup.production_natural = dict(sup.production)
 
     # --- tactical HC overrides: re-base the projection from that week on -----
     # The uplift (or cut) attrites from the override week on, like the rest of the roster.
@@ -1529,16 +1728,38 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     planned_pct = {p: (planned_pct[p] / cnt[p]) * weeks_in[p] if cnt[p] else 0.0 for p in ids}  # % for the period
     avg_hc = _mean({d: sup.production.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days}, ctx, ids, grain)
     actual_pct = {p: (actual_leavers[p] / avg_hc[p] * 100.0) if avg_hc[p] and _is_past(p, grain, ctx.today) else None for p in ids}
-    attr_rows = _grid(TABLE_SPEC["attr"], {
+    attr_data: dict[str, dict[str, Any]] = {
         "Planned Attrition HC (#)": planned_leavers,
         "Actual Attrition HC (#)": actual_leavers,
         "Planned Attrition %": planned_pct,
         "Actual Attrition %": actual_pct,
         "Variance vs Planned": {p: (actual_pct[p] - planned_pct[p]) if actual_pct[p] is not None else None for p in ids},
-    }, ids)
+    }
+    attr_spec = list(TABLE_SPEC["attr"])
+    if sup.tenure_on:
+        # Leavers by tenure band, and headcount (production + nesting) with and without
+        # planned attrition, so the effect of the tenure curve is visible.
+        order = [b.label for b in AttritionModel(ctx).bands(ctx.span.weeks[0])] if ctx.span.weeks else []
+        labels = sorted(sup.leavers_by_band, key=lambda x: (order.index(x) if x in order else len(order), x))
+        for lbl in labels:
+            name = f"Leavers {lbl} tenure (#)" if lbl != "Flat rate" else "Leavers at flat rate (#)"
+            attr_data[name] = _sum(sup.leavers_by_band[lbl], ids, grain)
+            attr_spec.append(name)
+        before = _mean(sup.hc_no_attr, ctx, ids, grain)
+        natural = _mean({d: sup.production_natural.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days}, ctx, ids, grain)
+        attr_data["HC Before Planned Attrition (#)"] = before
+        attr_data["HC After Tenure Attrition (#)"] = natural
+        attr_spec += ["HC Before Planned Attrition (#)", "HC After Tenure Attrition (#)"]
+    attr_rows = _grid(attr_spec, attr_data, ids)
 
     # ---- shrinkage -----------------------------------------------------------------
-    shr_rows = _grid(TABLE_SPEC["shr"], _shrinkage_table(ctx, ids, grain), ids)
+    shr_data = _shrinkage_table(ctx, ids, grain)
+    shr_spec = list(TABLE_SPEC["shr"])
+    if "Planned Leave %" in shr_data:
+        # Components of the planned figure, shown right under it.
+        at = shr_spec.index("Planned Shrinkage %") + 1
+        shr_spec[at:at] = CALENDAR_SHR_ROWS
+    shr_rows = _grid(shr_spec, shr_data, ids)
 
     # ---- training / new hire ---------------------------------------------------------
     train = {k: _sum(sup.events.get(k, {}), ids, grain) for k in TABLE_SPEC["train"][:4]}
@@ -1585,7 +1806,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "fw": fw_rows, "hc": hc_rows, "attr": attr_rows, "shr": shr_rows, "train": train_rows,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
-        "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype},
+        "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
+                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings()},
     }
 
 
@@ -1663,10 +1885,15 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
         for p in ids
     }
     planned: dict[str, float] = {}
+    leave: dict[str, float] = {}
+    training: dict[str, float] = {}
     for p in ids:
         ds = [d for d in ctx.span.days if period_of(d, grain) == p]
         planned[p] = (sum(ctx.shrink(d) for d in ds) / len(ds) * 100.0) if ds else 0.0
-    return {
+        cals = [ctx.calendar(d) or (0.0, 0.0) for d in ds]
+        leave[p] = (sum(c[0] for c in cals) / len(ds) * 100.0) if ds else 0.0
+        training[p] = (sum(c[1] for c in cals) / len(ds) * 100.0) if ds else 0.0
+    out: dict[str, dict[str, Any]] = {
         "OOO Shrink Hours (#)": ooo_h,
         "In-Office Shrink Hours (#)": ino_h,
         "OOO Shrinkage %": ooo_pct,
@@ -1675,6 +1902,14 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
         "Planned Shrinkage %": planned,
         "Variance vs Planned": {p: (overall[p] - planned[p]) if overall[p] is not None else None for p in ids},
     }
+    if any(ctx.calendar(w) is not None for w in ctx.span.weeks):
+        out["Planned Leave %"] = leave
+        out["Training %"] = training
+        out["Other Shrinkage %"] = {p: max(planned[p] - leave[p] - training[p], 0.0) for p in ids}
+    return out
+
+
+CALENDAR_SHR_ROWS = ["Planned Leave %", "Training %", "Other Shrinkage %"]
 
 
 def _voice_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: list[str], grain: str):
