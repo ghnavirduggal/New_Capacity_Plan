@@ -154,6 +154,16 @@ def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
     )
 
 
+DEFINITION_FIELDS = ("business_area", "sub_business_area", "channel", "location", "site", "org", "business_entity",
+                     "plan_name", "plan_type", "start_week", "end_week", "ft_weekly_hours", "pt_weekly_hours")
+
+
+def _definition(plan: dict) -> tuple:
+    """What an edit of the plan record can change (status/current flag excluded: promoting
+    a plan to current is not an edit of its content)."""
+    return tuple(plan.get(k) for k in DEFINITION_FIELDS) + (repr((plan.get("meta") or {}).get("tags")),)
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -190,6 +200,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
               status, is_current)
     if data.get("id"):
         existing = get_plan(db, data["id"])
+        before = _definition(existing)
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
             _demote_current(db, values[:5], existing["id"])
@@ -201,6 +212,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         )
         pid = existing["id"]
         action = "updated plan"
+        if _definition(get_plan(db, pid)) != before:
+            _reopen_if_signed_off(db, pid, "plan details")
     else:
         # Same scope can't have two current plans: demote the old one to history.
         dup = db.one(
@@ -294,14 +307,17 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
         raise HTTPException(422, "Plans can span at most 156 weeks")
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
     db.activity(f"extended plan by {weeks} weeks", "plan", pid)
+    _reopen_if_signed_off(db, pid, f"extended by {weeks} weeks")
     return {"status": "extended", "end_week": end.isoformat()}
 
 
 @router.post("/api/planning/plan/segment")
 def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    old = get_plan(db, pid)
     seg = text(payload.get("segment"), 120)
+    if seg != (old.get("segment") or ""):
+        _reopen_if_signed_off(db, pid, "segment")
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('segment', %s::text) WHERE id=%s", (seg, pid))
     return {"status": "saved", "segment": seg}
 
@@ -356,6 +372,8 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=D
     for k, v in list(incoming.items())[:50]:
         merged[_slug(k)] = text(v, 120)
     dims = {k: v for k, v in merged.items() if v and (not keys or k in keys)}
+    if dims != (plan.get("dimensions") or {}):
+        _reopen_if_signed_off(db, pid, "dimensions")
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
     return {"status": "saved", "dimensions": dims}
 
@@ -480,12 +498,18 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     rows = as_rows(payload.get("rows"), 50000)
     base = name.split("_")[0]
     if base in GRID_KEYS and name == base:
+        before = load_table(db, pid, f"input_{base}")
         _capture_inputs(db, pid, base, rows)
         save_table(db, pid, name, rows)
+        if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
+            _reopen_if_signed_off(db, pid, f"{base} grid values")
     elif name in NON_GRAIN:
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
+        before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
+        if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
+            _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
             db.activity(f"updated {'roster' if name == 'emp' else 'new hire classes'}", name, pid)
     elif base in GRID_KEYS or base == "upper":
@@ -882,6 +906,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     nw = int(min(max(to_float(payload.get("nesting_weeks"), 2) or 0, 0), 52))
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
+    n_before = len(classes)
     from ..domain import auto_dates
 
     for c in (payload.get("classes") or [])[:100]:
@@ -900,6 +925,8 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     save_table(db, pid, "nh_classes", classes)
     db.activity("applied hiring plan", "newhire", pid)
+    if len(classes) != n_before:
+        _reopen_if_signed_off(db, pid, "hiring plan applied")
     return {"status": "saved", "rows": classes}
 
 
@@ -925,7 +952,10 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
     from ..domain import normalize_new_hire
 
     rows = normalize_new_hire(as_rows(payload.get("rows"), 1000))
+    before = load_table(db, pid, "nh_classes")
     save_table(db, pid, "nh_classes", rows)
+    if (load_table(db, pid, "nh_classes") or []) != (before or []):
+        _reopen_if_signed_off(db, pid, "new hire classes")
     db.activity("updated new hire classes", "newhire", pid)
     return {"status": "saved", "rows": rows}
 
@@ -949,6 +979,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     classes.append(row)
     save_table(db, pid, "nh_classes", classes)
     db.activity(f"added new hire class {row['class_reference']}", "newhire", pid)
+    _reopen_if_signed_off(db, pid, f"added class {row['class_reference']}")
     return {"status": "saved", "rows": classes}
 
 
@@ -959,12 +990,16 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     refs = {str(v).strip().lower() for v in (payload.get("class_refs") or []) if str(v).strip()}
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
+    changed = False
     for c in classes:
-        if str(c.get("class_reference") or "").strip().lower() in refs:
+        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed":
             c["status"] = "confirmed"
+            changed = True
     save_table(db, pid, "nh_classes", classes)
     if refs:
         db.activity("confirmed new hire class", "newhire", pid)
+    if changed:
+        _reopen_if_signed_off(db, pid, "confirmed new hire class")
     return {"status": "saved", "rows": classes}
 
 
@@ -983,6 +1018,25 @@ TRANSITIONS = {
 def _approval(db: Db, pid: int) -> dict:
     st = load_table(db, pid, "approval")
     return st if isinstance(st, dict) and st else {"status": "draft", "history": []}
+
+
+def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
+    """Decision R-4: any edit to the plan's inputs sends a submitted or approved plan back
+    to Draft, with an attributed history entry and an activity-log line."""
+    st = _approval(db, pid)
+    prev = st.get("status")
+    if prev not in ("submitted", "approved"):
+        return
+    label = "approval" if prev == "approved" else "submission"
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    actor = db.principal.name or db.principal.email
+    note = f"edited after {label} → draft ({change})"
+    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "ts": now, "note": note}
+    st = {**st, "status": "draft", "actor": actor, "ts": now, "note": note,
+          "history": (st.get("history") or [])[-99:] + [entry]}
+    st.pop("submitted_by", None)
+    save_table(db, pid, "approval", st)
+    db.activity(f"edited after {label} → draft", "approval", pid, {"from": prev, "change": change[:200]})
 
 
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:

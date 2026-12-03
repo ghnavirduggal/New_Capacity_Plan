@@ -562,3 +562,49 @@ def test_business_area_admin_edits_own_scope_tags(client):
     assert client.post("/api/planning/scope/dimensions", headers=DAVE, json={"scope_key": "Cards|X|Voice", "dimensions": {"tier": "Silver"}}).status_code == 200
     assert client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Retail|Cards|Voice", "dimensions": {}}).status_code == 200
     assert "retail|cards|voice" not in client.get("/api/planning/scope/dimensions", headers=DAVE).json()["scopes"]
+
+
+def _approve(client, pid, planner=ALICE):
+    client.post("/api/planning/plan/approval", headers=planner, json={"plan_id": pid, "action": "submit"})
+    r = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"})
+    assert r.json()["status"] == "approved", r.text
+
+
+def test_editing_an_approved_or_submitted_plan_returns_it_to_draft(client):
+    """Decision R-4: any edit to an approved (or submitted) plan sends it back to Draft, attributed."""
+    pid = new_plan(client, ALICE, name="approved edit").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    _approve(client, pid)
+    # Not edits: recalculating, notes, a personal what-if, saving the grid unchanged.
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "notes", "rows": [{"note": "hi"}]})
+    client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}})
+    hc = client.get(f"/api/planning/plan/table?plan_id={pid}&name=hc", headers=ALICE).json()["rows"]
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    assert client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "approved"
+    # A grid edit is an edit.
+    for r in hc:
+        if r["metric"] == "Planned/Tactical HC (#)":
+            r[MON] = 33
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
+    assert st["status"] == "draft" and st["available_actions"] == ["submit"]
+    last = st["history"][-1]
+    assert last["action"] == "edited" and last["from"] == "approved" and last["actor"] == "Alice"
+    assert last["note"].startswith("edited after approval → draft")
+    acts = client.get(f"/api/planning/activity?plan_id={pid}&limit=50", headers=ALICE).json()["rows"]
+    assert any(a["action"] == "edited after approval → draft" for a in acts)
+
+    # Submitted plans behave the same; so do roster, classes, extend and plan-detail edits.
+    edits = [
+        lambda: client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": [{"brid": "E1", "role": "Agent"}]}),
+        lambda: client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {"training_start": MON, "grads_needed": 2}}),
+        lambda: client.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 1}),
+        lambda: client.post("/api/planning/plan", headers=ALICE, json={
+            **client.get(f"/api/planning/plan?plan_id={pid}", headers=ALICE).json()["plan"], "id": pid, "ft_weekly_hours": 37.5}),
+    ]
+    for edit in edits:
+        assert client.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"}).json()["status"] == "submitted"
+        assert edit().status_code == 200
+        st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
+        assert st["status"] == "draft" and st["history"][-1]["note"].startswith("edited after submission → draft")
