@@ -949,6 +949,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     };
   }, [tables.notes]);
   const [upperRows, setUpperRows] = useState<Array<Record<string, any>>>([]);
+  // "View": this plan, or this plan rolled up with its peers (same SBA / BA / location / site).
+  const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
+  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }> } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const [message, setMessage] = useState("");
   const [computeStatus, setComputeStatus] = useState<"idle" | "running">("idle");
@@ -1180,7 +1183,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, whatIf.lockCriticalTeams]);
-  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked;
+  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked && viewLevel === "plan";
   const editableColumns = useMemo(() => {
     const cols = new Set<string>();
     filteredRows.forEach((row) => {
@@ -1951,7 +1954,24 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [grain, intervalDate, intervalOptions]);
 
   useEffect(() => {
-    if (!planId || isRollup) return;
+    if (!planId || isRollup || viewLevel === "plan") return;
+    let active = true;
+    setLoading(true);
+    apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
+      plans: Array<{ id: number; plan_name: string }> } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
+      .then((res) => {
+        if (!active) return;
+        setTables((prev) => ({ ...prev, ...res.data.tables }));
+        setUpperRows(res.data.upper);
+        setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans });
+      })
+      .catch((error: any) => active && notify("error", error?.message || "Could not load the roll-up."))
+      .finally(() => active && setLoading(false));
+    return () => { active = false; };
+  }, [grain, isRollup, notify, planId, setLoading, viewLevel]);
+
+  useEffect(() => {
+    if (!planId || isRollup || viewLevel !== "plan") return;
     if (grain === "interval" && !intervalDate) return;
     // A deliberate grain/interval change reloads tables from the store, so any
     // unsaved editable edits are intentionally dropped here — clear the dirty
@@ -1959,7 +1979,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     dirtyEditableKeysRef.current.clear();
     void loadTablesWithLoader();
     void warmPlanCompute();
-  }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId]);
+    setRollupInfo(null);
+  }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId, viewLevel]);
 
   useEffect(() => {
     if (grain === "day" || grain === "interval") {
@@ -3264,12 +3285,29 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup}>
+            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup || viewLevel !== "plan"}>
               <Icon name="save" size={16} title="Save" />
             </button>
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
+            {!isRollup ? (
+              <label className="plan-view-pick">
+                <span className="visually-hidden">View</span>
+                <select className="select" aria-label="View: this plan or a roll-up" value={viewLevel}
+                  onChange={(e) => {
+                    const next = e.target.value as typeof viewLevel;
+                    if (next !== "plan" && grain === "interval") setGrain("day");
+                    setViewLevel(next);
+                  }}>
+                  <option value="plan">This plan</option>
+                  {planMeta?.sub_business_area ? <option value="sba">Roll-up: {planMeta.business_area} / {planMeta.sub_business_area}</option> : null}
+                  {planMeta?.business_area ? <option value="ba">Roll-up: {planMeta.business_area}</option> : null}
+                  {planMeta?.location ? <option value="location">Roll-up: {planMeta.location}</option> : null}
+                  {planMeta?.site ? <option value="site">Roll-up: {planMeta.location} / {planMeta.site}</option> : null}
+                </select>
+              </label>
+            ) : null}
             <div className="seg plan-grain" role="group" aria-label="View grain">
               {(["interval", "day", "week", "month"] as const).map((g) => (
                 <button
@@ -3277,7 +3315,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   type="button"
                   className={grain === g ? "active" : ""}
                   aria-pressed={grain === g}
-                  disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length))}
+                  disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length || viewLevel !== "plan"))}
                   title={g === "interval" && isBackOffice ? "Back office plans have no interval view" : undefined}
                   onClick={() => {
                     if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
@@ -3342,6 +3380,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div> */}
 
+            {viewLevel !== "plan" && rollupInfo ? (
+              <div className="plan-rollup-banner" role="status">
+                <strong>Roll-up: {rollupInfo.label} {rollupInfo.value}</strong> — {rollupInfo.plans.length} plan{rollupInfo.plans.length === 1 ? "" : "s"} combined
+                (FTE, hours and counts summed; AHT volume-weighted; percentages FTE-weighted). Read-only:{" "}
+                {rollupInfo.plans.map((p, i) => (
+                  <span key={p.id}>{i ? ", " : ""}<Link className="link-button" href={`/plan/${p.id}`}>{p.plan_name}</Link></span>
+                ))}
+                . <button type="button" className="link-button" onClick={() => setViewLevel("plan")}>Back to this plan</button>
+              </div>
+            ) : null}
             <div className="plan-upper-card">
               <div className="plan-tab-title plan-summary-head">
                 <h3>Upper Summary</h3>

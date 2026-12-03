@@ -115,13 +115,6 @@ export default function PlanningClient() {
   const [dimRegistry, setDimRegistry] = useState<DimensionDef[]>([]);
   const [dimFilterKey, setDimFilterKey] = useState<string>("");
   const [dimFilterVal, setDimFilterVal] = useState<string>("All");
-  const [dimEditorOpen, setDimEditorOpen] = useState(false);
-  const [dimEditorRows, setDimEditorRows] = useState<DimensionDef[]>([]);
-  const [dimEditorBusy, setDimEditorBusy] = useState(false);
-  const [scopeTagsOpen, setScopeTagsOpen] = useState(false);
-  const [scopeTagsRows, setScopeTagsRows] = useState<{ scope_key: string; dims: Record<string, string> }[]>([]);
-  const [scopeTagsOrig, setScopeTagsOrig] = useState<string[]>([]);
-  const [scopeTagsBusy, setScopeTagsBusy] = useState(false);
   const [headcountSbas, setHeadcountSbas] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [newPlanMsg, setNewPlanMsg] = useState("");
@@ -273,70 +266,16 @@ export default function PlanningClient() {
     });
   }, [plans, typeFilter, segmentFilter, dimFilterKey, dimFilterVal]);
 
-  const openDimEditor = useCallback(() => {
-    setDimEditorRows(dimRegistry.map((d) => ({ ...d, values: [...(d.values || [])] })));
-    setDimEditorOpen(true);
-  }, [dimRegistry]);
+  // Plan-type filter is automatic: chips for the types that exist (hidden when there is only one).
+  const planTypesPresent = useMemo(() => {
+    const counts = new Map<string, number>();
+    plans.forEach((p) => { const t = String(p.plan_type || ""); if (t) counts.set(t, (counts.get(t) ?? 0) + 1); });
+    return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  }, [plans]);
+  useEffect(() => {
+    if (typeFilter !== "All" && !planTypesPresent.some(([t]) => t === typeFilter)) setTypeFilter("All");
+  }, [planTypesPresent, typeFilter]);
 
-  const saveDimRegistry = useCallback(async () => {
-    const payload = dimEditorRows
-      .map((r) => ({
-        key: String(r.key || r.label || "").trim(),
-        label: String(r.label || "").trim(),
-        values: Array.isArray(r.values) ? r.values : []
-      }))
-      .filter((r) => r.key || r.label);
-    setDimEditorBusy(true);
-    try {
-      const res = await apiPost<{ dimensions?: DimensionDef[] }>("/api/planning/dimensions", {
-        dimensions: payload
-      });
-      setDimRegistry(res.dimensions ?? []);
-      setDimEditorOpen(false);
-      notify("success", "Dimensions saved.");
-    } catch (error: any) {
-      notify("error", error?.message || "Could not save dimensions.");
-    } finally {
-      setDimEditorBusy(false);
-    }
-  }, [dimEditorRows, notify]);
-
-  // Scope-dimension tags (the Phase 2 demand sidecar) — assign dimension values
-  // to a timeseries scope so demand can be grouped by them.
-  const openScopeTags = useCallback(async () => {
-    try {
-      const res = await apiGet<{ scopes?: Record<string, Record<string, string>> }>("/api/planning/scope/dimensions");
-      const rows = Object.entries(res.scopes || {}).map(([scope_key, dims]) => ({ scope_key, dims: { ...dims } }));
-      setScopeTagsRows(rows.length ? rows : [{ scope_key: "", dims: {} }]);
-      setScopeTagsOrig(rows.map((r) => r.scope_key.trim().toLowerCase()).filter(Boolean));
-    } catch {
-      setScopeTagsRows([{ scope_key: "", dims: {} }]);
-      setScopeTagsOrig([]);
-    }
-    setScopeTagsOpen(true);
-  }, []);
-
-  const saveScopeTags = useCallback(async () => {
-    const rows = scopeTagsRows.filter((r) => r.scope_key.trim());
-    const present = new Set(rows.map((r) => r.scope_key.trim().toLowerCase()));
-    // Scopes that were loaded but the user removed a row for → clear them (empty map).
-    const removed = scopeTagsOrig.filter((k) => !present.has(k));
-    setScopeTagsBusy(true);
-    try {
-      for (const r of rows) {
-        await apiPost("/api/planning/scope/dimensions", { scope_key: r.scope_key.trim(), dimensions: r.dims });
-      }
-      for (const key of removed) {
-        await apiPost("/api/planning/scope/dimensions", { scope_key: key, dimensions: {} });
-      }
-      setScopeTagsOpen(false);
-      notify("success", "Scope tags saved.");
-    } catch (error: any) {
-      notify("error", error?.message || "Could not save scope tags.");
-    } finally {
-      setScopeTagsBusy(false);
-    }
-  }, [scopeTagsRows, scopeTagsOrig, notify]);
 
   const groupedKanban = useMemo(() => {
     const grouped: Record<string, Record<string, PlanRecord[]>> = {};
@@ -546,25 +485,18 @@ export default function PlanningClient() {
           <button type="button" className="btn btn-primary" onClick={openNewPlan}>
             + New Cap Plan
           </button>
-          <select
-            className="input ws-segment-filter"
-            value={typeFilter}
-            onChange={(e) => setTypeFilter(e.target.value)}
-            aria-label="Filter by plan type"
-          >
-            <option value="All">All plan types</option>
-            {PLAN_TYPES.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-          <Link
-            href={selectedBa ? `/rollup?dim=business&grain=week&ba=${encodeURIComponent(selectedBa)}` : "/rollup?dim=business&grain=week"}
-            className="btn btn-light"
-          >
-            Roll-up
-          </Link>
+          {planTypesPresent.length > 1 ? (
+            <div className="ws-type-chips" role="group" aria-label="Filter by plan type">
+              <button type="button" className="hub-chip" aria-pressed={typeFilter === "All"} onClick={() => setTypeFilter("All")}>
+                All ({plans.length})
+              </button>
+              {planTypesPresent.map(([t, n]) => (
+                <button key={t} type="button" className="hub-chip" aria-pressed={typeFilter === t} onClick={() => setTypeFilter(t)}>
+                  {TYPE_SHORT[t] ?? t} ({n})
+                </button>
+              ))}
+            </div>
+          ) : null}
           {segmentOptions.length ? (
             <select
               className="input ws-segment-filter"
@@ -612,14 +544,6 @@ export default function PlanningClient() {
                 </option>
               ))}
             </select>
-          ) : null}
-          <button type="button" className="btn btn-light" onClick={openDimEditor}>
-            Manage dimensions
-          </button>
-          {filterableDims.length ? (
-            <button type="button" className="btn btn-light" onClick={openScopeTags}>
-              Scope tags
-            </button>
           ) : null}
           <div className="ws-search">
             <input
@@ -1026,145 +950,7 @@ export default function PlanningClient() {
           </div>
         ) : null}
 
-        {dimEditorOpen ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal">
-              <div className="ws-modal-header">
-                <h3>Manage dimensions</h3>
-              </div>
-              <div className="ws-modal-body">
-                <div className="text-muted" style={{ marginBottom: 10 }}>
-                  Custom dimensions are optional tags you can set on plans and filter by. They organise plans and do not
-                  affect any calculation. Values are optional (leave blank to allow free text).
-                </div>
-                {dimEditorRows.map((row, idx) => (
-                  <div key={idx} className="ws-dim-row">
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Label (e.g. Tenure band)"
-                      value={row.label || ""}
-                      onChange={(e) =>
-                        setDimEditorRows((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, label: e.target.value } : r))
-                        )
-                      }
-                    />
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Allowed values, comma-separated (optional)"
-                      value={(row.values || []).join(", ")}
-                      onChange={(e) =>
-                        setDimEditorRows((prev) =>
-                          prev.map((r, i) =>
-                            i === idx
-                              ? { ...r, values: e.target.value.split(",").map((v) => v.trim()).filter(Boolean) }
-                              : r
-                          )
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-light"
-                      aria-label="Remove dimension"
-                      onClick={() => setDimEditorRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-light"
-                  onClick={() => setDimEditorRows((prev) => [...prev, { key: "", label: "", values: [] }])}
-                >
-                  + Add dimension
-                </button>
-              </div>
-              <div className="ws-modal-footer">
-                <button type="button" className="btn btn-primary" onClick={saveDimRegistry} disabled={dimEditorBusy}>
-                  {dimEditorBusy ? "Saving…" : "Save"}
-                </button>
-                <button type="button" className="btn" onClick={() => setDimEditorOpen(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
 
-        {scopeTagsOpen ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal">
-              <div className="ws-modal-header">
-                <h3>Scope tags</h3>
-              </div>
-              <div className="ws-modal-body">
-                <div className="text-muted" style={{ marginBottom: 10 }}>
-                  Tag a demand scope (<code>business_area|sub_business_area|channel|site</code>) with custom dimension
-                  values so capacity can be grouped by them (Plan Detail / BA rollup → Demand by Dimension). This does
-                  not change any calculation.
-                </div>
-                {scopeTagsRows.map((row, idx) => (
-                  <div key={idx} className="ws-scopetag-row">
-                    <input
-                      className="input"
-                      type="text"
-                      placeholder="Cards|Servicing|Voice|TX"
-                      value={row.scope_key}
-                      onChange={(e) =>
-                        setScopeTagsRows((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, scope_key: e.target.value } : r))
-                        )
-                      }
-                    />
-                    {filterableDims.map((d) => (
-                      <input
-                        key={d.key}
-                        className="input"
-                        type="text"
-                        placeholder={d.label}
-                        value={row.dims[d.key] || ""}
-                        onChange={(e) =>
-                          setScopeTagsRows((prev) =>
-                            prev.map((r, i) =>
-                              i === idx ? { ...r, dims: { ...r.dims, [d.key]: e.target.value } } : r
-                            )
-                          )
-                        }
-                      />
-                    ))}
-                    <button
-                      type="button"
-                      className="btn btn-light"
-                      aria-label="Remove scope tag"
-                      onClick={() => setScopeTagsRows((prev) => prev.filter((_, i) => i !== idx))}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                  </div>
-                ))}
-                <button
-                  type="button"
-                  className="btn btn-light"
-                  onClick={() => setScopeTagsRows((prev) => [...prev, { scope_key: "", dims: {} }])}
-                >
-                  + Add scope
-                </button>
-              </div>
-              <div className="ws-modal-footer">
-                <button type="button" className="btn btn-primary" onClick={saveScopeTags} disabled={scopeTagsBusy}>
-                  {scopeTagsBusy ? "Saving…" : "Save"}
-                </button>
-                <button type="button" className="btn" onClick={() => setScopeTagsOpen(false)}>
-                  Cancel
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
       </div>
     </AppShell>
   );

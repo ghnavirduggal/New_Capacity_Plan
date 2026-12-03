@@ -269,3 +269,27 @@ def test_scenario_compare_summary_and_deltas(client):  # noqa: F811
     assert up["weeks_short"] == 6
     too_many = client.post("/api/planning/plan/scenarios/compare", headers=BOSS, json={"plan_id": pid, "scenario_ids": ["a", "b", "c", "d", "e"]})
     assert too_many.status_code == 422
+
+
+def test_plan_rollup_view_combines_peers(client):  # noqa: F811
+    a = plan(client, "FlowR", "Cards", "Back Office", "Leeds")
+    b = plan(client, "FlowR", "Cards", "Voice", "Glasgow")
+    c = plan(client, "FlowR", "Loans", "Back Office", "Leeds")
+    for sba, ch, site, fte in (("Cards", "Back Office", "Leeds", 30), ("Cards", "Voice", "Glasgow", 20), ("Loans", "Back Office", "Leeds", 10)):
+        demand(client, "FlowR", sba, ch, site, [{"week": w, "total_fte": fte} for w in WEEKS])
+    for pid, n in ((a, 25), (b, 20), (c, 5)):
+        agents(client, pid, n)
+    def view(level):
+        r = client.post("/api/planning/plan/rollup-view", headers=BOSS, json={"plan_id": a, "level": level, "grain": "week"})
+        assert r.status_code == 200, r.text
+        return r.json()["data"]
+    sba = view("sba")
+    assert len(sba["plans"]) == 2 and sba["value"] == "FlowR / Cards"
+    req = next(r for r in sba["upper"] if r["metric"] == "FTE Required (#)")
+    assert req[WEEKS[0]] == pytest.approx(50, abs=0.01)                      # 30 + 20
+    shr = next(r for r in sba["tables"]["fw"] if r["metric"] == "Planned Shrinkage %")
+    assert shr[WEEKS[0]] == pytest.approx(30, abs=0.01)                      # weighted, not 60
+    ba = view("ba")
+    assert len(ba["plans"]) == 3
+    assert next(r for r in ba["upper"] if r["metric"] == "FTE Required (#)")[WEEKS[0]] == pytest.approx(60, abs=0.01)
+    assert client.post("/api/planning/plan/rollup-view", headers=BOSS, json={"plan_id": a, "level": "x"}).status_code == 422

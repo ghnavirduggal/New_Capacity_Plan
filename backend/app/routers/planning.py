@@ -1013,6 +1013,39 @@ def combine_plan_results(results: list[dict]) -> dict:
     return {"upper": upper, "tables": out}
 
 
+ROLLUP_LEVELS = {
+    "sba": ("Sub business area", ("business_area", "sub_business_area")),
+    "ba": ("Business area", ("business_area",)),
+    "location": ("Location", ("location",)),
+    "site": ("Site", ("location", "site")),
+}
+
+
+@router.post("/api/planning/plan/rollup-view")
+def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """This plan rolled up with its peers (same SBA / BA / location / site), for the
+    plan page's View selector. Combines with the weighting rules; read-only."""
+    plan = get_plan(db, payload.get("plan_id"))
+    level = str(payload.get("level") or "")
+    if level not in ROLLUP_LEVELS:
+        raise HTTPException(422, "level must be one of sba, ba, location, site")
+    label, keys = ROLLUP_LEVELS[level]
+    grain = _norm_grain(payload.get("grain"))
+    if grain == "interval":
+        grain = "day"
+    want = {k: str(plan.get(k) or "").strip().lower() for k in keys}
+    peers = [p for p in list_plans(db, status="current")
+             if all(str(p.get(k) or "").strip().lower() == v for k, v in want.items())]
+    if plan["id"] not in {p["id"] for p in peers}:
+        peers.append(plan)   # a history plan still rolls up with the current ones
+    results = [compute(load_inputs(db, p), grain) for p in peers]
+    combined = combine_plan_results(results)
+    return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
+                                        "value": " / ".join(str(plan.get(k) or "") for k in keys),
+                                        "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
+                                                  for p in sorted(peers, key=lambda x: x["plan_name"])]}}
+
+
 @router.post("/api/planning/rollup")
 def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     ba = text(payload.get("business_area") or payload.get("ba"))

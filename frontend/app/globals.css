@@ -5706,6 +5706,12 @@ html[data-theme="dark"] .alert-amber { color: #fbbf24; }
 .delta-pos { color: var(--pos); font-size: 11px; margin-left: 4px; }
 .delta-neg { color: var(--neg); font-size: 11px; margin-left: 4px; }
 
+.ws-type-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+
+.plan-view-pick .select { min-width: 190px; max-width: 280px; padding: 6px 10px; }
+.plan-rollup-banner { margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--primary) 7%, var(--panel)); font-size: 13px; line-height: 1.5; }
+
 /* Phones: the rail becomes an off-canvas drawer opened from the burger.
    Closed = moved off-screen and visibility:hidden, so its links leave the tab
    order; content uses the full width. */
