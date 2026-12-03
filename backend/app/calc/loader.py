@@ -7,6 +7,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
+from .cost import CostConfig, cost_scope_keys, make_resolver
 from .engine import INPUT_METRICS, PlanInputs
 from .util import channel_kind, plan_channels, to_date
 
@@ -129,7 +130,21 @@ def schedule_rows_for(plan: dict, rows: list[dict]) -> list[dict]:
     return out
 
 
-def load_inputs(db: Db, plan: dict) -> PlanInputs:
+def cost_config_for(db: Db, plan: dict) -> CostConfig:
+    """Cost settings for a plan. Read under RLS (migration 007): someone without planner
+    rights in the plan's business area reads no rows, so their plan has no costs."""
+    keys = cost_scope_keys(plan)
+    wanted = {norm_key(k): k for k in keys}
+    versions: dict[str, list[dict]] = {}
+    for row in db.all("SELECT scope_key, versions FROM app.cost_settings"):
+        k = wanted.get(norm_key(row["scope_key"]))
+        if k and isinstance(row["versions"], list):
+            versions[k] = row["versions"]
+    return CostConfig(make_resolver(versions, keys))
+
+
+def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
+    """``with_cost``: also price the plan (only for callers allowed to see costs)."""
     pid = int(plan["id"])
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
@@ -188,4 +203,5 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
         classes=classes if isinstance(classes, list) else [],
         holidays=holidays,
         overrides=overrides_for(db, pid),
+        cost=cost_config_for(db, plan) if with_cost else None,
     )

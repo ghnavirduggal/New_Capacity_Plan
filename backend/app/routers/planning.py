@@ -25,10 +25,12 @@ from fastapi.responses import StreamingResponse
 from ..access import access, mask_row
 from ..calc import engine, hiring_solver
 from ..calc.engine import INPUT_METRICS, compute
+from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
+from .cost import can_see_costs, can_see_costs_for
 from ..store import (
     PLAN_COLUMNS,
     PLAN_TYPES,
@@ -550,8 +552,9 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
 # Compute
 # ---------------------------------------------------------------------------
 
-def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_date: str | None = None) -> dict:
-    inputs = load_inputs(db, plan)
+def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_date: str | None = None,
+         with_cost: bool = False) -> dict:
+    inputs = load_inputs(db, plan, with_cost=with_cost)
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
@@ -594,16 +597,21 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     # applied what-if is the caller's personal view (decision R-18).
     whatif = _clean_whatif(payload["whatif"]) if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
     whatif = whatif or None
-    result = _run(db, plan, grain, whatif, interval_date)
+    # Costs only for planners/admins of the plan's business area; never saved with the
+    # snapshot (plan tables are readable by viewers).
+    show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
+    result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     if payload.get("persist", True) and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
         for k, rows in record["tables"].items():
             save_table(db, pid, f"{k}{suffix}", rows)
         save_table(db, pid, f"upper{suffix}", record["upper"])
-    meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif)}
-    return {"status": "ready", "job": {"cached": False, "meta": meta},
-            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": meta}}
+    meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif), "cost_visible": show_cost}
+    data = {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": meta}
+    if show_cost:
+        data["cost"] = result.get("cost")
+    return {"status": "ready", "job": {"cached": False, "meta": meta}, "data": data}
 
 
 @router.get("/api/planning/plan/debug")
@@ -759,20 +767,29 @@ def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db)) -> di
     order = [str(i) for i in (ids or [])]
     saved = {s.get("scenario_id"): s for s in _scenarios(db, pid)}
     chosen = [saved[i] for i in order if i in saved] if ids else list(saved.values())[:4]
-    inputs = load_inputs(db, plan)
-    base = {"scenario_id": "baseline", "name": "Baseline", "overrides": {}, "upper": compute(inputs, "week")["upper"]}
+    show_cost = can_see_costs(db, plan["business_area"])
+    inputs = load_inputs(db, plan, with_cost=show_cost)
+    res0 = compute(inputs, "week")
+    base = {"scenario_id": "baseline", "name": "Baseline", "overrides": {}, "upper": res0["upper"], "_cost": res0.get("cost")}
     cols = [] if ids and "baseline" not in order else [base]
     for s in chosen:
-        cols.append({**s, "upper": compute(inputs, "week", whatif=s.get("overrides"))["upper"]})
+        res = compute(inputs, "week", whatif=s.get("overrides"))
+        cols.append({**s, "upper": res["upper"], "_cost": res.get("cost")})
     if ids:
         cols.sort(key=lambda c: order.index(c["scenario_id"]) if c["scenario_id"] in order else -1)
+    currency = None
     for c in cols:
         c["summary"] = _scenario_summary(c["upper"])
+        cost = c.pop("_cost", None)
+        if show_cost and cost and cost.get("configured"):
+            currency = cost["currency"]
+            c["summary"]["total_cost"] = cost["totals"]["Total Cost"]
+            c["summary"]["gap_cost"] = cost["totals"]["Cost of FTE Gap"]
     first = cols[0]["summary"] if cols else {}
     for c in cols:
         c["delta"] = {k: (round(v - first[k], 2) if isinstance(v, (int, float)) and isinstance(first.get(k), (int, float)) else None)
                       for k, v in c["summary"].items()}
-    return {"columns": cols}
+    return {"columns": cols, "cost_visible": show_cost, "currency": currency}
 
 
 def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
@@ -872,32 +889,13 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     by each week with a shortfall, after training + nesting lead time."""
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    p = payload.get("params")
-    if p is not None and not isinstance(p, dict):
-        raise HTTPException(422, "params must be an object")
-    p = p or {}
-    tw = int(min(max(to_float(p.get("training_weeks"), 4) or 0, 0), 52))
-    nw = int(min(max(to_float(p.get("nesting_weeks"), 2) or 0, 0), 52))
-    buffer = (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
-    res = compute(load_inputs(db, plan), "week")
-    req = _series(res["upper"], REQ_METRICS)
-    sup = _series(res["upper"], ("Projected Supply HC",))
-    weeks = sorted(req)
-    if not weeks:
+    h = _hiring_setup(load_inputs(db, plan), payload.get("params"))
+    if not h["weeks"]:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    # Weekly attrition eroding the new hires: the planner's figure if given, else the
-    # plan's own planned attrition (the same rate the engine applies to supply).
-    typed = to_float(p.get("attrition_weekly_pct"))
-    if typed is not None:
-        attr_by_week = {w: min(max(typed, 0.0), 100.0) / 100.0 for w in weeks}
-        attr_source = "params"
-    else:
-        planned = _series(res["tables"].get("attr", []), ("Planned Attrition %",))
-        attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
-        attr_source = "plan"
+    weeks, attr_by_week, attr_source, tw, nw = h["weeks"], h["attr_by_week"], h["attr_source"], h["tw"], h["nw"]
     today_w = monday(dt.date.today())
     lead = tw + nw
-    solved = hiring_solver.solve(weeks, req, sup, attr_by_week, lead, buffer, today_w)
+    solved = hiring_solver.solve(weeks, h["req"], h["sup"], attr_by_week, lead, h["buffer"], today_w)
     shortfall, classes, too_soon = solved["shortfall"], solved["classes"], solved["too_soon"]
     residual = solved["residual"]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
@@ -912,6 +910,54 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                         "weeks_too_soon": len(too_soon),
                         "peak_shortfall_before": round(max(shortfall), 2), "peak_shortfall_after": round(max(residual), 2),
                         "first_uncoverable_week": too_soon[0] if too_soon else None}}
+
+
+def _hiring_setup(inputs: Any, p: Any) -> dict:
+    """Week-grain requirement, supply and attrition the hiring solver works from."""
+    if p is not None and not isinstance(p, dict):
+        raise HTTPException(422, "params must be an object")
+    p = p or {}
+    tw = int(min(max(to_float(p.get("training_weeks"), 4) or 0, 0), 52))
+    nw = int(min(max(to_float(p.get("nesting_weeks"), 2) or 0, 0), 52))
+    buffer = (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
+    res = compute(inputs, "week")
+    req = _series(res["upper"], REQ_METRICS)
+    sup = _series(res["upper"], ("Projected Supply HC",))
+    weeks = sorted(req)
+    # Weekly attrition eroding the new hires: the planner's figure if given, else the
+    # plan's own planned attrition (the same rate the engine applies to supply).
+    typed = to_float(p.get("attrition_weekly_pct"))
+    if typed is not None:
+        attr_by_week = {w: min(max(typed, 0.0), 100.0) / 100.0 for w in weeks}
+        attr_source = "params"
+    else:
+        planned = _series(res["tables"].get("attr", []), ("Planned Attrition %",))
+        attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
+        attr_source = "plan"
+    return {"weeks": weeks, "req": req, "sup": sup, "attr_by_week": attr_by_week, "attr_source": attr_source,
+            "tw": tw, "nw": nw, "buffer": buffer}
+
+
+@router.post("/api/planning/plan/close-gap")
+def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Cost of closing the plan's shortfall by hiring (the hiring solver's classes, which
+    respect the lead time), overtime (capped), agency, or a blend, side by side.
+
+    Analysis only: nothing is saved and the plan's approval state is untouched. Uses the
+    plan of record (no personal what-if), like the hiring solver."""
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    if not can_see_costs(db, plan["business_area"]):
+        raise HTTPException(403, "Costs are visible to planners and admins of this plan's business area only.")
+    inputs = load_inputs(db, plan, with_cost=True)
+    h = _hiring_setup(inputs, payload.get("params"))
+    if not h["weeks"]:
+        return {"status": "no_data", "reason": "No requirement in this plan yet."}
+    today = dt.date.today()
+    solved = hiring_solver.solve(h["weeks"], h["req"], h["sup"], h["attr_by_week"], h["tw"] + h["nw"], 0.0, monday(today))
+    out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
+                    h["tw"], h["nw"])
+    return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
 
 
 def _next_class_ref(classes: list[dict], pid: int) -> str:
@@ -1121,8 +1167,9 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     grain = str(payload.get("grain") or "week").lower()
     grain = grain if grain in ("interval", "day", "week", "month") else "week"
     ivl_date = text(payload.get("interval_date")) or None
-    res_a = compute(load_inputs(db, a), grain, interval_date=ivl_date)
-    res_b = compute(load_inputs(db, b), grain, interval_date=ivl_date)
+    show_cost = grain != "interval" and can_see_costs_for(db, [a, b])
+    res_a = compute(load_inputs(db, a, with_cost=show_cost), grain, interval_date=ivl_date)
+    res_b = compute(load_inputs(db, b, with_cost=show_cost), grain, interval_date=ivl_date)
     ua, ub = res_a["upper"], res_b["upper"]
     delta = []
     for ra in ua:
@@ -1134,8 +1181,47 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             if k != "metric" and isinstance(v, (int, float)) and isinstance(rb.get(k), (int, float)):
                 row[k] = round(v - rb[k], 2)
         delta.append(row)
-    return {"current": ua, "compare": ub, "delta": delta, "grain": grain,
-            "interval_date": (res_a.get("meta") or {}).get("interval_date") if grain == "interval" else None}
+    out = {"current": ua, "compare": ub, "delta": delta, "grain": grain,
+           "interval_date": (res_a.get("meta") or {}).get("interval_date") if grain == "interval" else None}
+    if show_cost:
+        out["cost"] = _compare_cost(res_a.get("cost"), res_b.get("cost"))
+    return out
+
+
+def _reporting_total(cost: dict | None, metric: str) -> float | None:
+    rep = to_reporting(cost)
+    return round(sum(rep[metric].values()), 2) if rep else None
+
+
+def _compare_cost(ca: dict | None, cb: dict | None) -> dict:
+    """Total cost of two plans in the reporting currency and the difference (current - compare)."""
+    ta, tb = _reporting_total(ca, "Total Cost"), _reporting_total(cb, "Total Cost")
+    return {"currency": (ca or cb or {}).get("reporting_currency"), "current_total": ta, "compare_total": tb,
+            "difference": round(ta - tb, 2) if ta is not None and tb is not None else None,
+            "gap_current": _reporting_total(ca, "Cost of FTE Gap"), "gap_compare": _reporting_total(cb, "Cost of FTE Gap"),
+            "note": None if ta is not None and tb is not None
+            else "Cost settings or a conversion rate are missing for one of the plans (Settings › Cost)."}
+
+
+def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
+    """Cost rows per period summed across plans, in the reporting currency."""
+    totals: dict[str, dict[str, float]] = {}
+    missing: list[str] = []
+    rep_cur = None
+    for res, p in zip(results, plans):
+        c = res.get("cost")
+        rep_cur = rep_cur or (c or {}).get("reporting_currency")
+        rep = to_reporting(c)
+        if rep is None:
+            missing.append(p["plan_name"])
+            continue
+        for metric, vals in rep.items():
+            bucket = totals.setdefault(metric, {})
+            for k, v in vals.items():
+                bucket[k] = bucket.get(k, 0.0) + v
+    rows = [{"metric": m, **{k: round(v, 2) for k, v in sorted(totals.get(m, {}).items())}} for m in COST_ROWS]
+    return {"currency": rep_cur, "rows": rows, "plans_without_cost": missing,
+            "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
 
 def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:
@@ -1285,8 +1371,11 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
              if all(str(p.get(k) or "").strip().lower() == v for k, v in want.items())]
     if plan["id"] not in {p["id"] for p in peers}:
         peers.append(plan)   # a history plan still rolls up with the current ones
-    results = [compute(load_inputs(db, p), grain) for p in peers]
+    show_cost = can_see_costs_for(db, peers)
+    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in peers]
     combined = combine_plan_results(results)
+    if show_cost:
+        combined["cost"] = rollup_cost(results, peers)
     return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
                                         "value": " / ".join(str(plan.get(k) or "") for k in keys),
                                         "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
@@ -1302,8 +1391,11 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     plans = list_plans(db, ba=ba, status=payload.get("status_filter") or "current")
     if not plans:
         return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain}}
-    results = [compute(load_inputs(db, p), grain) for p in plans]
+    show_cost = can_see_costs_for(db, plans)
+    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in plans]
     combined = combine_plan_results(results)
+    if show_cost:
+        combined["cost"] = rollup_cost(results, plans)
     return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans)}}
 
 
@@ -1463,13 +1555,18 @@ def _safe_cell(v: Any) -> Any:
 def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingResponse:
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    res = compute(load_inputs(db, plan), "week")
+    show_cost = can_see_costs(db, plan["business_area"])
+    res = compute(load_inputs(db, plan, with_cost=show_cost), "week")
     from openpyxl import Workbook
 
     wb = Workbook()
     ws = wb.active
     ws.title = "Summary"
     sheets = [("Summary", res["upper"])] + [(k.upper(), v) for k, v in res["tables"].items()]
+    cost = res.get("cost") if show_cost else None
+    if cost and cost.get("configured"):
+        # Only planners/admins of the plan's business area get the cost sheet.
+        sheets.append((f"COST ({cost['currency']})", cost["rows"]))
     extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
     if isinstance(extra["emp"], list) and not _can_write_plan(db, pid):
         extra["emp"] = [mask_row(r) if isinstance(r, dict) else r for r in extra["emp"]]
