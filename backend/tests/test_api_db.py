@@ -405,3 +405,57 @@ def test_compute_whatif_is_validated(client):
     for wf in ({"vol_delta": -300}, {"vol_delta": "1e300"}):
         res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "whatif": wf}).json()
         assert 0 <= upper(res, "FTE Required (#)")[MON] <= 20 * 6
+
+
+def test_hiring_solver_defaults_to_planned_attrition(client):
+    """R-15: without a typed weekly attrition the solver uses the plan's planned attrition."""
+    pid = new_plan(client, ERIN, ba="SolverBA", name="solver attrition").json()["id"]
+    scope = {"scope_type": "hier", "business_area": "SolverBA", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}
+    assert client.post("/api/forecast/settings", headers=ERIN, json={"scope": scope, "settings": {"planned_attrition_annual_pct": 26},
+                                                                       "effective_date": "2020-01-06"}).status_code == 200
+    client.post("/api/demand", headers=ERIN, json={"scope": {k: v for k, v in scope.items() if k != "scope_type"},
+                                                   "rows": [{"week": (dt.date.fromisoformat(MON) + dt.timedelta(weeks=i)).isoformat(),
+                                                             "total_fte": 20} for i in range(8)]})
+    params = {"training_weeks": 0, "nesting_weeks": 0}
+    hp = client.post("/api/planning/plan/hiring-plan", headers=ERIN, json={"plan_id": pid, "params": params}).json()
+    assert hp["attrition_source"] == "plan" and hp["attrition_weekly_pct"] == pytest.approx(0.5)
+    # 20 hired in week 1 then erode at 0.5%/week, so later weeks need small top-ups.
+    assert hp["classes"][0]["grads_needed"] == 20 and len(hp["classes"]) > 1
+    typed = client.post("/api/planning/plan/hiring-plan", headers=ERIN,
+                        json={"plan_id": pid, "params": {**params, "attrition_weekly_pct": 0}}).json()
+    assert typed["attrition_source"] == "params" and len(typed["classes"]) == 1
+
+
+def test_malformed_input_gets_clear_errors(client):
+    """R-25: malformed parameters give 422s with a reason, not 500s."""
+    pid = new_plan(client, ALICE, name="malformed").json()["id"]
+    assert client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": "x"}).status_code == 422
+    assert client.post("/api/planning/plan/rebalancing", headers=ALICE, json={"policy": "x"}).status_code == 422
+    assert client.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 100}).status_code == 200
+    r = client.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 100})
+    assert r.status_code == 422 and "156 weeks" in r.json()["detail"]
+    bad = client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {
+        "training_start": MON, "training_weeks": -5, "grads_needed": 3}})
+    assert bad.status_code == 422 and "Training weeks" in bad.json()["detail"]
+    bad = client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {
+        "training_start": MON, "grads_needed": "abc"}})
+    assert bad.status_code == 422
+    assert client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {
+        "training_start": MON, "grads_needed": 3, "training_weeks": ""}}).status_code == 200
+
+
+def test_weekly_volume_upload_needs_monday_dates(client):
+    """R-10: week-column uploads dated on another weekday are refused, naming the rows, instead
+    of silently landing in the wrong week."""
+    mon = dt.date.fromisoformat(MON)
+    sundays = [{"week": (mon - dt.timedelta(days=1) + dt.timedelta(weeks=i)).isoformat(), "items": 1000 * (i + 1)} for i in range(3)]
+    body = {"kind": "bo_forecast", "scope_key": "Retail|Cards|Back Office", "rows": sundays}
+    r = client.post("/api/uploads/timeseries", headers=ALICE, json=body)
+    assert r.status_code == 422
+    assert "row 1" in r.json()["detail"] and "Sunday" in r.json()["detail"]
+    assert client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).status_code == 422
+    mondays = [{"week": (mon + dt.timedelta(weeks=i)).isoformat(), "items": 1000} for i in range(3)]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": mondays}).status_code == 200
+    # Daily rows on any weekday are fine.
+    daily = [{"date": (mon - dt.timedelta(days=1)).isoformat(), "items": 10}]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": daily}).status_code == 200

@@ -288,6 +288,8 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
         raise HTTPException(422, "weeks must be between 1 and 104")
     plan = get_plan(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
+    if (end - to_date(plan["start_week"])).days > 156 * 7:
+        raise HTTPException(422, "Plans can span at most 156 weeks")
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
     db.activity(f"extended plan by {weeks} weeks", "plan", pid)
     return {"status": "extended", "end_week": end.isoformat()}
@@ -775,17 +777,29 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     by each week with a shortfall, after training + nesting lead time."""
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    p = payload.get("params") or {}
+    p = payload.get("params")
+    if p is not None and not isinstance(p, dict):
+        raise HTTPException(422, "params must be an object")
+    p = p or {}
     tw = int(min(max(to_float(p.get("training_weeks"), 4) or 0, 0), 52))
     nw = int(min(max(to_float(p.get("nesting_weeks"), 2) or 0, 0), 52))
     buffer = (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
-    attr = (to_float(p.get("attrition_weekly_pct"), 0) or 0) / 100.0
     res = compute(load_inputs(db, plan), "week")
     req = _series(res["upper"], REQ_METRICS)
     sup = _series(res["upper"], ("Projected Supply HC",))
     weeks = sorted(req)
     if not weeks:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
+    # Weekly attrition eroding the new hires: the planner's figure if given, else the
+    # plan's own planned attrition (the same rate the engine applies to supply).
+    typed = to_float(p.get("attrition_weekly_pct"))
+    if typed is not None:
+        attr_by_week = {w: min(max(typed, 0.0), 100.0) / 100.0 for w in weeks}
+        attr_source = "params"
+    else:
+        planned = _series(res["tables"].get("attr", []), ("Planned Attrition %",))
+        attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
+        attr_source = "plan"
     today_w = monday(dt.date.today())
     lead = tw + nw
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
@@ -806,14 +820,19 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         grads = math.ceil(gap)
         classes.append({"start_week": start_w.isoformat(), "production_week": prod_w.isoformat(), "grads_needed": grads,
                         "addresses_week": w, "uncoverable_in_time": False})
+        keep = 1.0
         for j in range(len(weeks)):
             wj = dt.date.fromisoformat(weeks[j])
+            if wj > prod_w:
+                keep *= 1 - attr_by_week[weeks[j]]
             if wj >= prod_w:
-                added[j] += grads * ((1 - attr) ** ((wj - prod_w).days // 7))
+                added[j] += grads * keep
     residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(weeks))]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
             "residual_after": [round(x, 2) for x in residual], "classes": classes,
             "too_soon_weeks": too_soon, "lead_weeks": lead,
+            "attrition_source": attr_source,
+            "attrition_weekly_pct": round(sum(attr_by_week.values()) / len(weeks) * 100, 3),
             "earliest_production_week": (today_w + dt.timedelta(weeks=lead)).isoformat(),
             "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
                         "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
@@ -1263,9 +1282,12 @@ def _plans_for(db: Db, payload: dict) -> list[dict]:
 
 @router.post("/api/planning/plan/rebalancing")
 def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    policy = payload.get("policy")
+    if policy is not None and not isinstance(policy, dict):
+        raise HTTPException(422, "policy must be an object")
     plans = _plans_for(db, payload)
     rows = portfolio(db, plans, _norm_grain(payload.get("grain")), to_date(payload.get("start_date")), to_date(payload.get("end_date")))
-    return {"status": "ready", "workforce": workforce_preview(rows, payload.get("policy") or {})}
+    return {"status": "ready", "workforce": workforce_preview(rows, policy or {})}
 
 
 @router.post("/api/planning/plan/scope-balance-by-dimension")
