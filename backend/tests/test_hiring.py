@@ -55,6 +55,16 @@ def test_recruiter_can_record_results_only_in_own_business_area(client, hire_pla
     assert client.post("/api/planning/plan/new-hire/class", headers=HR, json={"plan_id": hire_plan, "data": {"training_start": MON.isoformat()}}).status_code == 403
     # ...but reads like a viewer.
     assert client.get("/api/planning/plan", headers=HR, params={"plan_id": hire_plan}).status_code == 200
+    # Everything else is view-only: scenarios, uploads and plan details are refused too.
+    assert client.post("/api/planning/plan/scenarios", headers=HR, json={"plan_id": hire_plan, "name": "hr", "overrides": {}}).status_code == 403
+    assert client.post("/api/uploads/timeseries", headers=HR, json={"kind": "bo_forecast", "scope_key": "HireBA|Cards|Back Office",
+                                                                    "rows": [{"week": MON.isoformat(), "items": 1}]}).status_code == 403
+    # The recruiter can correct hiring numbers already recorded (an edit, not just a new entry).
+    fixed = {**rows[0], "joined": 7, "early_dropouts": 0}
+    assert client.post("/api/hiring/actuals", headers=HR, json={"rows": [fixed]}).status_code == 200
+    saved = {c["class_reference"]: c for c in cadence(client)["classes"]}
+    assert saved["NH-PAST"]["joined"] == 7
+    assert client.post("/api/hiring/actuals", headers=HR, json={"rows": [rows[0]]}).status_code == 200   # restore for later tests
 
 
 def test_validation(client, hire_plan):  # noqa: F811

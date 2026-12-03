@@ -413,3 +413,32 @@ def test_schedule_counts_overnight_and_partial_shifts():
     assert [up["08:00"], up["08:30"], up["16:00"], up["16:30"]] == [0.5, 1, 0.5, 0]
     first = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval", interval_date=iso(W0))
     assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1
+
+
+def test_actual_hc_in_progress_period_is_average_so_far(monkeypatch):
+    """Decision R-7: Actual Agent HC / BvA Actual FTE for the week or month in progress average
+    over the days elapsed so far, not over the whole period."""
+    monkeypatch.setattr(engine, "TODAY", lambda: W0 + dt.timedelta(days=2))  # Wednesday of week 1
+    roster = [{"brid": f"A{i}", "role": "Agent", "ftpt_status": "Full-time", "production_start": "2020-01-06"}
+              for i in range(10)]
+    p = plan(weeks=6)
+    for grain, key in (("week", iso(W0)), ("month", "2030-01-01"), ("day", iso(W0))):
+        res = compute(inputs(p, roster=roster), grain=grain)
+        assert row(res, "hc", "Actual Agent HC (#)")[key] == pytest.approx(10), grain
+        assert row(res, "bva", "Actual FTE (#)")[key] == pytest.approx(10), grain   # BvA: roster headcount
+    res = compute(inputs(p, roster=roster), grain="week")
+    assert row(res, "hc", "Actual Agent HC (#)")[iso(W1)] is None   # future weeks have no actuals
+
+
+def test_day_and_week_use_the_plans_weekly_hours(monkeypatch):
+    """Decision R-11: paid hours per FTE per day = plan FT weekly hours / working days, whatever
+    Settings 'hours per FTE' says, so day and week views agree."""
+    rows = [{"week": iso(W0), "total_fte": 10}]
+    p = plan(ft_weekly_hours=37.5)
+    s = {"hours_per_fte": 8}       # conflicts with 37.5 / 5 = 7.5
+    wk = row(compute(inputs(p, settings=s, demand_rows=rows), grain="week"), "upper", "FTE Required (#)")[iso(W0)]
+    day = row(compute(inputs(p, settings=s, demand_rows=rows), grain="day"), "upper", "FTE Required (#)")
+    assert wk == pytest.approx(10)
+    assert day[iso(W0)] == pytest.approx(10) and day[iso(W0 + dt.timedelta(days=4))] == pytest.approx(10)
+    fte = compute(inputs(p, settings=s, demand_rows=rows), grain="day", whatif={"fte_delta": 2})
+    assert row(fte, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(12)

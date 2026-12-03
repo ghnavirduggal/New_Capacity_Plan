@@ -185,7 +185,7 @@ hours per FTE in that period:
 | Grain | Paid hours per FTE |
 |---|---|
 | Interval | interval length (demand = concurrent agents) |
-| Day | Settings "hours per FTE", else FT weekly hours ÷ working days |
+| Day | plan FT weekly hours ÷ working days (the Settings "hours per FTE" value is not used, so day and week agree) |
 | Week | plan FT weekly hours |
 | Month | FT weekly hours ÷ working days per week × working weekdays covered (holidays are paid, so they still count) |
 

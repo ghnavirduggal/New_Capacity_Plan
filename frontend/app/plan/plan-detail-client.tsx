@@ -13,7 +13,7 @@ import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
-import { apiGet, apiPost, apiPostRaw } from "../../lib/api";
+import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { parseExcelFile } from "../../lib/excel";
 
 type PlanRecord = {
@@ -1051,6 +1051,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [demandRollup, setDemandRollup] = useState<DemandByDimension | null>(null);
   const [demandBusy, setDemandBusy] = useState(false);
   const [approval, setApproval] = useState<ApprovalState | null>(null);
+  /** Viewers get the plan roster without names / employee ids (the API blanks them). */
+  const [rosterPiiHidden, setRosterPiiHidden] = useState(false);
   const [approvalNote, setApprovalNote] = useState("");
   const [approvalBusy, setApprovalBusy] = useState(false);
   const [allocTarget, setAllocTarget] = useState("");
@@ -1319,9 +1321,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const entries = await Promise.all(
       PERSIST_TABLE_KEYS.map(async (table) => {
         try {
-          const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
+          const res = await apiGet<{ rows?: Array<Record<string, any>>; pii_hidden?: boolean }>(
             `/api/planning/plan/table?plan_id=${planId}&name=${table}`
           );
+          if (table === "emp") setRosterPiiHidden(Boolean(res.pii_hidden));
           return [table, res.rows ?? []] as const;
         } catch {
           return [table, []] as const;
@@ -2266,6 +2269,23 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   useEffect(() => {
     void loadApproval();
+  }, [loadApproval]);
+
+  // Any edit of a submitted or approved plan sends it back to Draft on the server, so
+  // re-read the approval state after plan writes (not after compute / what-if / approval).
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onWrite = (event: Event) => {
+      const path = String((event as CustomEvent).detail?.path || "");
+      if (!path.startsWith("/api/planning/plan") || /\/(approval|whatif|detail\/compute|compare|export|scenarios|hiring-plan$|risk-band|monte-carlo|rollup-view|rebalancing)/.test(path)) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void loadApproval(), 300);
+    };
+    window.addEventListener(API_WRITE_EVENT, onWrite);
+    return () => {
+      window.removeEventListener(API_WRITE_EVENT, onWrite);
+      if (timer) clearTimeout(timer);
+    };
   }, [loadApproval]);
 
   const handleApprovalAction = async (action: string) => {
@@ -3656,7 +3676,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               ) : null}
             </div>
           ) : activeConfig.key === "emp" ? (
-            renderRoster()
+            <>
+              {rosterPiiHidden ? (
+                <p className="plan-scenarios-hint plan-readonly-note" role="note">
+                  Names, employee IDs and managers are hidden: you have view-only access to this business area.
+                </p>
+              ) : null}
+              {renderRoster()}
+            </>
           ) : activeConfig.key === "nh" ? (
             renderNewHire()
           ) : activeConfig.key === "notes" ? (
@@ -3781,6 +3808,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
+              <p className="plan-scenarios-hint plan-whatif-personal" role="note">
+                Personal view: an applied what-if is visible only to you and does not change the plan. Compare, export,
+                roll-ups, the hiring solver and the workspace figures always use the plan as saved.
+              </p>
               <div className="plan-whatif-grid">
                 <label>
                   AHT/SUT Delta (%)
@@ -4331,6 +4362,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     </span>
                   ) : null}
                 </div>
+                {approval.status === "approved" || approval.status === "submitted" ? (
+                  <p className="plan-scenarios-hint" role="note">
+                    Editing this plan sends it back to Draft (recalculating, notes and your what-if do not).
+                  </p>
+                ) : null}
                 {(approval.available_actions ?? []).length ? (
                   <>
                     <input
@@ -4368,12 +4404,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 ) : null}
                 {(approval.history ?? []).length ? (
                   <ul className="plan-approval-history">
-                    {(approval.history ?? []).slice(0, 6).map((h, idx) => (
+                    {(approval.history ?? []).slice(-6).reverse().map((h, idx) => (
                       <li key={idx}>
-                        <span>{String(h.action || "")}</span>
+                        <span>{h.action === "edited" ? String(h.note || "edited → draft") : String(h.action || "")}</span>
                         <span className="plan-approval-meta">
                           {String(h.actor || "")}
-                          {h.created_at ? ` · ${String(h.created_at).slice(0, 10)}` : ""}
+                          {h.ts || h.created_at ? ` · ${String(h.ts || h.created_at).slice(0, 10)}` : ""}
                         </span>
                       </li>
                     ))}

@@ -8,6 +8,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
+import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseFile } from "../../lib/parse";
 
 /**
@@ -63,13 +64,19 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [preview, setPreview] = useState<Array<Record<string, any>>>([]);
   const [fileName, setFileName] = useState("");
-  const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string } | null>(null);
+  const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean } | null>(null);
 
   const meta = ITEMS.find((i) => i.key === item)!;
   const channel = scope.channel;
   const isBo = channel === "Back Office";
   const hierReady = scopeMode === "hier" && Boolean(scope.businessArea && scope.subBusinessArea && channel);
-  const blocked = meta.needsHier && !hierReady;
+  const { me, isTenantAdmin, canPlanIn } = useMe();
+  // Organisation-wide data (shift schedule, headcount, global/location holidays) is
+  // tenant-admin only; business-area data needs planner rights in that business area.
+  const orgWide = !meta.needsHier && !(item === "holidays" && scopeMode === "hier");
+  const canWrite = orgWide ? isTenantAdmin : canPlanIn(scope.businessArea);
+  const readOnly = Boolean(me) && !canWrite && !(meta.needsHier && !hierReady);
+  const blocked = (meta.needsHier && !hierReady) || readOnly;
   const scopeKey = [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter((x, i) => i < 3 || x).join("|");
   const scopeLabel = scopeMode === "hier" ? [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter(Boolean).join(" › ")
     : scopeMode === "location" ? `Location ${scope.location}` : "Global";
@@ -97,10 +104,11 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         const q = new URLSearchParams({ scope_type: scopeMode, location: scope.location, ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
         setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/holidays?${q}`)).rows ?? [] });
       } else if (item === "headcount") {
-        setCurrent({ rows: (await apiGet<{ rows: any[] }>("/api/forecast/headcount?rows=50")).rows ?? [] });
+        const r = await apiGet<{ rows: any[]; pii_hidden?: boolean }>("/api/forecast/headcount?rows=50");
+        setCurrent({ rows: r.rows ?? [], piiHidden: Boolean(r.pii_hidden) });
       } else if (item === "shift") {
-        const r = await apiGet<{ wide: any[]; long: any[] }>("/api/forecast/roster");
-        setCurrent({ rows: r.wide ?? [] });
+        const r = await apiGet<{ wide: any[]; long: any[]; pii_hidden?: boolean }>("/api/forecast/roster");
+        setCurrent({ rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden) });
       }
     } catch {
       setCurrent(null);
@@ -219,7 +227,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       <div className="uploads-panel">
         <div className="uploads-scope">
           Saving to: <strong>{meta.needsHier || item === "holidays" ? scopeLabel : "Organisation (all scopes)"}</strong>
-          {blocked ? <span className="uploads-warn"> — choose Business Area, Sub Business Area and Channel in <a href="#settings-scope">Scope</a> first.</span> : null}
+          {blocked && !readOnly ? <span className="uploads-warn"> — choose Business Area, Sub Business Area and Channel in <a href="#settings-scope">Scope</a> first.</span> : null}
+          {readOnly ? (
+            <p className="uploads-warn settings-readonly-note" role="note">
+              {orgWide ? TENANT_ADMIN_NOTE : `Read only: uploading for ${scope.businessArea} needs planner rights in that business area.`}
+            </p>
+          ) : null}
         </div>
         <div className="uploads-options">
           {item === "volume" || item === "billable" ? (
@@ -305,6 +318,11 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
             <div className="echart-title">
               Currently saved: {current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{item === "headcount" && current.rows.length === 50 ? " (first 50 shown)" : ""}
             </div>
+            {current.piiHidden ? (
+              <p className="forecast-muted settings-readonly-note" role="note">
+                Only your business areas are shown. Names, employee IDs and managers are hidden where you have view-only access.
+              </p>
+            ) : null}
             {demandChart ? (
               <SupplyDemandChart periods={demandChart.periods} series={{ required: demandChart.total, supply: demandChart.prod }}
                 labels={{ required: "Total FTE", supply: "Productive FTE" }} demandOnly
