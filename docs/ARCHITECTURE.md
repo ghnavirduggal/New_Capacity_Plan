@@ -210,6 +210,27 @@ supplied. If the file carries its own shrinkage %, both figures are kept as give
 figure is derived inside each plan from that plan's effective-dated Settings shrinkage, so a Settings
 change flows straight into the plan.
 
+**Supply model upgrades** (`backend/app/calc/supply_model.py`, all stored as ordinary effective-dated settings
+under the existing `datasets` RLS, so no new table or migration; BA/site scopes need planner rights in that BA,
+global/location scopes a tenant admin; `POST /api/forecast/settings` rejects malformed values with 422 and reasons):
+* *Attrition by tenure* (`tenure_attrition_bands`): weekly (or annual ÷ 52) rates per band, months → weeks at 52/12.
+  Each cohort (roster agent by hire date, else first phase date, else longest-serving band; class by training start)
+  erodes on each Monday after today at its band's rate for tenure week k, in every phase. A typed weekly
+  "Planned Attrition %" overrides the bands for that week; the what-if attrition dial adds to every band. No bands =
+  the flat model, unchanged. The Attrition grid adds leavers by band and HC before/after attrition.
+* *Leave and training calendar* (`leave_*`, `training_events`): the allowance is placed on working, non-holiday days of
+  the leave year by weight (monthly phasing × peak multiplier, 0 in blackouts), with an optional daily cap
+  (water-filling; unplaceable days are warned about). Weekly Planned Leave % = leave days ÷ working days per week;
+  Training % = Σ hours × share × covered working days ÷ week working days ÷ FT hours. With a calendar, planned
+  shrinkage = channel % (now "other") + leave + training; without one, the flat % as before.
+* *Hiring limits* (`hiring_*`): the hiring solver (`solve_hiring`) respects trainer capacity (trainees and classes in
+  training at once), classroom seats, class size min/max, weeks between starts, recruiting lead time, start weekdays and
+  blackout weeks, counting existing classes; it moves classes earlier or splits them, and reports each unclosed week
+  range with the binding constraint. With tenure bands it sizes classes for leavers during training and nesting.
+* Read-only helpers: `POST /api/forecast/settings/supply-preview` (tenure curve, weekly leave/training %, warnings) and
+  `GET /api/forecast/settings/tenure-suggestions` (aggregated counts only, under the caller's RLS; tenant-wide leaver
+  rows filtered to readable business areas).
+
 **Settings effective dating.** A scoped setting (location, BA/SBA/channel, site) applies from its
 effective date; earlier weeks use the next broader scope. The organisation-wide (global) baseline also
 covers dates before its first version.

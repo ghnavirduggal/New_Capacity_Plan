@@ -445,12 +445,16 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
           <RangeTable caption="Leave blackout periods" readOnly={readOnly} addLabel="Add blackout"
             rows={(value.leave_blackout as Range[]) ?? []} onChange={(r) => set("leave_blackout", r)}
             columns={[{ key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" }, { key: "label", label: "Reason", type: "text" }]} />
-          <div className="label" style={{ marginTop: 10 }}>Leave peaks (e.g. school holidays)</div>
+        </div>
+        <div>
+          <div className="label">Leave peaks (e.g. school holidays)</div>
           <RangeTable caption="Leave peaks" readOnly={readOnly} addLabel="Add peak"
             rows={(value.leave_peaks as Range[]) ?? []} onChange={(r) => set("leave_peaks", r)}
             columns={[{ key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" },
               { key: "multiplier", label: "× weight", type: "number", step: 0.1, min: 0, max: 20 }, { key: "label", label: "Name", type: "text" }]} />
         </div>
+      </div>
+      <div style={{ marginTop: 10 }}>
         <div>
           <div className="label">Training and meetings</div>
           <RangeTable caption="Training events" readOnly={readOnly} addLabel="Add training event"
@@ -471,7 +475,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
         </ul>
       ) : null}
       {preview?.leave ? (
-        <figure className="sup-chart" aria-label="Weekly planned leave and training preview">
+        <figure id="sup-leave-chart" className="sup-chart" aria-label="Weekly planned leave and training preview">
           <figcaption className="label sup-chart-head">
             <span>
               Weekly leave and training, leave year {preview.leave.year_start} to {preview.leave.year_end}: {preview.leave.placed_days} of{" "}
