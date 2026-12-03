@@ -8,6 +8,7 @@ import LineChart from "../_components/LineChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseExcelFile } from "../../lib/excel";
 
 type RawState = {
@@ -238,6 +239,12 @@ export default function ShrinkageClient() {
   const [saveAttritionModalOpen, setSaveAttritionModalOpen] = useState(false);
   const [attrScope, setAttrScope] = useState<AttritionScopeState>(DEFAULT_ATTRITION_SCOPE);
   const [attrScopeOptions, setAttrScopeOptions] = useState<AttritionScopeOptions>(DEFAULT_ATTRITION_SCOPE_OPTIONS);
+
+  // Weekly shrinkage is one organisation-wide upload (tenant admins only); attrition is
+  // saved per business area (planner rights there).
+  const { me, isTenantAdmin, canPlanIn } = useMe();
+  const shrinkReadOnly = Boolean(me) && !isTenantAdmin;
+  const attrReadOnly = Boolean(me) && Boolean(attrScope.businessArea.trim()) && !canPlanIn(attrScope.businessArea);
 
   const attrScopePayload = useMemo(
     () => ({
@@ -600,9 +607,10 @@ export default function ShrinkageClient() {
             <div className="shrinkage-weekly">
               <EditableTable data={weeklyRows} onChange={setWeeklyRows} maxRows={10} />
               <div className="shrinkage-action-row">
-                <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length}>
+                <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length || shrinkReadOnly}>
                   Save Weekly Shrinkage
                 </button>
+                {shrinkReadOnly ? <span className="forecast-muted settings-readonly-note" role="note">{TENANT_ADMIN_NOTE}</span> : null}
                 {weeklyMessage ? <span className="forecast-muted">{weeklyMessage}</span> : null}
               </div>
               <LineChart data={weeklyChart} />
@@ -616,7 +624,8 @@ export default function ShrinkageClient() {
                     accept=".csv,.xlsx,.xls"
                     onChange={(event) => { const file = event.currentTarget; handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null); file.value = ""; }}
                   />
-                  <button type="button" className="btn btn-primary" onClick={() => openSaveRawModal(activeShrinkTab)}>
+                  <button type="button" className="btn btn-primary" onClick={() => openSaveRawModal(activeShrinkTab)} disabled={shrinkReadOnly}
+                    title={shrinkReadOnly ? TENANT_ADMIN_NOTE : undefined}>
                     Save {activeShrinkTab.toUpperCase()}
                   </button>
                 {["bo", "chat", "ob"].includes(activeShrinkTab) ? (
@@ -738,13 +747,19 @@ export default function ShrinkageClient() {
           </div>
           <div className="upload-box">
             <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
-            <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal}>
+            <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal} disabled={attrReadOnly}
+              title={attrReadOnly ? "Saving attrition for this business area needs planner rights there." : undefined}>
               Save Attrition
             </button>
             <button type="button" className="btn btn-outline" onClick={downloadAttritionSample}>
               Download Template
             </button>
           </div>
+          {attrReadOnly ? (
+            <div className="forecast-muted settings-readonly-note" role="note" style={{ marginTop: 8 }}>
+              Read only: saving attrition for {attrScope.businessArea} needs planner rights in that business area.
+            </div>
+          ) : null}
           {attrMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{attrMessage}</div> : null}
           <EditableTable data={attrRows} onChange={setAttrRows} maxRows={10} />
           <LineChart data={attrChart} />

@@ -7,6 +7,9 @@
 import { accessToken, ensureSignedIn, forgetSession } from "./auth";
 import { logChange } from "./activity";
 
+/** Window event fired after every successful write (detail: { path }). */
+export const API_WRITE_EVENT = "cap:api-write";
+
 export class ApiError extends Error {
   status: number;
   requestId: string | null;
@@ -89,6 +92,11 @@ async function handle<T>(res: Response, method: string, path: string): Promise<T
     throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid, info.detail);
   }
   if (method !== "GET" && shouldLogChange(path)) logChange(`Saved ${path.replace("/api/", "")}`, path);
+  if (method !== "GET" && typeof window !== "undefined") {
+    // Lets a page refresh state the server may have changed as a side effect
+    // (e.g. a plan edit sends an approved plan back to Draft).
+    window.dispatchEvent(new CustomEvent(API_WRITE_EVENT, { detail: { path } }));
+  }
   return res.json() as Promise<T>;
 }
 
