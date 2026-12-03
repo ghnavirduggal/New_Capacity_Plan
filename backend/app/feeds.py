@@ -1,0 +1,249 @@
+"""Pull feeds and push loads: identities, safe HTTPS fetching and the run lifecycle.
+
+A feed run (scheduled by the worker, or "Run now" by a tenant admin):
+
+    1. as the feed identity: read its configuration, open a run record
+    2. fetch the file over HTTPS (credentials decrypted in memory only)
+    3. as the feed identity: map columns, then load through the same endpoint a
+       manual upload uses (validation, data-quality gate, RLS, audit)
+    4. as the feed identity: close the run record (status, rows, errors) and,
+       on failure, queue a "feed failed" notification for tenant administrators
+
+Each step is its own transaction, so a failed load still leaves its run record.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import ipaddress
+import json
+import logging
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+from fastapi import HTTPException
+
+from . import cron, ingest
+from .crypto import SecretsUnavailable, vault_from
+from .db import Db, jsonb, session
+from .dq import DQBlocked
+from .fileparse import apply_mapping, parse_table
+from .security import Principal
+
+log = logging.getLogger("capacity.feeds")
+
+FEED_ISSUER = "urn:cap-connect:feed"
+KEY_ISSUER = "urn:cap-connect:api-key"
+CRED_PURPOSE = "feed-credentials"
+
+
+class FetchError(Exception):
+    """A pull could not fetch its file; the message is safe to show (no secrets)."""
+
+
+# ---------------------------------------------------------------------------- identities
+
+def feed_principal(feed_id: int, name: str, kind: str, scope: dict, tenant_key: str) -> Principal:
+    ba = ingest.target_ba(kind, scope)
+    return Principal(subject=str(feed_id), roles=frozenset(ingest.roles_for([kind], [ba] if ba else ["*"])),
+                     issuer=FEED_ISSUER, name=f"Feed: {name}"[:200], email="", tenant_key=tenant_key)
+
+
+def key_principal(key_id: str, name: str, kinds: list[str], bas: list[str], tenant_key: str) -> Principal:
+    return Principal(subject=str(key_id), roles=frozenset(ingest.roles_for(kinds, bas)), issuer=KEY_ISSUER,
+                     name=f"API key: {name}"[:200], email="", tenant_key=tenant_key)
+
+
+# ---------------------------------------------------------------------------- safe outbound HTTP
+
+def check_url(url: str, settings, allowed_hosts: list[str] | None = None) -> urllib.parse.SplitResult:
+    """HTTPS only (http:// only with FEEDS_ALLOW_HTTP in development), no credentials
+    in the URL, and no private / loopback / link-local targets unless
+    FEEDS_ALLOW_PRIVATE_HOSTS (development) - a guard against server-side request
+    forgery into the private network."""
+    try:
+        u = urllib.parse.urlsplit((url or "").strip())
+    except ValueError:
+        raise FetchError("The URL is not valid.") from None
+    if u.scheme not in ("https", "http") or (u.scheme == "http" and not settings.feeds_allow_http):
+        raise FetchError("Only https:// URLs are allowed.")
+    if not u.hostname or u.username or u.password:
+        raise FetchError("The URL must have a host name and no user name or password (use the credentials fields).")
+    host = u.hostname.lower().rstrip(".")
+    if allowed_hosts is not None and not any(host == h or host.endswith("." + h) for h in allowed_hosts):
+        raise FetchError(f"Host '{host[:80]}' is not an allowed host.")
+    if not settings.feeds_allow_private:
+        try:
+            infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            raise FetchError(f"Host '{host[:80]}' could not be resolved.") from None
+        for info in infos:
+            ip = ipaddress.ip_address(info[4][0])
+            if not ip.is_global or ip.is_multicast:
+                raise FetchError(f"Host '{host[:80]}' resolves to a private or reserved address.")
+    return u
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        raise FetchError(f"The server redirected (HTTP {code}); use the final URL instead.")
+
+
+def http_request(url: str, settings, *, method: str = "GET", headers: dict | None = None, body: bytes | None = None,
+                 allowed_hosts: list[str] | None = None, max_bytes: int | None = None) -> tuple[int, bytes]:
+    check_url(url, settings, allowed_hosts)
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": "cap-connect-feeds/1", **(headers or {})})
+    limit = max_bytes or settings.feeds_max_bytes
+    try:
+        with opener.open(req, timeout=settings.feeds_timeout) as resp:  # nosec B310 - scheme and host checked above
+            data = resp.read(limit + 1)
+            status = resp.status
+    except urllib.error.HTTPError as exc:
+        raise FetchError(f"The server answered HTTP {exc.code}.") from None
+    except FetchError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise FetchError(f"Could not connect: {type(reason).__name__}.") from None
+    if len(data) > limit:
+        raise FetchError(f"The file is larger than the {limit // (1024 * 1024)} MB limit.")
+    return status, data
+
+
+def auth_headers(auth_type: str, creds: dict) -> dict[str, str]:
+    import base64
+
+    if auth_type == "bearer":
+        return {"Authorization": f"Bearer {creds.get('token', '')}"}
+    if auth_type == "basic":
+        raw = f"{creds.get('username', '')}:{creds.get('password', '')}".encode()
+        return {"Authorization": "Basic " + base64.b64encode(raw).decode()}
+    if auth_type == "header":
+        return {str(creds.get("header") or "X-API-Key"): str(creds.get("value", ""))}
+    return {}
+
+
+# ---------------------------------------------------------------------------- runs
+
+def _scope_of(row: dict) -> dict:
+    return row["scope"] if isinstance(row.get("scope"), dict) else {}
+
+
+def _issues_summary(result: dict | None) -> tuple[list, list]:
+    issues = (result or {}).get("issues") or []
+    errs = [{"check": i.get("check"), "message": i.get("message"), "details": (i.get("details") or [])[:20]}
+            for i in issues if i.get("severity") == "error"]
+    warns = [{"check": i.get("check"), "message": i.get("message")} for i in issues if i.get("severity") == "warning"]
+    return errs, warns
+
+
+def _http_detail(exc: HTTPException) -> str:
+    d = exc.detail
+    if isinstance(d, dict):
+        return str(d.get("message") or d)[:1000]
+    if isinstance(d, list):
+        return "; ".join(str(x.get("msg") if isinstance(x, dict) else x) for x in d)[:1000]
+    return str(d)[:1000]
+
+
+def execute_load(pool, principal: Principal, source: str, kind: str, scope: dict, rows: list[dict],
+                 options: dict) -> tuple[str, dict, list, list]:
+    """Load rows as ``principal``. Returns (status, summary, errors, warnings); never raises
+    for data problems (they are reported in the run record)."""
+    summary: dict[str, Any] = {"rows_in": len(rows), "rows_loaded": 0, "data_quality": None}
+    try:
+        with session(pool, principal, source) as db:
+            summary = ingest.load(db, kind, scope, rows, options)
+    except DQBlocked as exc:
+        errs, warns = _issues_summary(exc.result)
+        return "blocked", {**summary, "data_quality": exc.result}, errs, warns
+    except HTTPException as exc:
+        return "failed", summary, [{"check": "load", "message": _http_detail(exc), "status": exc.status_code}], []
+    errs, warns = _issues_summary(summary.get("data_quality"))
+    return ("warning" if warns else "ok"), summary, errs, warns
+
+
+def notify_feed_failure(db: Db, feed_name: str, status: str, message: str, run_id: int, base_url: str) -> None:
+    from .notify import enqueue
+
+    what = "was rejected by data-quality checks" if status == "blocked" else "failed"
+    enqueue(db, "feed_failure", "*", "capacity.admin", None, "",
+            f"Data feed '{feed_name}' {what}", f"The data feed '{feed_name}' {what}: {message[:500]}\n"
+            "Nothing from this run reached the plans. Open Settings > Feeds & notifications for the run history.",
+            f"{base_url}/settings#settings-feeds", f"feed-run:{run_id}")
+
+
+def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str, scope: dict, trigger: str) -> dict:
+    principal = feed_principal(feed_id, name, kind, scope, tenant_key)
+    with session(pool, principal, "pull") as db:
+        feed = db.one("SELECT id, name, url, format, kind, scope, options, mapping, auth_type, credentials_enc, schedule_cron,"
+                      " every_hours, enabled FROM app.data_feeds WHERE id = %s", (feed_id,))
+        if not feed:
+            raise HTTPException(404, "Feed not found")
+        run_id = db.one("SELECT app.feed_run_begin(%s, NULL, %s, %s, %s) AS id",
+                        (feed_id, trigger, feed["kind"], ingest.target_key(feed["kind"], _scope_of(feed))))["id"]
+        tenant_id = db.tenant_id
+    rows: list[dict] = []
+    status, summary, errs, warns = "failed", {"rows_in": 0, "rows_loaded": 0}, [], []
+    try:
+        creds: dict = {}
+        if feed["auth_type"] != "none":
+            if not feed["credentials_enc"]:
+                raise FetchError("Credentials are not set.")
+            creds = json.loads(vault_from(settings).decrypt(feed["credentials_enc"], CRED_PURPOSE, tenant_id))
+        _code, data = http_request(feed["url"], settings, headers=auth_headers(feed["auth_type"], creds))
+        rows = apply_mapping(parse_table(data, feed["format"]), feed["mapping"] if isinstance(feed["mapping"], dict) else {})
+        status, summary, errs, warns = execute_load(pool, principal, "pull", feed["kind"], _scope_of(feed), rows,
+                                                    feed["options"] if isinstance(feed["options"], dict) else {})
+    except (FetchError, SecretsUnavailable) as exc:
+        errs = [{"check": "fetch", "message": str(exc)}]
+    except HTTPException as exc:  # unreadable file
+        errs = [{"check": "parse", "message": _http_detail(exc)}]
+    except Exception as exc:  # noqa: BLE001 - one bad feed must not stop the others; never log secrets
+        log.warning("feed %s failed: %s", feed_id, type(exc).__name__)
+        errs = [{"check": "internal", "message": "Unexpected error while running the feed."}]
+    nxt = cron.next_run(feed["schedule_cron"], feed["every_hours"]) if feed["enabled"] else None
+    with session(pool, principal, "pull") as db:
+        db.run("SELECT app.feed_run_end(%s, %s, %s, %s, %s, %s, %s)",
+               (run_id, status, summary.get("rows_in", len(rows)), summary.get("rows_loaded", 0), jsonb(errs), jsonb(warns), nxt))
+        if status in ("failed", "blocked"):
+            try:
+                with db.conn.transaction():
+                    notify_feed_failure(db, feed["name"], status, (errs[0]["message"] if errs else status), run_id, settings.app_base_url)
+            except Exception as exc:  # noqa: BLE001 - notifications never break the run record
+                log.warning("feed failure notification not queued: %s", type(exc).__name__)
+    return {"run_id": run_id, "status": status, "rows_in": summary.get("rows_in", len(rows)),
+            "rows_loaded": summary.get("rows_loaded", 0), "errors": errs, "warnings": warns}
+
+
+def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:
+    with pool.connection() as conn:
+        due = conn.execute("SELECT * FROM app.worker_claim_feeds(%s, %s)", (limit, 3600)).fetchall()
+    out = []
+    for f in due:
+        try:
+            out.append(run_feed(pool, settings, f["feed_id"], f["tenant_key"], f["name"], f["kind"],
+                                f["scope"] if isinstance(f["scope"], dict) else {}, "schedule"))
+        except Exception as exc:  # noqa: BLE001
+            log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
+    return out
+
+
+def push(pool, principal: Principal, key_id: str, kind: str, scope: dict, rows: list[dict], options: dict) -> dict:
+    with session(pool, principal, "push") as db:
+        run_id = db.one("SELECT app.feed_run_begin(NULL, %s, 'push', %s, %s) AS id",
+                        (key_id, kind, ingest.target_key(kind, scope)))["id"]
+    status, summary, errs, warns = execute_load(pool, principal, "push", kind, scope, rows, options)
+    with session(pool, principal, "push") as db:
+        db.run("SELECT app.feed_run_end(%s, %s, %s, %s, %s, %s, NULL)",
+               (run_id, status, len(rows), summary.get("rows_loaded", 0), jsonb(errs), jsonb(warns)))
+    return {"run_id": run_id, "status": status, "rows_in": len(rows), "rows_loaded": summary.get("rows_loaded", 0),
+            "errors": errs, "warnings": warns, "data_quality": summary.get("data_quality")}
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)

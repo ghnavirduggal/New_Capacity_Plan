@@ -10,6 +10,7 @@ import { apiGet, apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseFile } from "../../lib/parse";
+import DataQualityTable, { DqIssues, type DqDataset, type DqIssue } from "../_components/DataQualityTable";
 
 /**
  * One place to upload every kind of planning data. Pick what you are
@@ -32,6 +33,7 @@ const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boole
   { key: "headcount", label: "Headcount hierarchy", help: "Organisation file (BRID, business area, LOB, site…). Drives the business area / LOB / site pickers everywhere.", needsHier: false }
 ];
 const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", Chat: "chat", Outbound: "ob" };
+type DqResult = { status: string; issues: DqIssue[] };
 
 function dayIso(offsetDays: number) {
   const d = new Date();
@@ -64,6 +66,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [preview, setPreview] = useState<Array<Record<string, any>>>([]);
   const [fileName, setFileName] = useState("");
+  const [dq, setDq] = useState<{ title: string; result: DqResult } | null>(null);
+  const [dqStatus, setDqStatus] = useState<DqDataset[]>([]);
+  const loadDqStatus = useCallback(async () => {
+    try { setDqStatus((await apiGet<{ datasets: DqDataset[] }>("/api/dq/status")).datasets ?? []); } catch { setDqStatus([]); }
+  }, []);
+  useEffect(() => { void loadDqStatus(); }, [loadDqStatus]);
   const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean } | null>(null);
 
   const meta = ITEMS.find((i) => i.key === item)!;
@@ -86,7 +94,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     setMode(item === "billable" ? "append" : "replace");
   }, [item]);
   useEffect(() => {
-    setRows([]); setPreview([]); setFileName("");
+    setRows([]); setPreview([]); setFileName(""); setDq(null);
     if (item === "fte_demand" && grain === "interval" && isBo) setGrain("week");
   }, [item, scopeKey, isBo, grain]);
 
@@ -160,6 +168,15 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       } else {
         setPreview(parsed.slice(0, 200));
       }
+      const dqKind = item === "volume" || item === "billable" ? `volume_${series}` : item === "shift" ? "roster" : item;
+      if (["volume_forecast", "volume_actual", "volume_tactical", "fte_demand", "budget", "headcount", "roster"].includes(dqKind)
+          && (!meta.needsHier || hierReady)) {
+        const scopeBody = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
+        try {
+          const r = await apiPost<DqResult>("/api/dq/check", { kind: dqKind, scope: scopeBody, rows: parsed });
+          setDq({ title: "Data-quality check of this file (nothing saved yet)", result: r });
+        } catch { setDq(null); }
+      }
     } catch (e: any) {
       notify("error", e?.message || "Could not read the file.");
       setRows([]); setPreview([]);
@@ -172,25 +189,34 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     if (!rows.length) return;
     setLoading(true);
     try {
+      let res: any = null;
       const hier = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
       if (item === "volume" || item === "billable") {
-        await apiPost("/api/uploads/timeseries", { kind: `${CH_KIND[channel] ?? "voice"}_${series}`, scope_key: scopeKey, mode, rows });
+        res = await apiPost("/api/uploads/timeseries", { kind: `${CH_KIND[channel] ?? "voice"}_${series}`, scope_key: scopeKey, mode, rows });
       } else if (item === "fte_demand") {
-        await apiPost("/api/demand", { scope: hier, rows, default_shrinkage_pct: defaultShrink, mode });
+        res = await apiPost("/api/demand", { scope: hier, rows, default_shrinkage_pct: defaultShrink, mode });
       } else if (item === "budget") {
-        await apiPost("/api/forecast/budget", { scope: hier, rows });
+        res = await apiPost("/api/forecast/budget", { scope: hier, rows });
       } else if (item === "holidays") {
         await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
       } else if (item === "shift") {
-        await apiPost("/api/forecast/roster", { wide: rows });
+        res = await apiPost("/api/forecast/roster", { wide: rows });
       } else if (item === "headcount") {
-        await apiPost("/api/forecast/headcount", { rows });
+        res = await apiPost("/api/forecast/headcount", { rows });
         window.dispatchEvent(new Event("cap:settings-updated"));
       }
-      notify("success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${rows.length} rows).`);
+      if (res?.data_quality) {
+        setDq({ title: "Saved. Data-quality result of this load", result: res.data_quality });
+      }
+      void loadDqStatus();
+      notify(res?.data_quality?.status === "warning" ? "warning" : "success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${rows.length} rows).`);
       setRows([]); setPreview([]); setFileName("");
       await loadCurrent();
     } catch (e: any) {
+      if (e?.detail?.data_quality) {
+        setDq({ title: "Not saved: the file failed the data-quality check", result: e.detail.data_quality });
+        void loadDqStatus();
+      }
       notify("error", e?.message || `Could not save ${meta.label.toLowerCase()}.`);
     } finally {
       setLoading(false);
@@ -313,6 +339,13 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
           </div>
         ) : null}
 
+        {dq ? (
+          <div className="dq-panel" role="status" style={{ marginTop: 12 }}>
+            <div className="echart-title">{dq.title}</div>
+            <DqIssues issues={dq.result.issues ?? []} />
+          </div>
+        ) : null}
+
         {current ? (
           <div style={{ marginTop: 16 }}>
             <div className="echart-title">
@@ -330,6 +363,14 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
             ) : current.rows.length ? <DataTable data={current.rows} maxRows={8} /> : <p className="forecast-muted">Nothing saved for this scope yet.</p>}
           </div>
         ) : null}
+
+        <details className="dq-status" style={{ marginTop: 16 }}>
+          <summary>Data quality of recent loads ({dqStatus.filter((d) => d.status !== "ok").length} need attention)</summary>
+          <p className="forecast-muted hub-hint">
+            The latest check for each dataset and scope you can see, whether it came from an upload, an API key or a scheduled feed.
+          </p>
+          <DataQualityTable rows={dqStatus} />
+        </details>
 
         <p className="forecast-muted hub-hint" style={{ marginTop: 16 }}>
           Shrinkage and attrition are uploaded on <Link className="link-button" href="/shrinkage">Upload Shrinkage</Link>, because it converts raw WFM exports.

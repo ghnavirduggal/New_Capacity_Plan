@@ -6,6 +6,8 @@ Kinds
   achievement      a new-hire class below the hiring-achievement threshold
   stale_demand     FTE demand missing, or running out within 4 weeks (FTE Demand plans)
   stale_shrinkage  no shrinkage uploaded for the plan within the stale-days threshold
+  data_quality     the latest load of a dataset the caller can read was rejected (red) or
+                   saved with data-quality warnings (amber); see app.dq
 
 Thresholds come from Default Settings for each plan's own scope (site > BA/SBA/LOB >
 location > global), so a team can be stricter than the organisation default.
@@ -119,8 +121,34 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         alerts.append(_alert("achievement", "red", p, f"{c['plan_name']} / {c['class_reference']}: {c['achievement_pct'] or 0:.0f}% of"
                              f" {c['planned']:g} planned hires (below {t['alert_achievement_pct']:g}%)", round(c["achievement_pct"] or 0),
                              extra=c["class_reference"], value=c["achievement_pct"], threshold=t["alert_achievement_pct"]))
+    alerts += data_quality_alerts(db, f)
     order = {"red": 0, "amber": 1}
     return sorted(alerts, key=lambda a: (order.get(a["level"], 2), a["plan_name"], a["kind"]))
+
+
+def data_quality_alerts(db: Db, f: dict) -> list[dict]:
+    """Latest data-quality result per dataset/scope that is not clean (blocked = red,
+    warnings = amber). The signature is the check time, so a new load re-raises a
+    snoozed alert."""
+    from ..dq import latest_status
+
+    want = {str(b).strip().lower() for b in (f.get("ba") or []) if str(b).strip()} if isinstance(f.get("ba"), list) else set()
+    out = []
+    for d in latest_status(db):
+        if d["status"] == "ok":
+            continue
+        org = d["scope_key"] == "global" or d["scope_key"].startswith("location|")
+        ba = "" if org else d["scope_key"].split("|", 1)[0]
+        if want and ba and ba.lower() not in want:
+            continue
+        where = "organisation" if org else d["scope_key"].replace("|", " › ")
+        first = next((i["message"] for i in d["issues"] if i.get("severity") == ("error" if d["status"] == "blocked" else "warning")), "")
+        verb = "last load was rejected" if d["status"] == "blocked" else f"{d['warnings']} warning{'s' if d['warnings'] != 1 else ''}"
+        out.append({"id": f"data_quality:{d['kind']}:{d['scope_key']}"[:200], "sig": str(d["checked_at"]), "kind": "data_quality",
+                    "level": "red" if d["status"] == "blocked" else "amber", "plan_id": None, "plan_name": f"{d['label']} · {where}",
+                    "business_area": ba, "text": f"{d['label']} ({where}): {verb}. {first}"[:400], "dataset_kind": d["kind"],
+                    "scope_key": d["scope_key"]})
+    return out
 
 
 # ---------------------------------------------------------------------------- snooze (per person)

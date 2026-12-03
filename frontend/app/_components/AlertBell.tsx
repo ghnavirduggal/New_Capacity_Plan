@@ -5,13 +5,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
 import { apiPost } from "../../lib/api";
 
-type Alert = { id: string; sig: string; kind: string; level: string; plan_id: number; plan_name: string; text: string };
+type Alert = { id: string; sig: string; kind: string; level: string; plan_id: number | null; plan_name: string; text: string };
 type Summary = { count: number; red: number; amber: number; snoozed: number; top: Alert[] };
 
 const CACHE_KEY = "cap.alerts.summary";
 const TTL_MS = 5 * 60 * 1000;
 
-export function alertHref(a: { kind: string; plan_id: number }) {
+export function alertHref(a: { kind: string; plan_id: number | null }) {
+  if (a.kind === "data_quality") return "/settings#settings-uploads";
   return a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`;
 }
 

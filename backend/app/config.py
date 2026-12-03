@@ -17,6 +17,9 @@ def _bool(name: str, default: bool) -> bool:
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
+DEFAULT_TEAMS_HOSTS = ("webhook.office.com", "logic.azure.com", "api.powerplatform.com", "environment.api.powerplatform.com")
+
+
 def _list(name: str, default: str = "") -> list[str]:
     return [v.strip() for v in os.environ.get(name, default).split(",") if v.strip()]
 
@@ -40,6 +43,24 @@ class Settings:
     max_upload_bytes: int = 10 * 1024 * 1024
     max_body_bytes: int = 25 * 1024 * 1024
     rate_limit_per_minute: int = 600
+    # Feeds & notifications (all off until configured; see README "Feeds & notifications").
+    secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
+    secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
+    app_base_url: str = ""                    # APP_BASE_URL: links in messages, e.g. https://capacity.example.com
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str = ""
+    smtp_tls: str = "starttls"                # starttls | ssl | none (none: local relay / tests only)
+    smtp_timeout: float = 15.0
+    teams_allowed_hosts: list[str] = field(default_factory=lambda: list(DEFAULT_TEAMS_HOSTS))
+    feeds_allow_http: bool = False            # FEEDS_ALLOW_HTTP: plain http:// pulls (local testing only)
+    feeds_allow_private: bool = False         # FEEDS_ALLOW_PRIVATE_HOSTS: pulls/webhooks to private IPs (local testing only)
+    feeds_max_bytes: int = 20 * 1024 * 1024
+    feeds_timeout: float = 30.0
+    worker_poll_seconds: int = 30
+    notify_alerts_every_minutes: int = 360
 
     @property
     def is_dev(self) -> bool:
@@ -77,4 +98,35 @@ def load_settings() -> Settings:
         max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
+        **integration_settings(env),
+    )
+
+
+def integration_settings(env: str) -> dict:
+    """Feeds / notifications settings from the environment (shared by the API and the worker)."""
+    allow_http = _bool("FEEDS_ALLOW_HTTP", False)
+    allow_private = _bool("FEEDS_ALLOW_PRIVATE_HOSTS", False)
+    if (allow_http or allow_private) and env != "development":
+        raise RuntimeError("FEEDS_ALLOW_HTTP / FEEDS_ALLOW_PRIVATE_HOSTS are only permitted when APP_ENV=development")
+    tls = os.environ.get("SMTP_TLS", "starttls").strip().lower()
+    if tls not in ("starttls", "ssl", "none"):
+        raise RuntimeError("SMTP_TLS must be starttls, ssl or none")
+    return dict(
+        secrets_key=os.environ.get("CAPACITY_SECRETS_KEY") or None,
+        secrets_key_old=os.environ.get("CAPACITY_SECRETS_KEY_OLD") or None,
+        app_base_url=os.environ.get("APP_BASE_URL", "").rstrip("/"),
+        smtp_host=os.environ.get("SMTP_HOST") or None,
+        smtp_port=int(os.environ.get("SMTP_PORT", 587)),
+        smtp_username=os.environ.get("SMTP_USERNAME") or None,
+        smtp_password=os.environ.get("SMTP_PASSWORD") or None,
+        smtp_from=os.environ.get("SMTP_FROM", ""),
+        smtp_tls=tls,
+        smtp_timeout=float(os.environ.get("SMTP_TIMEOUT", 15)),
+        teams_allowed_hosts=_list("TEAMS_ALLOWED_HOSTS", ",".join(DEFAULT_TEAMS_HOSTS)),
+        feeds_allow_http=allow_http,
+        feeds_allow_private=allow_private,
+        feeds_max_bytes=int(os.environ.get("FEEDS_MAX_BYTES", 20 * 1024 * 1024)),
+        feeds_timeout=float(os.environ.get("FEEDS_TIMEOUT_SECONDS", 30)),
+        worker_poll_seconds=int(os.environ.get("WORKER_POLL_SECONDS", 30)),
+        notify_alerts_every_minutes=int(os.environ.get("NOTIFY_ALERTS_EVERY_MINUTES", 360)),
     )

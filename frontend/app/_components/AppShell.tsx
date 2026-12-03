@@ -285,6 +285,9 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                   <button type="button" className="user-menu-item" role="menuitem" onClick={openProfile}>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Profile
                   </button>
+                  <Link className="user-menu-item" role="menuitem" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
+                    <span className="user-menu-icon"><Icon name="user" size={16} /></span> Notifications
+                  </Link>
                   <div className="user-menu-theme" role="group" aria-label="Theme">
                     <span>Theme</span>
                     <div className="seg">
