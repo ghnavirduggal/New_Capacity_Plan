@@ -59,7 +59,8 @@ NOBODY = as_("nobody", [])
 def new_plan(c, headers, ba="Retail", name="FTE plan", ptype="FTE Demand Based", channel="Back Office"):
     body = {"business_area": ba, "sub_business_area": "Cards", "channels": [channel], "plan_name": name, "plan_type": ptype,
             "start_week": MON, "end_week": (dt.date.fromisoformat(MON) + dt.timedelta(weeks=7)).isoformat(),
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": True, "location": "UK", "site": "Glasgow"}
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": True, "location": "UK", "site": "Glasgow",
+            "confirm_demote": True}
     return c.post("/api/planning/plan", json=body, headers=headers)
 
 
@@ -330,8 +331,6 @@ def test_reference_data_writes_need_planner_in_that_business_area(client):
     # Nothing was written for Cards; a Cards planner (or tenant-wide planner) still can.
     assert client.get("/api/demand/rows", headers=ERIN, params={"ba": "Cards", "sba": "X", "channel": "Voice"}).json()["rows"] == []
     assert client.post("/api/demand", headers=ERIN, json={"scope": cards, "rows": rows}).status_code == 200
-    # Tenant-wide data is unchanged (pending a decision): any planner may still write it.
-    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}).status_code == 200
 
 
 def test_saveas_starts_as_unapproved_draft(client):
@@ -344,8 +343,8 @@ def test_saveas_starts_as_unapproved_draft(client):
     st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
     assert st["status"] == "draft" and st["history"] == []
     assert client.get(f"/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
-    # Other tables (what-if) are still copied.
-    assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {"vol_delta": 5.0}
+    # A what-if is a personal view of the source plan (decision R-18): the copy starts without one.
+    assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {}
 
 
 def test_promoting_a_plan_demotes_the_current_one(client):
@@ -355,7 +354,8 @@ def test_promoting_a_plan_demotes_the_current_one(client):
     a = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur A", "is_current": True}).json()["id"]
     b = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur B", "is_current": False}).json()["id"]
     p = client.get(f"/api/planning/plan?plan_id={b}", headers=ALICE).json()["plan"]
-    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 200
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 409
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True, "confirm_demote": True}).status_code == 200
     status = {x: client.get(f"/api/planning/plan?plan_id={x}", headers=ALICE).json()["plan"]["status"] for x in (a, b)}
     assert status == {a: "history", b: "current"}
     # Re-saving the current plan keeps it current (it does not demote itself).
@@ -444,21 +444,241 @@ def test_malformed_input_gets_clear_errors(client):
         "training_start": MON, "grads_needed": 3, "training_weeks": ""}}).status_code == 200
 
 
-def test_weekly_volume_upload_needs_monday_dates(client):
-    """R-10: week-column uploads dated on another weekday are refused, naming the rows, instead
-    of silently landing in the wrong week."""
+def test_weekly_upload_rows_map_to_monday_of_their_iso_week(client):
+    """Decision R-10: weekly rows dated on another weekday map to the Monday of the same ISO
+    week (Sunday -> the Monday before); two rows landing on one Monday are refused."""
     mon = dt.date.fromisoformat(MON)
-    sundays = [{"week": (mon - dt.timedelta(days=1) + dt.timedelta(weeks=i)).isoformat(), "items": 1000 * (i + 1)} for i in range(3)]
-    body = {"kind": "bo_forecast", "scope_key": "Retail|Cards|Back Office", "rows": sundays}
-    r = client.post("/api/uploads/timeseries", headers=ALICE, json=body)
-    assert r.status_code == 422
-    assert "row 1" in r.json()["detail"] and "Sunday" in r.json()["detail"]
-    assert client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).status_code == 422
-    mondays = [{"week": (mon + dt.timedelta(weeks=i)).isoformat(), "items": 1000} for i in range(3)]
-    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": mondays}).status_code == 200
-    # Daily rows on any weekday are fine.
+    # Sunday, Wednesday and Saturday dates -> Mondays mon-6, mon+7, mon+14.
+    rows = [{"week": (mon - dt.timedelta(days=1)).isoformat(), "items": 1000},
+            {"week": (mon + dt.timedelta(days=9)).isoformat(), "items": 2000},
+            {"week": (mon + dt.timedelta(days=19)).isoformat(), "items": 3000}]
+    body = {"kind": "bo_forecast", "scope_key": "Retail|R10|Back Office", "rows": rows, "mode": "replace"}
+    prev = client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).json()["rows"]
+    want = [(mon - dt.timedelta(days=7)).isoformat(), (mon + dt.timedelta(days=7)).isoformat(), (mon + dt.timedelta(days=14)).isoformat()]
+    assert [r["date"] for r in prev] == want and [r["items"] for r in prev] == [1000, 2000, 3000]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json=body).json()["total"] == 3
+    # Two rows in the same ISO week (a Sunday and the Monday six days before it) are refused, naming both.
+    clash = [{"week": MON, "items": 5}, {"week": (mon + dt.timedelta(days=6)).isoformat(), "items": 7}]
+    r = client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": clash})
+    assert r.status_code == 422 and "row 1" in r.json()["detail"] and "row 2" in r.json()["detail"]
+    assert "same week" in r.json()["detail"]
+    # Daily rows on any weekday are kept as days.
     daily = [{"date": (mon - dt.timedelta(days=1)).isoformat(), "items": 10}]
-    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": daily}).status_code == 200
+    r = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={**body, "rows": daily})
+    assert r.json()["rows"][0]["date"] == (mon - dt.timedelta(days=1)).isoformat()
+
+
+# ---------------------------------------------------------------------------
+# Product decisions on the parked findings
+# ---------------------------------------------------------------------------
+
+def test_tenant_wide_reference_data_needs_tenant_admin(client):
+    """Decision R-1: organisation-wide data is written by tenant admins only, with a clear 403."""
+    ba_admin = as_("carol", ["capacity.admin@Retail"])
+    wk = [{"week": MON, "program": "Retail", "overall_pct": 30}]
+    writes = [
+        ("/api/forecast/settings", {"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}),
+        ("/api/forecast/settings", {"scope": {"scope_type": "location", "location": "UK"}, "settings": {"target_sl": 0.8}}),
+        ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": "2040-12-25", "name": "x"}]}),
+        ("/api/forecast/roster", {"wide": [{"BRID": "R1", "Business Area": "Retail"}]}),
+        ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
+        ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
+        ("/api/forecast/shrinkage", {"rows": wk}),
+        ("/api/forecast/attrition", {"rows": [{"week": MON, "attrition_pct": 1}]}),
+        ("/api/uploads/timeseries", {"kind": "voice_forecast", "scope_key": "global", "rows": [{"date": MON, "volume": 1}]}),
+    ]
+    for url, body in writes:
+        for who in (ERIN, ALICE, ba_admin):
+            r = client.post(url, headers=who, json=body)
+            assert r.status_code == 403, (url, r.text)
+            assert "tenant administrator" in r.json()["detail"], url
+        assert client.post(url, headers=DAVE, json=body).status_code == 200, url
+    # Business-area data is unaffected: a planner there still writes it.
+    hier = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "S", "channel": "Voice"}
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": hier, "settings": {"target_sl": 0.8}}).status_code == 200
+
+
+PII_VIEWER = as_("vic", ["capacity.viewer@PiiBA"])
+PII_PLANNER = as_("pam", ["capacity.planner@PiiBA", "capacity.viewer@OtherBA"])
+
+
+def test_viewers_read_own_business_areas_without_personal_details(client):
+    """Decision R-2: viewers read only their business areas' data; roster personal details are hidden."""
+    wide = [{"BRID": "P1", "Name": "Pat Doe", "Team Manager": "Max Roe", "Business Area": "PiiBA", "LOB": "Voice", MON: "09:00-17:00"},
+            {"BRID": "O1", "Name": "Oli Doe", "Team Manager": "Max Roe", "Business Area": "OtherBA", "LOB": "Voice", MON: "09:00-17:00"},
+            {"BRID": "S1", "Name": "Sam Doe", "Team Manager": "Max Roe", "Business Area": "SecretBA", "LOB": "Voice", MON: "09:00-17:00"}]
+    assert client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide}).status_code == 200
+    hc = [{"BRID": "P1", "Full Name": "Pat Doe", "Line Manager Full Name": "Max Roe", "Journey": "PiiBA", "Position Group": "Voice"},
+          {"BRID": "S1", "Full Name": "Sam Doe", "Line Manager Full Name": "Max Roe", "Journey": "SecretBA", "Position Group": "Voice"}]
+    assert client.post("/api/forecast/headcount", headers=DAVE, json={"rows": hc}).status_code == 200
+
+    r = client.get("/api/forecast/roster", headers=PII_VIEWER).json()
+    assert [x["Business Area"] for x in r["wide"]] == ["PiiBA"] and r["pii_hidden"] is True
+    assert r["wide"][0]["BRID"] == "" and r["wide"][0]["Name"] == "" and r["wide"][0]["Team Manager"] == ""
+    assert r["wide"][0][MON] == "09:00-17:00"            # the schedule itself is still there
+    assert {x["Business Area"] for x in r["long"]} == {"PiiBA"} and all(x["BRID"] == "" for x in r["long"])
+    r = client.get("/api/forecast/roster", headers=PII_PLANNER).json()
+    by = {x["Business Area"]: x for x in r["wide"]}
+    assert set(by) == {"PiiBA", "OtherBA"}
+    assert by["PiiBA"]["Name"] == "Pat Doe" and by["OtherBA"]["Name"] == ""   # only a viewer in OtherBA
+    h = client.get("/api/forecast/headcount", headers=PII_VIEWER).json()
+    assert [x["Journey"] for x in h["rows"]] == ["PiiBA"] and h["rows"][0]["Full Name"] == "" and h["pii_hidden"]
+    assert client.get("/api/forecast/headcount", headers=DAVE).json()["rows"][1]["Full Name"] == "Sam Doe"
+    opts = client.get("/api/forecast/headcount/options", headers=PII_VIEWER).json()
+    assert "SecretBA" not in opts["business_areas"]
+
+    # Business-area keyed data of another business area is invisible.
+    sec = {"business_area": "SecretBA", "sub_business_area": "S", "channel": "Voice"}
+    assert client.post("/api/demand", headers=DAVE, json={"scope": sec, "rows": [{"week": MON, "total_fte": 5}]}).status_code == 200
+    q = {"ba": "SecretBA", "sba": "S", "channel": "Voice"}
+    assert client.get("/api/demand/rows", headers=PII_VIEWER, params=q).json()["rows"] == []
+    assert "SecretBA|S|Voice" not in [s["scope_key"] for s in client.get("/api/demand", headers=PII_VIEWER).json()["scopes"]]
+    assert client.get("/api/demand/rows", headers=DAVE, params=q).json()["rows"] != []
+    acts = client.get("/api/planning/activity?limit=200", headers=PII_VIEWER).json()["rows"]
+    assert not any("FTE demand" in a["action"] for a in acts)
+
+    # Plan roster: names and ids hidden from viewers, kept for planners; plans still calculate.
+    pid = new_plan(client, PII_PLANNER, ba="PiiBA", name="pii plan").json()["id"]
+    emp = [{"brid": "P1", "name": "Pat Doe", "team_leader": "Max Roe", "role": "Agent", "ftpt_status": "Full-time"}]
+    assert client.post("/api/planning/plan/table", headers=PII_PLANNER, json={"plan_id": pid, "name": "emp", "rows": emp}).status_code == 200
+    seen = client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=PII_VIEWER).json()
+    assert seen["pii_hidden"] is True and seen["rows"][0]["brid"] == "" and seen["rows"][0]["name"] == ""
+    assert seen["rows"][0]["role"] == "Agent"
+    assert client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=PII_PLANNER).json()["rows"][0]["name"] == "Pat Doe"
+    res = client.post("/api/planning/plan/detail/compute", headers=PII_VIEWER, json={"plan_id": pid}).json()
+    assert upper(res, "Projected Supply HC")[MON] == pytest.approx(1)
+    import io as _io
+
+    from openpyxl import load_workbook
+    x = client.post("/api/planning/plan/export", headers=PII_VIEWER, json={"plan_id": pid})
+    ws = load_workbook(_io.BytesIO(x.content))["EMP"]
+    values = [c.value for row in ws.iter_rows() for c in row]
+    assert "Pat Doe" not in values and "P1" not in values
+
+
+def test_business_area_admin_edits_own_scope_tags(client):
+    """Decision R-21: a business-area admin tags scopes in their own business area only."""
+    ba_admin = as_("carol", ["capacity.admin@Retail"])
+    r = client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Retail|Cards|Voice", "dimensions": {"tier": "Gold"}})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Cards|X|Voice", "dimensions": {"tier": "Gold"}})
+    assert r.status_code == 403 and "admin rights in business area" in r.json()["detail"]
+    assert client.post("/api/planning/scope/dimensions", headers=ALICE, json={"scope_key": "Retail|Cards|Voice", "dimensions": {}}).status_code == 403
+    assert client.get("/api/planning/scope/dimensions?scope_key=retail|cards|voice", headers=BOB).json()["dimensions"] == {"tier": "Gold"}
+    cards_only = as_("carl", ["capacity.viewer@Cards"])
+    assert "retail|cards|voice" not in client.get("/api/planning/scope/dimensions", headers=cards_only).json()["scopes"]
+    # A tenant admin can tag any scope; clearing stores an empty set.
+    assert client.post("/api/planning/scope/dimensions", headers=DAVE, json={"scope_key": "Cards|X|Voice", "dimensions": {"tier": "Silver"}}).status_code == 200
+    assert client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Retail|Cards|Voice", "dimensions": {}}).status_code == 200
+    assert "retail|cards|voice" not in client.get("/api/planning/scope/dimensions", headers=DAVE).json()["scopes"]
+
+
+def _approve(client, pid, planner=ALICE):
+    client.post("/api/planning/plan/approval", headers=planner, json={"plan_id": pid, "action": "submit"})
+    r = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"})
+    assert r.json()["status"] == "approved", r.text
+
+
+def test_editing_an_approved_or_submitted_plan_returns_it_to_draft(client):
+    """Decision R-4: any edit to an approved (or submitted) plan sends it back to Draft, attributed."""
+    pid = new_plan(client, ALICE, name="approved edit").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    _approve(client, pid)
+    # Not edits: recalculating, notes, a personal what-if, saving the grid unchanged.
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "notes", "rows": [{"note": "hi"}]})
+    client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}})
+    hc = client.get(f"/api/planning/plan/table?plan_id={pid}&name=hc", headers=ALICE).json()["rows"]
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    assert client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "approved"
+    # A grid edit is an edit.
+    for r in hc:
+        if r["metric"] == "Planned/Tactical HC (#)":
+            r[MON] = 33
+    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
+    assert st["status"] == "draft" and st["available_actions"] == ["submit"]
+    last = st["history"][-1]
+    assert last["action"] == "edited" and last["from"] == "approved" and last["actor"] == "Alice"
+    assert last["note"].startswith("edited after approval → draft")
+    acts = client.get(f"/api/planning/activity?plan_id={pid}&limit=50", headers=ALICE).json()["rows"]
+    assert any(a["action"] == "edited after approval → draft" for a in acts)
+
+    # Submitted plans behave the same; so do roster, classes, extend and plan-detail edits.
+    edits = [
+        lambda: client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": [{"brid": "E1", "role": "Agent"}]}),
+        lambda: client.post("/api/planning/plan/new-hire/class", headers=ALICE, json={"plan_id": pid, "data": {"training_start": MON, "grads_needed": 2}}),
+        lambda: client.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 1}),
+        lambda: client.post("/api/planning/plan", headers=ALICE, json={
+            **client.get(f"/api/planning/plan?plan_id={pid}", headers=ALICE).json()["plan"], "id": pid, "ft_weekly_hours": 37.5}),
+    ]
+    for edit in edits:
+        assert client.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"}).json()["status"] == "submitted"
+        assert edit().status_code == 200
+        st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
+        assert st["status"] == "draft" and st["history"][-1]["note"].startswith("edited after submission → draft")
+
+
+def test_making_a_plan_current_asks_for_confirmation(client):
+    """Decision R-19: replacing the scope's current plan needs explicit confirmation; the 409
+    names the plan and its owner, and nothing changes until confirmed."""
+    scope = {"business_area": "Retail", "sub_business_area": "Confirm", "channels": ["Voice"], "location": "UK", "site": "Leeds",
+             "plan_type": "FTE Demand Based", "start_week": MON}
+    a = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "Ann's plan", "is_current": True}).json()["id"]
+    r = client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin's plan", "is_current": True})
+    assert r.status_code == 409
+    d = r.json()["detail"]
+    assert d["code"] == "current_plan_exists" and d["conflicts"] == [{"id": a, "plan_name": "Ann's plan", "owner": "Alice"}]
+    assert "Ann's plan" in d["message"] and "Alice" in d["message"] and "History" in d["message"]
+    names = [p["plan_name"] for p in client.get("/api/planning/plan?ba=Retail", headers=ALICE).json()["plans"]]
+    assert "Erin's plan" not in names                                       # nothing was created
+    assert client.get(f"/api/planning/plan?plan_id={a}", headers=ALICE).json()["plan"]["status"] == "current"
+    # A draft never demotes anything, so it needs no confirmation.
+    assert client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin draft", "is_current": False}).status_code == 200
+    r = client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin's plan", "is_current": True, "confirm_demote": True})
+    assert r.status_code == 200
+    assert client.get(f"/api/planning/plan?plan_id={a}", headers=ALICE).json()["plan"]["status"] == "history"
+
+
+def test_whatif_is_a_personal_view(client):
+    """Decision R-18: an applied what-if is visible only to the person who applied it; the saved
+    snapshot, compare, export, roll-ups and the hiring solver use the plan of record."""
+    pid = new_plan(client, ALICE, name="personal whatif").json()["id"]
+    other = new_plan(client, ALICE, name="personal whatif peer", channel="Chat").json()["id"]
+    client.post("/api/demand", headers=ALICE, json={
+        "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "total_fte": 20}]})
+    base = upper(client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json(), "FTE Required (#)")[MON]
+    r = client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"fte_delta": 10}})
+    assert r.status_code == 200 and r.json()["personal"] is True
+    mine = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()
+    assert upper(mine, "FTE Required (#)")[MON] == pytest.approx(base + 10)
+    assert mine["data"]["meta"]["whatif_personal"] is True and mine["data"]["meta"]["whatif"] == {"fte_delta": 10.0}
+    # Everyone else, and every shared view, sees the plan of record.
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=BOB).json()["overrides"] == {}
+    theirs = client.post("/api/planning/plan/detail/compute", headers=BOB, json={"plan_id": pid}).json()
+    assert upper(theirs, "FTE Required (#)")[MON] == pytest.approx(base) and theirs["data"]["meta"]["whatif_personal"] is False
+    snap = client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"]
+    assert next(r for r in snap if r["metric"] == "FTE Required (#)")[MON] == pytest.approx(base)
+    cmp = client.post("/api/planning/plan/compare", headers=ALICE, json={"plan_id": pid, "compare_id": other}).json()
+    assert next(r for r in cmp["current"] if r["metric"] == "FTE Required (#)")[MON] == pytest.approx(base)
+    hp = client.post("/api/planning/plan/hiring-plan", headers=ALICE, json={"plan_id": pid, "params": {"training_weeks": 0, "nesting_weeks": 0}}).json()
+    assert hp["shortfall_before"][0] == pytest.approx(base)                # empty roster: shortfall = requirement
+    roll = client.post("/api/planning/plan/rollup-view", headers=ALICE, json={"plan_id": pid, "level": "sba"}).json()
+    assert roll["status"] == "ready"
+    import io as _io
+
+    from openpyxl import load_workbook
+    ws = load_workbook(_io.BytesIO(client.post("/api/planning/plan/export", headers=ALICE, json={"plan_id": pid}).content))["Summary"]
+    hdr = [c.value for c in ws[1]]
+    req_row = next(r for r in ws.iter_rows(values_only=True) if r[0] == "FTE Required (#)")
+    assert req_row[hdr.index(MON)] == pytest.approx(base)
+    # A viewer may use their own what-if; it is not an edit and does not touch Alice's.
+    assert client.post("/api/planning/plan/whatif", headers=BOB, json={"plan_id": pid, "overrides": {"fte_delta": -5}}).status_code == 200
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=ALICE).json()["overrides"] == {"fte_delta": 10.0}
+    assert client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "action": "clear"}).json()["overrides"] == {}
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=BOB).json()["overrides"] == {"fte_delta": -5.0}
+
 
 
 def test_backoffice_and_outbound_model_settings_drive_compute(client):

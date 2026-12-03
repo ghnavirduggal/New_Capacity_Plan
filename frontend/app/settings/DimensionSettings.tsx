@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { useMe } from "../../lib/me";
 
 /**
  * Plan dimensions (set-up, moved here from the Planning Workspace): custom ways
@@ -18,12 +19,19 @@ export default function DimensionSettings() {
   const [busy, setBusy] = useState(false);
   const [tags, setTags] = useState<Array<{ scope_key: string; dims: Record<string, string> }>>([]);
   const [tagsOrig, setTagsOrig] = useState<string[]>([]);
+  const [tagsSaved, setTagsSaved] = useState<Record<string, string>>({});
+  const { me, isTenantAdmin, canAdminIn } = useMe();
+  // Scope tags: tenant admins tag any scope, a business-area admin only scopes in their own
+  // business area (the first part of the key). The dimension list itself is tenant-admin only.
+  const canTag = (key: string) => isTenantAdmin || canAdminIn(key.split("|")[0] || "");
+  const canTagAny = isTenantAdmin || Boolean(me?.roles.some((m) => m.role === "capacity.admin"));
   useEffect(() => {
     apiGet<{ scopes?: Record<string, Record<string, string>> }>("/api/planning/scope/dimensions")
       .then((r) => {
         const list = Object.entries(r.scopes ?? {}).map(([scope_key, dims]) => ({ scope_key, dims: { ...dims } }));
         setTags(list);
         setTagsOrig(list.map((t) => t.scope_key.trim().toLowerCase()));
+        setTagsSaved(Object.fromEntries(list.map((t) => [t.scope_key.trim().toLowerCase(), JSON.stringify(t.dims)])));
       })
       .catch(() => setTags([]));
   }, []);
@@ -32,9 +40,12 @@ export default function DimensionSettings() {
     try {
       const keep = tags.filter((t) => t.scope_key.trim());
       const present = new Set(keep.map((t) => t.scope_key.trim().toLowerCase()));
-      for (const t of keep) await apiPost("/api/planning/scope/dimensions", { scope_key: t.scope_key.trim(), dimensions: t.dims });
+      // Only send what changed, so tags of other business areas (read only) are never re-sent.
+      const changed = keep.filter((t) => tagsSaved[t.scope_key.trim().toLowerCase()] !== JSON.stringify(t.dims));
+      for (const t of changed) await apiPost("/api/planning/scope/dimensions", { scope_key: t.scope_key.trim(), dimensions: t.dims });
       for (const k of tagsOrig.filter((k) => !present.has(k))) await apiPost("/api/planning/scope/dimensions", { scope_key: k, dimensions: {} });
       setTagsOrig([...present]);
+      setTagsSaved(Object.fromEntries(keep.map((t) => [t.scope_key.trim().toLowerCase(), JSON.stringify(t.dims)])));
       notify("success", "Scope tags saved.");
     } catch (e: any) {
       notify("error", e?.message || "Could not save scope tags.");
@@ -70,6 +81,13 @@ export default function DimensionSettings() {
         Extra ways to group plans, for example tenure band or language. Tag each plan inside the plan (Options › Dimensions); the
         Planning Workspace can then filter by them. Leave the values empty to allow free text.
       </p>
+      {me && !isTenantAdmin ? (
+        <p className="forecast-muted settings-readonly-note" role="note">
+          The dimension list applies to every business area, so only a tenant administrator can change it.
+          {canTagAny ? " You can tag scopes in the business areas you administer below." : ""}
+        </p>
+      ) : null}
+      <fieldset disabled={Boolean(me) && !isTenantAdmin} style={{ border: 0, padding: 0, margin: 0 }}>
       <div className="table-wrap">
         <table className="table">
           <thead><tr><th>Name</th><th>Allowed values (comma separated)</th><th /></tr></thead>
@@ -90,6 +108,7 @@ export default function DimensionSettings() {
         <button type="button" className="btn btn-light" onClick={() => setRows((rs) => [...rs, { key: "", label: "", values: [], valuesText: "" }])}>Add dimension</button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>Save dimensions</button>
       </div>
+      </fieldset>
       {rows.some((r) => r.key) ? (
         <>
           <h4 style={{ margin: "18px 0 6px" }}>Scope tags</h4>
@@ -100,26 +119,29 @@ export default function DimensionSettings() {
             <table className="table">
               <thead><tr><th>Scope</th>{rows.filter((r) => r.key).map((r) => <th key={r.key}>{r.label}</th>)}<th /></tr></thead>
               <tbody>
-                {tags.map((t, i) => (
-                  <tr key={i}>
-                    <td><input className="input" aria-label={`Scope ${i + 1}`} placeholder="Retail|Cards|Voice" value={t.scope_key}
+                {tags.map((t, i) => {
+                  const locked = Boolean(me) && Boolean(tagsSaved[t.scope_key.trim().toLowerCase()]) && !canTag(t.scope_key);
+                  return (
+                  <tr key={i} aria-disabled={locked || undefined} title={locked ? "Only an admin of this business area can change its tags." : undefined}>
+                    <td><input className="input" aria-label={`Scope ${i + 1}`} placeholder="Retail|Cards|Voice" value={t.scope_key} disabled={locked}
                       onChange={(e) => setTags((ts) => ts.map((x, j) => (j === i ? { ...x, scope_key: e.target.value } : x)))} /></td>
                     {rows.filter((r) => r.key).map((r) => (
                       <td key={r.key}>
-                        <input className="input" aria-label={`${r.label} for scope ${i + 1}`} list={`dimvals-${r.key}`} value={t.dims[r.key] ?? ""}
+                        <input className="input" aria-label={`${r.label} for scope ${i + 1}`} list={`dimvals-${r.key}`} value={t.dims[r.key] ?? ""} disabled={locked}
                           onChange={(e) => setTags((ts) => ts.map((x, j) => (j === i ? { ...x, dims: { ...x.dims, [r.key]: e.target.value } } : x)))} />
                         <datalist id={`dimvals-${r.key}`}>{(r.values ?? []).map((v) => <option key={v} value={v} />)}</datalist>
                       </td>
                     ))}
-                    <td><button type="button" className="btn btn-light" aria-label={`Remove scope tag ${i + 1}`} onClick={() => setTags((ts) => ts.filter((_, j) => j !== i))}>Remove</button></td>
+                    <td><button type="button" className="btn btn-light" aria-label={`Remove scope tag ${i + 1}`} disabled={locked} onClick={() => setTags((ts) => ts.filter((_, j) => j !== i))}>Remove</button></td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
           <div className="hub-actions" style={{ marginTop: 10 }}>
             <button type="button" className="btn btn-light" onClick={() => setTags((ts) => [...ts, { scope_key: "", dims: {} }])}>Add scope</button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void saveTags()}>Save scope tags</button>
+            <button type="button" className="btn btn-primary" disabled={busy || (Boolean(me) && !canTagAny)} onClick={() => void saveTags()}>Save scope tags</button>
           </div>
         </>
       ) : null}

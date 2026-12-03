@@ -195,6 +195,8 @@ export default function PlanningClient() {
   const [view, setView] = useState<"board" | "list">("board");
   const [newPlanOpen, setNewPlanOpen] = useState(false);
   const [deletePlanId, setDeletePlanId] = useState<number | null>(null);
+  /** A create that would move the scope's current plan to History waits for confirmation. */
+  const [demoteConfirm, setDemoteConfirm] = useState<{ conflicts: { id: number; plan_name: string; owner: string }[] } | null>(null);
   const [planForm, setPlanForm] = useState({ ...DEFAULT_NEW_PLAN });
   const [formOptions, setFormOptions] = useState<Required<HeadcountOptions>>({
     business_areas: [],
@@ -525,7 +527,8 @@ export default function PlanningClient() {
     void refreshFormOptions();
   }, [refreshFormOptions]);
 
-  const createPlan = async () => {
+  const createPlan = async (confirmDemote = false) => {
+    setDemoteConfirm(null);
     if (!planForm.business_area || !planForm.plan_name || !planForm.start_week) {
       setNewPlanMsg("Business Area, Plan Name and Start Week are required.");
       return;
@@ -557,7 +560,8 @@ export default function PlanningClient() {
           site: planForm.site,
           fw_lower_options: planForm.fw_lower_options,
           upper_options: planForm.upper_options
-        }
+        },
+        ...(confirmDemote ? { confirm_demote: true } : {})
       };
       const res = await apiPost<{ id?: number }>("/api/planning/plan", payload);
       notify("success", `Created plan '${planForm.plan_name}'`);
@@ -572,6 +576,11 @@ export default function PlanningClient() {
       await loadPlans(planForm.business_area, nextStatus);
       void loadSummary();
     } catch (error: any) {
+      if (error?.status === 409 && error?.detail?.code === "current_plan_exists") {
+        // Ask before another person's current plan is moved to (locked) History.
+        setDemoteConfirm({ conflicts: Array.isArray(error.detail.conflicts) ? error.detail.conflicts : [] });
+        return;
+      }
       const errMsg = String(error?.message || "");
       const friendly = errMsg.includes("(409)") ? "That plan already exists for this scope." : errMsg;
       setNewPlanMsg(friendly || "Could not create plan.");
@@ -1093,10 +1102,38 @@ export default function PlanningClient() {
                 {newPlanMsg ? <div className="ws-error">{newPlanMsg}</div> : null}
               </div>
               <div className="ws-modal-footer">
-                <button type="button" className="btn btn-primary" onClick={createPlan}>
+                <button type="button" className="btn btn-primary" onClick={() => void createPlan()}>
                   Create Plan
                 </button>
                 <button type="button" className="btn" onClick={closeNewPlan}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {demoteConfirm ? (
+          <div className="ws-modal-backdrop">
+            <div className="ws-modal ws-modal-sm" role="dialog" aria-modal="true" aria-labelledby="demote-confirm-title">
+              <div className="ws-modal-header">
+                <h3 id="demote-confirm-title">Replace the current plan?</h3>
+              </div>
+              <div className="ws-modal-body">
+                {demoteConfirm.conflicts.map((c) => (
+                  <div key={c.id} className="ws-delete-label">
+                    {`"${c.plan_name}" by ${c.owner || "another user"} will move to History.`}
+                  </div>
+                ))}
+                <div className="text-muted">
+                  A scope has one current plan. History plans are locked and can no longer be edited.
+                </div>
+              </div>
+              <div className="ws-modal-footer">
+                <button type="button" className="btn btn-primary" onClick={() => void createPlan(true)}>
+                  Make this plan current
+                </button>
+                <button type="button" className="btn" onClick={() => setDemoteConfirm(null)}>
                   Cancel
                 </button>
               </div>

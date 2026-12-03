@@ -10,6 +10,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseExcelFile } from "../../lib/excel";
 
 type UploadState = {
@@ -313,6 +314,7 @@ export default function SettingsClient({
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [scopeMode, setScopeMode] = useState<ScopeMode>(initialScopeMode ?? "global");
+  const { me, isTenantAdmin, canPlanIn } = useMe();
   const [paramChannelPick, setParamChannelPick] = useState<string>("Voice");
   const [scope, setScope] = useState<ScopeState>({ ...DEFAULT_SCOPE, ...(initialScope || {}) });
   const [options, setOptions] = useState<HeadcountOptions>({
@@ -348,6 +350,10 @@ export default function SettingsClient({
     if (!scopeLocked || !initialScope) return;
     setScope((prev) => ({ ...prev, ...initialScope }));
   }, [initialScope, scopeLocked]);
+
+  // Global and location settings are organisation-wide (tenant admins only); hierarchy
+  // settings need planner rights in that business area.
+  const canSaveScope = scopeMode === "hier" ? canPlanIn(scope.businessArea) : isTenantAdmin;
 
   const scopeKey = useMemo(() => {
     if (scopeMode === "location") {
@@ -665,7 +671,6 @@ export default function SettingsClient({
     }
     const payload = {
       interval_minutes: settings.intervalMinutes,
-      hours_per_fte: settings.hoursPerFte,
       shrinkage_pct: settings.shrinkagePct / 100,
       target_sl: settings.targetSlPct / 100,
       sl_seconds: settings.slSeconds,
@@ -1041,8 +1046,10 @@ export default function SettingsClient({
               : "Pick a channel to see its parameters. Values apply to every plan of that channel in the chosen scope."}
           </span>
         </div>
+        <p className="forecast-muted">
+          Paid hours per FTE per day come from each plan: its FT weekly hours ÷ working days per week.
+        </p>
         <div className="grid grid-2 settings-params">
-          {numField("hoursPerFte", "Work hours per FTE / day", { step: 0.25, min: 0, hint: "All channels" })}
           {paramChannel === "Voice" || paramChannel === "Chat" ? (
             <>
               {numField("intervalMinutes", "Interval minutes", { step: 15, min: 15, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
@@ -1380,9 +1387,22 @@ export default function SettingsClient({
         </div>
 
         <div className="settings-savebar">
-          <button type="button" className="btn btn-primary" onClick={saveSettings}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={saveSettings}
+            disabled={Boolean(me) && !canSaveScope}
+            title={me && !canSaveScope ? "You can view these settings but not change them." : undefined}
+          >
             Save Settings
           </button>
+          {me && !canSaveScope ? (
+            <span className="forecast-muted settings-readonly-note" role="note">
+              {scopeMode === "hier"
+                ? `Read only: changing settings for ${scope.businessArea || "this business area"} needs planner rights there.`
+                : TENANT_ADMIN_NOTE}
+            </span>
+          ) : null}
           {settingsMessage ? <span className="forecast-muted">{settingsMessage}</span> : null}
         </div>
       </section>

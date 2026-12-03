@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from ..access import access, mask_row
 from ..calc import engine
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.loader import load_inputs
@@ -36,12 +37,14 @@ from ..store import (
     delete_tables,
     ds_get,
     ds_put,
+    ds_scopes,
     get_plan,
     list_plans,
     load_table,
     plans_out,
     save_table,
     text,
+    user_names,
 )
 
 router = APIRouter()
@@ -152,6 +155,39 @@ def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
     )
 
 
+DEFINITION_FIELDS = ("business_area", "sub_business_area", "channel", "location", "site", "org", "business_entity",
+                     "plan_name", "plan_type", "start_week", "end_week", "ft_weekly_hours", "pt_weekly_hours")
+
+
+def _definition(plan: dict) -> tuple:
+    """What an edit of the plan record can change (status/current flag excluded: promoting
+    a plan to current is not an edit of its content)."""
+    return tuple(plan.get(k) for k in DEFINITION_FIELDS) + (repr((plan.get("meta") or {}).get("tags")),)
+
+
+def _confirm_demote(db: Db, data: dict, scope: tuple, keep_id: int | None = None) -> None:
+    """Decision R-19: making a plan current moves the scope's current plan to (locked)
+    History, so the caller must confirm it: 409 naming that plan and its owner unless
+    the request carries confirm_demote=true."""
+    rows = db.all(
+        "SELECT id, plan_name, created_by FROM app.plans WHERE deleted_at IS NULL AND status='current'"
+        " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
+        " AND lower(location)=lower(%s) AND lower(site)=lower(%s) AND id IS DISTINCT FROM %s ORDER BY id",
+        (*scope, keep_id),
+    )
+    if not rows or data.get("confirm_demote") is True:
+        return
+    names = user_names(db, [r["created_by"] for r in rows])
+    conflicts = [{"id": r["id"], "plan_name": r["plan_name"], "owner": names.get(str(r["created_by"]), "")} for r in rows]
+    c = conflicts[0]
+    raise HTTPException(409, {
+        "code": "current_plan_exists",
+        "message": f"'{c['plan_name']}' by {c['owner'] or 'another user'} is the current plan for this scope and will move to "
+                   "History (locked) if this plan becomes current. Send confirm_demote to go ahead.",
+        "conflicts": conflicts,
+    })
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -188,8 +224,10 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
               status, is_current)
     if data.get("id"):
         existing = get_plan(db, data["id"])
+        before = _definition(existing)
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
+            _confirm_demote(db, data, values[:5], existing["id"])
             _demote_current(db, values[:5], existing["id"])
         db.run(
             "UPDATE app.plans SET business_area=%s, sub_business_area=%s, channel=%s, location=%s, site=%s, org=%s,"
@@ -199,6 +237,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         )
         pid = existing["id"]
         action = "updated plan"
+        if _definition(get_plan(db, pid)) != before:
+            _reopen_if_signed_off(db, pid, "plan details")
     else:
         # Same scope can't have two current plans: demote the old one to history.
         dup = db.one(
@@ -210,6 +250,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         if dup:
             raise HTTPException(409, "A plan with this name already exists for the same scope")
         if is_current:
+            _confirm_demote(db, data, values[:5])
             _demote_current(db, values[:5])
         pid = db.one(
             "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
@@ -271,9 +312,10 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(plann
         (name, src["id"]),
     )["id"]
     db.run(
-        # The copy is a new draft: never carry the source's approval state over.
+        # The copy is a new draft: never carry the source's approval state over (nor the
+        # pre-R-18 plan-wide what-if, which is no longer read).
         "INSERT INTO app.plan_tables (plan_id, name, rows) SELECT %s, name, rows FROM app.plan_tables"
-        " WHERE plan_id=%s AND name <> 'approval'",
+        " WHERE plan_id=%s AND name NOT IN ('approval', 'whatif')",
         (new_id, src["id"]),
     )
     db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
@@ -292,14 +334,17 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
         raise HTTPException(422, "Plans can span at most 156 weeks")
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
     db.activity(f"extended plan by {weeks} weeks", "plan", pid)
+    _reopen_if_signed_off(db, pid, f"extended by {weeks} weeks")
     return {"status": "extended", "end_week": end.isoformat()}
 
 
 @router.post("/api/planning/plan/segment")
 def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    old = get_plan(db, pid)
     seg = text(payload.get("segment"), 120)
+    if seg != (old.get("segment") or ""):
+        _reopen_if_signed_off(db, pid, "segment")
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('segment', %s::text) WHERE id=%s", (seg, pid))
     return {"status": "saved", "segment": seg}
 
@@ -354,6 +399,8 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=D
     for k, v in list(incoming.items())[:50]:
         merged[_slug(k)] = text(v, 120)
     dims = {k: v for k, v in merged.items() if v and (not keys or k in keys)}
+    if dims != (plan.get("dimensions") or {}):
+        _reopen_if_signed_off(db, pid, "dimensions")
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
     return {"status": "saved", "dimensions": dims}
 
@@ -364,10 +411,26 @@ def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_d
     return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
 
 
+def _scope_dimension_map(db: Db) -> dict[str, dict]:
+    """Scope tags by lower-case scope key. Each scope is its own dataset row (keyed by the
+    scope, so the business area's admins can edit it); the older single tenant-wide map is
+    still read underneath. RLS hides other business areas' rows; the old map is filtered here."""
+    acc = access(db.principal)
+    legacy = ds_get(db, "scope_dimensions", "global")
+    legacy = legacy[0] if legacy and isinstance(legacy[0], dict) else {}
+    out = {k: v for k, v in legacy.items() if isinstance(v, dict) and acc.can_read_ba(str(k).split("|")[0])}
+    for r in ds_scopes(db, "scope_dimensions"):
+        if r["scope_key"] == "global":
+            continue
+        rows = r["rows"] if isinstance(r["rows"], list) else []
+        dims = rows[0] if rows and isinstance(rows[0], dict) else {}
+        out[r["scope_key"]] = dims
+    return {k: v for k, v in out.items() if v}
+
+
 @router.get("/api/planning/scope/dimensions")
 def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db)) -> dict:
-    allmap = ds_get(db, "scope_dimensions", "global")
-    allmap = allmap[0] if allmap and isinstance(allmap[0], dict) else {}
+    allmap = _scope_dimension_map(db)
     if scope_key:
         return {"scope_key": scope_key, "dimensions": allmap.get(scope_key.lower(), {})}
     return {"scopes": allmap}
@@ -375,15 +438,16 @@ def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db))
 
 @router.post("/api/planning/scope/dimensions")
 def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+    """Tenant admins tag any scope; a business-area admin tags scopes in their own business area."""
     key = text(payload.get("scope_key"), 600).lower()
     dims = payload.get("dimensions")
     if not key or not isinstance(dims, dict):
         raise HTTPException(422, "scope_key and dimensions are required")
-    current = ds_get(db, "scope_dimensions", "global")
-    allmap = current[0] if current and isinstance(current[0], dict) else {}
-    allmap[key] = {_slug(k): text(v, 120) for k, v in list(dims.items())[:50] if text(v, 120)}
-    ds_put(db, "scope_dimensions", "global", [allmap])
-    return {"status": "saved", "scope_key": key, "dimensions": allmap[key]}
+    if key == "global":
+        raise HTTPException(422, "scope_key must name a scope (business area|sub business area|channel[|site])")
+    clean_dims = {_slug(k): text(v, 120) for k, v in list(dims.items())[:50] if text(v, 120)}
+    ds_put(db, "scope_dimensions", key, [clean_dims])  # 403 unless admin in that business area
+    return {"status": "saved", "scope_key": key, "dimensions": clean_dims}
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +478,12 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
 def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     get_plan(db, plan_id)
     rows = load_table(db, plan_id, name[:90])
-    return {"rows": rows if isinstance(rows, list) else []}
+    rows = rows if isinstance(rows, list) else []
+    if name == "emp" and rows and not _can_write_plan(db, plan_id):
+        # Viewers see the plan roster without personal details (names, employee ids, managers).
+        masked = [mask_row(r) if isinstance(r, dict) else r for r in rows]
+        return {"rows": masked, "pii_hidden": masked != rows}
+    return {"rows": rows}
 
 
 def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> None:
@@ -456,12 +525,18 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     rows = as_rows(payload.get("rows"), 50000)
     base = name.split("_")[0]
     if base in GRID_KEYS and name == base:
+        before = load_table(db, pid, f"input_{base}")
         _capture_inputs(db, pid, base, rows)
         save_table(db, pid, name, rows)
+        if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
+            _reopen_if_signed_off(db, pid, f"{base} grid values")
     elif name in NON_GRAIN:
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
+        before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
+        if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
+            _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
             db.activity(f"updated {'roster' if name == 'emp' else 'new hire classes'}", name, pid)
     elif base in GRID_KEYS or base == "upper":
@@ -487,8 +562,19 @@ def _can_write_plan(db: Db, pid: int) -> bool:
 
 
 def _stored_whatif(db: Db, pid: int) -> dict | None:
-    wf = load_table(db, pid, "whatif")
+    """The caller's own applied what-if for this plan (decision R-18: a personal view)."""
+    row = db.one("SELECT overrides FROM app.plan_whatif WHERE plan_id=%s AND user_id=app.current_user_id()", (pid,))
+    wf = row["overrides"] if row else None
     return wf if isinstance(wf, dict) and wf else None
+
+
+def _set_personal_whatif(db: Db, pid: int, overrides: dict) -> None:
+    if not overrides:
+        db.run("DELETE FROM app.plan_whatif WHERE plan_id=%s AND user_id=app.current_user_id()", (pid,))
+        return
+    db.run("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), %s)"
+           " ON CONFLICT (plan_id, user_id) DO UPDATE SET overrides = EXCLUDED.overrides, updated_at = now()",
+           (pid, jsonb(clean(overrides))))
 
 
 @router.post("/api/planning/plan/detail/compute")
@@ -504,16 +590,20 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         if not upper:
             raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
         return {"status": "ready", "job": {"locked": True, "cached": True}, "data": {"grain": grain, "tables": tables, "upper": upper}}
-    # A what-if sent with the request gets the same validation as an applied one.
+    # A what-if sent with the request gets the same validation as an applied one. The
+    # applied what-if is the caller's personal view (decision R-18).
     whatif = _clean_whatif(payload["whatif"]) if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
+    whatif = whatif or None
     result = _run(db, plan, grain, whatif, interval_date)
-    can_write = _can_write_plan(db, pid)
-    if payload.get("persist", True) and not isinstance(payload.get("whatif"), dict) and can_write:
-        for k, rows in result["tables"].items():
+    if payload.get("persist", True) and _can_write_plan(db, pid):
+        # The saved snapshot (workspace cards, history) is always the plan of record.
+        record = _run(db, plan, grain, None, interval_date) if whatif else result
+        for k, rows in record["tables"].items():
             save_table(db, pid, f"{k}{suffix}", rows)
-        save_table(db, pid, f"upper{suffix}", result["upper"])
-    return {"status": "ready", "job": {"cached": False, "meta": result["meta"]},
-            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": result["meta"]}}
+        save_table(db, pid, f"upper{suffix}", record["upper"])
+    meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif)}
+    return {"status": "ready", "job": {"cached": False, "meta": meta},
+            "data": {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": meta}}
 
 
 @router.get("/api/planning/plan/debug")
@@ -591,16 +681,19 @@ def _clean_whatif(o: Any) -> dict:
 
 
 @router.post("/api/planning/plan/whatif")
-def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Apply or clear YOUR what-if on a plan you can read. It is a personal view: it is not
+    an edit of the plan and nobody else sees it."""
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
+    if plan["status"] == "history":
+        raise HTTPException(409, "Plan is locked (history).")
     if str(payload.get("action") or "apply") == "clear":
-        save_table(db, pid, "whatif", {})
-        return {"status": "cleared", "overrides": {}}
+        _set_personal_whatif(db, pid, {})
+        return {"status": "cleared", "overrides": {}, "personal": True}
     o = _clean_whatif(payload.get("overrides"))
-    save_table(db, pid, "whatif", o)
-    db.activity("applied what-if", "whatif", pid, o)
-    return {"status": "applied", "overrides": o}
+    _set_personal_whatif(db, pid, o)
+    return {"status": "applied", "overrides": o, "personal": True}
 
 
 # ---------------------------------------------------------------------------
@@ -644,14 +737,16 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/planning/plan/scenarios/apply")
-def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Load a saved scenario's dials as YOUR what-if (personal view)."""
     pid = _pid(payload)
     get_plan(db, pid)
     sc = next((s for s in _scenarios(db, pid) if s.get("scenario_id") == payload.get("scenario_id")), None)
     if not sc:
         raise HTTPException(404, "Scenario not found")
-    save_table(db, pid, "whatif", sc.get("overrides") or {})
-    return {"status": "applied", "overrides": sc.get("overrides") or {}}
+    o = _clean_whatif(sc.get("overrides") or {})
+    _set_personal_whatif(db, pid, o)
+    return {"status": "applied", "overrides": o, "personal": True}
 
 
 @router.post("/api/planning/plan/scenarios/compare")
@@ -858,6 +953,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     nw = int(min(max(to_float(payload.get("nesting_weeks"), 2) or 0, 0), 52))
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
+    n_before = len(classes)
     from ..domain import auto_dates
 
     for c in (payload.get("classes") or [])[:100]:
@@ -876,6 +972,8 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     save_table(db, pid, "nh_classes", classes)
     db.activity("applied hiring plan", "newhire", pid)
+    if len(classes) != n_before:
+        _reopen_if_signed_off(db, pid, "hiring plan applied")
     return {"status": "saved", "rows": classes}
 
 
@@ -901,7 +999,10 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
     from ..domain import normalize_new_hire
 
     rows = normalize_new_hire(as_rows(payload.get("rows"), 1000))
+    before = load_table(db, pid, "nh_classes")
     save_table(db, pid, "nh_classes", rows)
+    if (load_table(db, pid, "nh_classes") or []) != (before or []):
+        _reopen_if_signed_off(db, pid, "new hire classes")
     db.activity("updated new hire classes", "newhire", pid)
     return {"status": "saved", "rows": rows}
 
@@ -925,6 +1026,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     classes.append(row)
     save_table(db, pid, "nh_classes", classes)
     db.activity(f"added new hire class {row['class_reference']}", "newhire", pid)
+    _reopen_if_signed_off(db, pid, f"added class {row['class_reference']}")
     return {"status": "saved", "rows": classes}
 
 
@@ -935,12 +1037,16 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     refs = {str(v).strip().lower() for v in (payload.get("class_refs") or []) if str(v).strip()}
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
+    changed = False
     for c in classes:
-        if str(c.get("class_reference") or "").strip().lower() in refs:
+        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed":
             c["status"] = "confirmed"
+            changed = True
     save_table(db, pid, "nh_classes", classes)
     if refs:
         db.activity("confirmed new hire class", "newhire", pid)
+    if changed:
+        _reopen_if_signed_off(db, pid, "confirmed new hire class")
     return {"status": "saved", "rows": classes}
 
 
@@ -959,6 +1065,25 @@ TRANSITIONS = {
 def _approval(db: Db, pid: int) -> dict:
     st = load_table(db, pid, "approval")
     return st if isinstance(st, dict) and st else {"status": "draft", "history": []}
+
+
+def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
+    """Decision R-4: any edit to the plan's inputs sends a submitted or approved plan back
+    to Draft, with an attributed history entry and an activity-log line."""
+    st = _approval(db, pid)
+    prev = st.get("status")
+    if prev not in ("submitted", "approved"):
+        return
+    label = "approval" if prev == "approved" else "submission"
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    actor = db.principal.name or db.principal.email
+    note = f"edited after {label} → draft ({change})"
+    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "ts": now, "note": note}
+    st = {**st, "status": "draft", "actor": actor, "ts": now, "note": note,
+          "history": (st.get("history") or [])[-99:] + [entry]}
+    st.pop("submitted_by", None)
+    save_table(db, pid, "approval", st)
+    db.activity(f"edited after {label} → draft", "approval", pid, {"from": prev, "change": change[:200]})
 
 
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:
@@ -1369,6 +1494,8 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streamin
     ws.title = "Summary"
     sheets = [("Summary", res["upper"])] + [(k.upper(), v) for k, v in res["tables"].items()]
     extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
+    if isinstance(extra["emp"], list) and not _can_write_plan(db, pid):
+        extra["emp"] = [mask_row(r) if isinstance(r, dict) else r for r in extra["emp"]]
     sheets += [(k.upper(), v) for k, v in extra.items() if isinstance(v, list) and v]
     for i, (title, rows) in enumerate(sheets):
         sheet = ws if i == 0 else wb.create_sheet(title[:31])

@@ -19,7 +19,7 @@ Everything is modelled per **day**, then rolled up:
 
 * Demand is converted to *hours* per day (productive and total, i.e. after
   shrinkage). FTE for any period = hours / paid hours per FTE in that period
-  (day: ``hours_per_fte``; week: the plan's FT weekly hours; month: weekly
+  (day: FT weekly hours / working days; week: the plan's FT weekly hours; month: weekly
   hours × days/7). Coarser inputs (week/month) are spread evenly over the
   working days of the period, so totals are preserved at every grain.
 * Supply is a daily headcount (FTE-weighted for part-timers) built from the
@@ -120,7 +120,7 @@ INPUT_METRICS = {
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
-    "hours_per_fte": None,          # None -> plan FT weekly hours / working days per week
+    "hours_per_fte": None,          # not used for FTE: a day is plan FT weekly hours / working days
     "shrinkage_pct": 0.30,
     "target_sl": 0.80,
     "sl_seconds": 20,
@@ -291,9 +291,9 @@ class Ctx:
         return min(max(n, 1), 7)
 
     def day_hours(self, d: dt.date) -> float:
-        """Paid hours per FTE per day: Settings 'hours_per_fte' or FT weekly hours / working days."""
-        v = to_float(self.settings(d).get("hours_per_fte"))
-        return float(v) if v and v > 0 else self.ft_hours / self.workdays()
+        """Paid hours per FTE per day: the plan's FT weekly hours / working days per week,
+        so day, week and month views agree (Settings 'hours_per_fte' is not used)."""
+        return self.ft_hours / self.workdays()
 
     def is_workday(self, d: dt.date, workdays: int) -> bool:
         return d.weekday() < workdays and d not in self.inputs.holidays
@@ -1289,6 +1289,21 @@ def _mean(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str) ->
     return {i: (tot[i] / cnt[i] if cnt[i] else 0.0) for i in ids}
 
 
+def _mean_upto(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str, upto: dt.date) -> dict[str, float]:
+    """Average over the period's days up to ``upto`` only: for the period in progress this
+    is the average so far (a completed period gives the same as :func:`_mean`)."""
+    tot = {i: 0.0 for i in ids}
+    cnt = {i: 0 for i in ids}
+    for d in ctx.span.days:
+        if d > upto:
+            break
+        p = period_of(d, grain)
+        if p in tot:
+            tot[p] += bucket.get(d, 0.0)
+            cnt[p] += 1
+    return {i: (tot[i] / cnt[i] if cnt[i] else 0.0) for i in ids}
+
+
 def _wavg(bucket: dict[dt.date, tuple[float, float]], ids: list[str], grain: str) -> dict[str, float | None]:
     num = {i: 0.0 for i in ids}
     den = {i: 0.0 for i in ids}
@@ -1487,7 +1502,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     upper_rows = _grid(upper_spec, up, ids)
 
     # ---- headcount -------------------------------------------------------------
-    actual_hc = _mean(sup.actual_hc, ctx, ids, grain)
+    # Roster agents in production, averaged over the days elapsed so far in the
+    # period in progress (actuals only exist up to today).
+    actual_hc = _mean_upto(sup.actual_hc, ctx, ids, grain, ctx.today)
     sme = _mean(sup.sme, ctx, ids, grain)
     sme.update(_week_override_series(ctx, "hc", "SME Billable HC (#)", ids, grain))
     hc_rows = _grid(TABLE_SPEC["hc"], {

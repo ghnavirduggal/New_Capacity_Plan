@@ -45,6 +45,7 @@ const sections: Section[] = [
       "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays, Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
       "2. Load demand in Settings › Data uploads: pick FTE demand (FTE shared by the forecasting team) or Volume & AHT/SUT (volume-based plans).",
       "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
+      "A scope (business area, sub business area, channel, location, site) has one current plan. Making a plan current when the scope already has one asks first, naming that plan and its owner: confirming moves it to History, where it is locked.",
       "4. In Plan Detail, manage supply: employee roster, new-hire classes (training -> nesting -> production), planned attrition, tactical HC, overtime, seats and ratios.",
       "5. Review requirement vs supply at interval, day, week or month; run what-ifs, scenarios, the hiring solver, risk bands and Monte Carlo; submit the plan for approval."
     ]
@@ -57,7 +58,7 @@ const sections: Section[] = [
       "Load demand in Settings › Data uploads › FTE demand for a scope (Business Area | Sub Business Area | Channel | optional Site, chosen in Settings › Scope). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
       "Provide Productive FTE (on-task, before shrinkage), Total FTE (including shrinkage) or both. When one is missing it is derived: Total = Productive / (1 - shrinkage); Productive = Total x (1 - shrinkage). Editing either value in the grid recalculates the other.",
       "Granularity is detected from the file: interval (date + interval columns; Voice and Chat only), day (date), week (week column or Monday dates) or month (month column or month-start dates). Back Office demand is never interval level.",
-      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / hours per FTE; week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
+      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / paid hours per FTE per day (the plan's FT weekly hours ÷ working days per week, so day and week views agree); week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
       "Upper summary: FTE Required (total), Productive FTE Required, Projected Supply HC, Projected Productive FTE, FTE Over/Under, FTE Over/Under vs Budgeted and Hiring Need.",
       "Forecast & Workload shows Productive and Total FTE demand, demand hours, Planned Shrinkage % and the Implied Shrinkage % when both values were supplied."
     ]
@@ -74,6 +75,8 @@ const sections: Section[] = [
       "Headcount (Planned/Tactical HC) counts nesting staff in full; only Projected Supply is reduced by the ramp-up, which is why supply can be below headcount.",
       "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
+      "Actual Agent HC (and BvA Actual FTE) count roster agents in production on each day up to today. For the week or month in progress the figure is the average over the days elapsed so far, not over the whole period; future periods are blank.",
+      "Paid hours per FTE per day always come from the plan: FT weekly hours ÷ working days per week (e.g. 37.5 h ÷ 5 = 7.5 h). The day, week and month views therefore agree.",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
     ]
   },
@@ -90,7 +93,7 @@ const sections: Section[] = [
       "Extend: add weeks to the end of the plan.",
       "Delete Plan: asks for confirmation, then removes the plan with its roster, classes, notes and scenarios. This cannot be undone from the app.",
       "View grain (Interval, Day, Week, Month) is on the plan's top bar, above the upper grid. In the Interval view (Voice and Chat), the requirement comes from your interval FTE demand upload (or interval volume and AHT for volume plans); the shift schedule only adds Scheduled Agents for comparison. The date list marks the days that have interval demand, and the view opens on one of them.",
-      "Live What-If dials: Forecast Delta % (called FTE Demand Delta % on FTE Demand plans) scales demand up or down; FTE Demand Delta (± FTE) adds or removes a flat number of FTE in every period; AHT/SUT Delta % changes handling time (on FTE-based plans it scales the FTE in proportion, since more time per item means more FTE); Shrink Delta adds shrinkage percentage points; Attrition Delta adds percentage points to the weekly attrition rate (0.1 ≈ 5% a year more leavers). Click Apply What-If to see the effect, Save current dials to keep it as a scenario, and Compare scenarios to see several side by side.",
+      "Live What-If dials: Forecast Delta % (called FTE Demand Delta % on FTE Demand plans) scales demand up or down; FTE Demand Delta (± FTE) adds or removes a flat number of FTE in every period; AHT/SUT Delta % changes handling time (on FTE-based plans it scales the FTE in proportion, since more time per item means more FTE); Shrink Delta adds shrinkage percentage points; Attrition Delta adds percentage points to the weekly attrition rate (0.1 ≈ 5% a year more leavers). Click Apply What-If to see the effect, Save current dials to keep it as a scenario, and Compare scenarios to see several side by side. An applied what-if is a personal view: only you see it, and it never changes the plan. Compare, export, roll-ups, the hiring solver and the workspace cards always use the plan as saved.",
       "Back Office handling time: Back Office SUT (standard unit time per item) is usually far longer than voice AHT, so Settings › Channel parameters › Back Office has its own Default SUT, used when the volume upload has no SUT column. Voice, Chat and Outbound use the general Default AHT. Ramp-up AHT uplift % is set per channel scope in Settings › Learning curve.",
       "Rebalancing dials: Cross-Skill Efficiency % (how productive borrowed staff are), Max Lend % (most of a team you will lend), Apply backlog to next week (Back Office: adds the projected carried backlog to the requirement), Enable cross-skill borrowing/lending and Lock Critical Teams (never lend from them). Preview Rebalance shows the suggested moves without changing anything.",
       "Saved Scenarios: type a name and click Save current dials. Apply puts a scenario's dials back; Delete removes it; Compare scenarios opens a table of every scenario against the baseline (no dials), with the difference under each value.",
@@ -151,6 +154,7 @@ const sections: Section[] = [
       "Data uploads: pick what you are updating — Volume & AHT/SUT, FTE demand, Billable hours / transactions, Budget, Holidays, Shift schedule (optional) or Headcount hierarchy — then download the template, upload your file, check the preview and save (Replace existing, or Add / update rows).",
       "Shift schedule (optional): who works which hours on which day. It is used only for scheduled-vs-required agents in the interval view of voice/chat plans and to map leavers to business areas in attrition uploads. It is not a plan's Employee Roster tab, which is the headcount list the plan counts as supply.",
       "Volume and billable figures for the same dates live together: Add / update rows changes only the columns in your file.",
+      "Weekly volume files (a week column): weeks run Monday to Sunday and are booked on their Monday. A row dated on another day goes to the Monday of the same week, so a Sunday-dated week goes to the Monday six days before it. If two rows fall in the same week the upload is refused, naming the rows, so nothing is dropped or doubled.",
       "Shrinkage and attrition keep their own page (Upload Shrinkage) because they convert raw WFM exports."
     ]
   },
@@ -179,7 +183,7 @@ const sections: Section[] = [
       "Segment (Plan Detail options): an optional free-text dimension on a plan (e.g. tenure, language, LOB, customer tier). Set it on the plan, then filter the Planning list by segment. It is a tag for organising plans and does not affect any calculation.",
       "Custom dimensions (Settings › Plan dimensions): define your own ordered dimensions (e.g. tenure band, language) with optional allowed-value lists. Each plan can then be tagged with values for those dimensions (Plan Detail → Dimensions), and the Planning list can filter by any dimension and value. Like Segment, dimensions organise plans and do not affect any calculation or rollup.",
       "Demand by Dimension (Plan Detail options and BA rollup view): an opt-in view that re-buckets the per-scope FTE balance (required / supply / shortfall / coverage) by a custom dimension. Tag scopes with dimension values in Settings › Plan dimensions › Scope tags, via the ingest API (a 'dimensions' object), or the scope-dimensions endpoint; the grouping only re-aggregates already-computed numbers, so it never changes a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
-      "Approval workflow (Plan Detail options): a plan moves Draft → Submitted → Approved or Rejected (with Reopen back to Draft). Each transition is attributed (who + when + optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
+      "Approval workflow (Plan Detail options): a plan moves Draft → Submitted → Approved or Rejected (with Reopen back to Draft). Any edit to a submitted or approved plan (plan details, grid values, roster, new-hire classes, extend) sends it back to Draft and records \"edited after approval → draft\" with who made the edit; recalculating, notes, saved scenarios and your own what-if do not. Each transition is attributed (who + when + optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
       "Top-Down Allocation (Plan Detail options): spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, supply, or an equal split. Whole-number allocations use largest-remainder rounding so the integer parts sum exactly to the target.",
       "Cross-Skill Optimiser (Plan Detail options): an opt-in min-cost transportation solver that recommends borrow/lend moves closing the same shortfall as the default suggestion, but preferring transfers within the same business area / channel to reduce disruption. The default greedy suggestion is unchanged.",
       "BA rollups provide summarized capacity views."
@@ -214,7 +218,7 @@ const sections: Section[] = [
       "Back Office — Erlang model: items arrive evenly over the operating hours of each day; per interval, Erlang C finds the fewest agents meeting the Service level % (items started within the TAT) and the utilisation cap. Hours = agents × operating hours. Example: 160 items, SUT 600 s, 8 hours, 30-minute intervals: 10 items an interval = 3.33 Erlangs → 4 agents (85% cap) → 32 productive hours (linear: 31.4 h). Use it for small teams where whole-agent staffing matters.",
       "Back Office opening backlog (Settings): items already waiting when the plan starts are added to the requirement, spread over the first TAT window. Example: 900 items × 360 s ÷ 0.9 = 100 productive h over Mon–Wed with TAT 3.",
       "Back Office service level and capacity: Projected Handling Capacity = items the projected supply can work = supply FTE × paid hours × (1 − shrinkage) × utilisation × 3600 ÷ SUT on working days. Projected Service Level = % of the items worked in the period that were worked within the TAT (oldest first).",
-      "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ (hours_per_FTE × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
+      "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ ((plan FT weekly hours ÷ working days) × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
       "Daily → Weekly / Monthly rollup: required FTE is a LEVEL, so the higher grain is the volume-weighted average of the daily levels (not a sum). PHC sums (throughput); Service Level is volume-weighted.",
       "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a month is 52 ÷ 12 ≈ 4.333 weeks.",
       "Shrinkage: overall shrink compounds its two parts — overall = 1 − (1 − OOO) × (1 − INO) — never a simple sum. Productive fraction = 1 − overall_shrink; all values are clamped to 0–100%.",
@@ -225,9 +229,9 @@ const sections: Section[] = [
       "Queue rows (Planning › Lower Grid: Include 'Queue (Items)'): Queue (Items) = backlog at the start of the period + arrivals; Projected Items Worked (#) = items the supply works. 'FTE Required @ Queue' (Upper Grid: Include) = the requirement plus the carried backlog: at each week start, the backlog beyond what the capacity model leaves for later on purpose (e.g. within the TAT window) is added as extra work for that week. Example: 480 items carried × 360 s ÷ 0.9 ÷ 0.7 ÷ 40 = +1.9 FTE.",
       "What-if 'Apply backlog to next week' (Back Office): puts that carried backlog into the main requirement (FTE Required @ Forecast Volume and the Over/Under rows) from the current week on. Off by default.",
       "What-if dials: volume and AHT deltas are multiplicative (× (1 + delta/100)); shrink delta is additive percentage points (30% + 5 → 35%). Dials apply only to the active/future window, never to past/locked periods.",
-      "Saved scenarios: the current What-If dials can be saved as a named, reusable case (e.g. Base, Downside, Peak season). Apply re-loads a scenario's dials as the live What-If and recomputes the plan; Compare computes a baseline (no dials) plus each saved scenario side by side (weekly-average of each upper-summary metric) without disturbing the live plan.",
+      "Saved scenarios: the current What-If dials can be saved as a named, reusable case (e.g. Base, Downside, Peak season). Apply re-loads a scenario's dials as your personal What-If and recomputes your view; Compare computes a baseline (no dials) plus each saved scenario side by side (weekly-average of each upper-summary metric) without disturbing the live plan.",
       "FTE Over/Under = Projected Supply − Required @ scenario (positive = surplus, negative = shortfall). Reported vs MTP (Forecast), Tactical and Budgeted requirements.",
-      "Budget vs Actual (BvA): Budgeted FTE uses budget volume/AHT (it does not move with what-if dials); Actual FTE uses the shrink-adjusted actual; Variance = Actual − Budgeted. (Note: BvA Variance is demand-vs-demand, whereas FTE Over/Under is supply-vs-demand — the two use opposite sign ordering by design.)",
+      "Budget vs Actual (BvA): Budgeted FTE uses budget volume/AHT (it does not move with what-if dials); Actual FTE is the roster headcount: agents in production on the plan's Employee Roster (part-timers FTE-weighted), the same figure as Actual Agent HC; Variance = Actual − Budgeted.",
       "Supply projection: future supply = prior supply − attrition + new-hire additions, floored at zero, applied forward in time; learning-curve ramp reduces the effective (capacity) supply, not the displayed headcount."
     ]
   },
@@ -310,9 +314,10 @@ const sections: Section[] = [
     id: "roles-permissions",
     title: "Roles and Permissions",
     bullets: [
-      "Viewer: read plans, reference data and dashboards; use the Staffing Calculator.",
-      "Planner: everything a Viewer can do, plus create/edit plans and upload reference data, for the business areas granted.",
-      "Admin: everything a Planner can do, plus delete any plan, approve/reject plans (not ones they submitted) and manage dimensions."
+      "Viewer: read plans, dashboards and reference data of the business areas granted, plus organisation-wide data (global settings, holidays, shrinkage) that plans need; use the Staffing Calculator. Personal details in rosters and the headcount file (names, employee IDs, managers) are hidden from viewers.",
+      "Planner: everything a Viewer can do, plus create/edit plans and upload business-area data (volumes, FTE demand, budgets, attrition, team settings and holidays), for the business areas granted.",
+      "Admin: everything a Planner can do, plus delete any plan and approve/reject plans (not ones they submitted). A business-area admin can tag scopes of their own business area with dimension values.",
+      "Tenant administrator (Admin for all business areas): the only role that can change organisation-wide data: the shift schedule, headcount file, new-hire register, global or location settings and holidays, organisation-wide shrinkage, attrition and volume uploads, and the list of plan dimensions. Other people see these controls disabled with a note."
     ]
   },
   {
@@ -342,7 +347,7 @@ const sections: Section[] = [
       "Sign-in is through your organisation's identity provider (single sign-on with MFA). Access tokens stay in browser memory only.",
       "Roles come from the identity provider: Viewer (read), Planner (create and edit), Admin (delete any plan, approve, manage dimensions). Roles can be granted for all business areas or for specific ones.",
       "The database enforces row-level security: you only ever see plans for business areas you are assigned to, and only your organisation's data.",
-      "Plans that become history are locked. Every change is recorded in an append-only audit trail.",
+      "Plans that become history are locked; making a plan current when its scope already has one asks for confirmation first. Every change is recorded in an append-only audit trail.",
       "Exports are protected against spreadsheet formula injection."
     ]
   }

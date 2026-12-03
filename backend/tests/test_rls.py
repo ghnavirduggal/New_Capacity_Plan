@@ -224,7 +224,7 @@ def test_tenant_id_is_server_stamped(db):
 
 def test_registry_datasets_admin_only(db):
     with Session(db, "erin") as s:
-        s.q("INSERT INTO app.datasets (kind, rows) VALUES ('budget', '[]')")
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('budget', 'Retail|X|Voice', '[]')")
         with pytest.raises(errors.InsufficientPrivilege):
             s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
     with Session(db, "dave") as s:
@@ -316,8 +316,6 @@ def test_business_area_datasets_need_that_business_area(db):
     """R-1: rows keyed to a business area need planner rights there (case-insensitive)."""
     with Session(db, "alice") as s:
         s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'Retail|Cards|Voice', '[]')")
-        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('budget', 'global', '[]')")
-        assert s.one("SELECT app.can_write_dataset('budget', 'location|UK')") is True
     for key in ("Cards|X|Voice", "cards|X|Voice", " CARDS |X", "Cards"):
         with Session(db, "alice") as s:
             with pytest.raises(errors.InsufficientPrivilege):
@@ -348,3 +346,102 @@ def test_one_current_plan_per_scope(db):
             " VALUES ('retail', 'uniq', 'uniq-2', 'Volume Based', '2026-01-05', '2026-02-02', 'draft', false, app.current_user_id())")
         with pytest.raises(errors.UniqueViolation):
             s.q("UPDATE app.plans SET status='current', is_current=true WHERE plan_name='uniq-2'")
+
+
+def _as_other(s, subject, roles):
+    """Switch an open session to another (provisioned on first use) identity in org-a."""
+    s.conn.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)",
+                   (ISS, subject, "org-a", subject.title(), f"{subject}@example.test", roles))
+
+
+def test_tenant_wide_datasets_need_tenant_admin(db):
+    """Decision R-1: data not keyed to a business area is writable by tenant admins only."""
+    for subject, roles in (("erin", None), ("alice", None), ("ba-admin", [f"{ADMIN}@Retail"])):
+        for kind, key in (("roster_wide", "global"), ("settings", "global"), ("holidays", "location|UK"),
+                          ("shrinkage_weekly", "global"), ("ts_voice_forecast", "global"), ("new_hire", "global")):
+            with Session(db, "dave" if roles else subject) as s:
+                if roles:
+                    _as_other(s, subject, roles)
+                assert s.one("SELECT app.can_write_dataset(%s, %s)", (kind, key)) is False
+                with pytest.raises(errors.InsufficientPrivilege):
+                    s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES (%s, %s, '[]')", (kind, key))
+    with Session(db, "dave") as s:
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('holidays', 'location|UK', '[]')")
+        s.conn.commit()
+    with Session(db, "erin") as s:  # nor can a tenant-wide planner change or remove it
+        assert s.q("UPDATE app.datasets SET rows='[1]' WHERE kind='holidays' AND scope_key='location|UK' RETURNING kind") == []
+        assert s.q("DELETE FROM app.datasets WHERE kind='holidays' AND scope_key='location|UK' RETURNING kind") == []
+
+
+def test_business_area_datasets_are_read_only_inside_that_business_area(db):
+    """Decision R-2: business-area keyed data is visible only to people with a role there;
+    tenant-wide data stays readable (plans need it)."""
+    with Session(db, "dave") as s:
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'Cards|Read|Voice', '[1]')")
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'retail|Read|Voice', '[1]')")
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('settings', 'location|Read', '[]')")
+        s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'cards upload', '{\"scope\": \"Cards|Read|Voice\"}')")
+        s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'org upload', '{}')")
+        s.conn.commit()
+    keys = "SELECT scope_key FROM app.datasets WHERE scope_key LIKE '%%Read%%' ORDER BY 1"
+    acts = "SELECT action FROM app.activity WHERE action IN ('cards upload', 'org upload') ORDER BY 1"
+    with Session(db, "bob") as s:  # viewer of Retail only
+        assert [r[0] for r in s.q(keys)] == ["location|Read", "retail|Read|Voice"]
+        assert [r[0] for r in s.q(acts)] == ["org upload"]
+    with Session(db, "alice") as s:  # planner of Retail, viewer of Cards
+        assert [r[0] for r in s.q(keys)] == ["Cards|Read|Voice", "location|Read", "retail|Read|Voice"]
+        assert [r[0] for r in s.q(acts)] == ["cards upload", "org upload"]
+
+
+def test_business_area_admin_tags_own_scopes_only(db):
+    """Decision R-21: scope tags are per scope, editable by that business area's admins."""
+    with Session(db, "dave") as s:
+        _as_other(s, "ba-admin", [f"{ADMIN}@Retail"])
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('scope_dimensions', 'retail|cards|voice', '[{}]')")
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('scope_dimensions', 'cards|x|voice', '[{}]')")
+    with Session(db, "alice") as s:  # a planner is not an admin
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('scope_dimensions', 'retail|cards|voice', '[{}]')")
+
+
+def test_personal_whatif_rows_are_private(db):
+    """Decision R-18: a what-if row belongs to one person and is invisible to everyone else."""
+    pid = db["ids"]["retail"]
+    with Session(db, "alice") as s:
+        s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{\"vol_delta\": 5}')", (pid,))
+        s.conn.commit()
+    with Session(db, "bob") as s:  # viewer of the plan, but not Alice
+        assert s.q("SELECT overrides FROM app.plan_whatif") == []
+        assert s.q("UPDATE app.plan_whatif SET overrides='{}' RETURNING plan_id") == []
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, (SELECT id FROM app.users WHERE idp_subject='alice'), '{}')", (pid,))
+        s.conn.rollback()
+    with Session(db, "bob") as s:  # but may keep their own
+        s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{}')", (pid,))
+    with Session(db, "alice") as s:
+        assert s.q("SELECT overrides FROM app.plan_whatif") == [({"vol_delta": 5},)]
+    with Session(db, "carol") as s:  # other tenant
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.plan_whatif (plan_id, user_id, overrides) VALUES (%s, app.current_user_id(), '{}')", (pid,))
+
+
+def test_personal_whatif_migration_keeps_existing_whatifs(admin_dsn):
+    """Migration 006 copies a plan-wide what-if to the person who applied it."""
+    from pathlib import Path
+
+    dsns = create_database(admin_dsn, {"org-a": "Org A"})
+    with Session(dsns, "alice") as s:
+        pid = s.one("INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, created_by)"
+                    " VALUES ('Retail', 'm', 'FTE Demand Based', '2026-01-05', '2026-03-30', app.current_user_id()) RETURNING id")
+        s.q("INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, 'whatif', '{\"vol_delta\": 7}')", (pid,))
+        s.conn.commit()
+    with psycopg.connect(dsns["su"], autocommit=True) as c:  # back to the pre-006 state, then apply 006
+        c.execute("DROP TABLE app.plan_whatif")
+        c.execute("SET ROLE capacity_owner")
+        c.execute((Path(__file__).resolve().parents[2] / "db" / "migrations" / "006_personal_whatif.sql").read_text())
+    with Session(dsns, "alice") as s:
+        assert s.q("SELECT plan_id, overrides FROM app.plan_whatif") == [(pid, {"vol_delta": 7})]
+        assert s.one("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.plan_tables'::regclass") is True
+    with Session(dsns, "bob") as s:
+        assert s.q("SELECT 1 FROM app.plan_whatif") == []
