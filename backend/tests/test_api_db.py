@@ -678,3 +678,46 @@ def test_whatif_is_a_personal_view(client):
     assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=ALICE).json()["overrides"] == {"fte_delta": 10.0}
     assert client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "action": "clear"}).json()["overrides"] == {}
     assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=BOB).json()["overrides"] == {"fte_delta": -5.0}
+
+
+
+def test_backoffice_and_outbound_model_settings_drive_compute(client):
+    """R-23: the Back Office queue and Outbound dialler settings save and change the plan."""
+    mon = dt.date.fromisoformat(MON)
+    weeks = [(mon + dt.timedelta(weeks=i)).isoformat() for i in range(2)]
+    run = lambda pid: client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()  # noqa: E731
+    # Outbound: 10000 dials a week, AHT 300 s, util 80%, shrinkage 30%.
+    ob = new_plan(client, ALICE, name="dialler", ptype="Volume Based", channel="Outbound").json()["id"]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={
+        "kind": "ob_forecast", "scope_key": "Retail|Cards|Outbound",
+        "rows": [{"week": w, "attempts": 10000, "aht_sec": 300} for w in weeks]}).status_code == 200
+    scope = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "Cards", "channel": "Outbound", "site": "Glasgow"}
+    base_s = {"util_ob": 0.8, "ob_shrinkage_pct": 0.3}
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": scope, "settings": base_s,
+                                                                        "effective_date": "2020-01-06"}).status_code == 200
+    before = upper(run(ob), "FTE Required @ Forecast Volume")[MON]
+    assert before == pytest.approx(10000 * 300 / 3600 / 0.8 / 0.7 / 40, abs=0.01)
+    r = client.post("/api/forecast/settings", headers=ALICE, json={"scope": scope, "effective_date": "2020-01-06", "settings": {
+        **base_s, "ob_capacity_model": "linear", "ob_connect_rate": 0.5, "ob_attempt_sec": 0, "ob_abandon_rate": 0.03,
+        "ob_hours_per_day": 8}})
+    assert r.status_code == 200, r.text
+    assert upper(run(ob), "FTE Required @ Forecast Volume")[MON] == pytest.approx(before / 2, abs=0.01)
+    # Back Office: an opening backlog with no supply stays in the queue.
+    bo = new_plan(client, ALICE, name="bo queue", ptype="Volume Based", channel="Back Office").json()["id"]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={
+        "kind": "bo_forecast", "scope_key": "Retail|Cards|Back Office",
+        "rows": [{"week": w, "items": 0, "sut_sec": 360} for w in weeks]}).status_code == 200
+    r = client.post("/api/forecast/settings", headers=ALICE, json={
+        "scope": {**scope, "channel": "Back Office"}, "effective_date": "2020-01-06",
+        "settings": {"bo_capacity_model": "tat_window", "bo_tat_days": 5, "bo_opening_backlog": 700, "bo_hours_per_day": 8}})
+    assert r.status_code == 200, r.text
+    fw = run(bo)["data"]["tables"]["fw"]
+    assert next(x for x in fw if x["metric"] == "Backlog (Items)")[MON] == pytest.approx(700)
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": scope, "settings": {"ob_magic": 1}}).status_code == 422
+    # Uploads keep the optional model columns.
+    pv = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={"kind": "ob_forecast", "rows": [
+        {"date": MON, "dials": 100, "aht": 200, "connect rate": "35%"}]}).json()["rows"][0]
+    assert pv["volume"] == 100 and pv["connect_rate"] == 0.35
+    pv = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={"kind": "bo_actual", "rows": [
+        {"date": MON, "items": 10, "backlog": 250}]}).json()["rows"][0]
+    assert pv["backlog"] == 250

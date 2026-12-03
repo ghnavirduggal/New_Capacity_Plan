@@ -75,10 +75,16 @@ type SettingsState = {
   obShrinkPct: number;
   utilChatPct: number;
   chatConcurrency: number;
-  boCapacityModel: "tat" | "erlang";
+  boCapacityModel: "linear" | "tat" | "erlang";
   boTatDays: number;
   boWorkdaysPerWeek: number;
   boHoursPerDay: number;
+  boOpeningBacklog: number;
+  obCapacityModel: "linear" | "erlang";
+  obConnectRatePct: number;
+  obAttemptSec: number;
+  obAbandonRatePct: number;
+  obHoursPerDay: number;
   boDefaultSutSec: number;
   boShrinkPct: number;
   nestingWeeks: number;
@@ -143,10 +149,16 @@ const DEFAULT_SETTINGS: SettingsState = {
   obShrinkPct: 30,
   utilChatPct: 85,
   chatConcurrency: 1.5,
-  boCapacityModel: "tat",
+  boCapacityModel: "linear",
   boTatDays: 5,
   boWorkdaysPerWeek: 5,
   boHoursPerDay: 8,
+  boOpeningBacklog: 0,
+  obCapacityModel: "linear",
+  obConnectRatePct: 100,
+  obAttemptSec: 0,
+  obAbandonRatePct: 3,
+  obHoursPerDay: 8,
   boDefaultSutSec: 600,
   boShrinkPct: 30,
   nestingWeeks: 0,
@@ -609,7 +621,17 @@ export default function SettingsClient({
       obShrinkPct: pct2((data.ob_shrinkage_pct ?? DEFAULT_SETTINGS.obShrinkPct / 100) * 100),
       utilChatPct: pct2((data.util_chat ?? DEFAULT_SETTINGS.utilChatPct / 100) * 100),
       chatConcurrency: Number(data.chat_concurrency ?? DEFAULT_SETTINGS.chatConcurrency),
-      boCapacityModel: (data.bo_capacity_model || DEFAULT_SETTINGS.boCapacityModel).toLowerCase() === "erlang" ? "erlang" : "tat",
+      // "tat_window" is the TAT model; a bare "tat" was saved by older versions of this page and means Linear.
+      boCapacityModel: (() => {
+        const m = String(data.bo_capacity_model || "").toLowerCase();
+        return m === "tat_window" ? "tat" : m === "erlang" ? "erlang" : "linear";
+      })() as SettingsState["boCapacityModel"],
+      boOpeningBacklog: Number(data.bo_opening_backlog ?? DEFAULT_SETTINGS.boOpeningBacklog) || 0,
+      obCapacityModel: String(data.ob_capacity_model || "").toLowerCase() === "erlang" ? "erlang" : "linear",
+      obConnectRatePct: pct2((data.ob_connect_rate ?? DEFAULT_SETTINGS.obConnectRatePct / 100) * 100),
+      obAttemptSec: Number(data.ob_attempt_sec ?? DEFAULT_SETTINGS.obAttemptSec),
+      obAbandonRatePct: pct2((data.ob_abandon_rate ?? DEFAULT_SETTINGS.obAbandonRatePct / 100) * 100),
+      obHoursPerDay: Number(data.ob_hours_per_day ?? DEFAULT_SETTINGS.obHoursPerDay),
       boTatDays: Number(data.bo_tat_days ?? DEFAULT_SETTINGS.boTatDays),
       boWorkdaysPerWeek: Number(data.bo_workdays_per_week ?? DEFAULT_SETTINGS.boWorkdaysPerWeek),
       boHoursPerDay: Number(data.bo_hours_per_day ?? DEFAULT_SETTINGS.boHoursPerDay),
@@ -659,10 +681,17 @@ export default function SettingsClient({
       ob_shrinkage_pct: settings.obShrinkPct / 100,
       util_chat: settings.utilChatPct / 100,
       chat_concurrency: settings.chatConcurrency,
-      bo_capacity_model: settings.boCapacityModel,
+      bo_capacity_model: settings.boCapacityModel === "tat" ? "tat_window" : settings.boCapacityModel,
       bo_tat_days: settings.boTatDays,
       bo_workdays_per_week: settings.boWorkdaysPerWeek,
       bo_hours_per_day: settings.boHoursPerDay,
+      // 0 means "not set": the plan assumes the flow before its start ran at the first day's rate.
+      bo_opening_backlog: settings.boOpeningBacklog > 0 ? settings.boOpeningBacklog : null,
+      ob_capacity_model: settings.obCapacityModel,
+      ob_connect_rate: settings.obConnectRatePct / 100,
+      ob_attempt_sec: settings.obAttemptSec,
+      ob_abandon_rate: settings.obAbandonRatePct / 100,
+      ob_hours_per_day: settings.obHoursPerDay,
       bo_default_sut_sec: settings.boDefaultSutSec,
       bo_shrinkage_pct: settings.boShrinkPct / 100,
       nesting_weeks: settings.nestingWeeks,
@@ -1044,16 +1073,21 @@ export default function SettingsClient({
           {paramChannel === "Back Office" ? (
             <>
               <div>
-                <div className="label">Capacity model</div>
+                <div className="label">Capacity model<span className="forecast-muted"> · how Volume Based plans turn items into FTE</span></div>
                 <select className="input" value={settings.boCapacityModel}
                   onChange={(event) => setSettings({ ...settings, boCapacityModel: event.target.value as typeof settings.boCapacityModel })}>
-                  <option value="tat">TAT (within X days)</option>
-                  <option value="erlang">Erlang (queueing)</option>
+                  <option value="linear">Linear (work each day&apos;s items the same day)</option>
+                  <option value="tat">TAT (work items within the TAT, spread over the window)</option>
+                  <option value="erlang">Erlang (queueing per interval of the operating day)</option>
                 </select>
               </div>
-              {numField("boTatDays", "TAT (days)", { min: 0 })}
+              {numField("boTatDays", "TAT (working days)", { min: 1, hint: "items must be worked within this many working days; also the Projected Service Level target" })}
+              {numField("boOpeningBacklog", "Opening backlog (items)", { min: 0, hint: "waiting at plan start; cleared within the TAT. 0 = not set" })}
               {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
-              {numField("boHoursPerDay", "Hours per day for TAT capacity", { step: 0.25, min: 0 })}
+              {numField("boHoursPerDay", "Operating hours per day", { step: 0.25, min: 0, hint: "Erlang model: hours items arrive and are worked each day" })}
+              {settings.boCapacityModel === "erlang"
+                ? numField("targetSlPct", "Service level % (items started within the TAT)", { min: 0, max: 100, hint: "Erlang model" })
+                : null}
               {numField("boDefaultSutSec", "Default SUT (seconds per item)", { min: 0, hint: "used when the volume upload has no SUT; usually longer than voice AHT" })}
               {numField("utilBoPct", "Utilisation %", { min: 0, max: 100 })}
               {numField("boShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
@@ -1061,7 +1095,23 @@ export default function SettingsClient({
           ) : null}
           {paramChannel === "Outbound" ? (
             <>
-              {numField("utilObPct", "Utilisation %", { min: 0, max: 100 })}
+              <div>
+                <div className="label">Capacity model<span className="forecast-muted"> · Volume Based plans; volume = dial attempts</span></div>
+                <select className="input" value={settings.obCapacityModel}
+                  onChange={(event) => setSettings({ ...settings, obCapacityModel: event.target.value as typeof settings.obCapacityModel })}>
+                  <option value="linear">Linear (workload ÷ utilisation)</option>
+                  <option value="erlang">Erlang (predictive dialler, abandon-rate target)</option>
+                </select>
+              </div>
+              {numField("obConnectRatePct", "Connect rate %", { min: 0, max: 100, hint: "share of dials answered; 100 if your volume is already connected calls" })}
+              {numField("obAttemptSec", "Agent seconds per unconnected dial", { min: 0, hint: "0 for a predictive dialler; ~20 for preview dialling" })}
+              {numField("utilObPct", "Utilisation % (occupancy cap)", { min: 0, max: 100 })}
+              {settings.obCapacityModel === "erlang" ? (
+                <>
+                  {numField("obAbandonRatePct", "Max abandoned (nuisance) calls %", { step: 0.1, min: 0, max: 50, hint: "connects with no agent free within 2 s" })}
+                  {numField("obHoursPerDay", "Dialling hours per day", { step: 0.25, min: 0 })}
+                </>
+              ) : null}
               {numField("obShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
             </>
           ) : null}
