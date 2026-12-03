@@ -4209,7 +4209,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-dimensions">
                 <h5>Dimensions</h5>
                 <p className="plan-scenarios-hint">
-                  Optional custom tags for this plan (configured in the Planning workspace). They organise and filter
+                  Optional custom tags for this plan (set up in Settings → Plan dimensions). They organise and filter
                   plans and do not affect any calculation.
                 </p>
                 <div className="plan-dim-controls">
