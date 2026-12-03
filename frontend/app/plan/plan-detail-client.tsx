@@ -202,6 +202,7 @@ const ROSTER_COLUMNS = [
   { id: "ftpt_status", label: "FT/PT Status" },
   { id: "ftpt_hours", label: "FT/PT Hours" },
   { id: "current_status", label: "Current Status" },
+  { id: "hire_date", label: "Hire Date" },
   { id: "training_start", label: "Training Start" },
   { id: "training_end", label: "Training End" },
   { id: "nesting_start", label: "Nesting Start" },
@@ -308,6 +309,11 @@ const ROSTER_HEADER_ALIASES: Record<string, string> = {
   ftpthours: "ftpt_hours",
   currentst: "current_status",
   currentstatus: "current_status",
+  hiredate: "hire_date",
+  hire: "hire_date",
+  doj: "hire_date",
+  dateofjoining: "hire_date",
+  joiningdate: "hire_date",
   trainingst: "training_start",
   trainingstart: "training_start",
   traininge: "training_end",
@@ -378,7 +384,11 @@ type HiringClass = {
   grads_needed: number;
   addresses_week?: string;
   uncoverable_in_time?: boolean;
+  start_date?: string;
+  notes?: string[];
 };
+
+type HiringUnclosed = { constraint: string; weeks: string[]; peak_gap_fte: number; message: string };
 
 type HiringPlan = {
   status: string;
@@ -400,6 +410,11 @@ type HiringPlan = {
   too_soon_weeks?: string[];
   lead_weeks?: number;
   earliest_production_week?: string;
+  earliest_start_week?: string;
+  attrition_source?: string;
+  attrition_weekly_pct?: number;
+  unclosed?: HiringUnclosed[];
+  limits?: Record<string, any>;
 };
 
 type ScenarioColumn = {
@@ -1008,6 +1023,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
+  const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
   const [intervalMeta, setIntervalMeta] = useState<{
     has_interval_demand?: boolean;
     has_schedule?: boolean;
@@ -1169,6 +1185,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     ftpt_hours: "",
     work_status: "Production",
     current_status: "Production",
+    hire_date: "",
     terminate_date: "",
     class_ref: "",
     training_start: "",
@@ -1501,6 +1518,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           }
         setUpperRows(res.data?.upper ?? []);
         setPlanCost(((res.data as any)?.cost as PlanCost | undefined) ?? null);
+        if (String(res.data?.grain || "") !== "interval") {
+          const m = (res.data as any)?.meta ?? {};
+          setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
+        }
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
           setIntervalMeta(meta);
@@ -2862,6 +2883,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       ftpt_hours: "",
       work_status: "Production",
       current_status: "Production",
+      hire_date: "",
       terminate_date: "",
       class_ref: "",
       training_start: "",
@@ -3670,6 +3692,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-tab-title">
             <h3>{activeConfig.label}</h3>
             {activeConfig.description ? <p>{activeConfig.description}</p> : null}
+            {activeConfig.key === "attr" && supplyMeta.tenure ? (
+              <p className="forecast-muted">
+                Attrition by tenure band is on (Settings › Attrition by tenure): each cohort leaves at its own band&apos;s rate, so
+                Planned Attrition % is the effective rate for the whole team. Leavers by band and headcount before/after
+                attrition are shown at the bottom.
+              </p>
+            ) : null}
+            {activeConfig.key === "shr" && supplyMeta.warnings.length ? (
+              <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
+                {supplyMeta.warnings.map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            ) : null}
           </div>
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
@@ -4115,7 +4149,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <h5>Hiring Plan Solver</h5>
                 <p className="plan-scenarios-hint">
                   Recommends new-hire class start weeks and sizes to close the projected FTE shortfall, accounting for
-                  the training + nesting lead time.
+                  the training + nesting lead time and this site&apos;s hiring limits (Settings › Hiring limits: trainer
+                  capacity, classroom seats, class sizes, gap between starts, recruiting lead time, start days, blackouts).
                 </p>
                 <div className="plan-hiring-params">
                   <label>
@@ -4156,7 +4191,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       min={0}
                       value={hiringParams.attritionPct}
                       placeholder="Plan's planned attrition"
-                      title="Leave blank to use the plan's planned attrition"
+                      title="Leave blank to use the plan's planned attrition (its tenure bands when set, which also count people leaving during training and nesting)"
                       onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: e.target.value }))}
                     />
                   </label>
@@ -4190,30 +4225,48 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
                           {hiringPlan.too_soon_weeks[0]}
                           {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
-                          before a class starting now could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
+                          before a class starting at the earliest allowed start ({hiringPlan.earliest_start_week}, after any
+                          recruiting lead time) could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
                           so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
                           other levers.
                         </span>
                       ) : null}
+                      {hiringPlan.attrition_source === "tenure" ? (
+                        <span>
+                          Attrition: <strong>tenure bands</strong> (class sizes include people expected to leave in training and nesting)
+                        </span>
+                      ) : null}
                     </div>
+                    {hiringPlan.unclosed?.length ? (
+                      <div className="plan-hiring-unclosed" role="note" aria-label="Gaps the hiring plan cannot close">
+                        <strong>Not closed, and why:</strong>
+                        <ul>
+                          {hiringPlan.unclosed.map((u) => (
+                            <li key={`${u.constraint}-${u.weeks[0]}`}>
+                              <span className="plan-hiring-warn">{u.message}</span> — up to {u.peak_gap_fte} FTE short
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     {hiringPlan.classes?.length ? (
                       <div className="table-wrap">
                         <table className="table plan-hiring-table">
                           <thead>
                             <tr>
-                              <th>Start week</th>
+                              <th>Start date</th>
                               <th>Production week</th>
-                              <th className="num">Grads</th>
+                              <th className="num">Starters</th>
                               <th>Notes</th>
                             </tr>
                           </thead>
                           <tbody>
                             {hiringPlan.classes.map((c, idx) => (
                               <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
-                                <td>{c.start_week}</td>
+                                <td>{c.start_date || c.start_week}</td>
                                 <td>{c.production_week}</td>
                                 <td className="num">{c.grads_needed}</td>
-                                <td>{c.uncoverable_in_time ? "late (best effort)" : ""}</td>
+                                <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -5806,6 +5859,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         value={rosterForm.production_start ?? ""}
                         onChange={(event) =>
                           setRosterForm((prev) => ({ ...prev, production_start: event.target.value }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      Hire Date
+                      <input
+                        className="input"
+                        type="date"
+                        value={rosterForm.hire_date ?? ""}
+                        onChange={(event) =>
+                          setRosterForm((prev) => ({ ...prev, hire_date: event.target.value }))
                         }
                       />
                     </label>

@@ -23,10 +23,11 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..access import access, mask_row
-from ..calc import engine, hiring_solver
+from ..calc import engine
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
+from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -885,25 +886,26 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/planning/plan/hiring-plan")
 def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
-    """Greedy hiring solver: schedule classes so that graduates reach production
-    by each week with a shortfall, after training + nesting lead time."""
+    """Constraint-aware hiring solver: schedule classes so that graduates reach
+    production by each week with a shortfall, after training + nesting lead time,
+    within the site's hiring limits (Settings › Hiring limits). Read-only: it never
+    changes the plan (Apply does)."""
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    h = _hiring_setup(load_inputs(db, plan), payload.get("params"))
+    h = _solve_hiring_plan(load_inputs(db, plan), payload.get("params"))
     if not h["weeks"]:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    weeks, attr_by_week, attr_source, tw, nw = h["weeks"], h["attr_by_week"], h["attr_source"], h["tw"], h["nw"]
-    today_w = monday(dt.date.today())
-    lead = tw + nw
-    solved = hiring_solver.solve(weeks, h["req"], h["sup"], attr_by_week, lead, h["buffer"], today_w)
-    shortfall, classes, too_soon = solved["shortfall"], solved["classes"], solved["too_soon"]
-    residual = solved["residual"]
+    weeks, shortfall, classes, residual, too_soon = h["weeks"], h["shortfall"], h["classes"], h["residual"], h["too_soon"]
+    out, limits, lead, tw, nw = h["out"], h["limits"], h["lead"], h["tw"], h["nw"]
+    attr_source, avg_attr = h["attr_source"], h["avg_attr"]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
             "residual_after": [round(x, 2) for x in residual], "classes": classes,
-            "too_soon_weeks": too_soon, "lead_weeks": lead,
+            "too_soon_weeks": too_soon, "lead_weeks": lead, "training_weeks": tw, "nesting_weeks": nw,
             "attrition_source": attr_source,
-            "attrition_weekly_pct": round(sum(attr_by_week.values()) / len(weeks) * 100, 3),
-            "earliest_production_week": (today_w + dt.timedelta(weeks=lead)).isoformat(),
+            "attrition_weekly_pct": round(avg_attr, 3),
+            "earliest_production_week": (dt.date.fromisoformat(out["earliest_start_week"]) + dt.timedelta(weeks=lead)).isoformat(),
+            "earliest_start_week": out["earliest_start_week"],
+            "limits": limits.as_dict(), "unclosed": out["unclosed"],
             "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
                         "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
                         "weeks_short_after": sum(1 for x in residual if x > 0.01),
@@ -912,30 +914,87 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                         "first_uncoverable_week": too_soon[0] if too_soon else None}}
 
 
-def _hiring_setup(inputs: Any, p: Any) -> dict:
-    """Week-grain requirement, supply and attrition the hiring solver works from."""
+def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
+    """The limit-aware hiring solve shared by the hiring solver and close-the-gap:
+    week-grain requirement and supply, attrition eroding new hires (typed, tenure
+    bands or the plan's own), and the site's hiring limits."""
     if p is not None and not isinstance(p, dict):
         raise HTTPException(422, "params must be an object")
     p = p or {}
-    tw = int(min(max(to_float(p.get("training_weeks"), 4) or 0, 0), 52))
-    nw = int(min(max(to_float(p.get("nesting_weeks"), 2) or 0, 0), 52))
-    buffer = (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
+    if p is not None and not isinstance(p, dict):
+        raise HTTPException(422, "params must be an object")
+    p = p or {}
+    today = engine.TODAY()
+    today_w = monday(today)
+    s_now = {**engine.DEFAULT_SETTINGS, **(inputs.settings_for(today_w) or {})}
+    # Training/nesting weeks: the planner's figures, else Settings (nesting), else 4 / 2.
+    tw_default = 4
+    nw_default = to_float(s_now.get("nesting_weeks")) or 2
+    tw = int(min(max(to_float(p.get("training_weeks"), tw_default) or 0, 0), 52))
+    nw = int(min(max(to_float(p.get("nesting_weeks"), nw_default) or 0, 0), 52))
+    buffer = 0.0 if no_buffer else (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
     res = compute(inputs, "week")
     req = _series(res["upper"], REQ_METRICS)
     sup = _series(res["upper"], ("Projected Supply HC",))
     weeks = sorted(req)
-    # Weekly attrition eroding the new hires: the planner's figure if given, else the
-    # plan's own planned attrition (the same rate the engine applies to supply).
+    if not weeks:
+        return {"weeks": []}
+    lead = tw + nw
+    # Attrition eroding the new hires: the planner's weekly figure if given; else the
+    # plan's tenure bands (from the class start, so people leave during training and
+    # nesting too); else the plan's own flat planned attrition from production on.
     typed = to_float(p.get("attrition_weekly_pct"))
+    ctx = engine.Ctx(inputs, None)
+    model = engine.AttritionModel(ctx)
+    wk_dates = [dt.date.fromisoformat(w) for w in weeks]
     if typed is not None:
         attr_by_week = {w: min(max(typed, 0.0), 100.0) / 100.0 for w in weeks}
         attr_source = "params"
+    elif model.tenure_on:
+        attr_by_week = {}
+        attr_source = "tenure"
     else:
         planned = _series(res["tables"].get("attr", []), ("Planned Attrition %",))
         attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
         attr_source = "plan"
-    return {"weeks": weeks, "req": req, "sup": sup, "attr_by_week": attr_by_week, "attr_source": attr_source,
-            "tw": tw, "nw": nw, "buffer": buffer}
+
+    if attr_source == "tenure":
+        def keep(start: dt.date, _prod: dt.date, week: dt.date) -> float:
+            curve = model.survival(start)
+            return curve.get(week, 1.0) / curve.get(start, 1.0)
+    else:
+        def keep(_start: dt.date, prod: dt.date, week: dt.date) -> float:
+            k = 1.0
+            for wj in wk_dates:
+                if prod < wj <= week:
+                    k *= 1 - attr_by_week[wj.isoformat()]
+            return k
+
+    limits = HiringLimits.of(s_now)
+    existing = []
+    for c in inputs.classes:
+        if str(c.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
+            continue
+        cd = engine._class_dates(ctx, c)
+        size = to_float(c.get("grads_needed"), 0.0) or 0.0
+        if not cd or size <= 0:
+            continue
+        tr_s, tr_e = cd[0], cd[1]
+        tws, t = [], monday(tr_s)
+        while t <= monday(tr_e) and len(tws) < 104:
+            tws.append(t)
+            t += dt.timedelta(weeks=1)
+        if tr_e < tr_s + dt.timedelta(days=1) and to_float(c.get("training_weeks")) in (None, 0):
+            tws = []  # no training phase
+        existing.append(ExistingClass(tr_s, tws, size))
+    shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
+    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing)
+    classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
+    avg_attr = (sum(attr_by_week.values()) / len(weeks) * 100) if attr_by_week else \
+        sum(model.rate(w, today_w) for w in wk_dates) / len(wk_dates)
+    return {"weeks": weeks, "req": req, "sup": sup, "shortfall": shortfall, "classes": classes,
+            "residual": residual, "too_soon": too_soon, "out": out, "limits": limits, "lead": lead,
+            "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr}
 
 
 @router.post("/api/planning/plan/close-gap")
@@ -950,11 +1009,13 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if not can_see_costs(db, plan["business_area"]):
         raise HTTPException(403, "Costs are visible to planners and admins of this plan's business area only.")
     inputs = load_inputs(db, plan, with_cost=True)
-    h = _hiring_setup(inputs, payload.get("params"))
+    # The same limit-aware solve as the hiring solver (no buffer: cost the gap itself).
+    h = _solve_hiring_plan(inputs, payload.get("params"), no_buffer=True)
     if not h["weeks"]:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    today = dt.date.today()
-    solved = hiring_solver.solve(h["weeks"], h["req"], h["sup"], h["attr_by_week"], h["tw"] + h["nw"], 0.0, monday(today))
+    today = engine.TODAY()
+    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
+              "classes": h["classes"], "too_soon": h["too_soon"]}
     out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
                     h["tw"], h["nw"])
     return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
@@ -982,7 +1043,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     for c in (payload.get("classes") or [])[:100]:
         if not isinstance(c, dict):
             continue
-        start = to_date(c.get("start_week"))
+        start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
         grads = int(to_float(c.get("grads_needed"), 0) or 0)
         if not start or grads <= 0:
             continue

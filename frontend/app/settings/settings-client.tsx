@@ -3,6 +3,7 @@
 import DataUploads from "./DataUploads";
 import CostSettings from "./CostSettings";
 import DimensionSettings from "./DimensionSettings";
+import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
@@ -301,7 +302,8 @@ function canonicalChannel(ch: string) {
 
 const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
-  ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
+  ["settings-supply", "Supply planning"], ["settings-tenure", "Attrition by tenure"], ["settings-hiring-limits", "Hiring limits"],
+  ["settings-leave", "Leave & training calendar"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
   ["settings-cost", "Cost"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
 ];
 
@@ -331,6 +333,7 @@ export default function SettingsClient({
   const [activeTab, setActiveTab] = useState<(typeof FORECAST_TABS)[number]["key"]>("voice");
   const [activeTacticalTab, setActiveTacticalTab] = useState<(typeof TACTICAL_TABS)[number]["key"]>("voice");
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
+  const [supply, setSupply] = useState<SupplyValues>({});
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
@@ -608,6 +611,7 @@ export default function SettingsClient({
     const nestingAht = ensureLength(toNumberList(data.nesting_aht_uplift_pct), nestingWeeks, 0);
     const sdaLogin = ensureLength(toNumberList(data.sda_productivity_pct), sdaWeeks, 100);
     const sdaAht = ensureLength(toNumberList(data.sda_aht_uplift_pct), sdaWeeks, 0);
+    setSupply(pickSupply(data));
 
     setSettings({
       intervalMinutes: Number(data.interval_minutes ?? DEFAULT_SETTINGS.intervalMinutes),
@@ -714,7 +718,8 @@ export default function SettingsClient({
       throughput_nest_pct: settings.throughputNestPct,
       cross_skill_efficiency_pct: settings.crossSkillEfficiencyPct / 100,
       max_lend_pct: settings.maxLendPct / 100,
-      lock_critical_teams: settings.lockCriticalTeams
+      lock_critical_teams: settings.lockCriticalTeams,
+      ...supplyPayload(supply)
     };
 
     const now = new Date();
@@ -1332,6 +1337,14 @@ export default function SettingsClient({
             />
           </div>
         </div>
+
+        <SupplyModelSettings
+          value={supply}
+          onChange={setSupply}
+          scopePayload={scopePayload}
+          workdaysPerWeek={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+          readOnly={Boolean(me) && !canSaveScope}
+        />
 
         <div id="settings-rebalancing" style={{ marginTop: 18 }} className="forecast-section-title">
           Cross-Skill Rebalancing Policy

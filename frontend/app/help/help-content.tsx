@@ -14,6 +14,9 @@ const tocItems = [
   { id: "end-to-end", label: "End-to-End Flow" },
   { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
+  { id: "tenure-attrition", label: "Attrition by Tenure" },
+  { id: "hiring-limits", label: "Hiring Limits in the Solver" },
+  { id: "leave-calendar", label: "Leave and Training Calendar" },
   { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "cost-view", label: "Cost View: FTE in Money (New)" },
@@ -75,11 +78,57 @@ const sections: Section[] = [
       "SDA (phase 2) weeks follow nesting: people count fully in headcount but give the SDA productivity % (and AHT uplift) of their output until the SDA weeks end. With no weekly values set, nesting counts at 50% and SDA at 100%; a week past the last value uses the last value.",
       "Roster agents linked to a new-hire class (Class Ref) with no training/nesting/production dates of their own take the class's dates, so they ramp up with the class instead of counting as fully productive.",
       "Headcount (Planned/Tactical HC) counts nesting staff in full; only Projected Supply is reduced by the ramp-up, which is why supply can be below headcount.",
-      "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
+      "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history. With Settings › Attrition by tenure set, each cohort uses its own tenure band instead (see Attrition by Tenure).",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Actual Agent HC (and BvA Actual FTE) count roster agents in production on each day up to today. For the week or month in progress the figure is the average over the days elapsed so far, not over the whole period; future periods are blank.",
       "Paid hours per FTE per day always come from the plan: FT weekly hours ÷ working days per week (e.g. 37.5 h ÷ 5 = 7.5 h). The day, week and month views therefore agree.",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "tenure-attrition",
+    title: "Attrition by Tenure",
+    body: "New starters leave much faster than experienced agents. Settings › Attrition by tenure (for a business area, site or wider scope, effective-dated like every setting) holds a leaving rate for each tenure band; the default bands are 0–3, 3–6, 6–12 and 12+ months.",
+    bullets: [
+      "Turn it on with 'By tenure band' and type a rate for each band, per week or per year (a yearly rate is divided by 52, like the flat setting). Months become weeks at 52 ÷ 12, so 0–3 months = tenure weeks 1–13, 3–6 = weeks 14–26, 6–12 = weeks 27–52, 12+ = week 53 on.",
+      "Every cohort ages week by week: roster agents from their Hire Date (or, if blank, their training/nesting/production start; no date at all = the longest-serving band), new-hire classes from their training start. Each week a cohort loses its own band's rate, in training and nesting as well as in production.",
+      "Leave it on 'Flat rate' (the default) and nothing changes: plans keep the single Planned attrition % (and Throughput % in training/nesting).",
+      "A week where the planner typed a Planned Attrition % still uses that flat figure for everyone. The what-if Attrition Delta adds its points to every band.",
+      "Plan › Attrition shows Planned Attrition HC (all leavers), Planned Attrition % (the effective rate for the whole team that week), and at the bottom Leavers by band, HC Before Planned Attrition and HC After Tenure Attrition.",
+      "Suggest from history: with a business-area scope, the page counts leavers in the last 52 weeks with a hire and leaving date (attrition upload or plan rosters) and current agents by tenure in the plan rosters, and suggests rate = leavers in the band per week ÷ (agents in the band now + half the band's leavers). Review the suggestion, then Save Settings.",
+      "Worked example: a class of 20 starts on a Monday; 0–3 months at 3% a week, later bands 1%. After week 1: 20 × 0.97 = 19.4 (0.6 leavers). After 13 weeks: 20 × 0.97^13 = 13.46. Week 14 moves to the 3–6 month band: 13.46 × 0.99 = 13.32, so only 0.13 leave that week. The Settings chart shows the same curve for 100 hires (67.3 left after 13 weeks).",
+      "Settings changes (only saved settings change plans): planners for the business area save BA/site scopes; organisation-wide (global or location) settings need a tenant administrator."
+    ]
+  },
+  {
+    id: "hiring-limits",
+    title: "Hiring Limits in the Solver",
+    body: "Settings › Hiring limits tell the Hiring Plan Solver what a site can actually run. Blank means no limit, so without them the solver behaves as before.",
+    bullets: [
+      "Trainer capacity: the most trainees, and/or classes, in training at the same time. Classroom seats: the most trainees in classrooms at once. Classes already in the plan count against both.",
+      "Maximum class size splits a large need into several classes; minimum class size rounds a small need up (the note says so) or, if even that does not fit, leaves the gap open.",
+      "Minimum weeks between class starts, the allowed start weekdays (the class starts on the first ticked day of its week) and blackout weeks (no class starts) move classes to an earlier week; the note says 'brought forward N weeks'.",
+      "Recruiting lead time: weeks from requisition to class start, counted from today, so no class is recommended to start sooner than that.",
+      "How it works: for each short week, the ideal class starts training + nesting weeks earlier. If that start is blocked, the solver tries earlier weeks down to the earliest allowed start, adding classes until the week is covered. Whatever is left is reported with the limit that bound, grouped into week ranges, e.g. 'trainer capacity in weeks 10–14'.",
+      "Attrition: the typed weekly % if given; else the plan's tenure bands (people leave during training and nesting too, so classes are sized up); else the plan's planned attrition from production on.",
+      "Worked example: 10 FTE short from week 6, 2 training + 2 nesting weeks, trainer capacity 6. The ideal class starts in week 2 but only 6 fit (they train in weeks 2–3). A week-1 start would overlap week 2, which is full, so the other 4 start in week 0. With a 1-week recruiting lead time week 0 is not allowed, so weeks 6 and 7 stay 4 FTE short and the result names 'trainer capacity' for those two weeks (shown as ISO week numbers with dates); a week-4 class closes week 8 onward.",
+      "With tenure attrition at 3% a week, 10 graduates after 4 weeks of training + nesting need ceil(10 ÷ 0.97^4) = ceil(11.3) = 12 starters.",
+      "Recommend is read-only analysis (it never sends a plan back to Draft); Apply as classes adds the classes and does."
+    ]
+  },
+  {
+    id: "leave-calendar",
+    title: "Leave and Training Calendar",
+    body: "Settings › Leave and training calendar turns the annual leave allowance and scheduled training into weekly shrinkage, so busy and quiet leave weeks show up in the requirement.",
+    bullets: [
+      "Annual leave allowance: days per FTE per year, placed on the working days of the leave year (choose the month it starts). Public holidays from the Holidays list for the scope and non-working days get no leave.",
+      "Monthly phasing gives each month a relative weight (2 = twice as much leave per day as 1, 0 = none). Leave peaks (e.g. school holidays) multiply the weight for their dates. Peak blackout periods allow no leave. 'Most of the team on leave on any day' caps a day; the excess moves to other days.",
+      "Planned Leave % for a week = leave days placed in that week ÷ working days per week. Training % = Σ events (hours per FTE per week × share of agents × share of the week's working days covered) ÷ FT weekly hours.",
+      "When a calendar is set, the channel shrinkage % in Settings is the Other shrinkage (breaks, sickness, coaching), and Planned Shrinkage = Other + Planned Leave + Training. Plan › Shrinkage shows the three rows under Planned Shrinkage %. No calendar = the flat % as before.",
+      "Validation: the whole allowance is always placed over the year unless blackouts and the daily cap leave no room; then Settings and the plan's Shrinkage tab warn how many days cannot be placed.",
+      "Worked example: 26 days, 5-day weeks, 2030 with New Year's Day as a holiday = 260 working days, so 0.1 day of leave per working day = 10% in a normal week. With 30% other shrinkage, Planned Shrinkage = 40%, and 10 productive FTE need 10 ÷ 0.6 = 16.7 FTE. Black out one week and the other weeks get 26 ÷ 255 = 10.2%; double the weight of one school-holiday week and that week gets 2 × 26 ÷ 265 = 19.6%.",
+      "Training example: a 4-hour product briefing per week for half the team = 4 × 50% ÷ 40 h = 5% for that week; if it runs Wednesday to Friday only, 3/5 of that = 3%.",
+      "The Settings chart previews the weekly leave and training % for a year (use the year buttons) before you save."
     ]
   },
   {
@@ -100,7 +149,7 @@ const sections: Section[] = [
       "Rebalancing dials: Cross-Skill Efficiency % (how productive borrowed staff are), Max Lend % (most of a team you will lend), Apply backlog to next week (Back Office: adds the projected carried backlog to the requirement), Enable cross-skill borrowing/lending and Lock Critical Teams (never lend from them). Preview Rebalance shows the suggested moves without changing anything.",
       "Saved Scenarios: type a name and click Save current dials. Apply puts a scenario's dials back; Delete removes it; Compare scenarios opens a table of every scenario against the baseline (no dials), with the difference under each value.",
       "Risk-Based Staffing: Compute risk band shows the FTE you would need to staff for busier-than-forecast weeks (P75, P90, P95). Leave Demand CV blank to use this team's own forecast accuracy.",
-      "Hiring Plan Solver: enter training weeks, nesting weeks, buffer % and weekly attrition %, then Recommend hiring plan. It suggests class start weeks and sizes that close the shortfall in time. Short weeks that come before a class starting now could be productive are listed separately: cover those with overtime, borrowing or other levers. Apply as classes adds the suggestions to the New Hire tab.",
+      "Hiring Plan Solver: enter training weeks, nesting weeks, buffer % and weekly attrition %, then Recommend hiring plan. It suggests class start dates and sizes that close the shortfall in time, within the site's hiring limits (Settings › Hiring limits). Weeks it cannot close are listed with the limit that stopped it, e.g. 'trainer capacity in weeks 10–14'. Short weeks that come before a class starting at the earliest allowed start could be productive are listed separately: cover those with overtime, borrowing or other levers. Apply as classes adds the suggestions to the New Hire tab.",
       "Monte Carlo (Demand Risk): Run simulation draws thousands of possible demand outcomes and shows the chance that current supply covers demand and the range of FTE needed.",
       "Segment: an optional label (e.g. Tenured, Spanish, Premier) used to filter plans in the Planning Workspace. It does not change any numbers.",
       "Approval: planners click Submit for approval and can Withdraw submission while it waits. Admins for the business area Approve, Reject or Reopen; whoever submitted a plan cannot approve or reject it.",
