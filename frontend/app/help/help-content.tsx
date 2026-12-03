@@ -16,6 +16,8 @@ const tocItems = [
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
   { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
+  { id: "cost-view", label: "Cost View: FTE in Money (New)" },
+  { id: "sl-supply", label: "Service Level at Projected Supply (New)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
@@ -168,6 +170,39 @@ const sections: Section[] = [
     ]
   },
   {
+    id: "cost-view",
+    title: "Cost View: FTE in Money (New)",
+    body:
+      "Puts a price on the plan so finance can sign it off. Costs are only shown to planners and admins of the plan's business " +
+      "area (viewers and recruiters never see them, and the database does not return cost settings to them). Until a loaded " +
+      "cost per FTE applies to a plan its Cost rows are empty, and no FTE number on any plan changes.",
+    bullets: [
+      "Set up (Settings › Cost): loaded annual cost per FTE (salary + on-costs, full-time; part-timers count pro rata by weekly hours), overtime hourly rate or a premium over the base hourly rate (default ×1.5), the maximum overtime as % of supply hours (default 10%), cost per hire (recruiting + training), agency cost per FTE-hour or per FTE-week, and the currency (e.g. UK sites GBP, India sites INR). Each save is a version effective from its date.",
+      "Scopes, least to most specific: Organisation-wide → Site → Business area → Business area at a site. Organisation-wide and site figures, the reporting currency and the conversion rates (value of 1 unit in the reporting currency, e.g. 1 INR = 0.0095 GBP) are set by a tenant administrator; business-area figures by a planner in that business area.",
+      "Rates: weekly cost per FTE = annual ÷ 52; daily = annual ÷ 364; base hourly = annual ÷ 52 ÷ the plan's FT weekly hours; overtime hourly = the overtime rate, or base hourly × premium; agency hourly = the hourly rate, or the weekly rate ÷ FT weekly hours.",
+      "Cost rows on the plan page (Cost card under the Upper Summary, in the plan's currency): Supply Cost = FTE in production × daily cost, day by day; Overtime Cost = overtime hours × overtime rate; Hiring Cost = new hires × cost per hire on the day their class starts + trainees and nesting agents × daily cost; Total Cost = Supply + Overtime + Hiring; Cost of FTE Gap = shortfall FTE × daily cost × days; Budgeted Cost = budgeted FTE × daily cost × days (where a budget exists); Actual Cost = actual FTE × daily cost × days; Actual vs Budget Cost = Actual − Budgeted. Because rows are summed day by day, the days of a week add up to the week and the weeks to the month.",
+      "Worked example (one week, UK site): 10 agents in production, loaded cost £36,400 a year → £100 a day, £700 a week, £17.50 an hour on 40 h. Supply Cost = 10 × £700 = £7,000. 80 overtime hours at ×1.5 = 80 × £26.25 = £2,100. A class of 2 starts training: 2 × £1,000 cost per hire + 2 × 7 days × £100 trainee pay = £3,400. Total = £12,500. Required 20 FTE vs supply 12 → Cost of FTE Gap = 8 × £700 = £5,600.",
+      "Close the gap (button on the Cost card): the cost of covering the plan's shortfall from this week on, four ways, side by side: (a) hiring, using the hiring solver's classes, so weeks nearer than training + nesting cannot be covered and new hires stay on the payroll to the end of the plan; (b) overtime, capped at the maximum overtime % of supply hours each week; (c) agency, from its lead time; (d) a blend that hires only when that is cheaper per FTE-week than the cheapest stop-gap, then fills each week with the cheaper of overtime (to its cap) and agency. Each option shows its cost (and in the reporting currency), FTE-weeks covered, and weeks not fully covered in time. It is analysis only: nothing is saved and a submitted or approved plan stays as it is.",
+      "Worked example: 12 FTE short for 8 weeks (weeks 9–16 of a 16-week plan, 100 FTE supply), £30,000 a year (£576.92 a week), 37.5 h week (£15.38 an hour), overtime ×1.5 = £23.08/h capped at 10%, agency £24/h, cost per hire £2,500, 4 weeks training + 2 nesting. (a) Hire 12: 12 × £2,500 = £30,000 + training and nesting pay 12 × £576.92 × 6 = £41,538 + pay in production 12 × £576.92 × 8 = £55,385 → £126,923 for 96 FTE-weeks (£1,322 per FTE-week). (b) Overtime: 12 × 37.5 = 450 h needed a week but only 10% × 100 × 37.5 = 375 h allowed → 3,000 h × £23.08 = £69,231, covering 80 FTE-weeks; 2 FTE stay uncovered in all 8 weeks. (c) Agency: 3,600 h × £24 = £86,400 for all 96 FTE-weeks. (d) Blend: hiring costs more per FTE-week than overtime (£865), so overtime to its cap (£69,231) + agency for the other 2 FTE (2 × 37.5 h × 8 × £24 = £14,400) = £83,631 for all 96 FTE-weeks. If the gap lasted to the end of a long plan, hiring would win, because pay is cheaper than overtime or agency once the one-off cost is spread.",
+      "Scenarios and compare: Compare scenarios adds Total cost and Cost of the FTE gap per scenario with the difference from the baseline; Compare plans adds both plans' total cost in the reporting currency and the difference. Business-area roll-ups show the Cost rows summed in the reporting currency (a plan without a conversion rate is listed as not included). The Excel export adds a COST sheet for planners and admins only."
+    ]
+  },
+  {
+    id: "sl-supply",
+    title: "Service Level at Projected Supply (New)",
+    body:
+      "Staffing to target in reverse: instead of 'how many people do we need for 80/20?', 'what service level and speed of answer " +
+      "does the supply we have give?'. Shown on Volume Based Voice and Chat plans, and Outbound plans on the Erlang dialler model, " +
+      "at day, week and month grain.",
+    bullets: [
+      "Rows: SL @ Projected Supply %, ASA @ Projected Supply (s) and SL Gap vs Target (pts) = SL − target, under Projected Service Level. They also appear in the summary chart's hover read-out.",
+      "Method: productive agent-hours per week = (projected supply FTE × FT weekly hours + overtime hours) × (1 − shrinkage), the same hours as the Projected Supply HC row. They are scheduled to the forecast's shape: each day gets a share in proportion to its required hours and, with interval demand, each interval in proportion to its required agents. Erlang C then gives each interval's (or, for daily/weekly/monthly volume, each day's) SL and ASA; periods are contact-weighted averages.",
+      "Worked example: 384 calls on a Monday, AHT 300 s, 8 open hours of 60-minute intervals → 48 calls an hour = 4 Erlangs. Supply 1.25 FTE × 40 h × (1 − 20% shrinkage) = 40 productive hours → 5 agents an hour. Erlang C: P(wait) = 0.554, SL(20 s) = 1 − 0.554 × e^(−(5 − 4) × 20 / 300) = 48.2%, ASA = 0.554 × 300 ÷ (5 − 4) = 166 s; gap to an 80% target = −31.8 points.",
+      "Chat uses AHT ÷ concurrency; Outbound uses connected calls and its abandon target (answered within 2 seconds). Agents are whole people, so a fraction of an agent is dropped. ASA is blank when the supply is below the workload in some interval (the queue would never clear).",
+      "Projected Service Level (the older row) spreads supply evenly over the open hours and is kept unchanged. Back Office already reports its service level as % of items worked within the TAT at projected supply (Projected Service Level), so no extra rows are added there."
+    ]
+  },
+  {
     id: "capacity-overview",
     title: "Capacity Planning Overview",
     body: "Planning Workspace manages plans across business areas and tracks history.",
@@ -317,7 +352,8 @@ const sections: Section[] = [
       "Viewer: read plans, dashboards and reference data of the business areas granted, plus organisation-wide data (global settings, holidays, shrinkage) that plans need; use the Staffing Calculator. Personal details in rosters and the headcount file (names, employee IDs, managers) are hidden from viewers.",
       "Planner: everything a Viewer can do, plus create/edit plans and upload business-area data (volumes, FTE demand, budgets, attrition, team settings and holidays), for the business areas granted.",
       "Admin: everything a Planner can do, plus delete any plan and approve/reject plans (not ones they submitted). A business-area admin can tag scopes of their own business area with dimension values.",
-      "Tenant administrator (Admin for all business areas): the only role that can change organisation-wide data: the shift schedule, headcount file, new-hire register, global or location settings and holidays, organisation-wide shrinkage, attrition and volume uploads, and the list of plan dimensions. Other people see these controls disabled with a note."
+      "Tenant administrator (Admin for all business areas): the only role that can change organisation-wide data: the shift schedule, headcount file, new-hire register, global or location settings and holidays, organisation-wide shrinkage, attrition and volume uploads, and the list of plan dimensions. Other people see these controls disabled with a note.",
+      "Costs (Settings › Cost, the plan's Cost card, close-the-gap, cost in compare, roll-ups and exports): planners and admins of the plan's business area only; viewers and recruiters never see them. Organisation-wide and site costs, the reporting currency and conversion rates: tenant administrator; business-area costs: a planner in that business area."
     ]
   },
   {
