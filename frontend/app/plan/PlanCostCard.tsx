@@ -236,7 +236,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
                     {rows.map(([label, cell]) => (
                       <tr key={label}>
                         <th scope="row" className="pcmp-sticky pcmp-metric">{label}</th>
-                        {options.map((o) => <td key={o.key} style={label === "How" ? { whiteSpace: "normal", textAlign: "left", verticalAlign: "top", minWidth: 200 } : undefined}>{cell(o)}</td>)}
+                        {options.map((o) => <td key={o.key} style={label === "How" ? { whiteSpace: "normal", textAlign: "left", verticalAlign: "top", minWidth: 220, maxWidth: 280, width: 260 } : undefined}>{cell(o)}</td>)}
                       </tr>
                     ))}
                   </tbody>
