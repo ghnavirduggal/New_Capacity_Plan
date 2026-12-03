@@ -1192,7 +1192,7 @@ AHT_VOLUME = {"Forecast AHT/SUT": "Forecast", "Actual AHT/SUT": "Actual Volume",
               "AHT/SUT": "Billable Txns"}
 RATIO_OF_SUMS = {"Recruitment Achievement": ("Actual New Hire HC (#)", "Planned New Hire HC (#)"),
                  "Seat Utilization %": ("Seats Required (#)", "Seats Available (#)")}
-RATE_WORDS = ("%", "Ratio", "Service Level", "Occupancy")
+RATE_WORDS = ("%", "Ratio", "Service Level", "Occupancy", "ASA", "Gap vs Target")
 RATE_INPUTS = {"Shrinkage", "Training", "Efficiency"}   # percentages typed into FTE/billable plans
 
 

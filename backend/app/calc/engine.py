@@ -36,7 +36,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..erlang import required_agents, service_level
+from ..erlang import average_speed_of_answer, required_agents, service_level
 from .util import (
     canon_channel,
     detect_grain,
@@ -1473,6 +1473,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             cap, sl = _voice_capacity(ctx, dem, supply, ids, grain)
         up["Projected Handling Capacity (#)"] = cap
         up["Projected Service Level"] = sl
+        sl_supply = _sl_at_supply(ctx, dem, sup, ot_day, ids, grain)
+        if sl_supply:
+            up.update(sl_supply)
     elif ptype == "Billable Hours Based":
         up["Billable FTE Required (#)"] = req_prod
         up["Headcount Required With Shrinkage (#)"] = req_total
@@ -1497,6 +1500,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         up["FTE Over/Under vs Budgeted"] = {p: (supply[p] - budget_fte[p]) if p in budget_fte else None for p in ids}
         up["Hiring Need (#)"] = {p: max(-over[p], 0.0) for p in ids}
     upper_spec = list(UPPER_SPEC[ptype])
+    if SL_SUPPLY_ROWS[0] in up:
+        at = upper_spec.index("Projected Service Level") + 1
+        upper_spec[at:at] = SL_SUPPLY_ROWS
     if "FTE Required @ Queue" in up and _plan_option(ctx.plan, "upper_options", "req_queue"):
         upper_spec.insert(upper_spec.index("FTE Required @ Actual Volume") + 1, "FTE Required @ Queue")
     upper_rows = _grid(upper_spec, up, ids)
@@ -1713,6 +1719,121 @@ def _voice_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: list[s
         else:
             sl[p] = service_level(int(math.floor(agents)), traffic, a, float(to_float(s.get("sl_seconds"), 20) or 20)) * 100.0
     return cap, sl
+
+
+SL_SUPPLY_ROWS = ["SL @ Projected Supply %", "ASA @ Projected Supply (s)", "SL Gap vs Target (pts)"]
+
+
+def _sl_channel(ctx: Ctx) -> str | None:
+    """Channel kind the staff-to-target service level applies to: a single-channel
+    Volume Based Voice or Chat plan, or Outbound on the Erlang dialler model.
+    Back Office already reports its service level as % within TAT."""
+    if ctx.ptype != "Volume Based" or len(ctx.channels) != 1:
+        return None
+    kind = channel_kind(ctx.channels[0])
+    if kind in ("voice", "chat"):
+        return kind
+    if kind == "ob" and ob_model(ctx.settings(ctx.span.days[0])) == "erlang":
+        return kind
+    return None
+
+
+def _erlang_at(agents: float, traffic: float, aht: float, sl_sec: float) -> tuple[float, float]:
+    """(service level, ASA seconds) for a fractional number of agents: Erlang needs whole
+    agents, so the fraction is dropped (a part-agent cannot take a call)."""
+    n = int(math.floor(max(agents, 0.0) + 1e-9))
+    return service_level(n, traffic, aht, sl_sec), average_speed_of_answer(n, traffic, aht)
+
+
+def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, float], ids: list[str],
+                  grain: str) -> dict[str, dict[str, Any]] | None:
+    """Service level and ASA the projected supply gives ("staff to target" in reverse).
+
+    1. Productive agent-hours per week = sum over its days of
+       (supply FTE x FT weekly hours / 7 + overtime hours) x (1 - shrinkage),
+       the same hours the "Projected Supply HC" row stands for.
+    2. They are scheduled to the forecast's shape: each day of the week gets a share in
+       proportion to its required productive hours, and within a day with interval
+       demand, each interval in proportion to its required agents.
+    3. Erlang C per interval (or, for daily/weekly/monthly volume, per day with the
+       contacts spread evenly over the open hours) gives SL and ASA; periods are
+       contact-weighted averages. ASA is blank when any contacts face an unstable
+       queue (fewer agents than the workload).
+    """
+    kind = _sl_channel(ctx)
+    if kind is None:
+        return None
+    days = ctx.span.days
+    agent_h: dict[dt.date, float] = {}
+    for w in ctx.span.weeks:
+        wk = [w + dt.timedelta(days=i) for i in range(7)]
+        hours = 0.0
+        for d in wk:
+            base = max(sup.production.get(d, 0.0) - sup.sda_loss.get(d, 0.0), 0.0) + sup.nesting_eff.get(d, 0.0)
+            hours += (base * ctx.ft_hours / 7.0 + ot_day.get(d, 0.0)) * (1 - ctx.shrink(d))
+        need = {d: dem.prod_hours.get(d, 0.0) for d in wk}
+        tot = sum(need.values())
+        for d in wk:
+            agent_h[d] = hours * need[d] / tot if tot > 0 else 0.0
+    num_sl = {p: 0.0 for p in ids}
+    num_asa = {p: 0.0 for p in ids}
+    num_tgt = {p: 0.0 for p in ids}
+    wsum = {p: 0.0 for p in ids}
+    unstable = {p: False for p in ids}
+    fc = dem.fw_day.get("Connected Contacts (#)" if kind == "ob" else "Forecast", {})
+    aht_day = dem.fw_avg.get("Forecast AHT/SUT", {})
+    for d in days:
+        p = period_of(d, grain)
+        if p not in wsum:
+            continue
+        s = ctx.settings(d)
+        ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+        if kind == "ob":
+            target = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
+            sl_sec = OB_ANSWER_SECONDS
+        else:
+            target = frac(s.get("target_sl"), 0.8) or 0.8
+            sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
+        points: list[tuple[float, float, float, float]] = []  # (contacts, agents, traffic, aht)
+        slots = {i: v for i, v in (dem.interval.get(d) or {}).items() if v.get("_traffic")}
+        if slots:
+            req = sum(v.get("Agents Required (#)", 0.0) for v in slots.values())
+            for v in slots.values():
+                agents = agent_h.get(d, 0.0) * (v.get("Agents Required (#)", 0.0) / req if req else 0.0) / (ivl_min / 60.0)
+                contacts = v["_traffic"] * ivl_min * 60.0 / v["_aht"]
+                points.append((contacts, agents, v["_traffic"], v["_aht"]))
+            sl_sec = next(iter(slots.values())).get("_sl_seconds", sl_sec)
+        else:
+            vol = fc.get(d, 0.0)
+            vw = aht_day.get(d)
+            if vol <= 0 or not vw or not vw[1]:
+                continue
+            aht = vw[0] / vw[1]
+            if kind == "chat":
+                aht /= float(to_float(s.get("chat_concurrency"), 1.5) or 1.5)
+            aht = max(aht, 1.0)
+            open_h = float(to_float(s.get("ob_hours_per_day" if kind == "ob" else "open_hours_per_day"), 8.0 if kind == "ob" else 10.0)
+                           or 10.0)
+            n_ivl = max(open_h * 60.0 / ivl_min, 1.0)
+            traffic = vol / n_ivl * aht / (ivl_min * 60.0)
+            points.append((vol, agent_h.get(d, 0.0) / max(open_h, 1e-9), traffic, aht))
+        for contacts, agents, traffic, aht in points:
+            if contacts <= 0:
+                continue
+            sl_v, asa_v = _erlang_at(agents, traffic, aht, sl_sec)
+            wsum[p] += contacts
+            num_sl[p] += contacts * sl_v
+            num_tgt[p] += contacts * target
+            if math.isinf(asa_v):
+                unstable[p] = True
+            else:
+                num_asa[p] += contacts * asa_v
+    sl = {p: (num_sl[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids}
+    return {
+        SL_SUPPLY_ROWS[0]: sl,
+        SL_SUPPLY_ROWS[1]: {p: (num_asa[p] / wsum[p]) if wsum[p] and not unstable[p] else None for p in ids},
+        SL_SUPPLY_ROWS[2]: {p: (sl[p] - num_tgt[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids},
+    }
 
 
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None) -> dict:
