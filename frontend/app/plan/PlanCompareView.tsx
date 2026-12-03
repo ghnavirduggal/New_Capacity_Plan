@@ -38,7 +38,8 @@ export default function PlanCompareView({
   intervalDate,
   intervalOptions = [],
   onIntervalDateChange,
-  busy = false
+  busy = false,
+  grains = ["interval", "day", "week", "month"]
 }: {
   current: Row[];
   compare: Row[];
@@ -50,6 +51,8 @@ export default function PlanCompareView({
   intervalOptions?: Array<{ value: string; label: string }>;
   onIntervalDateChange?: (d: string) => void;
   busy?: boolean;
+  /** Grains offered (a baseline is stored at week and month only). */
+  grains?: CompareGrain[];
 }) {
   const unit = GRAIN_LABEL[grain];
   const [mode, setMode] = useState<"side" | "delta">("side");
@@ -135,7 +138,7 @@ export default function PlanCompareView({
       {onGrainChange ? (
         <div className="pcmp-tools">
           <div className="seg-toggle" role="group" aria-label="Compare by">
-            {(["interval", "day", "week", "month"] as CompareGrain[]).map((g) => (
+            {grains.map((g) => (
               <button key={g} type="button" className={grain === g ? "on" : ""} aria-pressed={grain === g} disabled={busy}
                 onClick={() => onGrainChange(g)}>
                 {g[0].toUpperCase() + g.slice(1)}
