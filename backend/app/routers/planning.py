@@ -468,7 +468,7 @@ def plan_dataflow(plan_id: int, db: Db = Depends(get_db)) -> dict:
             "attrition": {"page": "Upload Shrinkage (attrition)", **span(inp.attrition_weekly, "week")},
             "holidays": {"page": "Settings › Data uploads (Holidays)", "rows": len(inp.holidays)},
             "roster": {"page": "Plan > Employee Roster", "rows": len(inp.roster)},
-            "schedule": {"page": "Employee Roster (shifts)", **span(inp.schedule, "date")},
+            "schedule": {"page": "Settings › Data uploads (Shift schedule)", **span(inp.schedule, "date")},
             "new_hire_classes": {"page": "Plan > New Hire", "rows": len(inp.classes),
                                  "grads": sum(to_float(c.get("grads_needed"), 0.0) or 0.0 for c in inp.classes)},
             "grid_overrides": {"page": "Plan grid edits", **{t: sum(len(v) for v in m.values()) for t, m in inp.overrides.items()}},

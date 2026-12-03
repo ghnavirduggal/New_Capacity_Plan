@@ -19,7 +19,7 @@ import { parseFile } from "../../lib/parse";
 
 type ScopeMode = "global" | "location" | "hier";
 type Scope = { location: string; businessArea: string; subBusinessArea: string; channel: string; site: string };
-type ItemKey = "volume" | "fte_demand" | "billable" | "budget" | "holidays" | "headcount";
+type ItemKey = "volume" | "fte_demand" | "billable" | "budget" | "holidays" | "headcount" | "shift";
 
 const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boolean }> = [
   { key: "volume", label: "Volume & AHT/SUT", help: "Calls, chats or items with handle time, by interval or day: forecast, actual or tactical. Feeds Volume Based plans.", needsHier: true },
@@ -27,6 +27,7 @@ const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boole
   { key: "billable", label: "Billable hours / transactions", help: "Billable hours, transactions or FTE by day or week. Feeds Billable Hours and Billable Transaction plans.", needsHier: true },
   { key: "budget", label: "Budget", help: "Weekly budgeted headcount and AHT/SUT. Feeds Budget vs Actual and the budget variance alert.", needsHier: true },
   { key: "holidays", label: "Holidays", help: "Non-working dates for the chosen scope (global, location or team). Demand is not spread onto holidays.", needsHier: false },
+  { key: "shift", label: "Shift schedule (optional)", help: "Who works which hours on which day (one row per agent, one column per date: 09:00-17:30, Leave). Shows scheduled vs required agents in the interval view, and maps leavers to business areas for attrition.", needsHier: false },
   { key: "headcount", label: "Headcount hierarchy", help: "Organisation file (BRID, business area, LOB, site…). Drives the business area / LOB / site pickers everywhere.", needsHier: false }
 ];
 const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", Chat: "chat", Outbound: "ob" };
@@ -97,6 +98,9 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/holidays?${q}`)).rows ?? [] });
       } else if (item === "headcount") {
         setCurrent({ rows: (await apiGet<{ rows: any[] }>("/api/forecast/headcount?rows=50")).rows ?? [] });
+      } else if (item === "shift") {
+        const r = await apiGet<{ wide: any[]; long: any[] }>("/api/forecast/roster");
+        setCurrent({ rows: r.wide ?? [] });
       }
     } catch {
       setCurrent(null);
@@ -121,6 +125,9 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         t = (await apiGet<{ rows: any[] }>(`/api/demand/template?grain=${grain}&channel=${encodeURIComponent(channel || "Voice")}`)).rows;
       } else if (item === "headcount") {
         t = (await apiGet<{ rows: any[] }>("/api/forecast/headcount/template")).rows;
+      } else if (item === "shift") {
+        const q = new URLSearchParams({ start: mondayIso(1), end: dayIso(13), sample: "true" });
+        t = (await apiGet<{ rows: any[] }>(`/api/forecast/roster/template?${q}`)).rows;
       }
       downloadCsv(`${item}_template.csv`, t);
     } catch (e: any) {
@@ -137,6 +144,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       if (item === "volume" || item === "billable") {
         const kind = `${CH_KIND[channel] ?? "voice"}_${series}`;
         setPreview((await apiPost<{ rows: any[] }>("/api/uploads/timeseries/preview", { kind, rows: parsed })).rows);
+      } else if (item === "shift") {
+        setPreview((await apiPost<{ rows: any[] }>("/api/forecast/roster/normalize", { rows: parsed })).rows.slice(0, 200));
       } else if (item === "fte_demand") {
         const r = await apiPost<{ rows: any[]; grain: string }>("/api/demand/preview", { scope: { channel }, rows: parsed, default_shrinkage_pct: defaultShrink });
         setPreview(r.rows.map(({ _grain, _given, _shrink_source, ...rest }) => ({ ...rest, grain: _grain, supplied: _given })));
@@ -164,6 +173,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         await apiPost("/api/forecast/budget", { scope: hier, rows });
       } else if (item === "holidays") {
         await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
+      } else if (item === "shift") {
+        await apiPost("/api/forecast/roster", { wide: rows });
       } else if (item === "headcount") {
         await apiPost("/api/forecast/headcount", { rows });
         window.dispatchEvent(new Event("cap:settings-updated"));
@@ -222,6 +233,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
           <p className="forecast-muted hub-hint">
             Volume and billable figures for the same dates are kept together: “Add / update rows” changes only the columns in your file;
             “Replace existing” clears this scope&apos;s {series} series first.
+          </p>
+        ) : null}
+        {item === "shift" ? (
+          <p className="forecast-muted hub-hint">
+            Saving replaces the whole schedule for the organisation. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
+            counts as supply). Only needed if you look at the interval view of voice/chat plans or upload attrition from raw files.
           </p>
         ) : null}
         {item === "fte_demand" ? (
@@ -297,8 +314,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         ) : null}
 
         <p className="forecast-muted hub-hint" style={{ marginTop: 16 }}>
-          Shrinkage, attrition and shift rosters are uploaded on <Link className="link-button" href="/shrinkage">Upload Shrinkage</Link> and{" "}
-          <Link className="link-button" href="/roster">Employee Roster</Link>, because they convert raw WFM exports.
+          Shrinkage and attrition are uploaded on <Link className="link-button" href="/shrinkage">Upload Shrinkage</Link>, because it converts raw WFM exports.
         </p>
       </div>
     </div>
