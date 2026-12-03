@@ -489,7 +489,7 @@ def test_backoffice_and_outbound_model_settings_drive_compute(client):
         "rows": [{"week": w, "items": 0, "sut_sec": 360} for w in weeks]}).status_code == 200
     r = client.post("/api/forecast/settings", headers=ALICE, json={
         "scope": {**scope, "channel": "Back Office"}, "effective_date": "2020-01-06",
-        "settings": {"bo_capacity_model": "tat", "bo_tat_days": 5, "bo_opening_backlog": 700, "bo_hours_per_day": 8}})
+        "settings": {"bo_capacity_model": "tat_window", "bo_tat_days": 5, "bo_opening_backlog": 700, "bo_hours_per_day": 8}})
     assert r.status_code == 200, r.text
     fw = run(bo)["data"]["tables"]["fw"]
     assert next(x for x in fw if x["metric"] == "Backlog (Items)")[MON] == pytest.approx(700)

@@ -434,10 +434,22 @@ def test_bo_linear_default_is_unchanged_same_day_workload():
     assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W1)] == 0
 
 
+def test_bo_legacy_tat_setting_reads_as_linear():
+    """Older Settings pages saved bo_capacity_model="tat" on every save while it did nothing;
+    that value must keep today's same-day (Linear) numbers. Only "tat_window" selects TAT."""
+    ts = {"bo_forecast": [{"date": iso(W0 + 4 * DAY), "items": 1000, "sut_sec": 360}]}
+    legacy = row(compute(inputs(bo_plan(), settings={**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5}, timeseries=ts)),
+                 "upper", "FTE Required @ Forecast Volume")
+    linear = row(compute(inputs(bo_plan(), settings=BO_S, timeseries=ts)), "upper", "FTE Required @ Forecast Volume")
+    # All 158.73 paid hours land in Friday's week: 158.73 / 40 = 3.97 FTE in W0, none in W1.
+    assert legacy[iso(W0)] == pytest.approx(linear[iso(W0)]) == pytest.approx(3.97, abs=0.01)
+    assert legacy[iso(W1)] == pytest.approx(0.0, abs=0.01)
+
+
 def test_bo_tat_spreads_work_over_the_tat_window():
     """TAT 5 days: Friday's items may be worked Fri–Thu, so 1/5 lands in W0 and 4/5 in W1."""
     ts = {"bo_forecast": [{"date": iso(W0 + 4 * DAY), "items": 1000, "sut_sec": 360}]}
-    s = {**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5, "bo_opening_backlog": 0}
+    s = {**BO_S, "bo_capacity_model": "tat_window", "bo_tat_days": 5, "bo_opening_backlog": 0}
     res = compute(inputs(bo_plan(), settings=s, timeseries=ts))
     req = row(res, "upper", "FTE Required @ Forecast Volume")
     # 158.73 paid hours in total (see the linear test): W0 = 158.73 / 5 / 40 = 0.794; W1 = 4 × that = 3.175.
@@ -456,7 +468,7 @@ def test_bo_tat_steady_flow_matches_linear():
     work deferred into it (days before the plan start are assumed to run at the first day's rate)."""
     ts = {"bo_forecast": [{"week": iso(w), "items": 5000, "sut_sec": 360} for w in (W0, W1, W2, W3)]}
     lin = compute(inputs(bo_plan(weeks=4), settings=BO_S, timeseries=ts))
-    tat = compute(inputs(bo_plan(weeks=4), settings={**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5}, timeseries=ts))
+    tat = compute(inputs(bo_plan(weeks=4), settings={**BO_S, "bo_capacity_model": "tat_window", "bo_tat_days": 5}, timeseries=ts))
     # 5000 × 0.1 h ÷ 0.9 ÷ 0.7 ÷ 40 = 19.84 FTE every week.
     for w in (W0, W1, W2, W3):
         assert row(lin, "upper", "FTE Required @ Forecast Volume")[iso(w)] == pytest.approx(19.84, abs=0.01)
@@ -465,7 +477,7 @@ def test_bo_tat_steady_flow_matches_linear():
 
 def test_bo_tat_and_whatif_volume_dial():
     ts = {"bo_forecast": [{"week": iso(w), "items": 5000, "sut_sec": 360} for w in (W0, W1)]}
-    s = {**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5}
+    s = {**BO_S, "bo_capacity_model": "tat_window", "bo_tat_days": 5}
     res = compute(inputs(bo_plan(), settings=s, timeseries=ts), whatif={"vol_delta": 10})
     assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(19.84 * 1.1, abs=0.01)
 
@@ -576,7 +588,7 @@ def test_outbound_erlang_dialler_model():
 
 
 def test_new_model_settings_leave_voice_and_chat_alone():
-    s = {"bo_capacity_model": "tat", "bo_opening_backlog": 500, "ob_capacity_model": "erlang", "ob_connect_rate": 0.3}
+    s = {"bo_capacity_model": "tat_window", "bo_opening_backlog": 500, "ob_capacity_model": "erlang", "ob_connect_rate": 0.3}
     for ch, kind in (("Voice", "voice"), ("Chat", "chat")):
         ts = {f"{kind}_forecast": [{"week": iso(W0), "volume": 1000, "aht_sec": 300}]}
         p = plan(ptype="Volume Based", channel=ch)

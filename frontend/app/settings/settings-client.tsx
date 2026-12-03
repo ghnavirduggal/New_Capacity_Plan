@@ -615,9 +615,11 @@ export default function SettingsClient({
       obShrinkPct: pct2((data.ob_shrinkage_pct ?? DEFAULT_SETTINGS.obShrinkPct / 100) * 100),
       utilChatPct: pct2((data.util_chat ?? DEFAULT_SETTINGS.utilChatPct / 100) * 100),
       chatConcurrency: Number(data.chat_concurrency ?? DEFAULT_SETTINGS.chatConcurrency),
-      boCapacityModel: (["tat", "erlang"].includes(String(data.bo_capacity_model || "").toLowerCase())
-        ? String(data.bo_capacity_model).toLowerCase()
-        : "linear") as SettingsState["boCapacityModel"],
+      // "tat_window" is the TAT model; a bare "tat" was saved by older versions of this page and means Linear.
+      boCapacityModel: (() => {
+        const m = String(data.bo_capacity_model || "").toLowerCase();
+        return m === "tat_window" ? "tat" : m === "erlang" ? "erlang" : "linear";
+      })() as SettingsState["boCapacityModel"],
       boOpeningBacklog: Number(data.bo_opening_backlog ?? DEFAULT_SETTINGS.boOpeningBacklog) || 0,
       obCapacityModel: String(data.ob_capacity_model || "").toLowerCase() === "erlang" ? "erlang" : "linear",
       obConnectRatePct: pct2((data.ob_connect_rate ?? DEFAULT_SETTINGS.obConnectRatePct / 100) * 100),
@@ -674,7 +676,7 @@ export default function SettingsClient({
       ob_shrinkage_pct: settings.obShrinkPct / 100,
       util_chat: settings.utilChatPct / 100,
       chat_concurrency: settings.chatConcurrency,
-      bo_capacity_model: settings.boCapacityModel,
+      bo_capacity_model: settings.boCapacityModel === "tat" ? "tat_window" : settings.boCapacityModel,
       bo_tat_days: settings.boTatDays,
       bo_workdays_per_week: settings.boWorkdaysPerWeek,
       bo_hours_per_day: settings.boHoursPerDay,

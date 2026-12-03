@@ -134,7 +134,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "chat_concurrency": 1.5,
     "bo_workdays_per_week": 5,
     # Back Office capacity model: "linear" (same-day workload, the default and the
-    # behaviour before these controls existed), "tat" (work spread over the
+    # behaviour before these controls existed), "tat_window" (work spread over the
     # turnaround window) or "erlang" (queueing per interval of the operating day).
     "bo_capacity_model": "linear",
     "bo_tat_days": 5,               # working days an item may wait (TAT target)
@@ -416,9 +416,15 @@ def _rate(value: Any, default: float) -> float:
     return min(max(f, 0.0), 1.0)
 
 
+# Stored value for the TAT model. The Settings page used to save "tat" on every
+# save while the model did nothing, so a bare "tat" is read as Linear: plans keep
+# the numbers they had until someone chooses TAT on the current Settings page.
+BO_TAT_SETTING = "tat_window"
+
+
 def bo_model(s: dict) -> str:
     m = str(s.get("bo_capacity_model") or "").strip().lower()
-    return m if m in ("tat", "erlang") else "linear"
+    return "tat" if m == BO_TAT_SETTING else "erlang" if m == "erlang" else "linear"
 
 
 def ob_model(s: dict) -> str:
