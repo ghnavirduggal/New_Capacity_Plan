@@ -313,12 +313,16 @@ def _notes(db: Db, plan: dict) -> list[dict]:
              "note": str(r.get("note") or "")[:1000]} for r in rows][-20:]
 
 
-def _drift_section(db: Db, plan: dict, decompose: bool) -> dict | None:
+def _drift_section(db: Db, plan: dict, decompose: bool, fallback: bool = False) -> dict | None:
+    """Drift vs the last approval baseline (or, with ``fallback``, the latest baseline)."""
     base = last_approval_baseline(db, int(plan["id"]))
+    if not base and fallback:
+        r = db.one("SELECT id FROM app.plan_baselines WHERE plan_id=%s ORDER BY created_at DESC, id DESC LIMIT 1", (plan["id"],))
+        base = _load_baseline(db, r["id"]) if r else None
     if not base or plan.get("status") == "history":
         return None
     d = drift_for(db, plan, base, "week", decompose=decompose)
-    return {"name": base["name"], "taken": clean(base["created_at"]), "totals": d["totals"],
+    return {"name": base["name"], "kind": base["kind"], "taken": clean(base["created_at"]), "totals": d["totals"],
             "drivers": [{"label": x["label"], "avg_d_req": x["avg_d_req"], "avg_d_sup": x["avg_d_sup"]} for x in d["drivers"]],
             "explanation": d["explanation"]}
 
@@ -367,7 +371,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingRe
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, [plan]),
         "risks": _risks(week["upper"]),
-        "drift": _drift_section(db, plan, decompose=True),
+        "drift": _drift_section(db, plan, decompose=True, fallback=True),
         "notes": _notes(db, plan),
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "generated_by": db.principal.name or db.principal.email,

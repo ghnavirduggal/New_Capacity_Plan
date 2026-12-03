@@ -14,6 +14,7 @@ built-in Helvetica font is used; characters it cannot draw are replaced.
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 from typing import Any
 from xml.sax.saxutils import escape
@@ -66,7 +67,8 @@ def _styles() -> dict[str, ParagraphStyle]:
         "small": ParagraphStyle("small", parent=base, fontSize=8, leading=10, textColor=MUTED),
         "title": ParagraphStyle("title", parent=base, fontName="Helvetica-Bold", fontSize=22, leading=27, spaceAfter=4),
         "subtitle": ParagraphStyle("subtitle", parent=base, fontSize=12, leading=15, textColor=MUTED, spaceAfter=12),
-        "h2": ParagraphStyle("h2", parent=base, fontName="Helvetica-Bold", fontSize=13, leading=16, spaceBefore=10, spaceAfter=6),
+        "h2": ParagraphStyle("h2", parent=base, fontName="Helvetica-Bold", fontSize=13, leading=16, spaceBefore=10, spaceAfter=6,
+                             keepWithNext=1),
         "kpi_v": ParagraphStyle("kpi_v", parent=base, fontName="Helvetica-Bold", fontSize=15, leading=18),
         "kpi_l": ParagraphStyle("kpi_l", parent=base, fontSize=8, leading=10, textColor=MUTED),
         "cell": ParagraphStyle("cell", parent=base, fontSize=8, leading=10),
@@ -75,7 +77,7 @@ def _styles() -> dict[str, ParagraphStyle]:
 
 def _table(rows: list[list[Any]], widths: list[float], numeric_cols: set[int] | None = None,
            colour_col: int | None = None, raw: list[list[Any]] | None = None) -> Table:
-    t = Table(rows, colWidths=widths, repeatRows=1)
+    t = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT")
     style = [
         ("FONT", (0, 0), (-1, 0), "Helvetica-Bold", 8),
         ("FONT", (0, 1), (-1, -1), "Helvetica", 8),
@@ -95,6 +97,13 @@ def _table(rows: list[list[Any]], widths: list[float], numeric_cols: set[int] | 
                 style.append(("TEXTCOLOR", (colour_col, i), (colour_col, i), BAD if v < -0.01 else GOOD))
     t.setStyle(TableStyle(style))
     return t
+
+
+def _short_date(p: str) -> str:
+    try:
+        return dt.date.fromisoformat(p[:10]).strftime("%d %b %y")
+    except ValueError:
+        return p[:10]
 
 
 def _chart(periods: list[str], required: dict, supply: dict, width: float) -> Drawing:
@@ -119,9 +128,9 @@ def _chart(periods: list[str], required: dict, supply: dict, width: float) -> Dr
     lp.yValueAxis.labels.fontName, lp.yValueAxis.labels.fontSize = "Helvetica", 7
     lp.yValueAxis.strokeColor = RULE
     lp.xValueAxis.valueMin, lp.xValueAxis.valueMax = 0, max(len(periods) - 1, 1)
-    step = max(1, len(periods) // 8)
+    step = max(1, -(-len(periods) // 8))   # at most 8 labels
     lp.xValueAxis.valueSteps = list(range(0, len(periods), step))
-    lp.xValueAxis.labelTextFormat = lambda i: periods[int(i)][:7] if 0 <= int(i) < len(periods) else ""
+    lp.xValueAxis.labelTextFormat = lambda i: _short_date(periods[int(i)]) if 0 <= int(i) < len(periods) else ""
     lp.xValueAxis.labels.fontName, lp.xValueAxis.labels.fontSize = "Helvetica", 7
     lp.xValueAxis.strokeColor = RULE
     d.add(lp)
@@ -162,7 +171,7 @@ def build_pack(pack: dict) -> bytes:
                            st["subtitle"]))
     scope = [[Paragraph(f"<b>{safe(k)}</b>", st["cell"]), Paragraph(safe(v) or "-", st["cell"])] for k, v in pack.get("scope") or []]
     if scope:
-        t = Table(scope, colWidths=[45 * mm, w - 45 * mm])
+        t = Table(scope, colWidths=[45 * mm, w - 45 * mm], hAlign="LEFT")
         t.setStyle(TableStyle([("LINEBELOW", (0, 0), (-1, -1), 0.25, RULE), ("VALIGN", (0, 0), (-1, -1), "TOP")]))
         story.append(t)
     appr = pack.get("approval")
@@ -223,7 +232,7 @@ def build_pack(pack: dict) -> bytes:
         rows = [["Plan", "Approval", "Avg over/under", "Weeks short", "Req. vs approved", "Supply vs approved"]] + [
             [Paragraph(safe(r[0]), st["cell"]), safe(r[1]), num(r[2], sign=True), str(r[3]), num(r[4], sign=True),
              num(r[5], sign=True)] for r in raw]
-        story.append(_table(rows, [58 * mm, 22 * mm, 25 * mm, 20 * mm, 27 * mm, 28 * mm], {2, 3, 4, 5}, colour_col=2, raw=raw))
+        story.append(_table(rows, [50 * mm, 20 * mm, 25 * mm, 20 * mm, 32 * mm, 33 * mm], {2, 3, 4, 5}, colour_col=2, raw=raw))
         story.append(Paragraph("Requirement/supply vs approved: average weekly change since each plan's last approval "
                                "baseline ('-' when the plan has never been approved).", st["small"]))
 
@@ -262,8 +271,10 @@ def build_pack(pack: dict) -> bytes:
         dr = pack.get("drift")
         story.append(Paragraph("Drift vs last approved baseline", st["h2"]))
         if dr:
-            story.append(Paragraph(f"Baseline <b>{safe(dr['name'])}</b>, taken {safe(str(dr['taken'])[:16].replace('T', ' '))}.",
-                                   st["base"]))
+            kind = "" if dr.get("kind") == "approval" else (
+                " This plan has no approval baseline yet, so its latest manual baseline is used.")
+            story.append(Paragraph(f"Baseline <b>{safe(dr['name'])}</b>, taken {safe(str(dr['taken'])[:16].replace('T', ' '))}."
+                                   + safe(kind), st["base"]))
             for line in dr.get("explanation") or []:
                 story.append(Paragraph(safe(line), st["base"]))
             drivers = [d for d in dr.get("drivers") or [] if abs(d.get("avg_d_req") or 0) >= 0.005 or abs(d.get("avg_d_sup") or 0) >= 0.005]
@@ -274,7 +285,7 @@ def build_pack(pack: dict) -> bytes:
                 story.append(Spacer(1, 4))
                 story.append(_table(rows, [80 * mm, 45 * mm, 45 * mm], {1, 2}))
         else:
-            story.append(Paragraph("This plan has no approval baseline yet.", st["small"]))
+            story.append(Paragraph("This plan has no baseline yet.", st["small"]))
 
     # ---- notes -------------------------------------------------------------------
     notes = pack.get("notes") or []
