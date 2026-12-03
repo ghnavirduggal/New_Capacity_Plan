@@ -15,6 +15,7 @@ const tocItems = [
   { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
+  { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
   { id: "hiring", label: "Hiring Cadence (HR)" },
@@ -41,7 +42,7 @@ const sections: Section[] = [
     body: "CAP-CONNECT takes demand (from the forecasting team or volume uploads) and manages supply to meet it.",
     bullets: [
       "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays, Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
-      "2. Load demand: FTE Demand page (FTE shared by the forecasting team) or volume/AHT uploads in Default Settings for volume-based plans.",
+      "2. Load demand in Settings › Data uploads: pick FTE demand (FTE shared by the forecasting team) or Volume & AHT/SUT (volume-based plans).",
       "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
       "4. In Plan Detail, manage supply: employee roster, new-hire classes (training -> nesting -> production), planned attrition, tactical HC, overtime, seats and ratios.",
       "5. Review requirement vs supply at interval, day, week or month; run what-ifs, scenarios, the hiring solver, risk bands and Monte Carlo; submit the plan for approval."
@@ -52,7 +53,7 @@ const sections: Section[] = [
     title: "FTE Demand Based Plans (New)",
     body: "For teams where the forecasting team shares FTE demand and planners manage supply.",
     bullets: [
-      "Load demand on the FTE Demand page for a scope (Business Area | Sub Business Area | Channel | optional Site). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
+      "Load demand in Settings › Data uploads › FTE demand for a scope (Business Area | Sub Business Area | Channel | optional Site, chosen in Settings › Scope). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
       "Provide Productive FTE (on-task, before shrinkage), Total FTE (including shrinkage) or both. When one is missing it is derived: Total = Productive / (1 - shrinkage); Productive = Total x (1 - shrinkage). Editing either value in the grid recalculates the other.",
       "Granularity is detected from the file: interval (date + interval columns; Voice and Chat only), day (date), week (week column or Monday dates) or month (month column or month-start dates). Back Office demand is never interval level.",
       "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / hours per FTE; week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7).",
@@ -104,7 +105,20 @@ const sections: Section[] = [
       "You only see plans your role allows; a roll-up never includes plans outside your business areas.",
       "Plan Detail: the Upper Summary has a Table / Chart switch (your choice is remembered). The chart shows required vs projected supply, the shortfall band and hiring need; hover, tap, or focus it and use the arrow keys to read each period. Each grid row also shows a small trend line.",
       "The Interval / Day / Week / Month switch in the plan header changes the grain (Interval is for voice and chat only).",
+      "View (plan header): switch from This plan to a roll-up of every current plan in the same sub business area, business area, location or site. The upper and lower grids then show the combined figures (counts summed, AHT volume-weighted, percentages FTE-weighted), read-only, with links to the plans included.",
+      "Planning Workspace: plan-type chips appear automatically when more than one plan type exists; dimension set-up has moved to Settings › Plan dimensions.",
       "Theme: choose Light, Dark or System from the user menu (top right)."
+    ]
+  },
+  {
+    id: "settings-uploads",
+    title: "Settings and Data Uploads",
+    bullets: [
+      "Settings has a section menu: Scope & effective date, Staffing parameters, Back office, Productivity, Shrinkage, Learning curve, Supply planning, Rebalancing, Dashboard alerts, Data uploads and Plan dimensions.",
+      "Choose the scope first (Global, Location, or Business Area › Sub Business Area › Channel › Site). Parameters and uploads are saved to that scope.",
+      "Data uploads: pick what you are updating — Volume & AHT/SUT, FTE demand, Billable hours / transactions, Budget, Holidays or Headcount hierarchy — then download the template, upload your file, check the preview and save (Replace existing, or Add / update rows).",
+      "Volume and billable figures for the same dates live together: Add / update rows changes only the columns in your file.",
+      "Shrinkage, attrition and shift rosters keep their own pages because they convert raw WFM exports."
     ]
   },
   {
@@ -127,7 +141,7 @@ const sections: Section[] = [
       "Risk-Based Staffing (Plan Detail options): required FTE if you staffed to a higher percentile of demand (P50/P75/P90). The demand band comes from the scope's forecast error (a coefficient of variation, estimated from tracked forecast MAPE or set manually); each percentile re-runs the capacity engine with volume scaled by 1 + z·CV.",
       "Monte Carlo (Plan Detail options): simulates uncertain demand (lognormal around the forecast, spread from the scope's forecast error) to show the distribution of required FTE (P50/P90/P95) and the probability that supply covers demand.",
       "Segment (Plan Detail options): an optional free-text dimension on a plan (e.g. tenure, language, LOB, customer tier). Set it on the plan, then filter the Planning list by segment. It is a tag for organising plans and does not affect any calculation.",
-      "Custom dimensions (Planning workspace → Manage dimensions): define your own ordered dimensions (e.g. tenure band, language) with optional allowed-value lists. Each plan can then be tagged with values for those dimensions (Plan Detail → Dimensions), and the Planning list can filter by any dimension and value. Like Segment, dimensions organise plans and do not affect any calculation or rollup.",
+      "Custom dimensions (Settings › Plan dimensions): define your own ordered dimensions (e.g. tenure band, language) with optional allowed-value lists. Each plan can then be tagged with values for those dimensions (Plan Detail → Dimensions), and the Planning list can filter by any dimension and value. Like Segment, dimensions organise plans and do not affect any calculation or rollup.",
       "Demand by Dimension (Plan Detail options and BA rollup view): an opt-in view that re-buckets the per-scope FTE balance (required / supply / shortfall / coverage) by a custom dimension. Tag scopes with dimension values in the Planning workspace (Scope tags), via the ingest API (a 'dimensions' object), or the scope-dimensions endpoint; the grouping only re-aggregates already-computed numbers, so it never changes a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
       "Approval workflow (Plan Detail options): a plan moves Draft → Submitted → Approved or Rejected (with Reopen back to Draft). Each transition is attributed (who + when + optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
       "Top-Down Allocation (Plan Detail options): spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, supply, or an equal split. Whole-number allocations use largest-remainder rounding so the integer parts sum exactly to the target.",
@@ -143,7 +157,7 @@ const sections: Section[] = [
       "Cross-Skill Optimiser (Plan Detail → options): an opt-in min-cost transportation solver for borrow/lend moves. It closes the same shortfall as the default greedy suggestion but minimises a transfer-affinity cost, so lends prefer the same sub-business-area, then business area, then channel before crossing the org. Shows the moves plus within-BA% / within-channel% / residual shortfall. The default greedy suggestion is left unchanged.",
       "Top-Down Allocation (Plan Detail → options): spread an org/BA-level target (a hiring number, an FTE cap, a headcount budget) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, or supply, or an equal split. Whole-number mode uses largest-remainder rounding so the integer parts sum exactly to the target.",
       "Approval workflow + audit trail (Plan Detail → options): a governed plan lifecycle — Draft → Submitted → Approved or Rejected, with Reopen back to Draft. Every transition is attributed (who, when, optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
-      "Flexible dimensions — registry: define your own ordered, custom dimensions (e.g. tenure band, language, line-of-business, customer tier) with optional allowed-value lists, in the Planning workspace → Manage dimensions. Custom dimensions are stored alongside the fixed Business Area / Sub-BA / Channel / Site hierarchy and need no data migration.",
+      "Flexible dimensions — registry: define your own ordered, custom dimensions (e.g. tenure band, language, line-of-business, customer tier) with optional allowed-value lists, in Settings › Plan dimensions. Custom dimensions are stored alongside the fixed Business Area / Sub-BA / Channel / Site hierarchy and need no data migration.",
       "Flexible dimensions — tag & filter plans: tag each plan with values for the registered dimensions (Plan Detail → Dimensions), then filter the Planning list by any dimension and value. The legacy single 'Segment' tag is preserved as one of these dimensions.",
       "Flexible dimensions — dimensioned demand: tag demand scopes with dimension values from the Planning workspace → Scope tags, via the REST ingest API (a 'dimensions' object on the payload), or the scope-dimensions endpoint. Tagging is a non-destructive sidecar — it does not rewrite the timeseries scope key.",
       "Flexible dimensions — Demand by Dimension: an opt-in view (Plan Detail and the BA rollup view) that re-buckets the per-scope FTE balance — required, supply, shortfall and coverage — by a chosen custom dimension. It only re-aggregates numbers the engine already computed, so it can never change a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",

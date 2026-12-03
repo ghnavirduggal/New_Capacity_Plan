@@ -10,7 +10,7 @@ and see requirement against supply at interval, day, week or month.
   team at any grain and derives the missing one from shrinkage.
 * **Capacity Roll-up** by business hierarchy (Business Area › Sub Business Area › LOB › Site) and by
   location, with net over/under and gross hiring need; charts of required vs supply on plans,
-  roll-ups and the FTE Demand page; light/dark theme; WCAG 2.1 AA checked.
+  roll-ups and Settings › Data uploads; light/dark theme; WCAG 2.1 AA checked.
 * **Operational Dashboard hub** (one filter bar, click-to-filter charts, Capacity · Hiring · Attrition &
   Shrinkage · Budget vs Actual · Data freshness tabs, saved views, chart export, alerts) and a **Hiring
   Cadence** page where HR (`capacity.recruiter`) records hiring results that flow back into plan supply.
