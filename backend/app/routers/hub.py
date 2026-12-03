@@ -19,7 +19,7 @@ from ..calc.engine import compute
 from ..calc.loader import load_inputs
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
-from .hiring import alert_settings, cadence
+from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, ops_summary
 from .planning import combine_plan_results, plan_dataflow
 
@@ -126,11 +126,12 @@ def budget_tab(db: Db, f: dict) -> dict:
 
 def freshness_tab(db: Db, f: dict) -> dict:
     """Data each plan depends on, how current it is, and alerts."""
-    alerts_cfg = alert_settings(db)
+    from .alerts import compute_alerts, split_snoozed, thresholds_for
+
     today = dt.date.today()
-    stale_days = int(alerts_cfg["alert_stale_days"])
+    stale_days = int(thresholds_for(db, None)["alert_stale_days"])
     plans = _filtered_plans(db, f)
-    rows, alerts = [], []
+    rows = []
     for p in plans:
         flow = plan_dataflow(p["id"], db)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
@@ -143,37 +144,15 @@ def freshness_tab(db: Db, f: dict) -> dict:
                "classes": flow["new_hire_classes"]["rows"], "settings": ", ".join(s["scope"] for s in flow["settings"]["scopes"])}
         status = "ok"
         if needs_demand and not dem.get("rows"):
-            alerts.append({"level": "red", "kind": "stale_demand", "plan_id": p["id"], "text": f"{p['plan_name']}: no FTE demand uploaded"})
             status = "missing"
         elif needs_demand and dem_to and dem_to < today + dt.timedelta(weeks=4):
-            alerts.append({"level": "amber", "kind": "stale_demand", "plan_id": p["id"],
-                           "text": f"{p['plan_name']}: FTE demand runs out on {dem_to.isoformat()}"})
             status = "stale"
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=stale_days)):
-            alerts.append({"level": "amber", "kind": "stale_shrinkage", "plan_id": p["id"],
-                           "text": f"{p['plan_name']}: no shrinkage uploaded since {shr_to.isoformat() if shr_to else 'never'}"
-                                   f" (older than {stale_days} days)"})
             status = "stale" if status == "ok" else status
         row["status"] = status
         rows.append(row)
-    # Shortfall alerts: next 12 weeks, per plan (gross).
-    horizon = {"start_date": monday(today).isoformat(), "end_date": (monday(today) + dt.timedelta(weeks=12)).isoformat()}
-    peak: dict[int, tuple[float, str, str]] = {}
-    for r in _rows(db, {**f, **horizon}, "week"):
-        gap = r["required_fte"] - r["supply_fte"]
-        if gap > peak.get(r["plan_id"], (0.0, "", ""))[0]:
-            peak[r["plan_id"]] = (gap, r["date"], r["plan_name"])
-    for pid, (gap, week, name) in sorted(peak.items(), key=lambda kv: -kv[1][0]):
-        if gap > alerts_cfg["alert_shortfall_fte"]:
-            alerts.append({"level": "red", "kind": "shortfall", "plan_id": pid,
-                           "text": f"{name}: short by {gap:.1f} FTE in week of {week} (threshold {alerts_cfg['alert_shortfall_fte']:g})"})
-    hire = cadence(db, f)
-    for c in hire["classes"]:
-        if c["rag"] == "red":
-            alerts.append({"level": "red", "kind": "achievement", "plan_id": c["plan_id"],
-                           "text": f"{c['plan_name']} / {c['class_reference']}: {c['achievement_pct'] or 0:.0f}% of {c['planned']:g} planned hires"
-                                   f" (below {alerts_cfg['alert_achievement_pct']:g}%)"})
-    return {"plans": rows, "alerts": alerts, "thresholds": alerts_cfg}
+    active, snoozed = split_snoozed(db, compute_alerts(db, f))
+    return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None)}
 
 
 @router.post("/api/ops/hub")

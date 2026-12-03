@@ -236,9 +236,14 @@ server-stamped). Once joiners are recorded, **joined − early drop-outs** repla
 graduates in the plan's supply, and the plan's New Hire table shows planned vs actual and recruitment
 achievement.
 
-Dashboard alerts (Operational Dashboard › Data freshness) use organisation-wide Settings:
-`alert_shortfall_fte` (gross shortfall in the next 12 weeks), `alert_achievement_pct` (hiring) and
-`alert_stale_days` (shrinkage uploads), plus FTE demand that is missing or runs out within 4 weeks.
+Alerts (`backend/app/routers/alerts.py`) are computed on demand from the plans the caller can read:
+shortfall above `alert_shortfall_fte` in the next 12 weeks (gross, per plan); projected supply more than
+`alert_budget_variance_pct` off budget; new-hire classes below `alert_achievement_pct`; FTE demand
+missing or running out within 4 weeks; shrinkage older than `alert_stale_days`. Thresholds resolve per
+plan scope like any setting (site › BA/SBA/LOB › location › global), so a team can be stricter than the
+organisation default. Snooze is per person, stored on the caller's own `app.users.profile` row (which only
+they may update); every alert carries a signature of its key numbers and comes back early when that
+changes. The top-bar bell shows the count (cached for 5 minutes in the browser session).
 
 ### 6.3 Roll-ups (Capacity Roll-up page)
 

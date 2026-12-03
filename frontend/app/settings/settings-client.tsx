@@ -87,6 +87,7 @@ type SettingsState = {
   alertAchievementPct: number;
   alertShortfallFte: number;
   alertStaleDays: number;
+  alertBudgetVariancePct: number;
   tlAgentRatio: number;
   workdaysPerWeek: number;
   openHoursPerDay: number;
@@ -153,6 +154,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   alertAchievementPct: 80,
   alertShortfallFte: 5,
   alertStaleDays: 14,
+  alertBudgetVariancePct: 10,
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
   openHoursPerDay: 10,
@@ -596,6 +598,7 @@ export default function SettingsClient({
       alertAchievementPct: Number(data.alert_achievement_pct ?? DEFAULT_SETTINGS.alertAchievementPct),
       alertShortfallFte: Number(data.alert_shortfall_fte ?? DEFAULT_SETTINGS.alertShortfallFte),
       alertStaleDays: Number(data.alert_stale_days ?? DEFAULT_SETTINGS.alertStaleDays),
+      alertBudgetVariancePct: Number(data.alert_budget_variance_pct ?? DEFAULT_SETTINGS.alertBudgetVariancePct),
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
       openHoursPerDay: Number(data.open_hours_per_day ?? DEFAULT_SETTINGS.openHoursPerDay),
@@ -645,6 +648,7 @@ export default function SettingsClient({
       alert_achievement_pct: settings.alertAchievementPct,
       alert_shortfall_fte: settings.alertShortfallFte,
       alert_stale_days: settings.alertStaleDays,
+      alert_budget_variance_pct: settings.alertBudgetVariancePct,
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
       open_hours_per_day: settings.openHoursPerDay,
@@ -1314,7 +1318,8 @@ export default function SettingsClient({
           Dashboard alerts
         </div>
         <p className="forecast-muted" style={{ margin: "4px 0 0" }}>
-          Used by the Operational Dashboard (Data freshness tab) and Hiring Cadence. Organisation-wide: saved with the Global scope.
+          Used by the alert bell, the Operational Dashboard (Data freshness tab) and Hiring Cadence. Saved with the Global scope they are
+          the organisation default; saved for a business area, LOB or site they apply to that team&apos;s plans only.
         </p>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
@@ -1326,6 +1331,11 @@ export default function SettingsClient({
             <div className="label">Shortfall alert above (FTE)</div>
             <input className="input" type="number" step={0.5} min={0} value={settings.alertShortfallFte}
               onChange={(event) => setSettings({ ...settings, alertShortfallFte: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Budget variance alert above (%)</div>
+            <input className="input" type="number" step={1} min={0} value={settings.alertBudgetVariancePct}
+              onChange={(event) => setSettings({ ...settings, alertBudgetVariancePct: Number(event.target.value) || 0 })} />
           </div>
           <div>
             <div className="label">Upload is stale after (days)</div>

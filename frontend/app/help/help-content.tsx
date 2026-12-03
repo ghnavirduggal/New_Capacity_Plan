@@ -78,8 +78,10 @@ const sections: Section[] = [
       "One filter bar (Business Area, Sub Business Area, LOB, Location, Site, Plan type, dates, grain) drives every tab: Capacity, Hiring, Attrition & Shrinkage, Budget vs Actual and Data freshness.",
       "Click a bar or slice to filter the whole dashboard; each active filter shows as a chip you can remove. Plan names link through to the plan.",
       "The address bar holds the current view, so Copy link shares exactly what you see. Save view keeps named views in this browser.",
-      "Every chart has PNG and CSV export. Compare scenarios (Capacity tab) plots a plan's saved What-If scenarios against the baseline.",
-      "Data freshness lists the data each plan uses and raises alerts: shortfall above the threshold in the next 12 weeks, hiring below the achievement threshold, stale shrinkage, and FTE demand missing or running out within 4 weeks. Thresholds are in Default Settings › Dashboard alerts (Global scope)."
+      "Every chart has PNG and CSV export. Compare scenarios (Capacity tab): pick a plan and 2 to 4 scenarios (the baseline counts as one), choose what to chart (over/under, required, supply, hiring need) and read the summary table — averages, peak hiring need, weeks short and each scenario's What-If settings, with differences against the first one ticked.",
+      "Alerts: the bell in the top bar shows how many alerts are active across the plans you can see. Kinds: shortfall above the threshold in the next 12 weeks, projected supply off budget by more than the threshold %, hiring below the achievement threshold, stale shrinkage, and FTE demand missing or running out within 4 weeks. Data freshness lists them all with filters by type.",
+      "Snooze an alert for 7 or 30 days; it is hidden only for you, and comes back early if its numbers change (for example the shortfall grows). Show snoozed lets you restore one.",
+      "Thresholds are in Default Settings › Dashboard alerts. Saved with the Global scope they are the organisation default; saved for a business area, LOB or site they apply to that team's plans."
     ]
   },
   {

@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from ..calc.loader import hiring_actuals_for, make_settings_resolver
+from ..calc.loader import hiring_actuals_for
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_RECRUITER, require_role
@@ -33,12 +33,6 @@ router = APIRouter()
 recruiter = require_role(ROLE_RECRUITER)
 
 ACTUAL_FIELDS = ("requisitions", "offers", "offers_accepted", "joined", "early_dropouts")
-DEFAULT_ALERTS = {"alert_achievement_pct": 80.0, "alert_shortfall_fte": 5.0, "alert_stale_days": 14.0}
-
-
-def alert_settings(db: Db) -> dict[str, float]:
-    s = make_settings_resolver(db, ["global"])(dt.date.today())
-    return {k: float(to_float(s.get(k), v) or v) for k, v in DEFAULT_ALERTS.items()}
 
 
 def _window(f: dict) -> tuple[dt.date, dt.date]:
@@ -72,7 +66,10 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     if f.get("plan_type"):
         wanted = {str(t).strip().lower() for t in (f["plan_type"] if isinstance(f["plan_type"], list) else str(f["plan_type"]).split(","))}
         plans = [p for p in plans if p["plan_type"].lower() in wanted]
-    alerts = alert_settings(db)
+    from .alerts import thresholds_for
+
+    alerts = thresholds_for(db, None)
+    scoped: dict = {}
     today = dt.date.today()
     actuals = {(a["plan_id"], str(a["class_reference"]).strip().lower()): a for a in hiring_actuals_for(db, [p["id"] for p in plans])}
     rows: list[dict] = []
@@ -89,7 +86,8 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
             planned = to_float(c.get("grads_needed"), 0.0) or 0.0
             started = tr_s <= today
             joined = a.get("joined")
-            rag, pct = _rag(planned, started, joined, a.get("offers_accepted"), tr_s, alerts["alert_achievement_pct"])
+            plan_alerts = thresholds_for(db, p, scoped)
+            rag, pct = _rag(planned, started, joined, a.get("offers_accepted"), tr_s, plan_alerts["alert_achievement_pct"])
             rows.append({
                 "plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"],
                 "sub_business_area": p["sub_business_area"], "channel": p["channel"], "location": p["location"], "site": p["site"],

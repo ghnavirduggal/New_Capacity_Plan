@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
+import AlertBell from "./AlertBell";
 import Icon from "./Icon";
 import { logPageVisit } from "../../lib/activity";
 import { apiGet, apiPatch } from "../../lib/api";
@@ -254,6 +255,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
               </div>
             </div>
           </div>
+          <AlertBell />
           <div className="topbar-user-wrap">
             <button
               type="button"
