@@ -172,6 +172,9 @@ class PlanInputs:
     classes: list[dict] = field(default_factory=list)                # new-hire classes
     holidays: set[dt.date] = field(default_factory=set)
     overrides: dict[str, dict[str, dict[str, float]]] = field(default_factory=dict)  # table -> metric -> week -> value
+    # The settings versions behind settings_for (kept so a baseline can freeze them).
+    settings_keys: list[str] = field(default_factory=list)
+    settings_versions: dict[str, list[dict]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

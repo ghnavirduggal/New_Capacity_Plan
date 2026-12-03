@@ -32,8 +32,8 @@ def _versions(db: Db, key: str) -> list[dict]:
     return sorted((r for r in rows if isinstance(r, dict)), key=lambda r: str(r.get("effective_date") or ""))
 
 
-def make_settings_resolver(db: Db, keys: list[str]):
-    """Return f(date) -> merged settings effective on that date (cached per key)."""
+def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
+    """Effective-dated settings versions per scope key (sorted by effective date)."""
     versions = {k: _versions(db, k) for k in keys}
     # Also allow case-insensitive scope matches (uploads are free text).
     if len(keys) > 2:
@@ -43,6 +43,11 @@ def make_settings_resolver(db: Db, keys: list[str]):
             k = wanted.get(norm_key(row["scope_key"]))
             if k and not versions.get(k) and isinstance(row["rows"], list):
                 versions[k] = sorted(row["rows"], key=lambda r: str(r.get("effective_date") or ""))
+    return versions
+
+
+def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
+    """Return f(date) -> merged settings effective on that date."""
 
     def resolve(d: dt.date) -> dict:
         merged: dict[str, Any] = {}
@@ -62,6 +67,11 @@ def make_settings_resolver(db: Db, keys: list[str]):
         return merged
 
     return resolve
+
+
+def make_settings_resolver(db: Db, keys: list[str]):
+    """Return f(date) -> merged settings effective on that date."""
+    return resolver_from_versions(keys, settings_versions(db, keys))
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +143,8 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
     pid = int(plan["id"])
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-    resolver = make_settings_resolver(db, keys)
+    versions = settings_versions(db, keys)
+    resolver = resolver_from_versions(keys, versions)
     timeseries: dict[str, list[dict]] = {}
     demand: list[dict] = []
     for ch in plan_channels(plan.get("channel")):
@@ -188,4 +199,6 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
         classes=classes if isinstance(classes, list) else [],
         holidays=holidays,
         overrides=overrides_for(db, pid),
+        settings_keys=keys,
+        settings_versions=versions,
     )
