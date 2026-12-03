@@ -413,3 +413,173 @@ def test_schedule_counts_overnight_and_partial_shifts():
     assert [up["08:00"], up["08:30"], up["16:00"], up["16:30"]] == [0.5, 1, 0.5, 0]
     first = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval", interval_date=iso(W0))
     assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1
+
+
+# ---- R-23: Back Office capacity models, backlog, Outbound dialler -----------------
+
+BO_S = {"util_bo": 0.9}  # with bo_shrinkage_pct 0.3 and 8 paid hours/day from inputs()
+DAY = dt.timedelta(days=1)
+
+
+def bo_plan(weeks=2, **kw):
+    return plan(ptype="Volume Based", weeks=weeks, channel="Back Office", **kw)
+
+
+def test_bo_linear_default_is_unchanged_same_day_workload():
+    """No capacity-model setting: same-day workload ÷ utilisation, as before."""
+    ts = {"bo_forecast": [{"date": iso(W0 + 4 * DAY), "items": 1000, "sut_sec": 360}]}  # Friday only
+    res = compute(inputs(bo_plan(), settings=BO_S, timeseries=ts))
+    # 1000 × 360 s = 100 h ÷ 0.9 util = 111.11 h ÷ 0.7 = 158.73 paid h ÷ 40 h = 3.968 FTE, all in W0.
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(3.97, abs=0.01)
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W1)] == 0
+
+
+def test_bo_tat_spreads_work_over_the_tat_window():
+    """TAT 5 days: Friday's items may be worked Fri–Thu, so 1/5 lands in W0 and 4/5 in W1."""
+    ts = {"bo_forecast": [{"date": iso(W0 + 4 * DAY), "items": 1000, "sut_sec": 360}]}
+    s = {**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5, "bo_opening_backlog": 0}
+    res = compute(inputs(bo_plan(), settings=s, timeseries=ts))
+    req = row(res, "upper", "FTE Required @ Forecast Volume")
+    # 158.73 paid hours in total (see the linear test): W0 = 158.73 / 5 / 40 = 0.794; W1 = 4 × that = 3.175.
+    assert req[iso(W0)] == pytest.approx(0.79, abs=0.01)
+    assert req[iso(W1)] == pytest.approx(3.17, abs=0.01)
+    # Same numbers at day grain: each of the 5 window days needs 158.73 / 5 / 8 = 3.968 FTE.
+    day = row(compute(inputs(bo_plan(), settings=s, timeseries=ts), grain="day"), "upper", "FTE Required @ Forecast Volume")
+    assert [day[iso(W0 + i * DAY)] for i in (3, 4, 5, 6, 7, 10, 11)] == pytest.approx([0, 3.97, 0, 0, 3.97, 3.97, 0], abs=0.01)
+    # Month grain keeps the total: 158.73 paid hours over the 10 plan working days of Jan × 8 h.
+    month = row(compute(inputs(bo_plan(), settings=s, timeseries=ts), grain="month"), "upper", "FTE Required @ Forecast Volume")
+    assert month["2030-01-01"] == pytest.approx(158.73 / (10 * 8), abs=0.01)
+
+
+def test_bo_tat_steady_flow_matches_linear():
+    """A flat flow needs the same capacity under TAT: the work deferred out of each week equals the
+    work deferred into it (days before the plan start are assumed to run at the first day's rate)."""
+    ts = {"bo_forecast": [{"week": iso(w), "items": 5000, "sut_sec": 360} for w in (W0, W1, W2, W3)]}
+    lin = compute(inputs(bo_plan(weeks=4), settings=BO_S, timeseries=ts))
+    tat = compute(inputs(bo_plan(weeks=4), settings={**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5}, timeseries=ts))
+    # 5000 × 0.1 h ÷ 0.9 ÷ 0.7 ÷ 40 = 19.84 FTE every week.
+    for w in (W0, W1, W2, W3):
+        assert row(lin, "upper", "FTE Required @ Forecast Volume")[iso(w)] == pytest.approx(19.84, abs=0.01)
+        assert row(tat, "upper", "FTE Required @ Forecast Volume")[iso(w)] == pytest.approx(19.84, abs=0.01)
+
+
+def test_bo_tat_and_whatif_volume_dial():
+    ts = {"bo_forecast": [{"week": iso(w), "items": 5000, "sut_sec": 360} for w in (W0, W1)]}
+    s = {**BO_S, "bo_capacity_model": "tat", "bo_tat_days": 5}
+    res = compute(inputs(bo_plan(), settings=s, timeseries=ts), whatif={"vol_delta": 10})
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(19.84 * 1.1, abs=0.01)
+
+
+def test_bo_opening_backlog_is_cleared_within_the_tat():
+    """900 waiting items, TAT 3 days: 900 × 360 s ÷ 0.9 = 100 productive h, spread Mon–Wed."""
+    ts = {"bo_forecast": [{"week": iso(W0), "items": 0, "sut_sec": 360}]}
+    s = {**BO_S, "bo_opening_backlog": 900, "bo_tat_days": 3, "bo_default_sut_sec": 360}
+    day = row(compute(inputs(bo_plan(), settings=s, timeseries=ts), grain="day"), "upper", "FTE Required @ Forecast Volume")
+    # 100 / 3 = 33.33 h a day ÷ 0.7 ÷ 8 = 5.952 FTE on Mon, Tue, Wed; nothing on Thursday.
+    assert [day[iso(W0 + i * DAY)] for i in range(4)] == pytest.approx([5.95, 5.95, 5.95, 0], abs=0.01)
+    res = compute(inputs(bo_plan(), settings=s, timeseries=ts))
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(100 / 0.7 / 40, abs=0.01)
+    # No supply: the backlog stays.
+    assert row(res, "fw", "Backlog (Items)")[iso(W1)] == pytest.approx(900)
+
+
+def test_bo_erlang_model_solves_each_interval_of_the_operating_day():
+    """160 items on a Tuesday, SUT 600 s, 8 operating hours, 30-min intervals, TAT 1 day."""
+    tue = W0 + DAY  # (a lone Monday-dated row would be read as a weekly row)
+    ts = {"bo_forecast": [{"date": iso(tue), "items": 160, "sut_sec": 600}]}
+    s = {"util_bo": 0.85, "bo_capacity_model": "erlang", "bo_hours_per_day": 8, "bo_tat_days": 1, "target_sl": 0.8}
+    res = compute(inputs(bo_plan(), settings=s, timeseries=ts), grain="day")
+    # 160 / 16 intervals = 10 items per interval: A = 10 × 600 / 1800 = 3.33 Erlangs. The occupancy cap needs
+    # ceil(3.33 / 0.85) = 4 agents, which already meet 80% within the TAT (8 h): 4 agents × 8 h = 32 h.
+    assert required_agents(10, 600, 1800, 0.8, 8 * 3600, 0.85).agents == 4
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(tue)] == pytest.approx(32 / 0.7 / 8, abs=0.01)
+    # Linear would give 160 × 600 / 3600 / 0.85 = 31.37 h: the integer staffing of a queue costs a little more.
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(tue)] > 31.37 / 0.7 / 8
+
+
+def test_bo_backlog_carries_forward_against_supply_capacity():
+    """10 FTE work 10 × 8 h × 0.7 × 0.9 × 3600 / 360 = 504 items a working day.
+    W0 brings 3000 items (600 a day), W1 1000 (200 a day)."""
+    ts = {"bo_forecast": [{"week": iso(W0), "items": 3000, "sut_sec": 360}, {"week": iso(W1), "items": 1000, "sut_sec": 360}]}
+    p = bo_plan(meta={"fw_lower_options": ["queue"], "upper_options": ["req_queue"]})
+    s = {**BO_S, "bo_tat_days": 1}
+    res = compute(inputs(p, settings=s, timeseries=ts, roster=ROSTER10))
+    # Closing backlog grows by 600 − 504 = 96 a day: 96, 192, 288, 384, 480 by Friday (480 over the weekend).
+    # W1 Mon: 480 + 200 − 504 = 176; Tue: 176 + 200 < 504, so 0.
+    assert row(res, "fw", "Backlog (Items)") == {"metric": "Backlog (Items)", iso(W0): 480, iso(W1): 0}
+    assert row(res, "fw", "Queue (Items)")[iso(W1)] == 1480  # 480 opening + 1000 arrivals
+    assert row(res, "fw", "Projected Items Worked (#)")[iso(W0)] == 2520  # 5 × 504
+    assert row(res, "upper", "Projected Handling Capacity (#)")[iso(W0)] == 2520
+    # Within TAT (same day): 504 + 408 + 312 + 216 + 120 = 1560 of 2520 worked = 61.9%.
+    assert row(res, "upper", "Projected Service Level")[iso(W0)] == pytest.approx(61.9, abs=0.01)
+    day = row(compute(inputs(p, settings=s, timeseries=ts, roster=ROSTER10), grain="day"), "fw", "Backlog (Items)")
+    assert [day[iso(W0 + i * DAY)] for i in (0, 1, 4, 6, 7, 8)] == [96, 192, 480, 480, 176, 0]
+    # FTE Required @ Queue adds the 480 carried items to W1: 480 × 0.1 h ÷ 0.9 ÷ 0.7 ÷ 40 = 1.905
+    # on top of 1000 × 0.1 ÷ 0.9 ÷ 0.7 ÷ 40 = 3.968.
+    assert row(res, "upper", "FTE Required @ Queue")[iso(W1)] == pytest.approx(5.87, abs=0.01)
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W1)] == pytest.approx(3.97, abs=0.01)
+    # The what-if "Apply backlog to next week" puts the carried backlog in the requirement.
+    carried = compute(inputs(p, settings=s, timeseries=ts, roster=ROSTER10), whatif={"backlog_carryover": True})
+    assert row(carried, "upper", "FTE Required @ Forecast Volume")[iso(W1)] == pytest.approx(5.87, abs=0.01)
+    assert row(carried, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(11.9, abs=0.01)
+    # Without the grid options the extra rows stay hidden.
+    plain = compute(inputs(bo_plan(), settings=s, timeseries=ts, roster=ROSTER10))
+    assert not any(r["metric"] in ("Queue (Items)", "FTE Required @ Queue") for r in plain["tables"]["fw"] + plain["upper"])
+
+
+def test_bo_measured_backlog_resets_the_projection(monkeypatch):
+    monkeypatch.setattr(engine, "TODAY", lambda: W0 + 2 * DAY)  # Wednesday of W0
+    days = [W0 + i * DAY for i in range(5)]
+    ts = {"bo_forecast": [{"date": iso(d), "items": 600, "sut_sec": 360} for d in days],
+          "bo_actual": [{"date": iso(d), "items": 600, "sut_sec": 360, **({"backlog": 1000} if i == 2 else {})}
+                        for i, d in enumerate(days[:3])]}
+    res = compute(inputs(bo_plan(), settings=BO_S, timeseries=ts, roster=ROSTER10), grain="day")
+    b = row(res, "fw", "Backlog (Items)")
+    # Mon 96, Tue 192, Wed measured 1000, Thu 1000 + 600 − 504 = 1096.
+    assert [b[iso(d)] for d in days[:4]] == [96, 192, 1000, 1096]
+
+
+def test_outbound_linear_with_connect_rate_and_attempt_time():
+    ts = {"ob_forecast": [{"week": iso(W0), "volume": 10000, "aht_sec": 300}]}
+    p = plan(ptype="Volume Based", channel="Outbound")
+    base = compute(inputs(p, settings={"util_ob": 0.8}, timeseries=ts))
+    # Defaults (connect rate 100%): 10000 × 300 s ÷ 3600 ÷ 0.8 ÷ 0.7 ÷ 40 = 37.20 FTE, as before.
+    assert row(base, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(37.20, abs=0.01)
+    s = {"util_ob": 0.8, "ob_connect_rate": 40, "ob_attempt_sec": 20}
+    res = compute(inputs(p, settings=s, timeseries=ts))
+    # Per attempt: 0.4 × 300 s talk + wrap + 0.6 × 20 s dialling = 132 s.
+    # 10000 × 132 ÷ 3600 = 366.67 h ÷ 0.8 = 458.33 ÷ 0.7 = 654.76 ÷ 40 = 16.37 FTE.
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == pytest.approx(16.37, abs=0.01)
+    assert row(res, "fw", "Connected Contacts (#)")[iso(W0)] == 4000
+    assert row(res, "fw", "Connect Rate %")[iso(W0)] == 40
+    # A connect_rate column in the upload overrides the setting.
+    ts2 = {"ob_forecast": [{"week": iso(W0), "volume": 10000, "aht_sec": 300, "connect_rate": 0.5}]}
+    assert row(compute(inputs(p, settings=s, timeseries=ts2)), "fw", "Connected Contacts (#)")[iso(W0)] == 5000
+
+
+def test_outbound_erlang_dialler_model():
+    """1600 dials on a Tuesday, 50% connect, AHT 180 s, 8 dialling hours, abandon ≤ 3%."""
+    tue = W0 + DAY
+    ts = {"ob_forecast": [{"date": iso(tue), "volume": 1600, "aht_sec": 180}]}
+    s = {"util_ob": 0.85, "ob_capacity_model": "erlang", "ob_connect_rate": 0.5, "ob_hours_per_day": 8, "ob_abandon_rate": 0.03}
+    p = plan(ptype="Volume Based", channel="Outbound")
+    res = compute(inputs(p, settings=s, timeseries=ts), grain="day")
+    # 800 connects / 16 intervals = 50 per interval: A = 50 × 180 / 1800 = 5 Erlangs. 97% must reach an agent
+    # within 2 s: Erlang C needs 11 agents (P(wait) 1.5%), 11 × 8 h = 88 h ÷ 0.7 ÷ 8 = 15.71 FTE.
+    assert required_agents(50, 180, 1800, 0.97, 2, 0.85).agents == 11
+    assert row(res, "upper", "FTE Required @ Forecast Volume")[iso(tue)] == pytest.approx(88 / 0.7 / 8, abs=0.01)
+    assert row(res, "fw", "Occupancy")[iso(tue)] == pytest.approx(5 / 11 * 100, abs=0.01)
+    # Interval uploads are solved per interval with the same dialler targets.
+    ivl = {"ob_forecast": [{"date": iso(W0), "interval": "10:00", "volume": 100, "aht_sec": 180}]}
+    iv = compute(inputs(p, settings=s, timeseries=ivl), grain="interval", interval_date=iso(W0))
+    assert row(iv, "fw", "Agents Required (#)")["10:00"] == required_agents(50, 180, 1800, 0.97, 2, 0.85).agents
+
+
+def test_new_model_settings_leave_voice_and_chat_alone():
+    s = {"bo_capacity_model": "tat", "bo_opening_backlog": 500, "ob_capacity_model": "erlang", "ob_connect_rate": 0.3}
+    for ch, kind in (("Voice", "voice"), ("Chat", "chat")):
+        ts = {f"{kind}_forecast": [{"week": iso(W0), "volume": 1000, "aht_sec": 300}]}
+        p = plan(ptype="Volume Based", channel=ch)
+        a = compute(inputs(p, timeseries=ts))
+        b = compute(inputs(p, settings=s, timeseries=ts), whatif={"backlog_carryover": True})
+        assert a["upper"] == b["upper"] and a["tables"]["fw"] == b["tables"]["fw"]

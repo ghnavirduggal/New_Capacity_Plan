@@ -133,7 +133,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "bo_shrinkage_pct": 0.30,
     "chat_concurrency": 1.5,
     "bo_workdays_per_week": 5,
-    "bo_hours_per_day": 8,
+    # Back Office capacity model: "linear" (same-day workload, the default and the
+    # behaviour before these controls existed), "tat" (work spread over the
+    # turnaround window) or "erlang" (queueing per interval of the operating day).
+    "bo_capacity_model": "linear",
+    "bo_tat_days": 5,               # working days an item may wait (TAT target)
+    "bo_hours_per_day": 8,          # back-office operating hours per day (Erlang model)
+    "bo_opening_backlog": None,     # items waiting when the plan starts (None = not set)
+    # Outbound: "linear" (workload / utilisation, default) or "erlang" (dialler model).
+    "ob_capacity_model": "linear",
+    "ob_connect_rate": 1.0,         # share of dial attempts that connect (1 = volume is connects)
+    "ob_attempt_sec": 0.0,          # agent seconds per unconnected attempt (0 = predictive dialler)
+    "ob_abandon_rate": 0.03,        # max share of connects abandoned (nuisance calls), Erlang model
+    "ob_hours_per_day": 8,          # dialling hours per day (Erlang model)
     "workdays_per_week": 5,
     "nesting_weeks": 0,
     "nesting_productivity_pct": [],
@@ -336,6 +348,10 @@ class Demand:
     fw_avg: dict[str, dict[dt.date, tuple[float, float]]] = field(default_factory=dict)  # weighted avgs (sum v*w, sum w)
     interval: dict[dt.date, dict[str, dict[str, float]]] = field(default_factory=dict)   # day -> hh:mm -> metrics
     grain_in: str = ""
+    # Back Office queue inputs
+    bo_model: str = "linear"
+    actual_days: set = field(default_factory=set)                         # days covered by actual uploads
+    measured_backlog: dict[dt.date, float] = field(default_factory=dict)  # closing backlog from actual uploads
 
     def add(self, bucket: dict[dt.date, float], d: dt.date, v: float) -> None:
         bucket[d] = bucket.get(d, 0.0) + v
@@ -381,18 +397,182 @@ def _rows_by_grain(rows: list[dict]) -> tuple[str, list[tuple[dt.date, str | Non
     return grain, parsed
 
 
+# ---------------------------------------------------------------------------
+# Back Office / Outbound capacity models
+# ---------------------------------------------------------------------------
+
+# Outbound Erlang: a connected call must reach an agent within this many seconds,
+# otherwise the dialler drops it (a "nuisance"/abandoned call; UK Ofcom uses 2 s).
+OB_ANSWER_SECONDS = 2.0
+
+
+def _rate(value: Any, default: float) -> float:
+    """A rate typed as 0.35, 35 or '35%' -> 0.35, clamped to [0, 1]. 1 means 100%."""
+    f = to_float(value, None)
+    if f is None:
+        return default
+    if f > 1.0:
+        f /= 100.0
+    return min(max(f, 0.0), 1.0)
+
+
+def bo_model(s: dict) -> str:
+    m = str(s.get("bo_capacity_model") or "").strip().lower()
+    return m if m in ("tat", "erlang") else "linear"
+
+
+def ob_model(s: dict) -> str:
+    return "erlang" if str(s.get("ob_capacity_model") or "").strip().lower() == "erlang" else "linear"
+
+
+def tat_window(s: dict) -> int:
+    """TAT in whole working days (at least 1: the same day)."""
+    days = to_float(s.get("bo_tat_days"), 5.0)
+    return min(max(int(math.floor(days if days is not None else 5.0)), 1), 60)
+
+
+def opening_backlog(s: dict) -> float | None:
+    v = to_float(s.get("bo_opening_backlog"))
+    return max(v, 0.0) if v is not None else None
+
+
+def _plan_option(plan: dict, key: str, value: str) -> bool:
+    """Plan-level grid options ("Upper/Lower Grid: Include" on the Planning page)."""
+    meta = plan.get("meta") if isinstance(plan.get("meta"), dict) else {}
+    hier = plan.get("hierarchy_json") if isinstance(plan.get("hierarchy_json"), dict) else {}
+    for src in (plan.get(key), meta.get(key), hier.get(key)):
+        if isinstance(src, list) and value in src:
+            return True
+    return False
+
+
+def _working_window(ctx: Ctx, start: dt.date, n: int, workdays: int) -> list[dt.date]:
+    """The first ``n`` working days on or after ``start``."""
+    out: list[dt.date] = []
+    d = start
+    for _ in range(n * 7 + 60):
+        if ctx.is_workday(d, workdays):
+            out.append(d)
+            if len(out) == n:
+                break
+        d += dt.timedelta(days=1)
+    return out or [start]
+
+
+def _erlang_day(items: float, aht: float, ivl_min: int, open_hours: float, sl_target: float,
+                sl_seconds: float, occ_cap: float) -> tuple[float, float, float]:
+    """Agent-hours for a day whose ``items`` arrive evenly over ``open_hours``.
+
+    Items per interval = items / (open_hours x 60 / interval); Erlang C gives the
+    agents needed in each interval (SL target and occupancy cap), so the day needs
+    agents x open_hours productive hours. Returns (hours, occupancy, service level).
+    """
+    if items <= 0 or aht <= 0:
+        return 0.0, 0.0, 1.0
+    open_hours = max(open_hours, ivl_min / 60.0)
+    per_ivl = items / (open_hours * 60.0 / ivl_min)
+    res = required_agents(per_ivl, aht, ivl_min * 60, min(max(sl_target, 0.01), 0.999), max(sl_seconds, 0.0),
+                          min(max(occ_cap, 0.05), 1.0))
+    return res.agents * open_hours, res.occupancy, res.service_level
+
+
+def _ob_params(s: dict, row: dict) -> tuple[float, float]:
+    """(connect rate, agent seconds per unconnected attempt) for an outbound row."""
+    cr = _rate(pick(row, "connect_rate", "connect_pct", "connect rate"), _rate(s.get("ob_connect_rate"), 1.0))
+    return cr, max(to_float(s.get("ob_attempt_sec"), 0.0) or 0.0, 0.0)
+
+
+def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]], channel: str, workdays: int) -> None:
+    """Back Office TAT model and opening backlog: turn same-day workload into the
+    hours the plan needs each day, then add them to the demand (with shrinkage).
+
+    TAT: each day's workload may be worked over the TAT window (the first N working
+    days from its arrival), so it is spread evenly over that window and nothing is
+    older than the TAT when it is done. Arrival days before the plan start use the
+    uploaded data; where there is none (and no opening backlog is set) they are
+    assumed to run at the first plan day's rate, so the plan does not start with an
+    artificial dip. An opening backlog is cleared evenly over the first TAT window.
+    """
+    span = ctx.span.days
+    first, last = span[0], span[-1]
+    s0 = ctx.settings(first)
+    model = bo_model(s0)
+    opening = opening_backlog(s0)
+    open_hours = 0.0
+    if opening:
+        sut = dem.fw_avg.get("Forecast AHT/SUT", {})
+        wk = [v for d, v in sut.items() if first <= d < first + dt.timedelta(days=7)]
+        den = sum(v[1] for v in wk)
+        sut_sec = sum(v[0] for v in wk) / den if den else default_aht(s0, channel)
+        util = max(frac(s0.get("util_bo"), 0.85), 0.05)
+        open_hours = opening * sut_sec / 3600.0 / util
+    first_wd = _working_window(ctx, first, 1, workdays)[0]
+    for which, hours in held.items():
+        if not hours and not open_hours:
+            continue
+        if model == "tat":
+            out: dict[dt.date, float] = {}
+            n_max = tat_window(s0)
+            arrivals = dict(hours)
+            if opening is None and hours:
+                for i in range(1, n_max * 7 + 1):
+                    d = first - dt.timedelta(days=i)
+                    if d not in arrivals and ctx.is_workday(d, workdays):
+                        arrivals[d] = hours.get(first_wd, 0.0)
+            for a, h in arrivals.items():
+                if a > last or not h:
+                    continue
+                win = _working_window(ctx, a, tat_window(ctx.settings(a)), workdays)
+                for d in win:
+                    if first <= d <= last:
+                        out[d] = out.get(d, 0.0) + h / len(win)
+            hours = out
+        else:
+            hours = {d: h for d, h in hours.items() if first <= d <= last}
+        if open_hours:
+            win = _working_window(ctx, first, tat_window(s0), workdays)
+            for d in win:
+                if d <= last:
+                    hours[d] = hours.get(d, 0.0) + open_hours / len(win)
+        for d, h in hours.items():
+            total = h / (1 - ctx.shrink(d, channel))
+            if which == "forecast":
+                dem.add(dem.prod_hours, d, h)
+                dem.add(dem.total_hours, d, total)
+            elif which == "actual":
+                dem.add(dem.actual_total_hours, d, total)
+            else:
+                dem.add(dem.tactical_total_hours, d, total)
+
+
+def _period_end(start: dt.date, grain: str) -> dt.date:
+    if grain == "week":
+        return start + dt.timedelta(days=6)
+    if grain == "month":
+        return start.replace(day=days_in_month(start))
+    return start
+
+
 def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     span_days = set(ctx.span.days)
+    s_plan = ctx.settings(ctx.span.days[0])
     for channel in ctx.channels:
         workdays = ctx.workdays(channel)
         kind = channel_kind(channel)
+        # Back Office: the TAT model and an opening backlog need whole-plan (and
+        # pre-plan) daily workload before it becomes the requirement.
+        bo_mode = bo_model(s_plan) if kind == "bo" else "linear"
+        bo_reroute = kind == "bo" and (bo_mode == "tat" or opening_backlog(s_plan) is not None)
+        held: dict[str, dict[dt.date, float]] = {"forecast": {}, "actual": {}, "tactical": {}}
+        if kind == "bo":
+            dem.bo_model = bo_mode
         for which in ("forecast", "actual", "tactical"):
             grain, rows = _rows_by_grain(_ts_rows(ctx, channel, which))
             if which == "forecast" and rows:
                 dem.grain_in = dem.grain_in or grain
             for d, ivl, row in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
-                vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions"), 0.0) or 0.0
+                vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
                 aht = to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None)
                 s = ctx.settings(start)
                 if aht is None:
@@ -401,16 +581,35 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 vm = (lambda _d: 1.0) if which == "actual" else ctx.vol_mult  # noqa: E731
                 am = (lambda _d: 1.0) if which == "actual" else ctx.aht_mult  # noqa: E731
                 shr = ctx.shrink(start, channel)
-                if grain == "interval" and kind in ("voice", "chat") and ivl:
+                g = "day" if grain == "interval" else grain
+                vol_days = {d_: v * vm(d_) for d_, v in spread(ctx, start, g, vol, workdays).items()}
+                if kind == "bo" and which == "actual":
+                    measured = to_float(pick(row, "backlog", "backlog_items", "closing_backlog"))
+                    if measured is not None:
+                        dem.measured_backlog[_period_end(start, g)] = max(measured, 0.0)
+                    dem.actual_days.update(vol_days)
+                # Outbound: volume is dial attempts; only connected ones reach an agent.
+                cr, attempt_sec = _ob_params(s, row) if kind == "ob" else (1.0, 0.0)
+                ob_erlang = kind == "ob" and ob_model(s) == "erlang"
+                occ_day: dict[dt.date, float] = {}
+                if grain == "interval" and ivl and (kind in ("voice", "chat") or ob_erlang):
                     vol, aht = vol * vm(start), aht * am(start)
                     if start not in span_days:
                         continue
                     ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
                     eff_aht = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
-                    occ = frac(s.get("occupancy_cap_voice" if kind == "voice" else "util_chat"), 0.85)
-                    res = required_agents(vol, max(eff_aht, 1.0), ivl_min * 60, frac(s.get("target_sl"), 0.8) or 0.8,
-                                          float(to_float(s.get("sl_seconds"), 20) or 20), max(occ, 0.05))
+                    if kind == "ob":
+                        occ = frac(s.get("util_ob"), 0.85)
+                        sl_t = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
+                        sl_sec = OB_ANSWER_SECONDS
+                    else:
+                        occ = frac(s.get("occupancy_cap_voice" if kind == "voice" else "util_chat"), 0.85)
+                        sl_t = frac(s.get("target_sl"), 0.8) or 0.8
+                        sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
+                    res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
                     hours = res.agents * ivl_min / 60.0
+                    if kind == "ob":
+                        hours += vol * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
                     if which == "forecast":
                         slot = dem.interval.setdefault(start, {}).setdefault(ivl, {})
                         slot["Forecast"] = slot.get("Forecast", 0.0) + vol
@@ -422,36 +621,72 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         # Kept for the SL at scheduled staffing (interval view); not shown.
                         slot["_traffic"] = slot.get("_traffic", 0.0) + res.traffic
                         slot["_aht"] = max(eff_aht, 1.0)
-                        slot["_sl_seconds"] = float(to_float(s.get("sl_seconds"), 20) or 20)
+                        slot["_sl_seconds"] = sl_sec
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
+                elif (kind == "bo" and bo_mode == "erlang") or ob_erlang:
+                    # Queueing per interval of the operating day, solved day by day
+                    # (Erlang is not linear, so the volume is spread to days first).
+                    ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+                    per_day = {}
+                    for d_, v in vol_days.items():
+                        sd = ctx.settings(d_)
+                        a_ = aht * am(d_)
+                        if kind == "bo":
+                            open_h = float(to_float(sd.get("bo_hours_per_day"), 8.0) or 8.0)
+                            occ = frac(sd.get("util_bo"), 0.85)
+                            # Service target: the TAT, counted in operating hours.
+                            h, o, _sl = _erlang_day(v, a_, ivl_min, open_h, frac(sd.get("target_sl"), 0.8) or 0.8,
+                                                    tat_window(sd) * open_h * 3600.0, occ)
+                        else:
+                            open_h = float(to_float(sd.get("ob_hours_per_day"), 8.0) or 8.0)
+                            occ = frac(sd.get("util_ob"), 0.85)
+                            ab = min(max(_rate(sd.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
+                            h, o, _sl = _erlang_day(v * cr, a_, ivl_min, open_h, 1.0 - ab, OB_ANSWER_SECONDS, occ)
+                            h += v * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
+                        per_day[d_] = h
+                        occ_day[d_] = o
+                    occ_used = frac(s.get("util_bo" if kind == "bo" else "util_ob"), 0.85)
                 else:
                     util_key = {"voice": "occupancy_cap_voice", "chat": "util_chat", "ob": "util_ob"}.get(kind, "util_bo")
                     util = max(frac(s.get(util_key), 0.85), 0.05)
                     eff_aht = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
-                    hours = vol * eff_aht / 3600.0 / util
-                    per_day = {d_: h * vm(d_) * am(d_) for d_, h in
-                               spread(ctx, start, "day" if grain == "interval" else grain, hours, workdays).items()}
+                    # Outbound: connected calls take talk + wrap (AHT); unconnected attempts
+                    # take the dial time per attempt (0 for a predictive dialler).
+                    work_sec = (cr * eff_aht + (1 - cr) * attempt_sec) if kind == "ob" else eff_aht
+                    hours = vol * work_sec / 3600.0 / util
+                    per_day = {d_: h * vm(d_) * am(d_) for d_, h in spread(ctx, start, g, hours, workdays).items()}
                     occ_used = util
-                vol_days = {d_: v * vm(d_) for d_, v in spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays).items()}
                 for day, h in per_day.items():
+                    if bo_reroute:
+                        # The TAT model needs pre-plan days too; added to the demand below.
+                        held[which][day] = held[which].get(day, 0.0) + h
                     if day not in span_days:
                         continue
                     total = h / (1 - shr)
+                    w_ = vol_days.get(day, 0.0)
                     if which == "forecast":
-                        dem.add(dem.prod_hours, day, h)
-                        dem.add(dem.total_hours, day, total)
-                        dem.fw_wavg("Forecast AHT/SUT", day, aht * am(day), vol_days.get(day, 0.0))
-                        dem.fw_wavg("Occupancy", day, occ_used * 100, vol_days.get(day, 0.0))
+                        if not bo_reroute:
+                            dem.add(dem.prod_hours, day, h)
+                            dem.add(dem.total_hours, day, total)
+                        dem.fw_wavg("Forecast AHT/SUT", day, aht * am(day), w_)
+                        dem.fw_wavg("Occupancy", day, occ_day.get(day, occ_used) * 100, w_)
+                        if kind == "ob":
+                            dem.fw_wavg("Connect Rate %", day, cr * 100, w_)
                     elif which == "actual":
-                        dem.add(dem.actual_total_hours, day, total)
-                        dem.fw_wavg("Actual AHT/SUT", day, aht, vol_days.get(day, 0.0))
-                    else:
+                        if not bo_reroute:
+                            dem.add(dem.actual_total_hours, day, total)
+                        dem.fw_wavg("Actual AHT/SUT", day, aht, w_)
+                    elif not bo_reroute:
                         dem.add(dem.tactical_total_hours, day, total)
                 for day, v in vol_days.items():
                     if day in span_days:
                         dem.fw_sum({"forecast": "Forecast", "actual": "Actual Volume", "tactical": "Tactical Forecast"}[which], day, v)
+                        if kind == "ob" and which == "forecast":
+                            dem.fw_sum("Connected Contacts (#)", day, v * cr)
+        if bo_reroute:
+            _bo_model_hours(ctx, dem, held, channel, workdays)
         # Budget requirement: budgeted AHT × forecast volume (workload method).
         for brow in ctx.inputs.budget_rows:
             w = to_date(pick(brow, "week"))
@@ -897,6 +1132,134 @@ def build_supply(ctx: Ctx) -> Supply:
 
 
 # ---------------------------------------------------------------------------
+# Back Office queue (backlog) projection
+# ---------------------------------------------------------------------------
+
+@dataclass
+class BoQueue:
+    opening: dict[dt.date, float] = field(default_factory=dict)     # items waiting at the start of the day
+    arrivals: dict[dt.date, float] = field(default_factory=dict)
+    capacity: dict[dt.date, float] = field(default_factory=dict)    # items the supply can work
+    worked: dict[dt.date, float] = field(default_factory=dict)
+    within_tat: dict[dt.date, float] = field(default_factory=dict)  # items worked within the TAT
+    closing: dict[dt.date, float] = field(default_factory=dict)     # backlog at the end of the day
+    carry_prod_hours: dict[dt.date, float] = field(default_factory=dict)   # backlog carried into a week
+    carry_total_hours: dict[dt.date, float] = field(default_factory=dict)
+
+
+def _bo_queue(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, float]) -> BoQueue | None:
+    """Day-by-day backlog for a Back Office volume plan.
+
+    closing backlog = opening backlog + arrivals - worked, where
+      arrivals = actual items on past days that have actuals, else forecast items
+                 (what-if volume dial included);
+      worked   = min(opening + arrivals, capacity), oldest items first;
+      capacity = supply FTE x paid hours per day x (1 - shrinkage) x utilisation
+                 x 3600 / SUT, on working days only.
+    A measured backlog in the actual upload ("backlog" column) resets the
+    projection on that day. Items worked no later than TAT working days after they
+    arrived count as within TAT (the Back Office service level).
+
+    Carry-over (what-if "Apply backlog to next week", and the "FTE Required @ Queue"
+    row): at each week start, the backlog the plan did not expect to still be
+    waiting (closing backlog minus the work the capacity model deliberately leaves
+    for later, e.g. within the TAT window) is added as extra workload, spread over
+    that week's working days.
+    """
+    if ctx.ptype != "Volume Based" or ctx.channels != ["Back Office"]:
+        return None
+    channel = "Back Office"
+    workdays = ctx.workdays(channel)
+    days = ctx.span.days
+    s0 = ctx.settings(days[0])
+    fc = dem.fw_day.get("Forecast", {})
+    ac = dem.fw_day.get("Actual Volume", {})
+    f_sut = dem.fw_avg.get("Forecast AHT/SUT", {})
+    a_sut = dem.fw_avg.get("Actual AHT/SUT", {})
+
+    def sut_of(d: dt.date, actual: bool) -> float:
+        for src in ((a_sut, f_sut) if actual else (f_sut,)):
+            v = src.get(d)
+            if v and v[1]:
+                return v[0] / v[1]
+        return default_aht(ctx.settings(d), channel)
+
+    q = BoQueue()
+    queue: list[list[float]] = []   # FIFO cohorts: [working-day index due from, items]
+    opening = opening_backlog(s0) or 0.0
+    plan_window = tat_window(s0) if dem.bo_model == "tat" else 1
+    planned: dict[dt.date, float] = {}   # work the capacity model schedules for each day
+    if opening:
+        queue.append([1, opening])
+        win = _working_window(ctx, days[0], tat_window(s0), workdays)
+        for d in win:
+            planned[d] = planned.get(d, 0.0) + opening / len(win)
+    k = 0
+    for d in days:
+        s = ctx.settings(d)
+        actual = d <= ctx.today and d in dem.actual_days
+        arr = (ac if actual else fc).get(d, 0.0)
+        sut = max(sut_of(d, actual), 1.0)
+        work = ctx.is_workday(d, workdays)
+        if work:
+            k += 1
+        q.opening[d] = sum(c[1] for c in queue)
+        q.arrivals[d] = arr
+        if arr > 0:
+            queue.append([k if work else k + 1, arr])
+            n = plan_window if dem.bo_model == "tat" else 1
+            win = _working_window(ctx, d, n, workdays)
+            for x in win:
+                planned[x] = planned.get(x, 0.0) + arr / len(win)
+        cap = 0.0
+        if work:
+            fte = max(sup.production.get(d, 0.0) - sup.sda_loss.get(d, 0.0), 0.0) + sup.nesting_eff.get(d, 0.0)
+            fte += ot_day.get(d, 0.0) / ctx.day_hours(d)
+            util = max(frac(s.get("util_bo"), 0.85), 0.05)
+            cap = fte * ctx.day_hours(d) * (1 - ctx.shrink(d, channel)) * util * 3600.0 / sut
+        q.capacity[d] = cap
+        left, done, ok = cap, 0.0, 0.0
+        n_tat = tat_window(s)
+        while queue and left > 1e-9:
+            take = min(queue[0][1], left)
+            if k <= queue[0][0] + n_tat - 1:
+                ok += take
+            queue[0][1] -= take
+            left -= take
+            done += take
+            if queue[0][1] <= 1e-9:
+                queue.pop(0)
+        q.worked[d] = done
+        q.within_tat[d] = ok
+        if d <= ctx.today and d in dem.measured_backlog:
+            queue = [[k + 1, dem.measured_backlog[d]]] if dem.measured_backlog[d] else []
+        q.closing[d] = sum(c[1] for c in queue)
+
+    # Carry-over: backlog at a week start beyond what the model planned to leave for later.
+    cum_arr, cum_plan = opening, 0.0
+    for w in ctx.span.weeks:
+        prev = w - dt.timedelta(days=1)
+        if prev in q.closing:
+            expected = max(cum_arr - cum_plan, 0.0)
+            carry = max(q.closing[prev] - expected, 0.0)
+            if carry > 1e-9:
+                s = ctx.settings(w)
+                util = max(frac(s.get("util_bo"), 0.85), 0.05)
+                win = [w + dt.timedelta(days=i) for i in range(7) if ctx.is_workday(w + dt.timedelta(days=i), workdays)]
+                win = [x for x in win if x in q.closing] or [w]
+                sut = max(sut_of(win[0], False), 1.0)
+                prod = carry * sut / 3600.0 / util
+                for x in win:
+                    q.carry_prod_hours[x] = prod / len(win)
+                    q.carry_total_hours[x] = prod / len(win) / (1 - ctx.shrink(x, channel))
+        for i in range(7):
+            x = w + dt.timedelta(days=i)
+            cum_arr += q.arrivals.get(x, 0.0)
+            cum_plan += planned.get(x, 0.0)
+    return q
+
+
+# ---------------------------------------------------------------------------
 # Aggregation helpers
 # ---------------------------------------------------------------------------
 
@@ -975,13 +1338,6 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     ids = period_ids(ctx.span, grain)
     ptype = ctx.ptype
 
-    # ---- requirement ------------------------------------------------------
-    req_total = _fte(_sum(dem.total_hours, ids, grain), ctx, grain)
-    req_prod = _fte(_sum(dem.prod_hours, ids, grain), ctx, grain)
-    req_actual = _fte(_sum(dem.actual_total_hours, ids, grain), ctx, grain)
-    req_tactical = _fte(_sum(dem.tactical_total_hours, ids, grain), ctx, grain)
-    req_budget = _fte(_sum(dem.budget_total_hours, ids, grain), ctx, grain)
-
     # Overtime adds supply: OT hours / paid hours.
     ot_week = {w: ctx.override("fw", "Overtime Hours (#)", w) or 0.0 for w in ctx.span.weeks}
     ot_day: dict[dt.date, float] = {}
@@ -991,6 +1347,24 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                 ot_day[d] = ot_day.get(d, 0.0) + v
     ot_hours = _sum(ot_day, ids, grain)
     ot_fte = {p: ot_hours[p] / ctx.paid_hours(p, grain) for p in ids}
+
+    # Back Office backlog projection; "Apply backlog to next week" adds the carried
+    # backlog to the requirement from the active week on.
+    bq = _bo_queue(ctx, dem, sup, ot_day)
+    total_hours, prod_hours = dem.total_hours, dem.prod_hours
+    if bq and ctx.whatif.get("backlog_carryover") is True:
+        total_hours, prod_hours = dict(total_hours), dict(prod_hours)
+        for d, h in bq.carry_total_hours.items():
+            if ctx.whatif_on(d):
+                total_hours[d] = total_hours.get(d, 0.0) + h
+                prod_hours[d] = prod_hours.get(d, 0.0) + bq.carry_prod_hours[d]
+
+    # ---- requirement ------------------------------------------------------
+    req_total = _fte(_sum(total_hours, ids, grain), ctx, grain)
+    req_prod = _fte(_sum(prod_hours, ids, grain), ctx, grain)
+    req_actual = _fte(_sum(dem.actual_total_hours, ids, grain), ctx, grain)
+    req_tactical = _fte(_sum(dem.tactical_total_hours, ids, grain), ctx, grain)
+    req_budget = _fte(_sum(dem.budget_total_hours, ids, grain), ctx, grain)
 
     production = _mean(sup.production, ctx, ids, grain)
     nesting = _mean(sup.nesting, ctx, ids, grain)
@@ -1038,7 +1412,20 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             planned_shr[p] = sum(ctx.shrink(d) for d in ds) / len(ds) * 100 if ds else 0.0
         fw["Planned Shrinkage %"] = planned_shr
         fw["Implied Shrinkage %"] = {p: ((1 - prod_h[p] / tot_h[p]) * 100 if tot_h[p] else None) for p in ids}
-    fw_rows = _grid(FW_SPEC.get(ptype, FW_SPEC["Volume Based"]), fw, ids)
+    fw_spec = list(FW_SPEC.get(ptype, FW_SPEC["Volume Based"]))
+    if bq:
+        last_day = {p: max(d for d in ctx.span.days if period_of(d, grain) == p) for p in ids}
+        first_day = {p: min(d for d in ctx.span.days if period_of(d, grain) == p) for p in ids}
+        fw["Backlog (Items)"] = {p: bq.closing[last_day[p]] for p in ids}
+        if _plan_option(ctx.plan, "fw_lower_options", "queue"):
+            arrivals = _sum(bq.arrivals, ids, grain)
+            fw["Queue (Items)"] = {p: bq.opening[first_day[p]] + arrivals[p] for p in ids}
+            fw["Projected Items Worked (#)"] = _sum(bq.worked, ids, grain)
+            fw_spec[fw_spec.index("Backlog (Items)") + 1:fw_spec.index("Backlog (Items)") + 1] = [
+                "Queue (Items)", "Projected Items Worked (#)"]
+    if ptype == "Volume Based" and "Outbound" in ctx.channels:
+        fw_spec[fw_spec.index("Forecast") + 1:fw_spec.index("Forecast") + 1] = ["Connect Rate %", "Connected Contacts (#)"]
+    fw_rows = _grid(fw_spec, fw, ids)
 
     # ---- upper ---------------------------------------------------------------
     up: dict[str, dict[str, Any]] = {}
@@ -1051,7 +1438,18 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         bud_req = {p: (req_budget[p] or budget_fte.get(p) or 0.0) for p in ids}
         up["FTE Over/Under vs Budgeted"] = {p: (supply[p] - bud_req[p]) if bud_req[p] else None for p in ids}
         up["Projected Supply HC"] = supply
-        cap, sl = _voice_capacity(ctx, dem, supply, ids, grain)
+        if bq:
+            # Back Office: items the supply can work, and the share of worked items
+            # done within the TAT (the back-office service level).
+            cap = _sum(bq.capacity, ids, grain)
+            worked = _sum(bq.worked, ids, grain)
+            ok = _sum(bq.within_tat, ids, grain)
+            sl = {p: (ok[p] / worked[p] * 100.0) if worked[p] > 1e-9 else None for p in ids}
+            queue_req = _fte(_sum({d: dem.total_hours.get(d, 0.0) + bq.carry_total_hours.get(d, 0.0)
+                                   for d in set(dem.total_hours) | set(bq.carry_total_hours)}, ids, grain), ctx, grain)
+            up["FTE Required @ Queue"] = queue_req
+        else:
+            cap, sl = _voice_capacity(ctx, dem, supply, ids, grain)
         up["Projected Handling Capacity (#)"] = cap
         up["Projected Service Level"] = sl
     elif ptype == "Billable Hours Based":
@@ -1077,7 +1475,10 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         up["FTE Over/Under (#)"] = over
         up["FTE Over/Under vs Budgeted"] = {p: (supply[p] - budget_fte[p]) if p in budget_fte else None for p in ids}
         up["Hiring Need (#)"] = {p: max(-over[p], 0.0) for p in ids}
-    upper_rows = _grid(UPPER_SPEC[ptype], up, ids)
+    upper_spec = list(UPPER_SPEC[ptype])
+    if "FTE Required @ Queue" in up and _plan_option(ctx.plan, "upper_options", "req_queue"):
+        upper_spec.insert(upper_spec.index("FTE Required @ Actual Volume") + 1, "FTE Required @ Queue")
+    upper_rows = _grid(upper_spec, up, ids)
 
     # ---- headcount -------------------------------------------------------------
     actual_hc = _mean(sup.actual_hc, ctx, ids, grain)

@@ -50,7 +50,7 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
             continue
         vol = to_float(pick(
             row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
-            "forecast items", "actual items", "txns", "transactions",
+            "forecast items", "actual items", "txns", "transactions", "attempts", "dials",
         ))
         aht = to_float(pick(
             row, "aht_sec", "sut_sec", "aht", "sut", "forecast aht", "actual aht", "tactical aht",
@@ -68,6 +68,11 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         if aht is not None:
             rec["sut_sec" if is_bo else "aht_sec"] = aht
         rec.update(billable)
+        # Optional model inputs: measured backlog (back office), connect rate (outbound).
+        extra = to_float(pick(row, "backlog", "backlog items", "closing backlog")) if is_bo else \
+            to_float(pick(row, "connect_rate", "connect rate", "connect pct"))
+        if extra is not None:
+            rec["backlog" if is_bo else "connect_rate"] = extra
         out.append(rec)
     if not_monday:
         more = f" and {len(not_monday) - 10} more" if len(not_monday) > 10 else ""
