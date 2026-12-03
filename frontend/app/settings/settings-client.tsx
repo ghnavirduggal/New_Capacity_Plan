@@ -1,5 +1,8 @@
 "use client";
 
+import DataUploads from "./DataUploads";
+import DimensionSettings from "./DimensionSettings";
+
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
 import DataTable from "../_components/DataTable";
@@ -270,6 +273,13 @@ type SettingsClientProps = {
   embedded?: boolean;
   onChanged?: () => void;
 };
+
+const SETTINGS_NAV: Array<[string, string]> = [
+  ["settings-scope", "Scope & effective date"], ["settings-parameters", "Staffing parameters"], ["settings-bo", "Back office"],
+  ["settings-productivity", "Productivity"], ["settings-shrinkage", "Shrinkage"], ["settings-learning", "Learning curve"],
+  ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
+  ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
+];
 
 export default function SettingsClient({
   initialScopeMode,
@@ -815,9 +825,17 @@ export default function SettingsClient({
     : "Uploads are saved to the selected scope. Choose scope before uploading.";
 
   return (
-    <div className={embedded ? "settings-embedded" : undefined}>
-      <section className="section gauravi">
-        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Default Settings - Scope"}</h2>
+    <div className={embedded ? "settings-embedded" : "settings-layout"}>
+      {!embedded ? (
+        <nav className="settings-nav" aria-label="Settings sections">
+          {SETTINGS_NAV.map(([id, label]) => (
+            <a key={id} href={`#${id}`} className="settings-nav-link">{label}</a>
+          ))}
+        </nav>
+      ) : null}
+      <div className="settings-main">
+      <section id="settings-scope" className="section gauravi settings-block">
+        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Scope and effective date"}</h2>
         <div className="grid grid-2">
           <label className="label">
             <input
@@ -953,8 +971,8 @@ export default function SettingsClient({
         </div>
       </section>
 
-      <section className="section gauravi">
-        <h2>Parameters</h2>
+      <section id="settings-parameters" className="section gauravi settings-block">
+        <h2>Staffing parameters</h2>
         <div className="grid grid-2">
           <div>
             <div className="label">Interval Minutes (Voice)</div>
@@ -1039,7 +1057,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-bo" style={{ marginTop: 18 }} className="forecast-section-title">
           Back Office (TAT / Capacity)
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1099,7 +1117,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-productivity" style={{ marginTop: 18 }} className="forecast-section-title">
           Productivity Targets
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1153,7 +1171,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-shrinkage" style={{ marginTop: 18 }} className="forecast-section-title">
           Shrinkage Targets
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1195,7 +1213,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-learning" style={{ marginTop: 18 }} className="forecast-section-title">
           Learning Curve & SDA
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1314,7 +1332,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-alerts" style={{ marginTop: 18 }} className="forecast-section-title">
           Dashboard alerts
         </div>
         <p className="forecast-muted" style={{ margin: "4px 0 0" }}>
@@ -1343,7 +1361,7 @@ export default function SettingsClient({
               onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
           </div>
         </div>
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-supply" style={{ marginTop: 18 }} className="forecast-section-title">
           Supply Planning Defaults
         </div>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
@@ -1404,7 +1422,7 @@ export default function SettingsClient({
           </div>
         </div>
 
-        <div style={{ marginTop: 18 }} className="forecast-section-title">
+        <div id="settings-rebalancing" style={{ marginTop: 18 }} className="forecast-section-title">
           Cross-Skill Rebalancing Policy
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
@@ -1458,7 +1476,7 @@ export default function SettingsClient({
           />
         </div>
 
-        <div style={{ marginTop: 16, display: "flex", alignItems: "center", gap: 12 }}>
+        <div className="settings-savebar">
           <button type="button" className="btn btn-primary" onClick={saveSettings}>
             Save Settings
           </button>
@@ -1466,356 +1484,14 @@ export default function SettingsClient({
         </div>
       </section>
 
-      <section className="section gauravi">
-        <h2>Upload Volume & AHT/SUT (by scope)</h2>
-        <div className="forecast-muted">Voice uses 30-min intervals; Back Office uses daily totals.</div>
-        <div className="forecast-muted" style={{ marginTop: 6 }}>
-          {headerNote}
-        </div>
-        <div className="tabs" style={{ marginTop: 12 }}>
-          {FORECAST_TABS.map((tab) => (
-            <div
-              key={tab.key}
-              className={`tab ${activeTab === tab.key ? "active" : ""}`}
-              onClick={() => setActiveTab(tab.key)}
-            >
-              {tab.label}
-            </div>
-          ))}
-        </div>
-
-        {activeTab === "voice" ? (
-          <>
-            <UploadCard
-              title="Voice Forecast"
-              state={uploads.voiceForecast}
-              onFile={(file) => handleFile("voiceForecast", file)}
-              onSave={() => saveTimeseries("voiceForecast", "voice_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "voice_forecast_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      Interval: "09:00",
-                      "Forecast Volume": 120,
-                      "Forecast AHT": 300,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Voice"
-                    }
-                  ]
-                )
-              }
-            />
-            <UploadCard
-              title="Voice Actual"
-              state={uploads.voiceActual}
-              onFile={(file) => handleFile("voiceActual", file)}
-              onSave={() => saveTimeseries("voiceActual", "voice_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "voice_actual_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      Interval: "09:00",
-                      "Actual Volume": 115,
-                      "Actual AHT": 310,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Voice"
-                    }
-                  ]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "bo" ? (
-          <>
-            <UploadCard
-              title="Back Office Forecast"
-              state={uploads.boForecast}
-              onFile={(file) => handleFile("boForecast", file)}
-              onSave={() => saveTimeseries("boForecast", "bo_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "backoffice_forecast_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      "Forecast Volume": 550,
-                      "Forecast SUT": 600,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Back Office"
-                    }
-                  ]
-                )
-              }
-            />
-            <UploadCard
-              title="Back Office Actual"
-              state={uploads.boActual}
-              onFile={(file) => handleFile("boActual", file)}
-              onSave={() => saveTimeseries("boActual", "bo_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "backoffice_actual_template.csv",
-                  [
-                    {
-                      Date: new Date().toISOString().slice(0, 10),
-                      "Actual Volume": 520,
-                      "Actual SUT": 610,
-                      "Business Area": "Retail Banking",
-                      "Sub Business Area": "Cards",
-                      Channel: "Back Office"
-                    }
-                  ]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "chat" ? (
-          <>
-            <UploadCard
-              title="Chat Forecast"
-              state={uploads.chatForecast}
-              onFile={(file) => handleFile("chatForecast", file)}
-              onSave={() => saveTimeseries("chatForecast", "chat_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "chat_template.csv",
-                  [],
-                  ["date", "items", "aht_sec"]
-                )
-              }
-            />
-            <UploadCard
-              title="Chat Actual"
-              state={uploads.chatActual}
-              onFile={(file) => handleFile("chatActual", file)}
-              onSave={() => saveTimeseries("chatActual", "chat_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "chat_actual_template.csv",
-                  [],
-                  ["date", "items", "aht_sec"]
-                )
-              }
-            />
-          </>
-        ) : null}
-
-        {activeTab === "ob" ? (
-          <>
-            <UploadCard
-              title="Outbound Forecast"
-              state={uploads.obForecast}
-              onFile={(file) => handleFile("obForecast", file)}
-              onSave={() => saveTimeseries("obForecast", "ob_forecast")}
-              onTemplate={() =>
-                downloadCsv(
-                  "outbound_template.csv",
-                  [],
-                  ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-                )
-              }
-            />
-            <UploadCard
-              title="Outbound Actual"
-              state={uploads.obActual}
-              onFile={(file) => handleFile("obActual", file)}
-              onSave={() => saveTimeseries("obActual", "ob_actual")}
-              onTemplate={() =>
-                downloadCsv(
-                  "outbound_actual_template.csv",
-                  [],
-                  ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-                )
-              }
-            />
-          </>
-        ) : null}
+      <section id="settings-uploads" className="section gauravi settings-block">
+        <h2>Data uploads</h2>
+        <DataUploads scopeMode={scopeMode} scope={scope} scopePayload={scopePayload} />
       </section>
 
-      <section className="section gauravi">
-        <h2>Upload Tactical Volume (by scope)</h2>
-        <div className="forecast-muted">Voice uses 30-min intervals; Back Office uses daily totals.</div>
-        <div className="forecast-muted" style={{ marginTop: 6 }}>
-          {headerNote}
-        </div>
-        <div className="tabs" style={{ marginTop: 12 }}>
-          {TACTICAL_TABS.map((tab) => (
-            <div
-              key={tab.key}
-              className={`tab ${activeTacticalTab === tab.key ? "active" : ""}`}
-              onClick={() => setActiveTacticalTab(tab.key)}
-            >
-              {tab.label}
-            </div>
-          ))}
-        </div>
-
-        {activeTacticalTab === "voice" ? (
-          <UploadCard
-            title="Voice Tactical Forecast"
-            state={uploads.voiceTactical}
-            onFile={(file) => handleFile("voiceTactical", file)}
-            onSave={() => saveTimeseries("voiceTactical", "voice_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "voice_tactical_template.csv",
-                [
-                  {
-                    date: new Date().toISOString().slice(0, 10),
-                    interval: "09:00",
-                    volume: 120,
-                    aht_sec: 360
-                  }
-                ]
-              )
-            }
-          />
-        ) : null}
-
-        {activeTacticalTab === "bo" ? (
-          <UploadCard
-            title="Back Office Tactical Forecast"
-            state={uploads.boTactical}
-            onFile={(file) => handleFile("boTactical", file)}
-            onSave={() => saveTimeseries("boTactical", "bo_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "bo_tactical_template.csv",
-                [
-                  {
-                    date: new Date().toISOString().slice(0, 10),
-                    items: 5000,
-                    sut_sec: 540
-                  }
-                ]
-              )
-            }
-          />
-        ) : null}
-
-        {activeTacticalTab === "chat" ? (
-          <UploadCard
-            title="Chat Tactical Forecast"
-            state={uploads.chatTactical}
-            onFile={(file) => handleFile("chatTactical", file)}
-            onSave={() => saveTimeseries("chatTactical", "chat_tactical")}
-            onTemplate={() => downloadCsv("chat_tactical_template.csv", [], ["date", "items", "aht_sec"])}
-          />
-        ) : null}
-
-        {activeTacticalTab === "ob" ? (
-          <UploadCard
-            title="Outbound Tactical Forecast"
-            state={uploads.obTactical}
-            onFile={(file) => handleFile("obTactical", file)}
-            onSave={() => saveTimeseries("obTactical", "ob_tactical")}
-            onTemplate={() =>
-              downloadCsv(
-                "outbound_tactical_template.csv",
-                [],
-                ["date", "opc", "connect_rate", "rpc_rate", "aht_sec"]
-              )
-            }
-          />
-        ) : null}
-      </section>
-
-      <section className="section gauravi">
-        <h2>Holiday Calendar</h2>
-        <div className="forecast-muted">Upload site/location specific holidays to exclude from working days.</div>
-        <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHolidayUpload(event.target.files?.[0]); file.value = ""; }} />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHolidays} disabled={!holidaysRows.length}>
-              Save Holidays
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() =>
-                downloadCsv(
-                  "holiday_template.csv",
-                  [
-                    {
-                      date: new Date().toISOString().slice(0, 10),
-                      name: "Holiday 1"
-                    }
-                  ]
-                )
-              }
-            >
-              Download Template
-            </button>
-          </div>
-        </div>
-        {holidaysMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{holidaysMessage}</div> : null}
-        <DataTable data={holidaysRows} maxRows={10} />
-      </section>
-
-      <section className="section gauravi">
-        <h2>Headcount Update - BRID Mapping</h2>
-        <div className="forecast-muted">Upload the latest headcount file to keep BRID mappings in sync.</div>
-        <div className="upload-box" style={{ marginTop: 12 }}>
-          <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleHeadcountUpload(event.target.files?.[0]); file.value = ""; }} />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="btn btn-primary" onClick={saveHeadcount} disabled={!headcountRows.length}
-            title={headcountRows.length ? undefined : "Upload a headcount file first"}>
-              Save Headcount
-            </button>
-            <button
-              type="button"
-              className="btn btn-outline"
-              onClick={() =>
-                downloadCsv(
-                  "headcount_template.csv",
-                  [
-                    {
-                      "Level 0": "BUK",
-                      "Level 1": "COO",
-                      "Level 2": "Business Services",
-                      "Level 3": "BFA",
-                      "Level 4": "Refers",
-                      "Level 5": "",
-                      "Level 6": "",
-                      BRID: "IN0001",
-                      "Full Name": "Asha Rao",
-                      "Position Description": "Agent",
-                      "Headcount Operational Status Description": "Active",
-                      "Employee Group Description": "FT",
-                      "Corporate Grade Description": "BA4",
-                      "Line Manager BRID": "IN9999",
-                      "Line Manager Full Name": "Priyanka Menon",
-                      "Current Organisation Unit": "Ops|BFA|Refers",
-                      "Current Organisation Unit Description": "Ops BFA Refers",
-                      "Position Location Country": "India",
-                      "Position Location City": "Chennai",
-                      "Position Location Building Description": "DLF IT Park",
-                      CCID: "12345",
-                      "CC Name": "Complaints",
-                      Journey: "Onboarding",
-                      "Position Group": "Back Office"
-                    }
-                  ]
-                )
-              }
-            >
-              Download Template
-            </button>
-          </div>
-        </div>
-        {headcountMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{headcountMessage}</div> : null}
-        <DataTable data={headcountRows} maxRows={8} />
+      <section id="settings-dimensions" className="section gauravi settings-block">
+        <h2>Plan dimensions</h2>
+        <DimensionSettings />
       </section>
 
       {saveUploadModalOpen ? (
@@ -1864,6 +1540,7 @@ export default function SettingsClient({
           </div>
         </div>
       ) : null}
+      </div>
     </div>
   );
 }

@@ -42,8 +42,7 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
             continue
         vol = to_float(pick(
             row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
-            "forecast items", "actual items", "txns", "transactions", "billable_hours", "billable hours",
-            "billable_fte", "billable fte", "billable_txns", "billable txns",
+            "forecast items", "actual items", "txns", "transactions",
         ))
         aht = to_float(pick(
             row, "aht_sec", "sut_sec", "aht", "sut", "forecast aht", "actual aht", "tactical aht",
@@ -53,17 +52,28 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         ivl = to_hhmm(pick(row, "interval", "time", "interval start", "interval_start"))
         if ivl and not is_bo:
             rec["interval"] = ivl
-        rec["items" if is_bo else "volume"] = vol or 0.0
+        billable = {k: to_float(pick(row, k, k.replace("_", " "))) for k in ("billable_hours", "billable_fte", "billable_txns")}
+        billable = {k: v for k, v in billable.items() if v is not None}
+        # A billable-only file must not write volume = 0 over uploaded volume.
+        if vol is not None or not billable:
+            rec["items" if is_bo else "volume"] = vol or 0.0
         if aht is not None:
             rec["sut_sec" if is_bo else "aht_sec"] = aht
-        for k in ("billable_hours", "billable_fte", "billable_txns"):
-            v = to_float(pick(row, k, k.replace("_", " ")))
-            if v is not None:
-                rec[k] = v
+        rec.update(billable)
         out.append(rec)
     if not out:
         raise HTTPException(422, "No rows with a recognisable date were found")
     return out
+
+
+def merge_fields(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
+    """Like merge_rows, but a new row only overwrites the fields it carries, so
+    volume and billable figures for the same dates can be uploaded separately."""
+    index = {tuple(str(r.get(k, "")) for k in keys): dict(r) for r in existing}
+    for r in new:
+        k = tuple(str(r.get(x, "")) for x in keys)
+        index[k] = {**index.get(k, {}), **r}
+    return sorted(index.values(), key=lambda r: tuple(str(r.get(x, "")) for x in keys))
 
 
 def merge_rows(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:

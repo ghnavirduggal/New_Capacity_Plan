@@ -13,7 +13,6 @@ const navItems: { href: string; label: string; icon: IconName }[] = [
   { href: "/new-hire", label: "Hiring Cadence", icon: "user-plus" },
   { href: "/roster", label: "Employee Roster", icon: "users" },
   { href: "/dataset", label: "Planner Dataset", icon: "database" },
-  { href: "/demand", label: "FTE Demand", icon: "target" },
   { href: "/staffing", label: "Staffing Calculator", icon: "forecast" },
   { href: "/settings", label: "Default Settings", icon: "settings" },
   { href: "/shrinkage", label: "Upload Shrinkage", icon: "upload" },

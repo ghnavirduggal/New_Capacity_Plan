@@ -149,7 +149,7 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     rows = domain.normalize_timeseries(kind, as_rows(payload.get("rows")))
     _refuse_empty_replace(db, f"ts_{kind}", key, rows, payload)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
-    merged = domain.merge_rows(existing, rows, ("date", "interval"))
+    merged = domain.merge_fields(existing, rows, ("date", "interval"))
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})
     return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key}

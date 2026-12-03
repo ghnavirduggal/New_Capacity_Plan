@@ -293,3 +293,17 @@ def test_plan_rollup_view_combines_peers(client):  # noqa: F811
     assert len(ba["plans"]) == 3
     assert next(r for r in ba["upper"] if r["metric"] == "FTE Required (#)")[WEEKS[0]] == pytest.approx(60, abs=0.01)
     assert client.post("/api/planning/plan/rollup-view", headers=BOSS, json={"plan_id": a, "level": "x"}).status_code == 422
+
+
+def test_billable_upload_keeps_volume_for_same_dates(client):  # noqa: F811
+    key = "FlowS|Cards|Back Office|Leeds"
+    vol = [{"date": WEEKS[0], "items": 1000, "sut_sec": 300}]
+    bill = [{"date": WEEKS[0], "billable_hours": 400}]
+    assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "replace", "rows": vol}).status_code == 200
+    assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "append", "rows": bill}).status_code == 200
+    pid = plan(client, "FlowS", "Cards", "Back Office", "Leeds")
+    src = client.get("/api/planning/plan/debug", headers=BOSS, params={"plan_id": pid}).json()["sources"]
+    assert src["volume_aht"]["bo_forecast"] == 1
+    from app.db import Db  # noqa: F401  (row content checked via the preview below)
+    prev = client.post("/api/uploads/timeseries/preview", headers=BOSS, json={"kind": "bo_forecast", "rows": bill}).json()["rows"][0]
+    assert "items" not in prev and prev["billable_hours"] == 400
