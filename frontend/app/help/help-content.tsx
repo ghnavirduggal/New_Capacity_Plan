@@ -18,6 +18,7 @@ const tocItems = [
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
+  { id: "governance", label: "Baselines, Drift, History and the PDF Pack" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
   { id: "hiring", label: "Hiring Cadence (HR)" },
   { id: "capacity-overview", label: "Capacity Planning Overview" },
@@ -129,6 +130,22 @@ const sections: Section[] = [
       "Recruitment achievement % = joined ÷ planned, for classes whose training has started. In pipeline = accepted offers not yet joined for classes that have not started.",
       "Class status: on track at 95% or more, watch at or above the alert threshold (default 80%), at risk below; upcoming classes more than 4 weeks out with no offers yet show as Upcoming.",
       "Recorded joiners minus early drop-outs replace the planned graduates in the plan's supply, so the capacity plan, roll-ups and dashboard update automatically."
+    ]
+  },
+  {
+    id: "governance",
+    title: "Baselines, Drift, History and the PDF Pack",
+    body:
+      "A baseline is a frozen copy of a plan: its summary and lower grids at week and month grain, plus the inputs behind them (demand, roster headcount without personal details, new-hire classes, attrition and shrinkage, settings versions). Drift shows how far the plan has moved since a baseline and why.",
+    bullets: [
+      "When a baseline is taken: automatically every time a plan is approved (an approval baseline, kept for good), and whenever a planner in the plan's business area clicks Take baseline on the plan's Baselines & Drift tab (a named, manual baseline such as \"Budget 2027\" or \"Q1 reforecast\"). Business-area admins can delete manual baselines. Taking a baseline is not an edit: a submitted or approved plan stays as it is.",
+      "Drift (Baselines & Drift tab): pick a baseline and Week or Month. For each period you see the change in FTE Required, Projected Supply and Over/Under (Over/Under = supply − required, so its change = change in supply − change in required), a chart (bars for required and supply, line for over/under; focus it and use the arrow keys to read each period), the key inputs side by side and the recorded changes made since the baseline.",
+      "What changed (sequential substitution): starting from the baseline inputs, the drivers are switched one at a time to their values now, in this order — plan dates and weekly hours, volume / FTE demand, AHT/SUT, shrinkage, occupancy and model settings, roster, hiring classes, attrition, overtime, other inputs — and the plan is recalculated after each switch. The change at each step is that driver's effect, so the effects always add up exactly to the total. \"Passage of time\" is the baseline recalculated today minus the baseline as stored (weeks that have become actuals, calculation updates).",
+      "Worked example: at the baseline the forecasting team's productive demand was 14 FTE a week and shrinkage 30%, so FTE Required = 14 ÷ (1 − 0.30) = 20; the roster had 18 agents, so Over/Under = 18 − 20 = −2. Now demand is 21 FTE, shrinkage 40% and the roster 22. Volume first, at the old shrinkage: 21 ÷ 0.70 = 30, so volume adds +10. Then shrinkage: 21 ÷ 0.60 = 35, so shrinkage adds +5. Roster adds +4 to supply. Total: required +15 (20 → 35), supply +4 (18 → 22), Over/Under −11 (−2 → −13).",
+      "Volume and AHT in volume-based plans are split by matching upload rows on date and interval: volume is priced at the baseline AHT first, then the AHT change at the new volume. E.g. 1,000 → 1,200 items and 600 → 720 seconds: the workload grows by 1,200 × 720 − 1,000 × 600 = 264,000 item-seconds, of which 200 × 600 = 120,000 is volume and 1,200 × 120 = 144,000 is AHT.",
+      "Compare (Options › Compare) can also put a baseline of this plan on the comparison side, at week or month grain.",
+      "History tab: who changed what and when, in plain language — plan details (old → new), grid cells typed into (old → new value, or back to the calculated value), roster and new-hire class changes (added, removed, changed fields), approvals with their notes, baselines, hiring results and shared scenarios. Filter by type, person and dates; pick Reference data to include settings and uploads that feed the plan. Personal what-ifs are never recorded. Viewers and recruiters see roster changes as \"Employee 1, 2 …\" with personal fields hidden.",
+      "PDF pack (button in the plan header, and on a business-area roll-up): a leadership pack built on the server with the plan of record — cover with scope, status and approval, key figures, required vs supply chart, over/under by month, hiring plan, the largest shortfall weeks, drift vs the last approved baseline (or the latest baseline if never approved) with the driver table, and notes. The roll-up version adds a line per plan. Anyone who can read the plan can download it; it is not an edit and shows no personal details."
     ]
   },
   {
