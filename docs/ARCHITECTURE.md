@@ -163,6 +163,7 @@ tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<
                                                         fte_demand, budget, headcount, roster,
                                                         new_hire, shrinkage, attrition, registries
 tenants ─< activity (feed)          audit_log (append-only, trigger-written)
+tenants ─< cost_settings (scope_key, versions jsonb)   planners/admins only (migration 007)
 ```
 
 * **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
@@ -228,7 +229,39 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 | Hiring Cadence | planned hires = graduates of plan classes starting in the window; achievement % = joined ÷ planned over classes already started; in pipeline = accepted offers not yet joined for classes not started; class status: joined (started) or accepted (upcoming) ÷ planned — on track ≥ 95%, watch ≥ the alert threshold (Settings, default 80%), at risk below |
 | Hiring need everywhere | sum of each plan's own shortfall (gross); net over/under nets surpluses against shortfalls |
 
-### 6.2 Hiring results and alerts
+### 6.2 Cost view and service level at projected supply
+
+**Cost settings** live in `app.cost_settings` (migration 007), not in `app.datasets`, because datasets are
+readable by viewers. One row per scope, holding effective-dated versions: `global` (tenant-wide defaults,
+reporting currency, conversion rates), `site|<Site>`, `<BA>` and `<BA>|site|<Site>`; a plan merges them in that
+order (`backend/app/calc/cost.py`). RLS (FORCED, RESTRICTIVE tenant policy):
+
+| Scope | Read | Write |
+|---|---|---|
+| `global`, `site|…` | planner or admin in any business area (`app.has_any_role('capacity.planner')`) | tenant admin |
+| `<BA>`, `<BA>|site|…` | planner or admin in that business area | planner in that business area |
+
+Viewers and recruiters read no cost rows. The API applies the same rule (`routers/cost.py: can_see_costs`): the
+plan compute response, close-the-gap, scenario and plan compare, roll-ups and the Excel export carry costs only
+for planners/admins of the plan's business area (roll-ups: of every plan included). Cost rows are never written to
+`plan_tables` (the saved snapshot viewers read). The activity feed records that cost settings changed, never the
+figures; the audit log (tenant admins only) keeps the full before/after.
+
+**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 364;
+Overtime = OT hours × OT rate (rate, or annual ÷ 52 ÷ FT hours × premium); Hiring = class starts × cost per hire +
+trainees/nesting × daily cost; Total; Cost of FTE Gap = max(required − supply, 0) × daily cost × days; Budgeted,
+Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conversion rate into the reporting currency.
+
+**Close the gap** (`POST /api/planning/plan/close-gap`) compares hiring (hiring solver classes, `calc/hiring_solver.py`),
+overtime (capped at a max % of supply hours), agency and a blend for the shortfall from this week on. Read-only:
+no writes, no approval change.
+
+**SL @ Projected Supply** (Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per week from
+projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents) and
+Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
+Back Office keeps its % within TAT.
+
+### 6.3 Hiring results and alerts
 
 HR records results per new-hire class in `app.hiring_actuals` (FORCE RLS: tenant isolation, read with
 the plan, write as recruiter/planner/admin for the plan's business area, delete as planner; audited,
@@ -245,7 +278,7 @@ organisation default. Snooze is per person, stored on the caller's own `app.user
 they may update); every alert carries a signature of its key numbers and comes back early when that
 changes. The top-bar bell shows the count (cached for 5 minutes in the browser session).
 
-### 6.3 Roll-ups (Capacity Roll-up page)
+### 6.4 Roll-ups (Capacity Roll-up page)
 
 `POST /api/planning/rollup/hierarchy` sums current plans along one of two hierarchies:
 
