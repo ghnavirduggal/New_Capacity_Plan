@@ -11,6 +11,7 @@ import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanCostCard from "./PlanCostCard";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
+import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -159,7 +160,11 @@ const TABLES: PlanTableConfig[] = [
   { key: "xskill", label: "Borrow / Lend" },
   { key: "emp", label: "Employee Roster"},
   { key: "notes", label: "Notes" },
+  { key: "drift", label: "Baselines & Drift", description: "Frozen copies of this plan and what has changed since, by driver." },
+  { key: "history", label: "History", description: "Who changed what and when, in plain language." },
 ];
+/** Tabs about one plan's record (not shown on a business-area roll-up). */
+const PLAN_ONLY_TABS = new Set(["drift", "history"]);
 
 /** Rows a planner may type into: exactly the inputs the server stores
  *  (backend INPUT_METRICS). Every other row is calculated and read-only. */
@@ -1046,6 +1051,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [compareWarning, setCompareWarning] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
   const [compareName, setCompareName] = useState("");
+  // Baselines of this plan offered as the comparison side (select value "b:<id>").
+  const [compareBaselines, setCompareBaselines] = useState<Baseline[]>([]);
+  const [compareBaselineId, setCompareBaselineId] = useState<number | "">("");
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [compareGrain, setCompareGrain] = useState<CompareGrain>("week");
   const [compareIntervalDate, setCompareIntervalDate] = useState("");
   const [compareBusy, setCompareBusy] = useState(false);
@@ -1949,6 +1958,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     try {
       const res = await apiGet<{ options?: PlanOption[] }>(`/api/planning/plan/scope-options?plan_id=${planId}`);
       setScopeOptions(res.options ?? []);
+      setCompareBaselineId("");
+      apiGet<{ baselines: Baseline[] }>(`/api/planning/plan/baselines?plan_id=${planId}`)
+        .then((b) => {
+          setCompareBaselines(b.baselines ?? []);
+          // No other plans: start on the newest baseline so the dialog can compare at once.
+          if (!res.options?.length && b.baselines?.length) setCompareBaselineId(b.baselines[0].id);
+        })
+        .catch(() => setCompareBaselines([]));
       if (res.options?.length) {
         setSwitchPlanId(res.options[0].id);
         setComparePlanId(res.options[0].id);
@@ -2317,7 +2334,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onWrite = (event: Event) => {
       const path = String((event as CustomEvent).detail?.path || "");
-      if (!path.startsWith("/api/planning/plan") || /\/(approval|whatif|detail\/compute|compare|export|scenarios|hiring-plan$|risk-band|monte-carlo|rollup-view|rebalancing)/.test(path)) return;
+      if (!path.startsWith("/api/planning/plan") || /\/(approval|whatif|detail\/compute|compare|export|scenarios|hiring-plan$|risk-band|monte-carlo|rollup-view|rebalancing|baselines|drift|pdf)/.test(path)) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => void loadApproval(), 300);
     };
@@ -2711,6 +2728,29 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  const handlePdfPack = async () => {
+    if (!planId && !rollupBa) return;
+    setPdfBusy(true);
+    try {
+      // Server-rendered leadership pack (plan of record; exporting is not an edit).
+      const res = rollupBa
+        ? await apiPostRaw("/api/planning/rollup/pdf", { business_area: rollupBa })
+        : await apiPostRaw("/api/planning/plan/pdf", { plan_id: planId });
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      const base = (rollupBa ? `${rollupBa}_rollup` : planMeta?.plan_name || `plan_${planId}`).replace(/[^A-Za-z0-9]+/g, "_");
+      link.download = `${base}_leadership_pack.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error: any) {
+      notify("error", error?.message || "Could not create the PDF pack.");
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   const handleExport = async () => {
     if (!planId) return;
     setLoading(true);
@@ -2806,10 +2846,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const runCompare = async (g: CompareGrain, ivlDate?: string) => {
-    if (!planId || !comparePlanId) return null;
+    if (!planId || (!comparePlanId && !compareBaselineId)) return null;
     const res = await apiPost<CompareResult & { interval_date?: string | null }>("/api/planning/plan/compare", {
       plan_id: planId,
-      compare_id: comparePlanId,
+      ...(compareBaselineId ? { compare_baseline_id: compareBaselineId } : { compare_id: comparePlanId }),
       grain: g,
       ...(g === "interval" ? { interval_date: ivlDate || intervalDate || intervalOptions[0]?.value } : {})
     });
@@ -2817,18 +2857,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleCompare = async () => {
-    if (!planId || !comparePlanId) return;
+    if (!planId || (!comparePlanId && !compareBaselineId)) return;
     setLoading(true);
     try {
-      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable).
-      const g: CompareGrain = grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
+      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable;
+      // a baseline is stored at week and month only).
+      const g: CompareGrain = compareBaselineId
+        ? (grain === "month" ? "month" : "week")
+        : grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
       const res = await runCompare(g);
       if (!res) return;
       setCompareResult(res);
       setCompareGrain(g);
       setCompareIntervalDate(res.interval_date || intervalDate || "");
       const picked = scopeOptions.find((o) => o.id === comparePlanId);
-      setCompareName(picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
+      const pickedBaseline = compareBaselines.find((b) => b.id === compareBaselineId);
+      setCompareName(pickedBaseline ? `Baseline: ${pickedBaseline.name}` : picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
       setCompareWarning("");
       setCompareResultOpen(true);
       setCompareOpen(false);
@@ -3508,6 +3552,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
+            <button type="button" className="btn btn-light" onClick={() => void handlePdfPack()} disabled={pdfBusy}
+              title={rollupBa ? "Download the business-area leadership pack (PDF)" : "Download the leadership pack (PDF)"}>
+              <Icon name="download" size={16} /><span>{pdfBusy ? "Preparing…" : "PDF pack"}</span>
+            </button>
             {!isRollup ? (
               <label className="plan-view-pick">
                 <span className="visually-hidden">View</span>
@@ -3676,7 +3724,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         ) : null}
 
         <div className="plan-tabs">
-          {TABLES.map((table) => (
+          {TABLES.filter((table) => !(isRollup && PLAN_ONLY_TABS.has(table.key))).map((table) => (
             <button
               key={table.key}
               type="button"
@@ -3728,6 +3776,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <DataTable data={scopeBalanceRows} emptyLabel="No scope balance rows available." />
               </div>
             </div>
+          ) : activeConfig.key === "drift" && planId && !isRollup ? (
+            <BaselinesDriftPanel planId={planId} isLocked={isLocked} />
+          ) : activeConfig.key === "history" && planId && !isRollup ? (
+            <HistoryPanel planId={planId} />
           ) : isRollup ? (
             <div className="plan-rollup">
               <DataTable
@@ -5019,26 +5071,45 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <span className="compare-pick-tag">Compare with</span>
                       <select
                         className="select"
-                        value={comparePlanId}
+                        aria-label="Plan or baseline to compare with"
+                        value={compareBaselineId ? `b:${compareBaselineId}` : comparePlanId}
                         onChange={(event) => {
                           const value = event.target.value;
-                          setComparePlanId(value ? Number(value) : "");
+                          if (value.startsWith("b:")) {
+                            setCompareBaselineId(Number(value.slice(2)));
+                          } else {
+                            setCompareBaselineId("");
+                            setComparePlanId(value ? Number(value) : "");
+                          }
                         }}
-                        disabled={!scopeOptions.length}
+                        disabled={!scopeOptions.length && !compareBaselines.length}
                       >
-                        {scopeOptions.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.label || `${option.plan_name || "Plan"} (id ${option.id})`}
-                          </option>
-                        ))}
+                        {scopeOptions.length ? (
+                          <optgroup label="Plans">
+                            {scopeOptions.map((option) => (
+                              <option key={option.id} value={option.id}>
+                                {option.label || `${option.plan_name || "Plan"} (id ${option.id})`}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ) : null}
+                        {compareBaselines.length ? (
+                          <optgroup label="Baselines of this plan">
+                            {compareBaselines.map((b) => (
+                              <option key={`b:${b.id}`} value={`b:${b.id}`}>
+                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {String(b.created_at).slice(0, 10)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        ) : null}
                       </select>
                     </div>
                   </div>
-                  {!scopeOptions.length ? <div className="plan-message">No other plans in scope.</div> : null}
+                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message">No other plans or baselines to compare with.</div> : null}
                   {compareWarning ? <div className="plan-message plan-message--error">{compareWarning}</div> : null}
                 </div>
                 <div className="ws-modal-footer">
-                  <button type="button" className="btn btn-primary" onClick={handleCompare} disabled={!comparePlanId}>
+                  <button type="button" className="btn btn-primary" onClick={handleCompare} disabled={!comparePlanId && !compareBaselineId}>
                     Compare
                   </button>
                   <button type="button" className="btn btn-light" onClick={() => setCompareOpen(false)}>
@@ -5074,6 +5145,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     onIntervalDateChange={(d) => void changeCompareGrain("interval", d)}
                     busy={compareBusy}
                     cost={compareResult.cost ?? null}
+                    grains={compareBaselineId ? ["week", "month"] : undefined}
                   />
                 </div>
                 <div className="ws-modal-footer">

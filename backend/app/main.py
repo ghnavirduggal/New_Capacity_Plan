@@ -11,7 +11,7 @@ from psycopg import errors as pg
 
 from .config import Settings, load_settings
 from .db import create_pool
-from .routers import alerts, cost, data, hiring, hub, insights, planning, rollup, staffing, users
+from .routers import alerts, cost, data, governance, hiring, hub, insights, planning, rollup, staffing, users
 from .security import (
     ROLE_VIEWER,
     BodySizeLimitMiddleware,
@@ -113,7 +113,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     def me(principal: Principal = Depends(require_role(ROLE_VIEWER))) -> dict:
         return {"subject": principal.subject, "roles": sorted(principal.roles)}
 
-    for r in (users.router, data.router, planning.router, rollup.router, insights.router, staffing.router, hiring.router, hub.router, alerts.router, cost.router):
+    for r in (users.router, data.router, planning.router, rollup.router, insights.router, staffing.router, hiring.router, hub.router, alerts.router, cost.router, governance.router):
         app.include_router(r)
 
     return app

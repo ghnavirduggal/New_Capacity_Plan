@@ -30,6 +30,7 @@ from ..calc.loader import load_inputs
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
+from ..history import plan_changes, row_changes, rows_summary
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
 from ..store import (
@@ -240,7 +241,9 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         )
         pid = existing["id"]
         action = "updated plan"
-        if _definition(get_plan(db, pid)) != before:
+        after = get_plan(db, pid)
+        history = {"changes": plan_changes(existing, after)}
+        if _definition(after) != before:
             _reopen_if_signed_off(db, pid, "plan details")
     else:
         # Same scope can't have two current plans: demote the old one to history.
@@ -262,7 +265,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
             (*values, jsonb(clean(meta))),
         )["id"]
         action = "created plan"
-    db.activity(f"{action} '{name}'", "plan", pid)
+        history = {"created": True}
+    db.activity(f"{action} '{name}'", "plan", pid, history)
     return {"status": "saved", "id": pid}
 
 
@@ -336,7 +340,8 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
     if (end - to_date(plan["start_week"])).days > 156 * 7:
         raise HTTPException(422, "Plans can span at most 156 weeks")
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
-    db.activity(f"extended plan by {weeks} weeks", "plan", pid)
+    db.activity(f"extended plan by {weeks} weeks", "plan", pid,
+                {"changes": [{"field": "end_week", "label": "End week", "old": str(plan["end_week"]), "new": end.isoformat()}]})
     _reopen_if_signed_off(db, pid, f"extended by {weeks} weeks")
     return {"status": "extended", "end_week": end.isoformat()}
 
@@ -348,6 +353,8 @@ def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
     seg = text(payload.get("segment"), 120)
     if seg != (old.get("segment") or ""):
         _reopen_if_signed_off(db, pid, "segment")
+        db.activity("changed segment", "plan", pid,
+                    {"changes": [{"field": "segment", "label": "Segment", "old": old.get("segment") or "", "new": seg}]})
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('segment', %s::text) WHERE id=%s", (seg, pid))
     return {"status": "saved", "segment": seg}
 
@@ -404,6 +411,8 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=D
     dims = {k: v for k, v in merged.items() if v and (not keys or k in keys)}
     if dims != (plan.get("dimensions") or {}):
         _reopen_if_signed_off(db, pid, "dimensions")
+        db.activity("changed dimensions", "plan", pid,
+                    {"changes": plan_changes({"dimensions": plan.get("dimensions") or {}}, {"dimensions": dims})})
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
     return {"status": "saved", "dimensions": dims}
 
@@ -489,15 +498,18 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     return {"rows": rows}
 
 
-def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> None:
+def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> list[dict]:
     """Store planner-typed values for editable metrics as week-level overrides.
 
     Only cells that differ from the last computed value become overrides, so
     'Save' after a recompute doesn't freeze defaults; blanking a cell clears it.
+    Returns the cells that changed (metric, week, old shown value, new value or
+    None when cleared back to the calculated value) for the change history.
     """
     allowed = INPUT_METRICS.get(key)
+    changes: list[dict] = []
     if not allowed:
-        return
+        return changes
     computed = {r.get("metric"): r for r in (load_table(db, pid, key) or []) if isinstance(r, dict)}
     current = load_table(db, pid, f"input_{key}")
     ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
@@ -511,11 +523,16 @@ def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> None:
                 continue
             new = to_float(val)
             old = to_float((computed.get(metric) or {}).get(col))
+            prev = to_float((ov.get(metric) or {}).get(col))
             if new is None and str(val or "").strip() == "":
-                (ov.get(metric) or {}).pop(col, None)
+                if (ov.get(metric) or {}).pop(col, None) is not None:
+                    changes.append({"metric": metric, "week": col, "old": prev, "new": None})
             elif new is not None and (old is None or abs(new - old) > 1e-9):
+                if prev is None or abs(prev - new) > 1e-9:
+                    changes.append({"metric": metric, "week": col, "old": prev if prev is not None else old, "new": new})
                 ov.setdefault(metric, {})[col] = new
     save_table(db, pid, f"input_{key}", {m: v for m, v in ov.items() if v})
+    return changes
 
 
 @router.post("/api/planning/plan/table")
@@ -529,10 +546,13 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     base = name.split("_")[0]
     if base in GRID_KEYS and name == base:
         before = load_table(db, pid, f"input_{base}")
-        _capture_inputs(db, pid, base, rows)
+        changes = _capture_inputs(db, pid, base, rows)
         save_table(db, pid, name, rows)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
             _reopen_if_signed_off(db, pid, f"{base} grid values")
+        if changes:
+            db.activity(f"edited {GRID_LABELS.get(base, base)} grid ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
+                        "grid", pid, {"table": base, "count": len(changes), "changes": changes[:200]})
     elif name in NON_GRAIN:
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
@@ -541,12 +561,25 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
         if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
             _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
-            db.activity(f"updated {'roster' if name == 'emp' else 'new hire classes'}", name, pid)
+            _log_rows(db, pid, name, before, rows)
     elif base in GRID_KEYS or base == "upper":
         pass  # computed snapshots at other grains are produced by /detail/compute only
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}
+
+
+GRID_LABELS = {"fw": "Forecast & Workload", "hc": "Headcount", "attr": "Attrition", "shr": "Shrinkage", "ratio": "Ratios",
+               "seat": "Seat Utilization", "bva": "Budget vs Actual"}
+
+
+def _log_rows(db: Db, pid: int, name: str, before: Any, after: Any) -> None:
+    """Activity line for a roster / new-hire class save, with the row-level changes
+    (shown in the plan's History; personal details are masked there for viewers)."""
+    kind = "emp" if name == "emp" else "classes"
+    diff = row_changes(before if isinstance(before, list) else [], after if isinstance(after, list) else [], kind)
+    noun = "roster" if kind == "emp" else "new hire classes"
+    db.activity(rows_summary(diff, noun), "emp" if kind == "emp" else "newhire", pid, {"diff": diff})
 
 
 # ---------------------------------------------------------------------------
@@ -732,6 +765,7 @@ def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
                  "overrides": _clean_whatif(payload.get("overrides")), "created_by": db.principal.name or db.principal.email,
                  "updated_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
     save_table(db, pid, "scenarios", rows[-50:])
+    db.activity(f"saved scenario '{name}'", "scenario", pid, {"name": name})
     return {"status": "saved", "scenarios": rows}
 
 
@@ -740,8 +774,11 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     pid = _pid(payload)
     get_plan(db, pid)
     sid = str(payload.get("scenario_id") or "")
+    gone = [s for s in _scenarios(db, pid) if s.get("scenario_id") == sid]
     rows = [s for s in _scenarios(db, pid) if s.get("scenario_id") != sid]
     save_table(db, pid, "scenarios", rows)
+    if gone:
+        db.activity(f"deleted scenario '{text(gone[0].get('name'), 120)}'", "scenario", pid, {"name": gone[0].get("name")})
     return {"status": "deleted", "scenarios": rows}
 
 
@@ -1038,6 +1075,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     n_before = len(classes)
+    before = copy.deepcopy(classes)
     from ..domain import auto_dates
 
     for c in (payload.get("classes") or [])[:100]:
@@ -1055,7 +1093,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
                                    "created_by": db.principal.name or db.principal.email,
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     save_table(db, pid, "nh_classes", classes)
-    db.activity("applied hiring plan", "newhire", pid)
+    db.activity("applied hiring plan", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
     if len(classes) != n_before:
         _reopen_if_signed_off(db, pid, "hiring plan applied")
     return {"status": "saved", "rows": classes}
@@ -1087,7 +1125,7 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
     save_table(db, pid, "nh_classes", rows)
     if (load_table(db, pid, "nh_classes") or []) != (before or []):
         _reopen_if_signed_off(db, pid, "new hire classes")
-    db.activity("updated new hire classes", "newhire", pid)
+    _log_rows(db, pid, "nh_classes", before, rows)
     return {"status": "saved", "rows": rows}
 
 
@@ -1109,7 +1147,8 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     classes.append(row)
     save_table(db, pid, "nh_classes", classes)
-    db.activity(f"added new hire class {row['class_reference']}", "newhire", pid)
+    db.activity(f"added new hire class {row['class_reference']}", "newhire", pid,
+                {"diff": row_changes(classes[:-1], classes, "classes")})
     _reopen_if_signed_off(db, pid, f"added class {row['class_reference']}")
     return {"status": "saved", "rows": classes}
 
@@ -1122,13 +1161,14 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     changed = False
+    before = copy.deepcopy(classes)
     for c in classes:
         if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed":
             c["status"] = "confirmed"
             changed = True
     save_table(db, pid, "nh_classes", classes)
     if refs:
-        db.activity("confirmed new hire class", "newhire", pid)
+        db.activity("confirmed new hire class", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
     if changed:
         _reopen_if_signed_off(db, pid, "confirmed new hire class")
     return {"status": "saved", "rows": classes}
@@ -1204,7 +1244,8 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         raise HTTPException(403 if action in ("approve", "reject", "reopen") else 409, f"Action '{action}' is not allowed now")
     if action in ("approve", "reject") and st.get("submitted_by") == db.user_id:
         raise HTTPException(403, "You cannot approve or reject a plan you submitted (separation of duties)")
-    new_status = TRANSITIONS[st.get("status", "draft")][action]
+    entry_from = st.get("status", "draft")
+    new_status = TRANSITIONS[entry_from][action]
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     entry = {"action": action, "status": new_status, "actor": db.principal.name or db.principal.email, "ts": now,
              "note": text(payload.get("note"), 500)}
@@ -1213,7 +1254,12 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     if action == "submit":
         st["submitted_by"] = db.user_id
     save_table(db, pid, "approval", st)
-    db.activity(f"{action} plan", "approval", pid, {"status": new_status})
+    db.activity(f"{action} plan", "approval", pid, {"status": new_status, "from": entry_from, "note": entry["note"]})
+    if new_status == "approved":
+        # Freeze the approved plan as a baseline (not an edit of the plan).
+        from .governance import take_baseline
+
+        take_baseline(db, plan, name=f"Approved {now[:10]}", kind="approval", note=entry["note"])
     return {**st, "available_actions": _actions(st, db, plan)}
 
 
@@ -1224,14 +1270,26 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 @router.post("/api/planning/plan/compare")
 def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     a = get_plan(db, _pid(payload))
-    b = get_plan(db, payload.get("compare_id"))
     grain = str(payload.get("grain") or "week").lower()
     grain = grain if grain in ("interval", "day", "week", "month") else "week"
     ivl_date = text(payload.get("interval_date")) or None
-    show_cost = grain != "interval" and can_see_costs_for(db, [a, b])
+    baseline = None
+    b = None
+    if payload.get("compare_baseline_id") not in (None, ""):
+        # Compare with a frozen baseline of this plan (week or month grain only).
+        from .governance import _load_baseline, baseline_upper
+
+        if grain not in ("week", "month"):
+            raise HTTPException(422, "A baseline can be compared at week or month grain")
+        baseline = _load_baseline(db, payload.get("compare_baseline_id"), int(a["id"]))
+    else:
+        b = get_plan(db, payload.get("compare_id"))
+    # Costs only plan-to-plan (a baseline stores no costs), for people allowed to see both.
+    show_cost = grain != "interval" and b is not None and can_see_costs_for(db, [a, b])
     res_a = compute(load_inputs(db, a, with_cost=show_cost), grain, interval_date=ivl_date)
-    res_b = compute(load_inputs(db, b, with_cost=show_cost), grain, interval_date=ivl_date)
-    ua, ub = res_a["upper"], res_b["upper"]
+    res_b = None if baseline else compute(load_inputs(db, b, with_cost=show_cost), grain, interval_date=ivl_date)
+    ua = res_a["upper"]
+    ub = baseline_upper(baseline, grain) if baseline else res_b["upper"]
     delta = []
     for ra in ua:
         rb = next((r for r in ub if r["metric"] == ra["metric"]), None)
@@ -1243,8 +1301,9 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                 row[k] = round(v - rb[k], 2)
         delta.append(row)
     out = {"current": ua, "compare": ub, "delta": delta, "grain": grain,
+           "compare_label": f"Baseline: {baseline['name']}" if baseline else None,
            "interval_date": (res_a.get("meta") or {}).get("interval_date") if grain == "interval" else None}
-    if show_cost:
+    if show_cost and res_b is not None:
         out["cost"] = _compare_cost(res_a.get("cost"), res_b.get("cost"))
     return out
 

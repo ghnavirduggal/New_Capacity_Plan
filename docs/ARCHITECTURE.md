@@ -164,6 +164,7 @@ tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<
                                                         new_hire, shrinkage, attrition, registries
 tenants ─< activity (feed)          audit_log (append-only, trigger-written)
 tenants ─< cost_settings (scope_key, versions jsonb)   planners/admins only (migration 007)
+plans ─< plan_baselines (kind approval|manual, outputs, inputs, summary; immutable)
 ```
 
 * **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
@@ -315,6 +316,42 @@ Each plan is first computed at week or month grain, then added up per period:
 
 The query runs inside the caller's RLS context, so a planner scoped to one business area sees a
 roll-up of only that area's plans; nothing is aggregated server-side across scopes they can't read.
+
+### 6.4 Baselines, drift, change history and the PDF pack
+
+**Baselines** (`app.plan_baselines`, migration 008) freeze a plan of record (never a personal
+what-if): `outputs` (upper and lower grids at week and month), `inputs` (the full calculation input
+bundle with settings versions; roster and shift schedule with personal columns blanked, shrinkage
+rows limited to the plan's own) and `summary` (key inputs in plain numbers). An `approval` baseline
+is written inside the approve transition; planners take `manual` ones. RLS: FORCE, RESTRICTIVE
+tenant policy; SELECT = viewer of the plan's business area (`can_access_plan`); INSERT = planner
+there, `created_by` server-stamped and checked; no UPDATE grant (and a trigger refuses updates);
+DELETE = admin of the business area and `kind = 'manual'` only — approval baselines can go only
+with their plan (cascade). Inserts and deletes are audited by their own trigger with a compact row
+(the jsonb payloads are not copied into `audit_log`). Taking a baseline never touches the plan, so it
+never reopens an approved plan.
+
+**Drift** (`backend/app/baselines.py`) compares the stored baseline grid with the plan now, per week
+or month, and attributes the change by **sequential substitution**: starting from the thawed baseline
+inputs, drivers are switched to their current values in a fixed order (plan dates/hours → volume /
+FTE demand → AHT/SUT → shrinkage → occupancy & model settings (+ holidays) → roster → hiring
+classes (+ results, training/nesting settings) → attrition → overtime → other), recalculating after
+each. Step differences telescope, so driver effects sum exactly to the total change. A first
+"passage of time" term = baseline inputs recalculated today − baseline as stored. Settings keys and
+typed grid overrides are mapped to drivers; volume vs AHT uses upload rows matched on
+date + interval. Read-only for every role that can read the plan.
+
+**History** comes from `app.activity`: plan writes now store before/after values in the activity
+payload (plan detail fields, typed grid cells old → new, roster and class row diffs, approval
+from/to + note, baselines, hiring results old → new, shared scenarios). `audit_log` stays the
+tamper-proof record (tenant admins only; it holds row counts, not cell values). The History API
+renders entries in plain language; roster identities and personal fields are masked unless the
+caller has planner rights in the plan's business area. Rows mentioning the personal what-if are
+never shown.
+
+**PDF leadership pack** (`backend/app/pdf_pack.py`, ReportLab, pure Python): generated on the
+server from the same RLS-scoped data; all data text is XML-escaped before ReportLab markup; no
+personal details; exporting writes an activity line but is not an edit.
 
 ## 7. Threat model (STRIDE summary)
 

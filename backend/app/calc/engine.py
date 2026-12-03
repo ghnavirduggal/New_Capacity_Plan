@@ -189,6 +189,9 @@ class PlanInputs:
     overrides: dict[str, dict[str, dict[str, float]]] = field(default_factory=dict)  # table -> metric -> week -> value
     # Cost settings (calc.cost.CostConfig); only set for callers allowed to see costs.
     cost: Any = None
+    # The settings versions behind settings_for (kept so a baseline can freeze them).
+    settings_keys: list[str] = field(default_factory=list)
+    settings_versions: dict[str, list[dict]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
