@@ -59,7 +59,8 @@ NOBODY = as_("nobody", [])
 def new_plan(c, headers, ba="Retail", name="FTE plan", ptype="FTE Demand Based", channel="Back Office"):
     body = {"business_area": ba, "sub_business_area": "Cards", "channels": [channel], "plan_name": name, "plan_type": ptype,
             "start_week": MON, "end_week": (dt.date.fromisoformat(MON) + dt.timedelta(weeks=7)).isoformat(),
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": True, "location": "UK", "site": "Glasgow"}
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": True, "location": "UK", "site": "Glasgow",
+            "confirm_demote": True}
     return c.post("/api/planning/plan", json=body, headers=headers)
 
 
@@ -353,7 +354,8 @@ def test_promoting_a_plan_demotes_the_current_one(client):
     a = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur A", "is_current": True}).json()["id"]
     b = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur B", "is_current": False}).json()["id"]
     p = client.get(f"/api/planning/plan?plan_id={b}", headers=ALICE).json()["plan"]
-    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 200
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 409
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True, "confirm_demote": True}).status_code == 200
     status = {x: client.get(f"/api/planning/plan?plan_id={x}", headers=ALICE).json()["plan"]["status"] for x in (a, b)}
     assert status == {a: "history", b: "current"}
     # Re-saving the current plan keeps it current (it does not demote itself).
@@ -615,3 +617,24 @@ def test_editing_an_approved_or_submitted_plan_returns_it_to_draft(client):
         assert edit().status_code == 200
         st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
         assert st["status"] == "draft" and st["history"][-1]["note"].startswith("edited after submission → draft")
+
+
+def test_making_a_plan_current_asks_for_confirmation(client):
+    """Decision R-19: replacing the scope's current plan needs explicit confirmation; the 409
+    names the plan and its owner, and nothing changes until confirmed."""
+    scope = {"business_area": "Retail", "sub_business_area": "Confirm", "channels": ["Voice"], "location": "UK", "site": "Leeds",
+             "plan_type": "FTE Demand Based", "start_week": MON}
+    a = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "Ann's plan", "is_current": True}).json()["id"]
+    r = client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin's plan", "is_current": True})
+    assert r.status_code == 409
+    d = r.json()["detail"]
+    assert d["code"] == "current_plan_exists" and d["conflicts"] == [{"id": a, "plan_name": "Ann's plan", "owner": "Alice"}]
+    assert "Ann's plan" in d["message"] and "Alice" in d["message"] and "History" in d["message"]
+    names = [p["plan_name"] for p in client.get("/api/planning/plan?ba=Retail", headers=ALICE).json()["plans"]]
+    assert "Erin's plan" not in names                                       # nothing was created
+    assert client.get(f"/api/planning/plan?plan_id={a}", headers=ALICE).json()["plan"]["status"] == "current"
+    # A draft never demotes anything, so it needs no confirmation.
+    assert client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin draft", "is_current": False}).status_code == 200
+    r = client.post("/api/planning/plan", headers=ERIN, json={**scope, "plan_name": "Erin's plan", "is_current": True, "confirm_demote": True})
+    assert r.status_code == 200
+    assert client.get(f"/api/planning/plan?plan_id={a}", headers=ALICE).json()["plan"]["status"] == "history"

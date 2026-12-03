@@ -10,10 +10,13 @@ import { logChange } from "./activity";
 export class ApiError extends Error {
   status: number;
   requestId: string | null;
-  constructor(status: number, message: string, requestId: string | null) {
+  /** Structured error detail when the API sends an object (e.g. { code, message, conflicts }). */
+  detail: any;
+  constructor(status: number, message: string, requestId: string | null, detail: any = null) {
     super(message);
     this.status = status;
     this.requestId = requestId;
+    this.detail = detail;
   }
 }
 
@@ -30,23 +33,31 @@ function assertApiPath(path: string) {
   }
 }
 
-async function errorMessage(res: Response, fallback: string): Promise<string> {
+async function errorInfo(res: Response, fallback: string): Promise<{ message: string; detail: any }> {
   try {
     const text = await res.text();
     try {
       const data = JSON.parse(text);
       const detail = data?.detail;
-      if (typeof detail === "string") return detail;
+      if (typeof detail === "string") return { message: detail, detail };
       if (Array.isArray(detail)) {
-        return detail.map((d: any) => `${(d?.loc || []).filter((p: any) => p !== "body").join(".")}: ${d?.msg}`).join("; ");
+        return {
+          message: detail.map((d: any) => `${(d?.loc || []).filter((p: any) => p !== "body").join(".")}: ${d?.msg}`).join("; "),
+          detail
+        };
       }
+      if (detail && typeof detail === "object") return { message: String(detail.message || fallback), detail };
     } catch {
       /* not JSON */
     }
-    return text || fallback;
+    return { message: text || fallback, detail: null };
   } catch {
-    return fallback;
+    return { message: fallback, detail: null };
   }
+}
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  return (await errorInfo(res, fallback)).message;
 }
 
 async function send(path: string, init: RequestInit): Promise<Response> {
@@ -69,9 +80,13 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 
 async function handle<T>(res: Response, method: string, path: string): Promise<T> {
   if (!res.ok) {
-    const msg = res.status === 403 ? "You do not have permission to do that." : await errorMessage(res, `${method} ${path} failed (${res.status})`);
+    const generic = res.status === 403 ? "You do not have permission to do that." : `${method} ${path} failed (${res.status})`;
+    const info = await errorInfo(res, generic);
+    // A 403 keeps the API's explanation when it gives one (e.g. "Only a tenant administrator can ...").
+    const bare403 = typeof info.detail !== "string" || /^(insufficient permissions|forbidden|not authenticated)/i.test(info.message);
+    const msg = res.status === 403 && bare403 ? generic : info.message;
     const rid = res.headers.get("X-Request-ID");
-    throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid);
+    throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid, info.detail);
   }
   if (method !== "GET" && shouldLogChange(path)) logChange(`Saved ${path.replace("/api/", "")}`, path);
   return res.json() as Promise<T>;

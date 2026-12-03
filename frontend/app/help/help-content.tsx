@@ -45,6 +45,7 @@ const sections: Section[] = [
       "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays, Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
       "2. Load demand in Settings › Data uploads: pick FTE demand (FTE shared by the forecasting team) or Volume & AHT/SUT (volume-based plans).",
       "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
+      "A scope (business area, sub business area, channel, location, site) has one current plan. Making a plan current when the scope already has one asks first, naming that plan and its owner: confirming moves it to History, where it is locked.",
       "4. In Plan Detail, manage supply: employee roster, new-hire classes (training -> nesting -> production), planned attrition, tactical HC, overtime, seats and ratios.",
       "5. Review requirement vs supply at interval, day, week or month; run what-ifs, scenarios, the hiring solver, risk bands and Monte Carlo; submit the plan for approval."
     ]

@@ -44,6 +44,7 @@ from ..store import (
     plans_out,
     save_table,
     text,
+    user_names,
 )
 
 router = APIRouter()
@@ -164,6 +165,29 @@ def _definition(plan: dict) -> tuple:
     return tuple(plan.get(k) for k in DEFINITION_FIELDS) + (repr((plan.get("meta") or {}).get("tags")),)
 
 
+def _confirm_demote(db: Db, data: dict, scope: tuple, keep_id: int | None = None) -> None:
+    """Decision R-19: making a plan current moves the scope's current plan to (locked)
+    History, so the caller must confirm it: 409 naming that plan and its owner unless
+    the request carries confirm_demote=true."""
+    rows = db.all(
+        "SELECT id, plan_name, created_by FROM app.plans WHERE deleted_at IS NULL AND status='current'"
+        " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
+        " AND lower(location)=lower(%s) AND lower(site)=lower(%s) AND id IS DISTINCT FROM %s ORDER BY id",
+        (*scope, keep_id),
+    )
+    if not rows or data.get("confirm_demote") is True:
+        return
+    names = user_names(db, [r["created_by"] for r in rows])
+    conflicts = [{"id": r["id"], "plan_name": r["plan_name"], "owner": names.get(str(r["created_by"]), "")} for r in rows]
+    c = conflicts[0]
+    raise HTTPException(409, {
+        "code": "current_plan_exists",
+        "message": f"'{c['plan_name']}' by {c['owner'] or 'another user'} is the current plan for this scope and will move to "
+                   "History (locked) if this plan becomes current. Send confirm_demote to go ahead.",
+        "conflicts": conflicts,
+    })
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -203,6 +227,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         before = _definition(existing)
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
+            _confirm_demote(db, data, values[:5], existing["id"])
             _demote_current(db, values[:5], existing["id"])
         db.run(
             "UPDATE app.plans SET business_area=%s, sub_business_area=%s, channel=%s, location=%s, site=%s, org=%s,"
@@ -225,6 +250,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         if dup:
             raise HTTPException(409, "A plan with this name already exists for the same scope")
         if is_current:
+            _confirm_demote(db, data, values[:5])
             _demote_current(db, values[:5])
         pid = db.one(
             "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
