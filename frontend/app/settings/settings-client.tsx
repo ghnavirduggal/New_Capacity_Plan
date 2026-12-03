@@ -78,6 +78,7 @@ type SettingsState = {
   boTatDays: number;
   boWorkdaysPerWeek: number;
   boHoursPerDay: number;
+  boDefaultSutSec: number;
   boShrinkPct: number;
   nestingWeeks: number;
   sdaWeeks: number;
@@ -145,6 +146,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   boTatDays: 5,
   boWorkdaysPerWeek: 5,
   boHoursPerDay: 8,
+  boDefaultSutSec: 600,
   boShrinkPct: 30,
   nestingWeeks: 0,
   sdaWeeks: 0,
@@ -605,6 +607,7 @@ export default function SettingsClient({
       boTatDays: Number(data.bo_tat_days ?? DEFAULT_SETTINGS.boTatDays),
       boWorkdaysPerWeek: Number(data.bo_workdays_per_week ?? DEFAULT_SETTINGS.boWorkdaysPerWeek),
       boHoursPerDay: Number(data.bo_hours_per_day ?? DEFAULT_SETTINGS.boHoursPerDay),
+      boDefaultSutSec: Number(data.bo_default_sut_sec ?? data.default_aht_sec ?? DEFAULT_SETTINGS.boDefaultSutSec),
       boShrinkPct: pct2((data.bo_shrinkage_pct ?? DEFAULT_SETTINGS.boShrinkPct / 100) * 100),
       nestingWeeks,
       sdaWeeks,
@@ -655,6 +658,7 @@ export default function SettingsClient({
       bo_tat_days: settings.boTatDays,
       bo_workdays_per_week: settings.boWorkdaysPerWeek,
       bo_hours_per_day: settings.boHoursPerDay,
+      bo_default_sut_sec: settings.boDefaultSutSec,
       bo_shrinkage_pct: settings.boShrinkPct / 100,
       nesting_weeks: settings.nestingWeeks,
       sda_weeks: settings.sdaWeeks,
@@ -1043,6 +1047,7 @@ export default function SettingsClient({
               {numField("boTatDays", "TAT (days)", { min: 0 })}
               {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
               {numField("boHoursPerDay", "Hours per day for TAT capacity", { step: 0.25, min: 0 })}
+              {numField("boDefaultSutSec", "Default SUT (seconds per item)", { min: 0, hint: "used when the volume upload has no SUT; usually longer than voice AHT" })}
               {numField("utilBoPct", "Utilisation %", { min: 0, max: 100 })}
               {numField("boShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
             </>
@@ -1258,7 +1263,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Default AHT/SUT (sec)</div>
+            <div className="label">Default AHT (sec) <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own SUT</span></div>
             <input
               className="input"
               type="number"

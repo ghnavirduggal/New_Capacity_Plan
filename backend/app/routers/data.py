@@ -89,7 +89,7 @@ ALLOWED_SETTINGS = {
     "bo_tat_days", "bo_workdays_per_week", "bo_hours_per_day", "bo_shrinkage_pct", "nesting_weeks", "sda_weeks",
     "nesting_productivity_pct", "nesting_aht_uplift_pct", "sda_productivity_pct", "sda_aht_uplift_pct",
     "throughput_train_pct", "throughput_nest_pct", "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams",
-    "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec",
+    "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec", "bo_default_sut_sec",
     # Dashboard alerts (Operational Dashboard / Hiring Cadence)
     "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days", "alert_budget_variance_pct",
 }

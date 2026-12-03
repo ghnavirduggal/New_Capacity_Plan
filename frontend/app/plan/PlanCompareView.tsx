@@ -7,19 +7,23 @@ type Row = Record<string, any>;
 const KEY_METRICS = ["FTE Required (#)", "Projected Supply HC", "FTE Over/Under (#)"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-const isPeriod = (k: string) => /^\d{4}-\d{2}(-\d{2})?$/.test(k);
+const isPeriod = (k: string) => /^\d{4}-\d{2}(-\d{2})?$/.test(k) || /^\d{2}:\d{2}$/.test(k);
+export type CompareGrain = "interval" | "day" | "week" | "month";
+const GRAIN_LABEL: Record<CompareGrain, string> = { interval: "interval", day: "day", week: "week", month: "month" };
 const num = (v: any) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const fmt = (v: number | null, signed = false) =>
   v === null ? "—" : `${signed && v > 0 ? "+" : ""}${v.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })}`;
 
-function weekLabel(k: string) {
+function weekLabel(k: string, grain: CompareGrain = "week") {
+  if (/^\d{2}:\d{2}$/.test(k)) return k;
   const d = new Date(`${k.length === 7 ? `${k}-01` : k}T00:00:00`);
+  if (!Number.isNaN(d.getTime()) && grain === "month") return `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
   if (Number.isNaN(d.getTime())) return k;
   return k.length === 7 ? `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
 }
 
-function span(keys: string[]) {
-  return keys.length ? `${weekLabel(keys[0])} – ${weekLabel(keys[keys.length - 1])}` : "no weeks";
+function span(keys: string[], grain: CompareGrain = "week") {
+  return keys.length ? `${weekLabel(keys[0], grain)} – ${weekLabel(keys[keys.length - 1], grain)}` : "no data";
 }
 
 /** One aligned view of two plans' summary grids: key-metric cards, then a single
@@ -28,13 +32,26 @@ export default function PlanCompareView({
   current,
   compare,
   currentName,
-  compareName
+  compareName,
+  grain = "week",
+  onGrainChange,
+  intervalDate,
+  intervalOptions = [],
+  onIntervalDateChange,
+  busy = false
 }: {
   current: Row[];
   compare: Row[];
   currentName: string;
   compareName: string;
+  grain?: CompareGrain;
+  onGrainChange?: (g: CompareGrain) => void;
+  intervalDate?: string;
+  intervalOptions?: Array<{ value: string; label: string }>;
+  onIntervalDateChange?: (d: string) => void;
+  busy?: boolean;
 }) {
+  const unit = GRAIN_LABEL[grain];
   const [mode, setMode] = useState<"side" | "delta">("side");
   const [metric, setMetric] = useState("all");
   const [overlapOnly, setOverlapOnly] = useState(true);
@@ -80,18 +97,18 @@ export default function PlanCompareView({
   return (
     <div className="pcmp">
       <div className="pcmp-names">
-        <span className="pcmp-name"><span className="compare-chip compare-chip--current">Current</span>{currentName}<small>{span(curPeriods)}</small></span>
+        <span className="pcmp-name"><span className="compare-chip compare-chip--current">Current</span>{currentName}<small>{span(curPeriods, grain)}</small></span>
         <span className="pcmp-vs">vs</span>
-        <span className="pcmp-name"><span className="compare-chip compare-chip--compare">Comparison</span>{compareName}<small>{span(cmpPeriods)}</small></span>
+        <span className="pcmp-name"><span className="compare-chip compare-chip--compare">Comparison</span>{compareName}<small>{span(cmpPeriods, grain)}</small></span>
       </div>
 
       {!overlap.length ? (
         <div className="plan-message plan-message--error" role="status">
-          These plans share no weeks, so differences cannot be worked out. Both are shown week by week.
+          These plans share no {unit}s, so differences cannot be worked out. Both are shown {unit} by {unit}.
         </div>
       ) : overlap.length < union.length ? (
         <p className="forecast-muted pcmp-note">
-          Both plans cover {overlap.length} of {union.length} weeks ({span(overlap)}). Averages and differences use those shared weeks.
+          Both plans cover {overlap.length} of {union.length} {unit}s ({span(overlap, grain)}). Averages and differences use those shared {unit}s.
         </p>
       ) : null}
 
@@ -103,7 +120,7 @@ export default function PlanCompareView({
             const d = a !== null && b !== null ? a - b : null;
             return (
               <div key={m} className="pcmp-card">
-                <div className="pcmp-card-title">{m.replace(" (#)", "")} <small>avg / week</small></div>
+                <div className="pcmp-card-title">{m.replace(" (#)", "")} <small>avg / {unit}</small></div>
                 <div className="pcmp-card-vals">
                   <span><small>Current</small>{fmt(a)}</span>
                   <span><small>Comparison</small>{fmt(b)}</span>
@@ -113,6 +130,35 @@ export default function PlanCompareView({
             );
           })}
         </div>
+      ) : null}
+
+      {onGrainChange ? (
+        <div className="pcmp-tools">
+          <div className="seg-toggle" role="group" aria-label="Compare by">
+            {(["interval", "day", "week", "month"] as CompareGrain[]).map((g) => (
+              <button key={g} type="button" className={grain === g ? "on" : ""} aria-pressed={grain === g} disabled={busy}
+                onClick={() => onGrainChange(g)}>
+                {g[0].toUpperCase() + g.slice(1)}
+              </button>
+            ))}
+          </div>
+          {grain === "interval" && intervalOptions.length && onIntervalDateChange ? (
+            <label className="pcmp-field">
+              <span>Date</span>
+              <select className="select" value={intervalDate} disabled={busy} onChange={(e) => onIntervalDateChange(e.target.value)}>
+                {intervalOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
+            </label>
+          ) : null}
+          {busy ? <span className="forecast-muted" role="status">Loading…</span> : null}
+        </div>
+      ) : null}
+
+      {grain === "interval" && !current.some((r) => Object.keys(r).some(isPeriod) && Object.values(r).some((v) => typeof v === "number")) ? (
+        <p className="forecast-muted pcmp-note">
+          No interval-level demand for the current plan on this date. Interval comparison needs interval FTE demand (or
+          interval volume) uploaded in Settings › Data uploads; Back Office plans have no interval view.
+        </p>
       ) : null}
 
       <div className="pcmp-tools">
@@ -130,7 +176,7 @@ export default function PlanCompareView({
         {overlap.length && overlap.length < union.length ? (
           <label className="pcmp-check">
             <input type="checkbox" checked={overlapOnly} onChange={(e) => setOverlapOnly(e.target.checked)} />
-            Only weeks both plans cover
+            Only {unit}s both plans cover
           </label>
         ) : null}
         <span className="pcmp-legend"><span className="pos">+ Current higher</span><span className="neg">− Current lower</span></span>
@@ -142,7 +188,7 @@ export default function PlanCompareView({
             <tr>
               <th scope="col" className="pcmp-sticky">Metric</th>
               {mode === "side" ? <th scope="col" className="pcmp-sticky2">Plan</th> : null}
-              {cols.map((p) => <th key={p} scope="col">{weekLabel(p)}</th>)}
+              {cols.map((p) => <th key={p} scope="col">{weekLabel(p, grain)}</th>)}
             </tr>
           </thead>
           <tbody>

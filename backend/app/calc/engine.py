@@ -194,6 +194,16 @@ def period_ids(span: Span, grain: str) -> list[str]:
     return [w.isoformat() for w in span.weeks]
 
 
+def default_aht(s: dict, channel: str | None) -> float:
+    """Handling time (seconds) to use when the upload has none: Back Office has its own,
+    usually much longer, standard unit time; other channels use the general default."""
+    if canon_channel(channel or "") == "Back Office":
+        bo = to_float(s.get("bo_default_sut_sec"))
+        if bo and bo > 0:
+            return float(bo)
+    return to_float(s.get("default_aht_sec"), 300.0) or 300.0
+
+
 def period_of(d: dt.date, grain: str) -> str:
     if grain == "day":
         return d.isoformat()
@@ -373,7 +383,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 aht = to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None)
                 s = ctx.settings(start)
                 if aht is None:
-                    aht = to_float(s.get("default_aht_sec"), 300.0) or 300.0
+                    aht = default_aht(s, channel)
                 if which != "actual":
                     aht *= aht_mult
                 shr = ctx.shrink(start, channel)
@@ -460,7 +470,7 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
             txns = to_float(ctx.override("fw", "Billable Txns", w), None)
             if txns is None:
                 txns = _weekly_ts_sum(ctx, w, ("billable_txns", "txns", "transactions", "items", "volume"))
-            sut = to_float(ctx.override("fw", "AHT/SUT", w), None) or to_float(s.get("default_aht_sec"), 300.0) or 300.0
+            sut = to_float(ctx.override("fw", "AHT/SUT", w), None) or default_aht(s, ctx.channels[0] if ctx.channels else "")
             eff_raw = to_float(ctx.override("fw", "Efficiency", w), 85.0) or 85.0
             eff = min(max(eff_raw / 100.0 if eff_raw > 1.5 else eff_raw, 0.05), 1.5)
             weekly_prod_hours = (txns or 0.0) * sut / 3600.0 / max(eff, 0.05)
@@ -468,6 +478,7 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
             dem.fw_day.setdefault("AHT/SUT", {})[w] = sut
             dem.fw_day.setdefault("Efficiency", {})[w] = eff * 100
         weekly_prod_hours *= 1.0 + (to_float(ctx.whatif.get("vol_delta"), 0.0) or 0.0) / 100.0
+        weekly_prod_hours *= max(1.0 + (to_float(ctx.whatif.get("aht_delta"), 0.0) or 0.0) / 100.0, 0.0)
         weekly_prod_hours += training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
         dem.fw_day.setdefault("Shrinkage", {})[w] = shr * 100
         dem.fw_day.setdefault("Training", {})[w] = training
@@ -500,6 +511,9 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     """
     rows = ctx.inputs.demand_rows
     vol_mult = 1.0 + (to_float(ctx.whatif.get("vol_delta"), 0.0) or 0.0) / 100.0
+    # Handling time scales the workload behind the FTE (FTE = items x time per item),
+    # so an AHT/SUT what-if moves the FTE demand in proportion.
+    vol_mult *= max(1.0 + (to_float(ctx.whatif.get("aht_delta"), 0.0) or 0.0) / 100.0, 0.0)
     parsed = []
     for row in rows:
         d = to_date(pick(row, "date", "week", "month", "start_date"))
@@ -560,7 +574,26 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
         for day, h in spread(ctx, start, g, total * factor, workdays).items():
             if day in span_days:
                 dem.add(dem.total_hours, day, h)
+    _apply_fte_delta(ctx, dem)
     # Budget requirement from the budget dataset (headcount) is handled in supply/bva.
+
+
+def _apply_fte_delta(ctx: Ctx, dem: Demand) -> None:
+    """What-if: add (or remove) a flat number of FTE to the demand in every period.
+
+    The delta is total FTE (including shrinkage). It is added as paid hours on each
+    working day, so it shows as the same +/- FTE at day, week and month grain."""
+    delta = to_float(ctx.whatif.get("fte_delta"), 0.0) or 0.0
+    if not delta:
+        return
+    workdays = ctx.workdays(ctx.channels[0] if ctx.channels else None)
+    for d in ctx.span.days:
+        if not ctx.is_workday(d, workdays):
+            continue
+        hours = delta * ctx.day_hours(d)
+        shr = ctx.shrink(d)
+        dem.total_hours[d] = max(dem.total_hours.get(d, 0.0) + hours, 0.0)
+        dem.prod_hours[d] = max(dem.prod_hours.get(d, 0.0) + hours * (1 - shr), 0.0)
 
 
 def build_demand(ctx: Ctx) -> Demand:
@@ -1268,7 +1301,13 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
         "upper": upper_rows,
         "tables": {"fw": fw_rows, **empty},
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "interval_date": day.isoformat(),
-                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype},
+                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype,
+                 # The requirement always comes from interval demand (the uploaded interval FTE
+                 # demand, or interval volume for volume plans); the shift schedule only adds
+                 # scheduled agents (supply) for comparison.
+                 "requirement_source": (("interval_fte_demand" if ctx.ptype == "FTE Demand Based" else "interval_volume")
+                                        if slots else None),
+                 "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
     }
 
 

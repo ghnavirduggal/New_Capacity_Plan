@@ -8,7 +8,7 @@ import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
-import PlanCompareView from "./PlanCompareView";
+import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -87,6 +87,7 @@ type WhatIfState = {
   shrinkDelta: number;
   attrDelta: number;
   volDelta: number;
+  fteDelta: number;
   backlogCarryover: boolean;
   rebalanceEnabled: boolean;
   xskillEfficiencyPct: number;
@@ -350,6 +351,7 @@ const WHATIF_DEFAULT: WhatIfState = {
   shrinkDelta: 0,
   attrDelta: 0,
   volDelta: 0,
+  fteDelta: 0,
   backlogCarryover: true,
   rebalanceEnabled: true,
   xskillEfficiencyPct: 85,
@@ -469,6 +471,7 @@ function whatIfToOverrides(w: WhatIfState): Record<string, any> {
     shrink_delta: w.shrinkDelta,
     attr_delta: w.attrDelta,
     vol_delta: w.volDelta,
+    fte_delta: w.fteDelta,
     backlog_carryover: w.backlogCarryover,
     rebalance_enabled: w.rebalanceEnabled,
     cross_skill_efficiency_pct: (Number(w.xskillEfficiencyPct) || WHATIF_DEFAULT.xskillEfficiencyPct) / 100,
@@ -501,6 +504,7 @@ function overridesToWhatIf(overrides: Record<string, any>): WhatIfState {
     shrinkDelta: Number(o.shrink_delta ?? 0),
     attrDelta: Number(o.attr_delta ?? 0),
     volDelta: Number(o.vol_delta ?? 0),
+    fteDelta: Number(o.fte_delta ?? 0),
     backlogCarryover: Boolean(o.backlog_carryover ?? true),
     rebalanceEnabled: Boolean(o.rebalance_enabled ?? true),
     xskillEfficiencyPct: Math.round(Number(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? 0.85) * 100),
@@ -997,6 +1001,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [viewDraftTo, setViewDraftTo] = useState("");
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  // Interval view: where its numbers come from, and which days have interval demand.
+  const [intervalMeta, setIntervalMeta] = useState<{
+    has_interval_demand?: boolean;
+    has_schedule?: boolean;
+    requirement_source?: string | null;
+    interval_days?: string[];
+    demand_grain?: string | null;
+  } | null>(null);
+  const intervalAutoPickedRef = useRef(false);
   const [saveAsName, setSaveAsName] = useState("");
   const [saveAsMessage, setSaveAsMessage] = useState("");
   const [extendOpen, setExtendOpen] = useState(false);
@@ -1011,6 +1024,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [compareWarning, setCompareWarning] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
   const [compareName, setCompareName] = useState("");
+  const [compareGrain, setCompareGrain] = useState<CompareGrain>("week");
+  const [compareIntervalDate, setCompareIntervalDate] = useState("");
+  const [compareBusy, setCompareBusy] = useState(false);
   const [whatIf, setWhatIf] = useState<WhatIfState>(WHATIF_DEFAULT);
   const [scenarios, setScenarios] = useState<SavedScenario[]>([]);
   const [scenarioName, setScenarioName] = useState("");
@@ -1157,6 +1173,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const isRollup = Boolean(rollupBa);
   const planChannel = String(planMeta?.channel || "").split(",")[0].trim().toLowerCase();
   const ahtApplies = String(planMeta?.plan_type || "Volume Based") === "Volume Based";
+  const isFteDemandPlan = String(planMeta?.plan_type || "") === "FTE Demand Based";
   const isBackOffice = ["back office", "backoffice", "bo"].includes(planChannel);
   const isLocked = String(planMeta?.status || "").toLowerCase() === "history";
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
@@ -1464,6 +1481,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             });
           }
         setUpperRows(res.data?.upper ?? []);
+        if (String(res.data?.grain || "") === "interval") {
+          const meta = (res.data as any)?.meta ?? null;
+          setIntervalMeta(meta);
+          // Open on a day the uploaded interval demand covers (today or later first).
+          const days: string[] = Array.isArray(meta?.interval_days) ? meta.interval_days : [];
+          if (meta && !meta.has_interval_demand && days.length && !intervalAutoPickedRef.current) {
+            intervalAutoPickedRef.current = true;
+            const today = toIsoDate(new Date());
+            setIntervalDate(days.find((d) => d >= today) ?? days[days.length - 1]);
+          }
+        }
         setComputeStatus("idle");
         if (!silent) {
           setLoading(false);
@@ -1712,6 +1740,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         shrinkDelta: Number(overrides.shrink_delta ?? 0),
         attrDelta: Number(overrides.attr_delta ?? 0),
         volDelta: Number(overrides.vol_delta ?? 0),
+        fteDelta: Number(overrides.fte_delta ?? 0),
         backlogCarryover: Boolean(overrides.backlog_carryover ?? true),
         rebalanceEnabled: Boolean(overrides.rebalance_enabled ?? true),
         xskillEfficiencyPct: toPct(
@@ -2714,15 +2743,28 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     router.push(`/plan/${switchPlanId}`);
   };
 
+  const runCompare = async (g: CompareGrain, ivlDate?: string) => {
+    if (!planId || !comparePlanId) return null;
+    const res = await apiPost<CompareResult & { interval_date?: string | null }>("/api/planning/plan/compare", {
+      plan_id: planId,
+      compare_id: comparePlanId,
+      grain: g,
+      ...(g === "interval" ? { interval_date: ivlDate || intervalDate || intervalOptions[0]?.value } : {})
+    });
+    return res;
+  };
+
   const handleCompare = async () => {
     if (!planId || !comparePlanId) return;
     setLoading(true);
     try {
-      const res = await apiPost<CompareResult>("/api/planning/plan/compare", {
-        plan_id: planId,
-        compare_id: comparePlanId
-      });
+      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable).
+      const g: CompareGrain = grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
+      const res = await runCompare(g);
+      if (!res) return;
       setCompareResult(res);
+      setCompareGrain(g);
+      setCompareIntervalDate(res.interval_date || intervalDate || "");
       const picked = scopeOptions.find((o) => o.id === comparePlanId);
       setCompareName(picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
       setCompareWarning("");
@@ -2732,6 +2774,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setCompareWarning(error?.message || "Compare failed.");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const changeCompareGrain = async (g: CompareGrain, ivlDate?: string) => {
+    setCompareBusy(true);
+    try {
+      const res = await runCompare(g, ivlDate ?? compareIntervalDate);
+      if (res) {
+        setCompareResult(res);
+        setCompareGrain(g);
+        if (g === "interval") setCompareIntervalDate(res.interval_date || ivlDate || compareIntervalDate);
+      }
+    } catch (error: any) {
+      notify("error", error?.message || "Compare failed.");
+    } finally {
+      setCompareBusy(false);
     }
   };
 
@@ -3444,15 +3502,39 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <select
                   className="select"
                   value={intervalDate}
-                  onChange={(event) => setIntervalDate(event.target.value)}
+                  onChange={(event) => {
+                    intervalAutoPickedRef.current = true;
+                    setIntervalDate(event.target.value);
+                  }}
                 >
                   {intervalOptions.map((option) => (
                     <option key={option.value} value={option.value}>
                       {option.label}
+                      {intervalMeta?.interval_days?.includes(option.value) ? " · interval demand" : ""}
                     </option>
                   ))}
                 </select>
               </div>
+              {intervalMeta ? (
+                <ul className="plan-interval-sources" aria-label="Where the interval view gets its numbers">
+                  <li>
+                    <strong>Requirement:</strong>{" "}
+                    {intervalMeta.has_interval_demand
+                      ? intervalMeta.requirement_source === "interval_volume"
+                        ? "interval volume and AHT forecast (Settings › Data uploads › Volume & AHT/SUT)"
+                        : "your interval FTE demand upload (Settings › Data uploads › FTE demand)"
+                      : intervalMeta.interval_days?.length
+                        ? `no interval demand for this day; uploaded days run ${intervalMeta.interval_days[0]} to ${intervalMeta.interval_days[intervalMeta.interval_days.length - 1]}`
+                        : `no interval-level demand uploaded (the demand file is ${intervalMeta.demand_grain || "not"} level), so there is no requirement by interval`}
+                  </li>
+                  <li>
+                    <strong>Scheduled agents:</strong>{" "}
+                    {intervalMeta.has_schedule
+                      ? "shift schedule (Settings › Data uploads › Shift schedule), compared against the requirement"
+                      : "no shift schedule for this day, so supply by interval is not shown"}
+                  </li>
+                </ul>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -3695,45 +3777,26 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </button>
             </div>
 
-            <div className="plan-options-grain">
-              <span>View Grain</span>
-              <div>
-                <button type="button" className="btn btn-light day" onClick={() => setGrain("day")}>
-                  Day
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-light interval"
-                  onClick={() => {
-                    if (intervalOptions.length && !intervalDate) {
-                      setIntervalDate(intervalOptions[0].value);
-                    }
-                    setGrain("interval");
-                  }}
-                  disabled={isBackOffice}
-                >
-                  Interval
-                </button>
-              </div>
-            </div>
 
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
               <div className="plan-whatif-grid">
-                <label title={ahtApplies ? undefined : "Only Volume Based plans use AHT/SUT. This plan's demand is entered as FTE, so use Forecast Delta instead."}>
+                <label>
                   AHT/SUT Delta (%)
                   <input
                     className="input"
                     type="number"
-                    value={ahtApplies ? whatIf.ahtDelta : 0}
+                    value={whatIf.ahtDelta}
                     step={5}
-                    disabled={!ahtApplies}
-                    aria-describedby={ahtApplies ? undefined : "aht-na"}
+                    aria-describedby="aht-hint"
                     onChange={(event) => setWhatIf((prev) => ({ ...prev, ahtDelta: Number(event.target.value) }))}
                   />
-                  {ahtApplies ? null : <small id="aht-na" className="forecast-muted">Volume Based plans only</small>}
-                </label>
-                <label>
+                  <small id="aht-hint" className="forecast-muted">
+                    {ahtApplies
+                      ? isBackOffice ? "Changes the SUT (minutes per item)" : "Changes the handling time"
+                      : "More time per item = proportionally more FTE"}
+                  </small>
+                </label>                <label>
                   Shrink Delta (%)
                   <input
                     className="input"
@@ -3754,7 +3817,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                 </label>
                 <label>
-                  Forecast Delta (%)
+                  {isFteDemandPlan ? "FTE Demand Delta (%)" : "Forecast Delta (%)"}
                   <input
                     className="input"
                     type="number"
@@ -3763,6 +3826,20 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     onChange={(event) => setWhatIf((prev) => ({ ...prev, volDelta: Number(event.target.value) }))}
                   />
                 </label>
+                {isFteDemandPlan ? (
+                  <label>
+                    FTE Demand Delta (± FTE)
+                    <input
+                      className="input"
+                      type="number"
+                      value={whatIf.fteDelta}
+                      step={1}
+                      aria-describedby="fte-delta-hint"
+                      onChange={(event) => setWhatIf((prev) => ({ ...prev, fteDelta: Number(event.target.value) }))}
+                    />
+                    <small id="fte-delta-hint" className="forecast-muted">Adds or removes this many FTE every period</small>
+                  </label>
+                ) : null}
                 <label>
                   Cross-Skill Efficiency (%)
                   <input
@@ -4843,6 +4920,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     compare={compareResult.compare ?? []}
                     currentName={planMeta?.plan_name || `Plan ${planId}`}
                     compareName={compareName || "Selected plan"}
+                    grain={compareGrain}
+                    onGrainChange={(g) => void changeCompareGrain(g)}
+                    intervalDate={compareIntervalDate}
+                    intervalOptions={intervalOptions}
+                    onIntervalDateChange={(d) => void changeCompareGrain("interval", d)}
+                    busy={compareBusy}
                   />
                 </div>
                 <div className="ws-modal-footer">

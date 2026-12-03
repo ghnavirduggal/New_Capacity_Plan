@@ -87,6 +87,52 @@ def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
 
 
+def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
+    """Average FTE Over/Under and FTE Required over the next few weeks, from a saved
+    week-grain summary grid (no recompute)."""
+    rows = upper if isinstance(upper, list) else []
+    def series(metric: str) -> dict[str, float]:
+        r = next((x for x in rows if isinstance(x, dict) and x.get("metric") == metric), None) or {}
+        return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
+    gap, req = series("FTE Over/Under (#)"), series("FTE Required (#)")
+    start = monday(today).isoformat()
+    keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
+    if not keys:
+        return {"gap": None, "required": None, "weeks": 0}
+    return {"gap": round(sum(gap[k] for k in keys) / len(keys), 1),
+            "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 1) if req else None,
+            "weeks": len(keys), "from": keys[0], "to": keys[-1]}
+
+
+@router.get("/api/planning/workspace-summary")
+def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
+    """Card data for the Planning Workspace: per plan approval state and the FTE gap
+    over the next 4 weeks (from the last saved calculation), plus per business area
+    counts. Read-only; plans never calculated show no gap."""
+    plans = list_plans(db, status=status)
+    ids = [int(p["id"]) for p in plans]
+    saved: dict[tuple[int, str], Any] = {}
+    if ids:
+        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s) AND name IN ('upper', 'approval')",
+                        (ids,)):
+            saved[(int(r["plan_id"]), r["name"])] = r["rows"]
+    today = dt.date.today()
+    out: dict[str, dict] = {}
+    by_ba: dict[str, dict] = {}
+    for p in plans:
+        pid = int(p["id"])
+        appr = saved.get((pid, "approval")) or {}
+        g = _gap_next_weeks(saved.get((pid, "upper")), today)
+        st = str(appr.get("status") or "draft") if isinstance(appr, dict) else "draft"
+        out[str(pid)] = {"approval": st, **g}
+        ba = text(p.get("business_area")) or "Unassigned"
+        b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
+        b["plans"] += 1
+        b["short"] += 1 if (g["gap"] is not None and g["gap"] < 0) else 0
+        b["pending"] += 1 if st == "submitted" else 0
+    return {"plans": out, "business_areas": by_ba, "as_of": today.isoformat()}
+
+
 @router.get("/api/planning/business-areas")
 def business_areas(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
     return {"business_areas": sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})}
@@ -920,8 +966,12 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     a = get_plan(db, _pid(payload))
     b = get_plan(db, payload.get("compare_id"))
-    ua = compute(load_inputs(db, a), "week")["upper"]
-    ub = compute(load_inputs(db, b), "week")["upper"]
+    grain = str(payload.get("grain") or "week").lower()
+    grain = grain if grain in ("interval", "day", "week", "month") else "week"
+    ivl_date = text(payload.get("interval_date")) or None
+    res_a = compute(load_inputs(db, a), grain, interval_date=ivl_date)
+    res_b = compute(load_inputs(db, b), grain, interval_date=ivl_date)
+    ua, ub = res_a["upper"], res_b["upper"]
     delta = []
     for ra in ua:
         rb = next((r for r in ub if r["metric"] == ra["metric"]), None)
@@ -932,7 +982,8 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             if k != "metric" and isinstance(v, (int, float)) and isinstance(rb.get(k), (int, float)):
                 row[k] = round(v - rb[k], 2)
         delta.append(row)
-    return {"current": ua, "compare": ub, "delta": delta}
+    return {"current": ua, "compare": ub, "delta": delta, "grain": grain,
+            "interval_date": (res_a.get("meta") or {}).get("interval_date") if grain == "interval" else None}
 
 
 def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:

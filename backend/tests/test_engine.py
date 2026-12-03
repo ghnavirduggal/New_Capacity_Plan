@@ -241,3 +241,41 @@ def test_roster_agent_without_dates_follows_its_class():
     assert row(res, "train", "In Training (#)")[iso(W0)] == pytest.approx(0.5)
     assert row(res, "upper", "Projected Supply HC")[iso(W1)] == pytest.approx(0.2)  # 0.5 FTE × 40%
     assert row(res, "upper", "Projected Supply HC")[iso(W2)] == pytest.approx(0.5)
+
+
+def test_interval_requirement_comes_from_uploaded_interval_demand_not_schedule():
+    rows = [{"date": iso(W0), "interval": "09:00", "total_fte": 12}, {"date": iso(W0), "interval": "09:30", "total_fte": 8}]
+    sched = [{"date": iso(W0), "entry": "09:00-10:00"}] * 5  # five agents scheduled 09:00-10:00
+    ivl = compute(inputs(plan(channel="Voice"), demand_rows=rows, schedule=sched), grain="interval", interval_date=iso(W0))
+    assert row(ivl, "upper", "FTE Required (#)")["09:00"] == pytest.approx(12)   # demand upload, not schedule
+    assert row(ivl, "upper", "FTE Required (#)")["09:30"] == pytest.approx(8)
+    assert row(ivl, "upper", "Scheduled Agents (#)")["09:00"] == pytest.approx(5)  # schedule only adds supply
+    assert ivl["meta"]["requirement_source"] == "interval_fte_demand"
+    assert ivl["meta"]["interval_days"] == [iso(W0)]
+
+
+def test_fte_demand_whatif_flat_and_percent_and_aht():
+    rows = [{"week": iso(W0), "total_fte": 20}]
+    base = row(compute(inputs(plan(), demand_rows=rows)), "upper", "FTE Required (#)")[iso(W0)]
+    assert base == pytest.approx(20)
+    up = compute(inputs(plan(), demand_rows=rows), whatif={"fte_delta": 5})
+    assert row(up, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(25)
+    assert row(up, "upper", "FTE Required (#)")[iso(W1)] == pytest.approx(5)  # flat delta applies to every week
+    down = compute(inputs(plan(), demand_rows=rows), whatif={"fte_delta": -5})
+    assert row(down, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(15)
+    pct = compute(inputs(plan(), demand_rows=rows), whatif={"vol_delta": 10})
+    assert row(pct, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(22)
+    # Back Office SUT +20% -> 20% more workload behind the same items.
+    aht = compute(inputs(plan(), demand_rows=rows), whatif={"aht_delta": 20})
+    assert row(aht, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(24)
+    month = compute(inputs(plan(), demand_rows=rows), grain="month", whatif={"fte_delta": 5})
+    assert month["upper"]  # month view still computes with the delta
+
+
+def test_back_office_uses_its_own_default_sut():
+    rows = [{"date": iso(W0 + dt.timedelta(days=i)), "items": 100} for i in range(5)]  # no SUT column
+    s = {"default_aht_sec": 300, "bo_default_sut_sec": 1800}
+    bo = compute(inputs(plan("Volume Based", channel="Back Office"), settings=s, timeseries={"bo_forecast": rows}))
+    vo = compute(inputs(plan("Volume Based", channel="Voice"), settings=s, timeseries={"voice_forecast": rows}))
+    assert row(bo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(1800)
+    assert row(vo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(300)

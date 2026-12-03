@@ -280,3 +280,26 @@ def test_scope_options_cover_whole_business_area(client):
     b = new_plan(client, DAVE, name="scope B", channel="Voice").json()["id"]
     opts = client.get(f"/api/planning/plan/scope-options?plan_id={a}", headers=DAVE).json()["options"]
     assert b in [o["id"] for o in opts] and a not in [o["id"] for o in opts]
+
+
+def test_compare_plans_at_other_grains(client):
+    a = new_plan(client, DAVE, name="cmp A").json()["id"]
+    b = new_plan(client, DAVE, name="cmp B").json()["id"]
+    for grain, key in (("day", MON), ("month", MON[:8] + "01"), ("week", MON)):
+        r = client.post("/api/planning/plan/compare", headers=DAVE, json={"plan_id": a, "compare_id": b, "grain": grain}).json()
+        assert r["grain"] == grain
+        cols = {k for row in r["current"] for k in row if k != "metric"}
+        assert (key in cols) or grain == "month"  # month id is the month start
+    r = client.post("/api/planning/plan/compare", headers=DAVE, json={"plan_id": a, "compare_id": b, "grain": "interval", "interval_date": MON}).json()
+    assert r["grain"] == "interval" and r["interval_date"] == MON
+
+
+def test_workspace_summary_reads_saved_gap_and_approval(client):
+    pid = new_plan(client, DAVE, name="ws summary").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=DAVE, json={"plan_id": pid, "grain": "week"})
+    client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "submit"})
+    r = client.get("/api/planning/workspace-summary?status=current", headers=DAVE).json()
+    card = r["plans"][str(pid)]
+    assert card["approval"] == "submitted"
+    assert "gap" in card and r["business_areas"]["Retail"]["plans"] >= 1
+    assert r["business_areas"]["Retail"]["pending"] >= 1
