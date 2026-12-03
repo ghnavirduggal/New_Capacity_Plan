@@ -5132,6 +5132,9 @@ summary:focus-visible,
   color: #b45309;
   font-weight: 600;
 }
+.plan-hiring-unclosed { margin: 6px 0 10px; font-size: 13px; }
+.plan-hiring-unclosed ul { margin: 4px 0 0; padding-left: 18px; }
+html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
 .plan-hiring-table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -6119,3 +6122,32 @@ html[data-theme="dark"] .wsx-ci { background: rgba(59, 130, 246, .18); }
   .wsx-find { width: 100%; }
 }
 html[data-theme="dark"] .wsx-az button.on, html[data-theme="dark"] .wsx .hub-chip[aria-pressed="true"] { background: #1d4ed8; border-color: #1d4ed8; }
+
+/* Settings > supply model (tenure attrition, hiring limits, leave and training calendar) */
+.supply-settings .seg { margin: 6px 0 10px; }
+.sup-two-col { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .sup-two-col { grid-template-columns: 1fr; } }
+.sup-table-wrap { overflow-x: auto; }
+.sup-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.sup-table th { text-align: left; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted);
+  padding: 6px 6px; border-bottom: 1px solid var(--border-strong); background: var(--panel-2); white-space: nowrap; }
+.sup-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); color: var(--text-2); }
+.sup-input { min-width: 70px; padding: 6px 8px; font-size: 13px; }
+.sup-table input[type="date"].sup-input { min-width: 140px; }
+.sup-remove { padding: 2px 10px; font-size: 16px; line-height: 1; }
+.sup-add { margin-top: 8px; padding: 6px 12px; font-size: 12px; }
+.sup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sup-small { font-size: 12px; margin-top: 6px; }
+.sup-chart { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-2); }
+.sup-chart-head { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; }
+.sup-fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.sup-weekdays { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.sup-check { display: inline-flex; gap: 4px; align-items: center; font-size: 13px; color: var(--text-2); }
+.sup-months { display: grid; grid-template-columns: repeat(12, minmax(56px, 1fr)); gap: 6px; margin-top: 4px; }
+@media (max-width: 1100px) { .sup-months { grid-template-columns: repeat(6, minmax(56px, 1fr)); } }
+.sup-month { display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--muted); }
+.sup-month .sup-input { min-width: 0; }
+.sup-warn { color: #b45309; font-weight: 600; font-size: 13px; margin: 8px 0; padding-left: 18px; }
+.sup-suggest { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); }
+.sup-suggest ul { margin: 6px 0; padding-left: 18px; font-size: 13px; color: var(--text-2); }
+html[data-theme="dark"] .sup-warn { color: #fbbf24; }
