@@ -318,6 +318,22 @@ CREATE POLICY no_read ON app.notification_outbox FOR SELECT TO capacity_app
   USING (user_id = app.current_user_id() OR app.is_tenant_admin());
 CREATE POLICY no_owner ON app.notification_outbox FOR ALL TO capacity_owner USING (true) WITH CHECK (true);
 
+-- is_tenant_admin() is used by the memberships read policy itself; run as the
+-- invoker it re-enters that policy for every other person's membership row and
+-- fails with "stack depth limit exceeded" once a tenant has several users and the
+-- planner picks a sequential scan. As SECURITY DEFINER it reads memberships under
+-- the owner policies below (no recursion); it still only looks at the caller's
+-- own memberships in the caller's tenant.
+CREATE OR REPLACE FUNCTION app.is_tenant_admin() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM app.memberships m
+    WHERE m.user_id = app.current_user_id()
+      AND m.tenant_id = app.current_tenant_id()
+      AND m.business_area = '*' AND m.role = 'capacity.admin'
+  )
+$$;
+
 -- The owner role must see users and memberships of any tenant in worker functions.
 CREATE POLICY memberships_owner_read ON app.memberships FOR SELECT TO capacity_owner USING (true);
 CREATE POLICY tenants_owner_read ON app.tenants FOR SELECT TO capacity_owner USING (true);
