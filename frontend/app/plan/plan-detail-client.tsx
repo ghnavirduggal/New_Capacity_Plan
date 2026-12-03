@@ -1034,7 +1034,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const [hiringPlan, setHiringPlan] = useState<HiringPlan | null>(null);
   const [hiringBusy, setHiringBusy] = useState(false);
-  const [hiringParams, setHiringParams] = useState({ trainingWeeks: 4, nestingWeeks: 2, bufferPct: 0, attritionPct: 0 });
+  // Blank attrition = use the plan's planned attrition (the rate the plan's supply already uses).
+  const [hiringParams, setHiringParams] = useState({ trainingWeeks: 4, nestingWeeks: 2, bufferPct: 0, attritionPct: "" });
   const [riskBand, setRiskBand] = useState<RiskBand | null>(null);
   const [riskBusy, setRiskBusy] = useState(false);
   const [riskCv, setRiskCv] = useState("");
@@ -2406,7 +2407,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           training_weeks: Number(hiringParams.trainingWeeks) || 0,
           nesting_weeks: Number(hiringParams.nestingWeeks) || 0,
           buffer_pct: Number(hiringParams.bufferPct) || 0,
-          attrition_weekly_pct: Number(hiringParams.attritionPct) || 0
+          attrition_weekly_pct: hiringParams.attritionPct === "" ? null : Number(hiringParams.attritionPct) || 0
         }
       });
       setHiringPlan(res);
@@ -4092,7 +4093,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       type="number"
                       min={0}
                       value={hiringParams.attritionPct}
-                      onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: Number(e.target.value) }))}
+                      placeholder="Plan's planned attrition"
+                      title="Leave blank to use the plan's planned attrition"
+                      onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: e.target.value }))}
                     />
                   </label>
                 </div>

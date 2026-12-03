@@ -8,6 +8,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { neutralizeCsv } from "../../lib/csv";
 
 type HeadcountOptions = {
   business_areas?: string[];
@@ -83,9 +84,10 @@ const AVATAR_COLORS = ["#0e7490", "#7c3aed", "#b45309", "#be185d", "#15803d", "#
 const avatarColor = (name?: string) =>
   AVATAR_COLORS[[...(name || "")].reduce((a, c) => a + c.charCodeAt(0), 0) % AVATAR_COLORS.length];
 const fmtGap = (g: number) => `${g > 0 ? "+" : g < 0 ? "−" : ""}${Math.abs(g).toFixed(1)}`;
+// Plan names, sites etc. are free text: neutralise spreadsheet formulas (CWE-1236) like every other export.
 const csvCell = (v: unknown) => {
-  const t = String(v ?? "");
-  return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  const t = neutralizeCsv(String(v ?? ""));
+  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
 };
 
 const TYPE_SHORT: Record<string, string> = {

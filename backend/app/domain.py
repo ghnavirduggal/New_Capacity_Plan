@@ -36,9 +36,17 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         raise HTTPException(422, f"Unknown upload kind '{kind}'")
     is_bo = kind.startswith("bo_")
     out = []
-    for row in rows:
+    not_monday: list[str] = []
+    for n, row in enumerate(rows, start=1):
         d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
         if d is None:
+            continue
+        weekly = (pick(row, "date", "day") is None and pick(row, "week") is not None) or \
+            str(pick(row, "grain", "_grain") or "").strip().lower() == "week"
+        if weekly and d.weekday() != 0:
+            # The plan books a week on its Monday; guessing another rule would move
+            # volume to the wrong week (or out of the plan), so ask for Mondays.
+            not_monday.append(f"row {n} ({d.isoformat()}, {d:%A})")
             continue
         vol = to_float(pick(
             row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
@@ -61,6 +69,10 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
             rec["sut_sec" if is_bo else "aht_sec"] = aht
         rec.update(billable)
         out.append(rec)
+    if not_monday:
+        more = f" and {len(not_monday) - 10} more" if len(not_monday) > 10 else ""
+        raise HTTPException(422, "Weekly rows must be dated on the Monday the week starts (week commencing Monday). "
+                                 f"Not a Monday: {', '.join(not_monday[:10])}{more}. Nothing was saved.")
     if not out:
         raise HTTPException(422, "No rows with a recognisable date were found")
     return out
@@ -544,7 +556,12 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
         if not rec["class_reference"]:
             rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{i + 1:03d}"
         for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
-            rec[k] = to_float(rec[k], 0.0) or 0.0
+            raw = rec[k]
+            v = 0.0 if str(raw).strip() == "" else to_float(raw)
+            if v is None or v < 0:
+                raise HTTPException(422, f"{k.replace('_', ' ').capitalize()} must be a number of 0 or more "
+                                         f"(class {str(rec['class_reference'])[:60]})")
+            rec[k] = v
         for k in ("induction_start", "training_start", "training_end", "nesting_start", "nesting_end", "production_start"):
             d = to_date(rec[k])
             rec[k] = d.isoformat() if d else ""

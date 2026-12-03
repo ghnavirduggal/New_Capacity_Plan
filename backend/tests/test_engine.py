@@ -279,3 +279,137 @@ def test_back_office_uses_its_own_default_sut():
     vo = compute(inputs(plan("Volume Based", channel="Voice"), settings=s, timeseries={"voice_forecast": rows}))
     assert row(bo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(1800)
     assert row(vo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(300)
+
+
+# ---- Red-team regressions -------------------------------------------------
+
+ROSTER10 = [{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT", "production_start": "2029-01-01"} for i in range(10)]
+
+
+def test_whatif_never_gives_negative_requirement():
+    """R-6: an extreme volume what-if is floored at zero demand."""
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}]), whatif={"vol_delta": -300})
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == 0
+    vres = compute(inputs(plan(ptype="Volume Based", channel="Voice"),
+                          timeseries={"voice_forecast": [{"week": iso(W0), "volume": 1000, "aht_sec": 300}]}),
+                   whatif={"vol_delta": -300, "aht_delta": -300})
+    assert row(vres, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == 0
+
+
+def test_whatif_applies_only_from_the_current_week(monkeypatch):
+    """R-12: dials apply to the active/future window, never to past periods."""
+    monkeypatch.setattr(engine, "TODAY", lambda: W1 + dt.timedelta(days=2))  # Wednesday of week 2
+    rows = [{"week": iso(w), "total_fte": 10} for w in (W0, W1, W2)]
+    res = compute(inputs(plan(), demand_rows=rows), whatif={"vol_delta": 50, "fte_delta": 2})
+    req = row(res, "upper", "FTE Required (#)")
+    assert req[iso(W0)] == pytest.approx(10)            # past week untouched
+    assert req[iso(W1)] == pytest.approx(17)            # current week is active
+    assert req[iso(W2)] == pytest.approx(17)
+    vol = compute(inputs(plan(ptype="Volume Based", channel="Voice"),
+                         timeseries={"voice_forecast": [{"week": iso(w), "volume": 1000, "aht_sec": 360} for w in (W0, W1)]}),
+                  whatif={"vol_delta": 100, "shrink_delta": 10})
+    fc = row(vol, "fw", "Forecast")
+    assert fc[iso(W0)] == pytest.approx(1000) and fc[iso(W1)] == pytest.approx(2000)
+    req = row(vol, "upper", "FTE Required @ Forecast Volume")
+    assert req[iso(W0)] == pytest.approx(1000 * 360 / 3600 / 0.85 / 0.7 / 40, abs=0.01)   # 30% shrinkage
+    assert req[iso(W1)] == pytest.approx(2000 * 360 / 3600 / 0.85 / 0.6 / 40, abs=0.01)   # 30% + 10 points
+
+
+def test_attrition_applies_between_today_and_a_future_plan_start(monkeypatch):
+    """R-8: a plan starting 26 weeks out starts from the roster eroded by 26 weeks of attrition."""
+    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+    start = dt.date(2030, 7, 1)
+    p = plan(start_week=iso(start), end_week=iso(start + dt.timedelta(weeks=3)))
+    res = compute(inputs(p, settings={"planned_attrition_annual_pct": 52}, roster=ROSTER10))
+    assert row(res, "upper", "Projected Supply HC")[iso(start)] == pytest.approx(10 * 0.99 ** 26, abs=0.01)
+    # A plan already running is unaffected.
+    res = compute(inputs(plan(), settings={"planned_attrition_annual_pct": 52}, roster=ROSTER10))
+    assert row(res, "upper", "Projected Supply HC")[iso(W0)] == pytest.approx(9.9, abs=0.01)
+
+
+@pytest.mark.parametrize("typed,expected_pct", [(1, 1), (0.5, 0.5), (2, 2), (30, 30)])
+def test_shrinkage_override_is_a_percentage(typed, expected_pct):
+    """R-9: typing 1 into 'Planned Shrinkage %' means 1%, not 100% (capped 95%)."""
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}],
+                         overrides={"fw": {"Planned Shrinkage %": {iso(W0): typed}}}))
+    assert row(res, "fw", "Planned Shrinkage %")[iso(W0)] == pytest.approx(expected_pct)
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(10 / (1 - expected_pct / 100), abs=0.01)
+
+
+def test_fte_input_plan_shrinkage_override_is_a_percentage():
+    """R-9: same for the 'Shrinkage' row of FTE Based plans."""
+    res = compute(inputs(plan(ptype="FTE Based"), overrides={"fw": {"Billable FTE Required": {iso(W0): 10}, "Shrinkage": {iso(W0): 1}}}))
+    assert row(res, "fw", "Shrinkage")[iso(W0)] == pytest.approx(1)
+
+
+def test_tactical_hc_uplift_attrites():
+    """R-26: headcount added by a tactical override leaves at the planned attrition rate too."""
+    res = compute(inputs(plan(weeks=3), settings={"planned_attrition_annual_pct": 520}, roster=ROSTER10,
+                         overrides={"hc": {"Planned/Tactical HC (#)": {iso(W0): 30}}}))
+    hc = row(res, "hc", "Planned/Tactical HC (#)")
+    assert hc[iso(W0)] == pytest.approx(30)
+    assert hc[iso(W1)] == pytest.approx(27, abs=0.01)
+    assert hc[iso(W2)] == pytest.approx(24.3, abs=0.01)
+
+
+def _volume_and_fte_results():
+    vol = compute(inputs(plan(ptype="Volume Based"),
+                         timeseries={"bo_forecast": [{"week": iso(w), "items": 4000, "sut_sec": 360} for w in (W0, W1, W2, W3)]}))
+    fte = compute(inputs(plan(), demand_rows=[{"week": iso(w), "productive_fte": 10} for w in (W0, W1, W2, W3)]))
+    return vol, fte
+
+
+def test_workspace_card_gap_for_volume_plans():
+    """R-16: a computed Volume Based plan shows its gap on the workspace card."""
+    from app.routers.planning import _gap_next_weeks
+
+    vol, fte = _volume_and_fte_results()
+    req = row(vol, "upper", "FTE Required @ Forecast Volume")[iso(W0)]
+    g = _gap_next_weeks(vol["upper"], W0)
+    assert g["weeks"] == 4 and g["gap"] == pytest.approx(-req, abs=0.1) and g["required"] == pytest.approx(req, abs=0.1)
+    assert _gap_next_weeks(fte["upper"], W0)["gap"] == pytest.approx(-10 / 0.7, abs=0.1)
+
+
+def test_mixed_rollup_has_total_requirement():
+    """R-17: a roll-up of Volume and FTE plans carries the total requirement and gap."""
+    from app.routers.planning import combine_plan_results
+
+    vol, fte = _volume_and_fte_results()
+    comb = combine_plan_results([vol, fte])
+    v_req = row(vol, "upper", "FTE Required @ Forecast Volume")[iso(W0)]
+    f_req = row(fte, "upper", "FTE Required (#)")[iso(W0)]
+    assert row(comb, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(v_req + f_req, abs=0.02)
+    assert row(comb, "upper", "FTE Over/Under (#)")[iso(W0)] == pytest.approx(-(v_req + f_req), abs=0.02)
+    # A single-type roll-up is unchanged.
+    same = combine_plan_results([fte, fte])
+    assert row(same, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(2 * f_req, abs=0.02)
+    assert not any(r["metric"] == "FTE Over/Under vs MTP" for r in same["upper"])
+
+
+def test_interval_projected_sl_uses_scheduled_staffing():
+    """R-13: 'Projected Service Level' is the SL the scheduled agents deliver."""
+    ts = {"voice_forecast": [{"date": iso(W0), "interval": "09:00", "volume": 100, "aht_sec": 300}]}
+    p = plan(ptype="Volume Based", channel="Voice")
+    one = compute(inputs(p, timeseries=ts, schedule=[{"date": iso(W0), "brid": "A1", "entry": "08:00-17:00"}]),
+                  grain="interval", interval_date=iso(W0))
+    assert row(one, "upper", "Agents Required (#)")["09:00"] >= 15
+    assert row(one, "upper", "Projected Service Level")["09:00"] < 5
+    many = compute(inputs(p, timeseries=ts, schedule=[{"date": iso(W0), "brid": f"A{i}", "entry": "08:00-17:00"} for i in range(40)]),
+                   grain="interval", interval_date=iso(W0))
+    assert row(many, "upper", "Projected Service Level")["09:00"] > 80
+    # Without a schedule the row says what it is: the SL at the required staffing.
+    none = compute(inputs(p, timeseries=ts), grain="interval", interval_date=iso(W0))
+    assert row(none, "upper", "SL at Required Staffing")["09:00"] >= 80
+    assert not any(r["metric"] == "Projected Service Level" for r in none["upper"])
+
+
+def test_schedule_counts_overnight_and_partial_shifts():
+    """R-14: shifts past midnight count the next day; partly covered intervals count pro rata."""
+    sched = [{"date": iso(W0), "brid": "A1", "entry": "22:00-06:00"}, {"date": iso(W1 - dt.timedelta(days=6)), "brid": "A2", "entry": "08:15-16:15"}]
+    res = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval",
+                  interval_date=iso(W0 + dt.timedelta(days=1)))
+    up = row(res, "upper", "Scheduled Agents (#)")
+    assert [up["00:00"], up["02:00"], up["05:30"], up["06:00"]] == [1, 1, 1, 0]
+    assert [up["08:00"], up["08:30"], up["16:00"], up["16:30"]] == [0.5, 1, 0.5, 0]
+    first = compute(inputs(plan(ptype="Volume Based", channel="Voice"), schedule=sched), grain="interval", interval_date=iso(W0))
+    assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1

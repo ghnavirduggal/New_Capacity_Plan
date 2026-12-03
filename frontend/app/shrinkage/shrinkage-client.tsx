@@ -184,18 +184,23 @@ function downloadCsv(filename: string, rows: Array<Record<string, any>>, columns
 
 function lineFromRows(rows: Array<Record<string, any>>, xKey: string, yKey: string, label: string) {
   if (!rows.length) return null;
-  const x = rows.map((row) => String(row?.[xKey] ?? ""));
+  // Uploads hold one row per week for each channel / program: draw one line per
+  // group over the union of weeks, so lines never zig-zag between groups.
+  const groupOf = (row: Record<string, any>) =>
+    [row?.channel, row?.program].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ") || label;
+  const x = [...new Set(rows.map((row) => String(row?.[xKey] ?? "")))].sort();
+  const groups = new Map<string, Map<string, number>>();
+  rows.forEach((row) => {
+    const g = groupOf(row);
+    if (!groups.has(g)) groups.set(g, new Map());
+    groups.get(g)!.set(String(row?.[xKey] ?? ""), Number(row?.[yKey] ?? 0));
+  });
   return {
     x,
-    series: [
-      {
-        name: label,
-        points: x.map((val, idx) => ({
-          x: val,
-          y: Number(rows[idx]?.[yKey] ?? 0)
-        }))
-      }
-    ]
+    series: [...groups.entries()].map(([name, byX]) => ({
+      name: groups.size > 1 ? `${label}: ${name}` : label,
+      points: x.map((val) => ({ x: val, y: byX.has(val) ? byX.get(val)! : null }))
+    }))
   };
 }
 
