@@ -13,12 +13,11 @@ non-planners (see app.access).
 from __future__ import annotations
 
 import datetime as dt
-import io
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
 
-from .. import domain
+from .. import domain, dq
 from ..access import access, visible_rows
 from ..calc.loader import make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
@@ -114,6 +113,9 @@ ALLOWED_SETTINGS = {
     "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days", "alert_budget_variance_pct",
     # Supply model: tenure attrition bands, hiring limits, leave and training calendar
     *SUPPLY_SETTING_KEYS,
+    # Data-quality thresholds (app.dq)
+    "dq_outlier_z", "dq_outlier_pct", "dq_outlier_min_history", "dq_stale_days_actual", "dq_stale_days_forecast",
+    "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back",
 }
 
 
@@ -286,13 +288,21 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
         parts = parts[:3]
     key = "|".join(parts) or "global"
     mode = str(payload.get("mode") or "append").lower()
-    rows = domain.normalize_timeseries(kind, as_rows(payload.get("rows")))
-    _refuse_empty_replace(db, f"ts_{kind}", key, rows, payload)
+    if kind not in domain.TS_KINDS:
+        raise HTTPException(422, f"Unknown upload kind '{kind[:40]}'")
+    raw = as_rows(payload.get("rows"))
+    if not raw:
+        _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
+    gate = dq.start(db, f"ts_{kind}", key, raw)
+    rows = domain.normalize_timeseries(kind, raw)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
     merged = domain.merge_fields(existing, rows, ("date", "interval"))
+    # Outliers are judged against everything already saved for this scope, even on replace.
+    history = domain.merge_fields(ds_get(db, f"ts_{kind}", key), rows, ("date", "interval")) if mode != "append" else merged
+    quality = gate.finish(rows, history)
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key}
+    return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key, "data_quality": quality}
 
 
 @router.post("/api/uploads/timeseries/preview")
@@ -322,13 +332,16 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
     ba, sba, ch, site = (text(scope.get(k)) for k in ("business_area", "sub_business_area", "channel", "site"))
     if not (ba and sba and ch):
         raise HTTPException(422, "business area, sub business area and channel are required")
-    rows = domain.normalize_budget(as_rows(payload.get("rows"), 20000))
     key = scope_key(ba, sba, ch, site)
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "budget", key, raw) if raw else None
+    rows = domain.normalize_budget(raw)
     existing = ds_get(db, "budget", key)
     merged = domain.merge_rows(existing, rows, ("week",))
+    quality = gate.finish(rows, merged) if gate else None
     ds_put(db, "budget", key, merged)
     db.activity("updated budget", "budget", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "rows": len(rows)}
+    return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
 # ---------------------------------------------------------------------------
@@ -347,10 +360,12 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db))
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     rows = as_rows(payload.get("rows"))
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
+    if rows:
+        dq.start(db, "headcount", "global", rows).finish(rows)
     ds_put(db, "headcount", "global", rows)
     ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
     db.activity("uploaded headcount", "headcount", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}}
+    return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}, "data_quality": db.dq_last}
 
 
 @router.get("/api/forecast/headcount/template")
@@ -418,10 +433,12 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long")) or domain.roster_wide_to_long(wide)
     _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
+    if wide:
+        dq.start(db, "roster_wide", "global", wide).finish(wide)
     ds_put(db, "roster_wide", "global", wide)
     ds_put(db, "roster_long", "global", long)
     db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long)})
-    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}}
+    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
 
 
 @router.post("/api/forecast/roster/normalize")
@@ -449,19 +466,25 @@ def get_new_hires(db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/forecast/new-hire")
 def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    rows = domain.normalize_new_hire(as_rows(payload.get("rows"), 20000))
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "new_hire", "global", raw) if raw else None
+    rows = domain.normalize_new_hire(raw)
     _refuse_empty_replace(db, "new_hire", "global", rows, payload)
+    quality = gate.finish(rows) if gate else None
     ds_put(db, "new_hire", "global", rows)
     db.activity("saved new hire classes", "newhire", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": len(rows)}
+    return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
 @router.post("/api/forecast/new-hire/ingest")
 def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    new = domain.normalize_new_hire(as_rows(payload.get("rows"), 20000), text(payload.get("default_ba")) or None)
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "new_hire", "global", raw) if raw else None
+    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None)
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
+    quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
-    return {"rows": merged}
+    return {"rows": merged, "data_quality": quality}
 
 
 @router.get("/api/forecast/new-hire/template")
@@ -481,11 +504,14 @@ def get_shrinkage(db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/forecast/shrinkage")
 def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    rows = domain.normalize_shrink_weekly(as_rows(payload.get("rows"), 50000))
+    raw = as_rows(payload.get("rows"), 50000)
+    gate = dq.start(db, "shrinkage_weekly", "global", raw) if raw else None
+    rows = domain.normalize_shrink_weekly(raw)
     _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
+    quality = gate.finish(rows) if gate else None
     ds_put(db, "shrinkage_weekly", "global", rows)
     db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": rows, "count": len(rows)}
+    return {"status": "saved", "rows": rows, "count": len(rows), "data_quality": quality}
 
 
 @router.get("/api/forecast/shrinkage/template")
@@ -511,11 +537,14 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
+        new_weekly = domain.normalize_shrink_weekly(result["weekly"])
+        if new_weekly:
+            dq.start(db, "shrinkage_weekly", "global", new_weekly).finish(new_weekly, combined)
         ds_put(db, f"shrinkage_raw_{'bo' if kind in ('bo', 'back office', 'backoffice') else kind if kind in ('chat', 'ob') else 'voice'}",
                "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
-    return {**result, "combined": combined}
+    return {**result, "combined": combined, "data_quality": db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -556,13 +585,16 @@ def attrition_forecast(ba: str | None = None, sba: str | None = None, channel: s
 @router.post("/api/forecast/attrition")
 def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     key, _scope = _attr_scope(payload.get("scope"))
-    rows = domain.normalize_attrition_weekly(as_rows(payload.get("rows"), 20000))
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "attrition_weekly", key, raw) if raw else None
+    rows = domain.normalize_attrition_weekly(raw)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), rows, ("week", "program")) if mode == "append" else rows
     _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
+    quality = gate.finish(rows, combined) if gate else None
     ds_put(db, "attrition_weekly", key, combined)
     db.activity("uploaded attrition", "attrition", payload={"rows": len(rows), "scope": key})
-    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode}
+    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode, "data_quality": quality}
 
 
 @router.post("/api/forecast/attrition/raw")
@@ -576,10 +608,13 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
         combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), weekly, ("week", "program")) if mode == "append" else weekly
+        if weekly:
+            dq.start(db, "attrition_weekly", key, weekly).finish(weekly, combined)
         ds_put(db, "attrition_raw", key, raw)
         ds_put(db, "attrition_weekly", key, combined)
         db.activity("uploaded attrition", "attrition", payload={"rows": len(raw), "scope": key})
-    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0}}
+    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
+            "data_quality": db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -626,15 +661,20 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
         except (TypeError, ValueError):
             raise HTTPException(422, "default_shrinkage_pct must be a number") from None
         ds_ = ds_ / 100.0 if ds_ > 1 else ds_
-    rows, grain = domain.normalize_demand(as_rows(payload.get("rows")), ch, ds_)
+    raw = as_rows(payload.get("rows"))
+    gate = dq.start(db, "fte_demand", key, raw)
+    rows, grain = domain.normalize_demand(raw, ch, ds_)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
-    existing = ds_get(db, "fte_demand", key) if mode == "append" else []
+    saved = ds_get(db, "fte_demand", key)
+    existing = saved if mode == "append" else []
     if existing and existing[0].get("_grain") not in (None, grain):
         raise HTTPException(409, f"Existing demand for this scope is {existing[0].get('_grain')}-level; replace it instead of appending {grain}-level rows")
     merged = domain.merge_rows(existing, rows, ("date", "interval"))
+    same_grain = [r for r in saved if r.get("_grain") == grain]
+    quality = gate.finish(rows, domain.merge_rows(same_grain, rows, ("date", "interval")))
     ds_put(db, "fte_demand", key, merged, {"grain": grain, "channel": canon_channel(ch)})
     db.activity(f"uploaded FTE demand ({grain})", "demand", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "scope_key": key, "grain": grain, "rows": merged, "count": len(rows)}
+    return {"status": "saved", "scope_key": key, "grain": grain, "rows": merged, "count": len(rows), "data_quality": quality}
 
 
 @router.post("/api/demand/preview")
@@ -675,34 +715,6 @@ async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
         data += chunk
         if len(data) > limit:
             raise HTTPException(413, "File too large")
-    if name.endswith(".csv"):
-        import csv
+    from ..fileparse import parse_table
 
-        try:
-            textdata = bytes(data).decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "CSV must be UTF-8") from None
-        return {"rows": as_rows([dict(r) for r in csv.DictReader(io.StringIO(textdata))])}
-    import zipfile
-
-    try:
-        with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
-            total = sum(i.file_size for i in zf.infolist())
-            if total > 200 * 1024 * 1024 or any(i.file_size > 100 * i.compress_size + 1024 * 1024 for i in zf.infolist()):
-                raise HTTPException(413, "Spreadsheet expands too much (possible zip bomb)")
-    except zipfile.BadZipFile:
-        raise HTTPException(422, "Not a valid .xlsx file") from None
-    from openpyxl import load_workbook
-
-    wb = load_workbook(io.BytesIO(bytes(data)), read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    it = ws.iter_rows(values_only=True)
-    header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
-    rows = []
-    for values in it:
-        if len(rows) >= 200_000:
-            break
-        if values and any(v not in (None, "") for v in values):
-            rows.append(dict(zip(header, values)))
-    wb.close()
-    return {"rows": as_rows(rows)}
+    return {"rows": parse_table(bytes(data), "csv" if name.endswith(".csv") else "xlsx")}

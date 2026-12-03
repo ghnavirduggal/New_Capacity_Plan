@@ -165,6 +165,9 @@ tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<
 tenants ─< activity (feed)          audit_log (append-only, trigger-written)
 tenants ─< cost_settings (scope_key, versions jsonb)   planners/admins only (migration 007)
 plans ─< plan_baselines (kind approval|manual, outputs, inputs, summary; immutable)
+tenants ─< api_keys (hash only) · data_feeds (encrypted credentials) ─< feed_runs
+tenants ─< dq_results (kind, scope_key, status, issues)
+users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification_outbox
 ```
 
 * **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
@@ -352,6 +355,45 @@ never shown.
 **PDF leadership pack** (`backend/app/pdf_pack.py`, ReportLab, pure Python): generated on the
 server from the same RLS-scoped data; all data text is XML-escaped before ReportLab markup; no
 personal details; exporting writes an activity line but is not an edit.
+### 6.4 Feeds, data quality and notifications (migration 010)
+
+```mermaid
+flowchart LR
+  SRC[ACD / WFM / HR system] -->|POST /api/feeds/push/kind<br/>X-API-Key| API
+  W[worker<br/>python -m app.worker] -->|HTTPS GET, no redirects,<br/>public IPs only| FILE[Source file<br/>CSV / JSON / XLSX]
+  API & W -->|begin_request as key / feed identity| UP[Same upload endpoint<br/>validation + DQ gate]
+  UP -->|RLS: planner in THAT BA| DB[(datasets, dq_results,<br/>feed_runs, audit_log)]
+  API -->|app.notify: plan events| OUT[(notification_outbox)]
+  W -->|alerts in each person's RLS context| OUT
+  W -->|SMTP / Teams webhook, retries,<br/>quiet hours, digests| PEOPLE[People]
+```
+
+* **One load path.** A push or pull calls the very endpoint function a person's upload uses, inside a
+  transaction opened with `app.begin_request` for a synthetic identity (`urn:cap-connect:api-key` /
+  `urn:cap-connect:feed`, subject = key or feed id). Its roles are the least that allow the load:
+  `capacity.planner@<BA>` per business area; `capacity.admin` only for organisation-wide kinds, which
+  require a key scoped to all business areas. Validation, normalisation, the data-quality gate, the
+  business-area write rule (API check and RLS) and the audit trail are therefore identical. The API also
+  limits a key to its listed kinds and business areas.
+* **Data-quality gate** (`app/dq.py`) runs before any write: blocking errors raise a 422 with row-level
+  reasons and the request transaction commits only the `dq_results` row (`get_db` treats `DQBlocked`
+  specially), so rejections stay on record; warnings save the data unchanged. `dq_results` is readable
+  under the dataset rule (`can_read_dataset`), and the latest non-clean result per dataset/scope becomes a
+  `data_quality` alert.
+* **Run records.** `feed_runs` rows are written only by SECURITY DEFINER functions
+  (`feed_run_begin/end`), which check the caller is a tenant admin or that run's own feed/key identity. A
+  run opens, fetches, loads and closes in separate transactions, so a failed load still leaves a record.
+* **Scheduling.** `app.worker_claim_feeds` leases due feeds with `FOR UPDATE SKIP LOCKED` (several workers
+  are safe); the run end sets the next time from the cron expression or interval (UTC).
+* **Notifications.** `app.notify()` (SECURITY DEFINER, needs a request context) chooses recipients from
+  memberships (BA admins for a submission, owner + submitter for decisions, tenant admins for feed
+  failures), skips service identities and the actor, requires every recipient to hold a role in the
+  business area, applies their preferences, and names the actor only to recipients with planner rights
+  there ("A colleague" otherwise). Alerts are computed by the worker per subscriber after
+  `app.begin_worker_context(user)`, i.e. in that person's own RLS context with the memberships synced at
+  their last sign-in, and de-duplicated by alert signature. Queuing happens in a savepoint so it never
+  fails the triggering action; delivery retries with exponential back-off (5 attempts), defers during quiet
+  hours and folds digest messages into one per person per day.
 
 ## 7. Threat model (STRIDE summary)
 
@@ -363,6 +405,19 @@ personal details; exporting writes an activity line but is not an edit.
 | Information disclosure | cross-tenant/BA reads, PII to third parties, verbose errors | RESTRICTIVE tenant RLS, BA policies, local avatars, generic errors |
 | Denial of service | huge uploads, zip bombs, wide plans | body/upload caps, zip-bomb guard, row caps, plan span cap, rate limits, WAF |
 | Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
+
+### 7.1 Keys, credentials and outbound calls (feeds & notifications)
+
+| Threat | Controls |
+|---|---|
+| Stolen API key | 256-bit random secret shown once; only SHA-256 stored, in a column the runtime role cannot SELECT; checked by `app.authenticate_api_key` (revoked/expired refused); scoped to kinds + business areas; revocable at once; `last_used_at` and run history per key; optional expiry; per-IP rate limit; every write audited as `API key: <name>` |
+| Key used outside its scope | API check (kinds, business areas) **and** RLS through the key's derived roles (planner in its BAs only); organisation-wide kinds need an all-BA key |
+| Feed credentials / Teams URL disclosure | AES-256-GCM with `CAPACITY_SECRETS_KEY` held only by API/worker (not in the DB, code or images); associated data binds each value to its purpose and tenant; never returned by the API, never logged (errors report only exception types), stripped from the audit log; feed URL query strings shown redacted; rotation via `CAPACITY_SECRETS_KEY_OLD` |
+| SSRF via feed URL or webhook | https only; no user-info in URLs; DNS resolved and private, loopback, link-local and reserved addresses refused; redirects refused; size and time limits; Teams webhooks limited to `TEAMS_ALLOWED_HOSTS`. Residual: DNS rebinding between check and connect (mitigate with an egress proxy / allow-list, §4.2) |
+| Malicious file content | same parser guards as uploads (UTF-8, row cap, zip-bomb guard), then the data-quality gate and normalisers |
+| Information disclosure by messages | recipients must hold a role in the business area; alerts computed in the recipient's own RLS context; colleague names only to planners of that BA; outbox readable by the recipient (and tenant admins, without bodies in the UI) |
+| Abuse of worker functions | `worker_*`, `notify`, `begin_worker_context` are SECURITY DEFINER and callable by `capacity_app`: code running as `capacity_app` could act for another person or read pending messages. Same residual-risk class as `begin_request` (§5); mitigated by parameterised code only, review, and the audit trail. Next step: a separate worker DB role holding these grants |
+| Feed identity with tenant-admin role | only organisation-wide feeds get it, and the identity is only ever used for that feed's load inside the worker/API code |
 
 ## 8. Configuration
 
@@ -378,6 +433,10 @@ API (`backend`):
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
 | `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `DB_POOL_MAX` | limits |
+
+Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
+`SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `FEEDS_MAX_BYTES`,
+`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL` only.
 
 Web (`frontend`): `BACKEND_URL` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.

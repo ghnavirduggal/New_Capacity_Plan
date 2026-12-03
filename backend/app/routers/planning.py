@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from .. import notify
 from ..access import access, mask_row
 from ..calc import engine
 from ..calc.engine import INPUT_METRICS, compute
@@ -1205,9 +1206,11 @@ def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
     entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "ts": now, "note": note}
     st = {**st, "status": "draft", "actor": actor, "ts": now, "note": note,
           "history": (st.get("history") or [])[-99:] + [entry]}
-    st.pop("submitted_by", None)
+    submitter = st.pop("submitted_by", None)
     save_table(db, pid, "approval", st)
     db.activity(f"edited after {label} → draft", "approval", pid, {"from": prev, "change": change[:200]})
+    if prev == "approved":
+        notify.plan_event(db, db.settings, get_plan(db, pid), "edited", submitted_by=submitter, change=change)
 
 
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:
@@ -1260,6 +1263,8 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         from .governance import take_baseline
 
         take_baseline(db, plan, name=f"Approved {now[:10]}", kind="approval", note=entry["note"])
+    # Queued in a savepoint: a notification problem never undoes the approval action.
+    notify.plan_event(db, db.settings, plan, action, entry["note"], submitted_by=st.get("submitted_by"))
     return {**st, "available_actions": _actions(st, db, plan)}
 
 

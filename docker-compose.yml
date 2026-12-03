@@ -38,6 +38,27 @@ services:
       migrate: { condition: service_completed_successfully }
     networks: [backend]
 
+  # Scheduled pull feeds, notification delivery, digests and alert notifications.
+  # Same image and least-privilege DB role as the API; idle until something is configured.
+  # Add CAPACITY_SECRETS_KEY / SMTP_* here (and on the api service) to enable feeds with
+  # credentials, Teams and e-mail; see README "Feeds & notifications".
+  worker:
+    build: { context: ., dockerfile: backend/Dockerfile }
+    command: ["python", "-m", "app.worker"]
+    environment:
+      APP_ENV: development
+      DATABASE_URL: host=db dbname=capacity user=capacity_app password=local-app-only
+      WORKER_POLL_SECONDS: "30"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    networks: [backend]
+    healthcheck: { disable: true }   # the image's check probes the API port
+    restart: unless-stopped
+
   web:
     build:
       context: ./frontend

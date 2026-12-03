@@ -1,0 +1,394 @@
+"""Feeds & notifications end to end against PostgreSQL with RLS, with a local
+fake SMTP server and a local HTTP server standing in for feed sources and
+Microsoft Teams. Roles: tenant admin, BA admin, planners, viewer."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import os
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+
+from app import feeds, notify
+from app.config import Settings
+from app.db import create_pool
+from app.main import create_app
+from app.worker import run_once
+from tests.fakes import FakeHTTP, FakeSMTP
+from tests.pg import create_database
+from tests.test_api_db import ISSUER, KEY, as_
+
+FEED_TOKEN = os.urandom(8).hex()
+SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
+TODAY = dt.date.today()
+MON = TODAY - dt.timedelta(days=TODAY.weekday())
+
+TADMIN = as_("int-tadmin", ["capacity.admin"], tid="org-a")
+RETAIL_ADMIN = as_("int-radmin", ["capacity.admin@Retail"], tid="org-a")
+MORT_ADMIN = as_("int-madmin", ["capacity.admin@Mortgages"], tid="org-a")
+PLANNER = as_("int-planner", ["capacity.planner@Retail"], tid="org-a")
+VIEWER = as_("int-viewer", ["capacity.viewer@Retail"], tid="org-a")
+MORT_VIEWER = as_("int-mviewer", ["capacity.viewer@Mortgages"], tid="org-a")
+OTHER_TENANT = as_("int-other", ["capacity.admin"], tid="org-b")
+
+
+@pytest.fixture(scope="module")
+def env(admin_dsn):
+    dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"})
+    smtp, web = FakeSMTP(), FakeHTTP()
+    settings = Settings(env="development", oidc_issuer=ISSUER, oidc_audience="capacity-api",
+                        oidc_jwks_url="https://idp.example.test/jwks", allowed_hosts=["testserver"],
+                        rate_limit_per_minute=100000, tenant_claim="tid", secrets_key=SECRET_KEY,
+                        app_base_url="https://cap.example.test", smtp_host="127.0.0.1", smtp_port=smtp.port,
+                        smtp_from="cap@example.test", smtp_tls="none", smtp_timeout=5,
+                        teams_allowed_hosts=["127.0.0.1"], feeds_allow_http=True, feeds_allow_private=True,
+                        feeds_timeout=5)
+    pool = create_pool(dsns["app"], 6)
+    pool.wait()
+    app = create_app(settings, pool=pool)
+    app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _t: SimpleNamespace(key=KEY.public_key()))
+    with TestClient(app) as c:
+        yield SimpleNamespace(c=c, pool=pool, settings=settings, smtp=smtp, web=web, su=dsns["su"])
+    pool.close()
+    smtp.close()
+    web.close()
+
+
+def su(env, sql, params=()):
+    with psycopg.connect(env.su, row_factory=dict_row) as conn:
+        cur = conn.execute(sql, params)
+        return cur.fetchall() if cur.description else None
+
+
+def prefs(env, who, events, mode="immediate", **extra):
+    body = {"prefs": {"events": {e: {"email": True, "teams": False} for e in events}, "mode": mode, "timezone": "UTC", **extra}}
+    r = env.c.post("/api/notifications/prefs", headers=who, json=body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def outbox(env, sub):
+    return su(env, "SELECT o.* FROM app.notification_outbox o JOIN app.users u ON u.id = o.user_id WHERE u.idp_subject = %s"
+                   " ORDER BY o.id", (sub,))
+
+
+def demand_rows(n=4, value=10.0):
+    return [{"week": (MON + dt.timedelta(weeks=i + 1)).isoformat(), "total_fte": value} for i in range(n)]
+
+
+SCOPE = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
+
+
+# ---------------------------------------------------------------------------- API keys
+
+def make_key(env, kinds, bas, who=TADMIN, name="WFM export"):
+    r = env.c.post("/api/integrations/keys", headers=who, json={"name": name, "kinds": kinds, "business_areas": bas})
+    return r
+
+
+def test_only_tenant_admins_manage_keys(env):
+    assert make_key(env, ["fte_demand"], ["Retail"], who=RETAIL_ADMIN).status_code == 403
+    assert make_key(env, ["fte_demand"], ["Retail"], who=PLANNER).status_code == 403
+    assert env.c.get("/api/integrations/keys", headers=PLANNER).status_code == 403
+    assert env.c.get("/api/integrations/feeds", headers=RETAIL_ADMIN).status_code == 403
+    # Organisation-wide kinds need a key for every business area.
+    r = make_key(env, ["headcount"], ["Retail"])
+    assert r.status_code == 422 and "all business areas" in r.text
+    assert make_key(env, ["nope"], ["Retail"]).status_code == 422
+
+
+def test_push_with_scoped_key(env):
+    r = make_key(env, ["fte_demand", "volume_actual"], ["Retail"])
+    assert r.status_code == 200, r.text
+    secret, kid = r.json()["secret"], r.json()["key"]["id"]
+    # Shown once: never in the list, and the hash column is not readable by the app role.
+    listed = env.c.get("/api/integrations/keys", headers=TADMIN).json()["keys"]
+    assert secret not in str(listed) and "secret_hash" not in str(listed)
+    h = {"X-API-Key": secret}
+    ok = env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": SCOPE, "rows": demand_rows()})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "ok" and ok.json()["rows_loaded"] == 4
+    # Same BA rules as a manual upload: a Retail key cannot write Mortgages.
+    no = env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": {**SCOPE, "business_area": "Mortgages"}, "rows": demand_rows()})
+    assert no.status_code == 403
+    assert env.c.post("/api/feeds/push/budget", headers=h, json={"scope": SCOPE, "rows": [{"week": MON.isoformat(), "budget_headcount": 4}]}).status_code == 403
+    # CSV body with the scope in the query string, and a column mapping.
+    csv = "Week Start,Net FTE\n" + "\n".join(f"{(MON + dt.timedelta(weeks=i + 1)).isoformat()},{8 + i}" for i in range(3))
+    r = env.c.post("/api/feeds/push/fte_demand?business_area=Retail&sub_business_area=Cards&channel=Voice&format=csv",
+                   headers={**h, "Content-Type": "text/csv"}, content=csv)
+    assert r.status_code == 200, r.text
+    # The data is visible to Retail people and loaded as the key (audit + activity).
+    rows = env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Cards", "channel": "Voice"}).json()["rows"]
+    assert [x["productive_fte"] for x in rows[:3]] == [8, 9, 10]
+    who = su(env, "SELECT u.display_name, u.idp_issuer FROM app.audit_log a JOIN app.users u ON u.id = a.user_id"
+                  " WHERE a.table_name = 'datasets' AND a.row_id = 'fte_demand:Retail|Cards|Voice' ORDER BY a.id DESC LIMIT 1")[0]
+    assert who == {"display_name": "API key: WFM export", "idp_issuer": "urn:cap-connect:api-key"}
+    key = su(env, "SELECT last_used_at, secret_hash FROM app.api_keys WHERE id = %s", (kid,))[0]
+    assert key["last_used_at"] is not None and secret.split("_")[-1] not in key["secret_hash"]
+    runs = env.c.get("/api/integrations/runs", headers=TADMIN, params={"key_id": kid}).json()["runs"]
+    assert [(x["status"], x["source"], x["rows_loaded"]) for x in runs] == [("ok", "push", 3), ("ok", "push", 4)]
+    # Revoked keys stop working at once.
+    assert env.c.post("/api/integrations/keys/revoke", headers=TADMIN, json={"id": kid}).status_code == 200
+    assert env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": SCOPE, "rows": demand_rows()}).status_code == 401
+    assert env.c.post("/api/feeds/push/fte_demand", headers={"X-API-Key": "cck_" + "0" * 32 + "_" + "x" * 43},
+                      json={"rows": demand_rows()}).status_code == 401
+
+
+def test_app_role_cannot_read_key_hashes(env):
+    import psycopg.conninfo as ci
+
+    info = ci.conninfo_to_dict(env.su)
+    info["user"] = "capacity_app"
+    with psycopg.connect(ci.make_conninfo(**info)) as conn:
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):
+            conn.execute("SELECT secret_hash FROM app.api_keys").fetchall()
+
+
+def test_push_blocked_by_data_quality_is_recorded(env):
+    secret = make_key(env, ["fte_demand"], ["Retail"], name="bad source").json()["secret"]
+    bad = demand_rows(2) + [{"week": "not a week", "total_fte": 3}, {"week": MON.isoformat(), "total_fte": -2}]
+    r = env.c.post("/api/feeds/push/fte_demand", headers={"X-API-Key": secret}, json={"scope": {**SCOPE, "sub_business_area": "Loans"},
+                                                                                     "rows": bad})
+    assert r.status_code == 422
+    body = r.json()
+    assert body["status"] == "blocked"
+    details = " ".join(d for e in body["errors"] for d in e["details"])
+    assert "row 3: week 'not a week' is not a date" in details and "row 4: total_fte is -2" in details
+    # Nothing saved, the rejection is on record and visible to Retail people only.
+    assert env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Loans", "channel": "Voice"}).json()["rows"] == []
+    st = {d["scope_key"]: d for d in env.c.get("/api/dq/status", headers=VIEWER).json()["datasets"]}
+    assert st["Retail|Loans|Voice"]["status"] == "blocked" and st["Retail|Loans|Voice"]["source"] == "push"
+    assert "Retail|Loans|Voice" not in {d["scope_key"] for d in env.c.get("/api/dq/status", headers=MORT_VIEWER).json()["datasets"]}
+    # ... and raises a red data-quality alert for Retail viewers.
+    alerts = env.c.post("/api/alerts", headers=VIEWER, json={}).json()["alerts"]
+    assert any(a["kind"] == "data_quality" and a["level"] == "red" and a["scope_key"] == "Retail|Loans|Voice" for a in alerts)
+
+
+def test_manual_upload_gets_the_same_checks(env):
+    r = env.c.post("/api/demand", headers=PLANNER, json={"scope": {**SCOPE, "sub_business_area": "Savings"},
+                                                        "rows": demand_rows(2) + demand_rows(1)})   # duplicate week
+    assert r.status_code == 422 and "duplicate" in r.json()["detail"]["message"]
+    gap = [x for i, x in enumerate(demand_rows(5)) if i != 2]
+    r = env.c.post("/api/demand", headers=PLANNER, json={"scope": {**SCOPE, "sub_business_area": "Savings"}, "rows": gap})
+    assert r.status_code == 200
+    q = r.json()["data_quality"]
+    assert q["status"] == "warning" and q["issues"][0]["check"] == "gaps" and q["source"] == "upload"
+    # The numbers saved are exactly the file's: warnings never change data.
+    assert [x["total_fte"] for x in r.json()["rows"]] == [10, 10, 10, 10]
+    # Preview check: nothing recorded.
+    n = su(env, "SELECT count(*) AS n FROM app.dq_results")[0]["n"]
+    pv = env.c.post("/api/dq/check", headers=VIEWER, json={"kind": "fte_demand", "scope": SCOPE, "rows": gap})
+    assert pv.json()["status"] == "warning" and su(env, "SELECT count(*) AS n FROM app.dq_results")[0]["n"] == n
+
+
+def test_dq_thresholds_are_settings(env):
+    r = env.c.post("/api/forecast/settings", headers=TADMIN, json={"scope": {}, "settings": {"dq_reconcile_tolerance_pct": 2}})
+    assert r.status_code == 200
+    assert env.c.post("/api/forecast/settings", headers=TADMIN, json={"scope": {}, "settings": {"dq_bogus": 2}}).status_code == 422
+
+
+# ---------------------------------------------------------------------------- pull feeds
+
+def feed_body(url, **kw):
+    return {"name": "Nightly demand", "url": url, "format": "csv", "kind": "fte_demand", "scope": {**SCOPE, "sub_business_area": "Pulled"},
+            "mapping": {"Week Start": "week", "Gross FTE": "total_fte"}, "auth_type": "bearer", "credentials": {"token": FEED_TOKEN},
+            "every_hours": 6, "enabled": False, **kw}
+
+
+def test_pull_feed_run_now_with_encrypted_credentials(env):
+    csv = "Week Start,Gross FTE\n" + "\n".join(f"{(MON + dt.timedelta(weeks=i + 1)).isoformat()},{20 + i}" for i in range(4))
+    env.web.files["/demand.csv?sig=abc"] = (200, csv.encode())
+    r = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/demand.csv?sig=abc"))
+    assert r.status_code == 200, r.text
+    f = r.json()["feed"]
+    assert f["credentials_set"] and FEED_TOKEN not in r.text and "abc" not in f["url"]
+    stored = su(env, "SELECT credentials_enc FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["credentials_enc"]
+    assert stored.startswith("v1:") and FEED_TOKEN not in stored
+    assert FEED_TOKEN not in str(su(env, "SELECT new_data FROM app.audit_log WHERE table_name = 'data_feeds'"))
+    run = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
+    assert run.status_code == 200, run.text
+    assert run.json()["status"] == "ok" and run.json()["rows_loaded"] == 4
+    assert env.web.requests[-1]["headers"]["Authorization"] == f"Bearer {FEED_TOKEN}"
+    rows = env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Pulled", "channel": "Voice"}).json()["rows"]
+    assert [x["total_fte"] for x in rows] == [20, 21, 22, 23]
+    # Saving again without credentials keeps them; the redacted URL keeps the real one.
+    again = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**feed_body(f["url"]), "id": f["id"], "credentials": None})
+    assert again.status_code == 200 and env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).json()["status"] == "ok"
+    hist = env.c.get("/api/integrations/runs", headers=TADMIN, params={"feed_id": f["id"]}).json()["runs"]
+    assert [h["trigger"] for h in hist] == ["manual", "manual"]
+    assert env.c.post("/api/integrations/feeds/run", headers=RETAIL_ADMIN, json={"id": f["id"]}).status_code == 403
+
+
+def test_feed_validation(env):
+    bad = [feed_body("ftp://x/y"), feed_body("https://user:pw@x/y"), feed_body("https://x/y", kind="volume_forecast", scope={}),
+           feed_body("https://x/y", schedule_cron="61 * * * *", every_hours=None), feed_body("https://x/y", enabled=True, every_hours=None),
+           feed_body("https://x/y", auth_type="basic", credentials={"username": "u"})]
+    for b in bad:
+        assert env.c.post("/api/integrations/feeds", headers=TADMIN, json=b).status_code == 422, b
+
+
+def test_scheduled_feed_failure_notifies_tenant_admins(env):
+    prefs(env, TADMIN, ["feed_failure"])
+    prefs(env, RETAIL_ADMIN, ["feed_failure"])   # not a tenant admin: switched off on save
+    env.web.files["/missing.csv"] = (404, b"")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/missing.csv", name="Broken feed",
+                                                                            enabled=True)).json()["feed"]
+    su(env, "UPDATE app.data_feeds SET next_run_at = now() - interval '1 minute' WHERE id = %s", (f["id"],))
+    res = feeds.run_due_feeds(env.pool, env.settings)
+    mine = [x for x in res if x["status"] == "failed"]
+    assert mine and "HTTP 404" in mine[0]["errors"][0]["message"]
+    after = env.c.get("/api/integrations/feeds", headers=TADMIN).json()["feeds"]
+    row = next(x for x in after if x["id"] == f["id"])
+    assert row["last_status"] == "failed" and row["next_run_at"]       # rescheduled
+    assert [m["subject"] for m in outbox(env, "int-tadmin") if m["event_type"] == "feed_failure"] == ["Data feed 'Broken feed' failed"]
+    assert not [m for m in outbox(env, "int-radmin") if m["event_type"] == "feed_failure"]
+    su(env, "UPDATE app.data_feeds SET enabled = false WHERE id = %s", (f["id"],))
+
+
+def test_feed_urls_to_private_hosts_are_refused_in_production(env):
+    strict = Settings(**{**env.settings.__dict__, "feeds_allow_private": False, "feeds_allow_http": False})
+    for url in ("http://127.0.0.1/x", "https://127.0.0.1/x", "https://10.1.2.3/x", "https://169.254.169.254/latest"):
+        with pytest.raises(feeds.FetchError):
+            feeds.check_url(url, strict)
+
+
+# ---------------------------------------------------------------------------- notifications
+
+def submit_plan(env, name="Notify plan", ba="Retail"):
+    body = {"business_area": ba, "sub_business_area": "Notify", "channels": ["Back Office"], "plan_name": name,
+            "plan_type": "FTE Demand Based", "start_week": MON.isoformat(), "end_week": (MON + dt.timedelta(weeks=6)).isoformat(),
+            "location": "UK", "site": name, "is_current": True, "ft_weekly_hours": 40, "pt_weekly_hours": 20}
+    r = env.c.post("/api/planning/plan", json=body, headers=PLANNER if ba == "Retail" else TADMIN)
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    assert env.c.post("/api/planning/plan/approval", headers=PLANNER if ba == "Retail" else TADMIN,
+                      json={"plan_id": pid, "action": "submit"}).status_code == 200
+    return pid
+
+
+def test_plan_workflow_notifications_and_delivery(env):
+    prefs(env, RETAIL_ADMIN, ["plan_submitted"])
+    prefs(env, MORT_ADMIN, ["plan_submitted"])
+    prefs(env, PLANNER, ["plan_decision"])
+    pid = submit_plan(env)
+    sub = [m for m in outbox(env, "int-radmin") if m["event_type"] == "plan_submitted"]
+    assert len(sub) == 1 and sub[0]["subject"] == "Plan awaiting your approval: Notify plan"
+    assert "Int-Planner submitted the plan 'Notify plan' (Retail › Notify › Back Office)" in sub[0]["body"]
+    assert sub[0]["link"] == f"https://cap.example.test/plan/{pid}"
+    assert not outbox(env, "int-madmin")                       # another business area's admin hears nothing
+    assert env.c.post("/api/planning/plan/approval", headers=RETAIL_ADMIN, json={"plan_id": pid, "action": "approve"}).status_code == 200
+    dec = [m for m in outbox(env, "int-planner") if m["event_type"] == "plan_decision"]
+    assert [m["subject"] for m in dec] == ["Plan approved: Notify plan"]
+    # An edit after approval sends the plan back to Draft and tells the owner.
+    r = env.c.post("/api/planning/plan/table", headers=RETAIL_ADMIN, json={"plan_id": pid, "name": "emp", "rows": [{"brid": "A1"}]})
+    assert r.status_code == 200, r.text
+    dec = [m["subject"] for m in outbox(env, "int-planner") if m["event_type"] == "plan_decision"]
+    assert dec[-1] == "Plan back in Draft after an edit: Notify plan"
+    # The worker delivers e-mail through SMTP.
+    before = len(env.smtp.messages)
+    counts = notify.deliver_pending(env.pool, env.settings)
+    assert counts["sent"] >= 3
+    got = [m for m in env.smtp.messages[before:] if "int-planner@example.test" in m[1]]
+    assert got and "Subject: Plan approved: Notify plan" in got[0][2] and f"https://cap.example.test/plan/{pid}" in got[0][2]
+    assert {m["status"] for m in outbox(env, "int-planner")} == {"sent"}
+
+
+def test_colleague_names_hidden_from_viewers(env):
+    prefs(env, VIEWER, ["plan_decision"])
+    viewer_id = su(env, "SELECT id::text FROM app.users WHERE idp_subject = 'int-viewer'")[0]["id"]
+    from app.db import session
+    from app.security import Principal
+
+    p = Principal(subject="int-planner", roles=frozenset({"capacity.planner@Retail"}), issuer=ISSUER, name="Int-Planner",
+                  email="int-planner@example.test", tenant_key="org-a")
+    with session(env.pool, p) as db:
+        assert notify.enqueue(db, "plan_decision", "Retail", "capacity.viewer", [viewer_id], "Int-Planner", "s",
+                              "{actor} changed it", "", None) == 1
+        # Explicit recipients must still be able to read the business area.
+        assert notify.enqueue(db, "plan_decision", "Mortgages", "capacity.viewer", [viewer_id], "x", "s", "b", "", None) == 0
+    assert outbox(env, "int-viewer")[-1]["body"] == "A colleague changed it"
+
+
+def test_notification_failure_never_breaks_the_action(env, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("mail system down")
+    monkeypatch.setattr(notify, "enqueue", boom)
+    submit_plan(env, name="Still submits")
+
+
+def test_teams_delivery_retries_then_fails(env):
+    hook = env.web.base + "/teams/hook"
+    r = env.c.post("/api/notifications/prefs", headers=MORT_ADMIN, json={
+        "prefs": {"events": {"plan_submitted": {"email": False, "teams": True}}, "timezone": "UTC"}, "teams_webhook_url": hook})
+    assert r.status_code == 200 and r.json()["teams_webhook_set"] and hook not in r.text
+    enc = su(env, "SELECT teams_webhook_enc FROM app.notification_prefs np JOIN app.users u ON u.id = np.user_id"
+                  " WHERE u.idp_subject = 'int-madmin'")[0]["teams_webhook_enc"]
+    assert "teams/hook" not in enc
+    assert env.c.post("/api/notifications/prefs", headers=MORT_ADMIN, json={"prefs": {}, "teams_webhook_url": "https://evil.example/x"}).status_code == 422
+    submit_plan(env, name="Mortgage plan", ba="Mortgages")
+    env.web.post_status = 500
+    notify.deliver_pending(env.pool, env.settings)
+    m = [x for x in outbox(env, "int-madmin") if x["channel"] == "teams"][-1]
+    assert m["status"] == "pending" and m["attempts"] == 1 and "HTTP 500" in m["last_error"]
+    for _ in range(notify.MAX_ATTEMPTS):
+        su(env, "UPDATE app.notification_outbox SET next_attempt_at = now() WHERE id = %s AND status = 'pending'", (m["id"],))
+        notify.deliver_pending(env.pool, env.settings)
+    assert [x for x in outbox(env, "int-madmin") if x["id"] == m["id"]][0]["status"] == "failed"
+    # Working webhook: an Adaptive Card arrives.
+    env.web.post_status = 200
+    submit_plan(env, name="Mortgage plan 2", ba="Mortgages")
+    notify.deliver_pending(env.pool, env.settings)
+    card = env.web.posts["/teams/hook"][-1]["attachments"][0]["content"]
+    assert card["body"][0]["text"] == "Plan awaiting your approval: Mortgage plan 2"
+
+
+def test_quiet_hours_and_digest(env):
+    now = dt.datetime.now(dt.timezone.utc)
+    start = (now - dt.timedelta(hours=1)).strftime("%H:%M")
+    end = (now + dt.timedelta(hours=2)).strftime("%H:%M")
+    prefs(env, TADMIN, ["plan_submitted", "feed_failure"], quiet_hours={"enabled": True, "start": start, "end": end})
+    submit_plan(env, name="Quiet plan")
+    notify.deliver_pending(env.pool, env.settings)
+    held = [m for m in outbox(env, "int-tadmin") if m["subject"].endswith("Quiet plan")][0]
+    assert held["status"] == "pending" and held["next_attempt_at"] > now + dt.timedelta(minutes=50)
+    # Digest mode: messages wait, then one summary per channel.
+    prefs(env, TADMIN, ["plan_submitted"], mode="digest", digest_hour=0)
+    submit_plan(env, name="Digest A")
+    submit_plan(env, name="Digest B")
+    assert {m["status"] for m in outbox(env, "int-tadmin") if "Digest" in m["subject"]} == {"digest"}
+    assert notify.run_digests(env.pool, env.settings) == 1
+    d = [m for m in outbox(env, "int-tadmin") if m["event_type"] == "digest"]
+    assert d[-1]["subject"] == "2 plans awaiting your approval" and "Digest B" in d[-1]["body"]
+    assert notify.run_digests(env.pool, env.settings) == 0       # once a day
+    prefs(env, TADMIN, [])
+
+
+def test_alert_notifications_follow_row_level_security(env):
+    prefs(env, VIEWER, ["alert"])
+    prefs(env, MORT_VIEWER, ["alert"])
+    res = run_once(env.pool, env.settings)
+    assert res["alerts"] != "error"
+    mine = [m for m in outbox(env, "int-viewer") if m["event_type"] == "alert"]
+    assert any("Retail › Loans › Voice" in m["subject"] for m in mine)      # the blocked push earlier
+    assert not any("Retail" in m["subject"] for m in outbox(env, "int-mviewer"))
+    # Sent once per alert signature: a second scan (forced) queues nothing new.
+    su(env, "UPDATE app.notification_prefs SET last_alert_scan_at = NULL")
+    n = len(outbox(env, "int-viewer"))
+    notify.scan_alerts(env.pool, env.settings)
+    assert len(outbox(env, "int-viewer")) == n
+
+
+def test_preferences_are_private_and_validated(env):
+    assert env.c.post("/api/notifications/prefs", headers=VIEWER, json={"prefs": {"timezone": "Mars/Base"}}).status_code == 422
+    assert env.c.post("/api/notifications/prefs", headers=VIEWER, json={"prefs": {"quiet_hours": {"start": "25:00"}}}).status_code == 422
+    mine = env.c.get("/api/notifications/outbox", headers=VIEWER).json()["messages"]
+    assert mine and all(m["recipient"] == "Int-Viewer" for m in mine)
+    assert env.c.get("/api/notifications/outbox?all=true", headers=VIEWER).status_code == 403
+    assert env.c.get("/api/notifications/outbox?all=true", headers=OTHER_TENANT).json()["messages"] == []
+    r = env.c.post("/api/notifications/test", headers=VIEWER)
+    assert r.json()["queued"] == 2

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Depends, HTTPException, Request
@@ -45,11 +46,14 @@ def create_pool(dsn: str, max_size: int) -> ConnectionPool:
 class Db:
     """Thin wrapper over a connection inside the request transaction."""
 
-    def __init__(self, conn: Connection, principal: Principal, user_id: str, tenant_id: str):
+    def __init__(self, conn: Connection, principal: Principal, user_id: str, tenant_id: str, source: str = "upload"):
         self.conn = conn
         self.principal = principal
         self.user_id = user_id
         self.tenant_id = tenant_id
+        self.source = source            # how data arrives: upload (a person), push (API key) or pull (feed)
+        self.dq_last: dict | None = None  # result of the last data-quality check in this transaction
+        self.settings: Any = None         # app Settings (links in notifications), when known
 
     def all(self, sql: str, params: tuple | dict = ()) -> list[dict[str, Any]]:
         cur = self.conn.execute(sql, params)
@@ -78,18 +82,52 @@ def get_db(
     if pool is None:
         raise HTTPException(503, "Database is not configured")
     with pool.connection() as conn:  # commits on success, rolls back on exception
-        row = conn.execute(
-            "SELECT user_id::text, tenant_id::text FROM app.begin_request(%s, %s, %s, %s, %s, %s)",
-            (
-                principal.issuer,
-                principal.subject,
-                principal.tenant_key,
-                principal.name,
-                principal.email,
-                sorted(principal.roles),
-            ),
-        ).fetchone()
-        yield Db(conn, principal, row["user_id"], row["tenant_id"])
+        db = begin(conn, principal)
+        db.settings = request.app.state.settings
+        try:
+            yield db
+        except Exception as exc:
+            if _keeps_record(exc):
+                # A load rejected by data-quality checks: nothing was written except the
+                # dq_results row recording the rejection, which must survive.
+                conn.commit()
+            raise
+
+
+def _keeps_record(exc: Exception) -> bool:
+    from .dq import DQBlocked
+
+    return isinstance(exc, DQBlocked)
+
+
+def begin(conn: Connection, principal: Principal, source: str = "upload") -> Db:
+    """Start the request context for ``principal`` on ``conn`` (first statement of a transaction)."""
+    row = conn.execute(
+        "SELECT user_id::text, tenant_id::text FROM app.begin_request(%s, %s, %s, %s, %s, %s)",
+        (
+            principal.issuer,
+            principal.subject,
+            principal.tenant_key,
+            principal.name,
+            principal.email,
+            sorted(principal.roles),
+        ),
+    ).fetchone()
+    return Db(conn, principal, row["user_id"], row["tenant_id"], source)
+
+
+@contextmanager
+def session(pool: ConnectionPool, principal: Principal, source: str = "upload") -> Iterator[Db]:
+    """One transaction as ``principal`` outside a request (feeds, push, worker jobs).
+    Same commit/rollback rules as get_db, including keeping data-quality rejections."""
+    with pool.connection() as conn:
+        db = begin(conn, principal, source)
+        try:
+            yield db
+        except Exception as exc:
+            if _keeps_record(exc):
+                conn.commit()
+            raise
 
 
 def jsonb(value: Any) -> Jsonb:

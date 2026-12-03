@@ -1,0 +1,544 @@
+"""Data-quality checks applied to every load (manual upload, push API, pull feed)
+before the data reaches plans.
+
+Blocking errors (the load is rejected, nothing is saved; row-level reasons):
+  schema      a required column is missing (e.g. no date column, no value column)
+  types       a date, interval or number cell that cannot be read
+  negative    a negative volume, handle time, FTE, headcount or hours value
+  duplicates  the same period (and interval / class / employee) twice in one file
+  date_range  a date more than dq_max_years_back years in the past or
+              dq_max_years_ahead years in the future
+
+Warnings (the data is saved and flagged):
+  gaps        missing periods between the first and last period of the file
+  stale       the newest period is older than the staleness limit for the kind
+  outlier     a period far from history: robust z-score against the trailing
+              median (|0.6745 x (value - median) / MAD| > dq_outlier_z), or a
+              change of more than dq_outlier_pct % against the same week last year
+  reconcile   totals that do not add up: interval rows vs a daily total row for
+              the same date, or productive FTE vs total FTE x (1 - shrinkage)
+
+Thresholds are ordinary Settings (resolved for the data's scope like any other
+setting, so a team can be stricter than the organisation). Every result is
+stored in app.dq_results and shown per dataset/scope in Settings > Data uploads
+and the Operational Dashboard (Data freshness); blocked loads and warnings
+also raise "data quality" alerts.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import statistics
+from collections import defaultdict
+from dataclasses import dataclass, field
+from typing import Any
+
+from fastapi import HTTPException
+
+from .calc.util import monday, pick, to_date, to_float, to_hhmm
+from .db import Db, jsonb
+
+DEFAULTS = {
+    "dq_outlier_z": 3.5,
+    "dq_outlier_pct": 50.0,
+    "dq_outlier_min_history": 6.0,
+    "dq_stale_days_actual": 14.0,
+    "dq_stale_days_forecast": 0.0,
+    "dq_reconcile_tolerance_pct": 1.0,
+    "dq_max_years_ahead": 3.0,
+    "dq_max_years_back": 10.0,
+}
+MAX_DETAILS = 50
+
+DATE_ALIASES = ("date", "day", "week", "week_start", "month", "start_date", "start_week", "monday")
+INTERVAL_ALIASES = ("interval", "time", "interval start", "interval_start")
+
+
+@dataclass(frozen=True)
+class Spec:
+    """What a dataset family looks like before normalisation (column aliases as the
+    normalisers in app.domain accept them)."""
+    label: str
+    dates: tuple[str, ...] = ()                       # date column aliases ('' = no dates)
+    values: dict[str, tuple[str, ...]] = field(default_factory=dict)   # numeric fields -> aliases
+    need_value: bool = True                           # at least one value column required
+    nonneg: tuple[str, ...] = ()                      # value fields that must be >= 0
+    key: tuple[str, ...] = ()                         # extra identity fields (aliases of first) for duplicates
+    key_aliases: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    required: dict[str, tuple[str, ...]] = field(default_factory=dict)  # other required columns
+    interval: bool = False
+    weekly: bool = False                              # periods are weeks (booked on Monday)
+    actual: bool = False                              # history (staleness = actuals limit)
+    forecast: bool = False                            # forward-looking (staleness = forecast limit)
+    outlier_field: str = ""                           # value field summed per period for outliers
+
+
+TS_VALUES = {
+    "volume": ("volume", "items", "calls", "forecast volume", "actual volume", "tactical volume", "forecast items",
+               "actual items", "txns", "transactions", "attempts", "dials"),
+    "aht": ("aht_sec", "sut_sec", "aht", "sut", "forecast aht", "actual aht", "tactical aht", "forecast sut", "actual sut",
+            "tactical sut", "avg aht"),
+    "billable_hours": ("billable_hours", "billable hours"),
+    "billable_fte": ("billable_fte", "billable fte"),
+    "billable_txns": ("billable_txns", "billable txns"),
+    "backlog": ("backlog", "backlog items", "closing backlog"),
+    "connect_rate": ("connect_rate", "connect rate", "connect pct"),
+}
+
+
+def _ts_spec(series: str) -> Spec:
+    return Spec(label="Volume & AHT", dates=("date", "day", "week", "month", "start_date"), values=TS_VALUES,
+                nonneg=tuple(TS_VALUES), interval=True, actual=series == "actual", forecast=series != "actual",
+                outlier_field="volume")
+
+
+SPECS: dict[str, Spec] = {
+    "fte_demand": Spec(
+        label="FTE demand", dates=("date", "day", "week", "week_start", "month", "start_date"), interval=True, forecast=True,
+        values={"productive_fte": ("productive_fte", "productive fte", "productive", "prod_fte", "net_fte", "net fte"),
+                "total_fte": ("total_fte", "total fte", "total", "gross_fte", "gross fte", "fte_incl_shrinkage"),
+                "shrinkage_pct": ("shrinkage_pct", "shrinkage %", "shrinkage", "shrink")},
+        nonneg=("productive_fte", "total_fte", "shrinkage_pct"), outlier_field="total_fte"),
+    "budget": Spec(
+        label="Budget", dates=("week", "start_week", "monday", "date"), weekly=True, forecast=True,
+        values={"budget_headcount": ("budget_headcount", "headcount", "budget hc", "budget_fte", "fte"),
+                "budget_aht_sec": ("budget_aht_sec", "aht_sec", "aht", "budget aht"),
+                "budget_sut_sec": ("budget_sut_sec", "sut_sec", "sut", "budget sut"),
+                "budget_volume": ("budget_volume", "volume", "items")},
+        nonneg=("budget_headcount", "budget_aht_sec", "budget_sut_sec", "budget_volume"), outlier_field="budget_headcount"),
+    "attrition_weekly": Spec(
+        label="Attrition", dates=("week", "date"), weekly=True, actual=True,
+        values={"leavers_fte": ("leavers_fte", "leavers"), "avg_active_fte": ("avg_active_fte", "active_fte", "headcount"),
+                "attrition_pct": ("attrition_pct", "attrition %", "attrition")},
+        nonneg=("leavers_fte", "avg_active_fte", "attrition_pct"), key=("program",),
+        key_aliases={"program": ("program", "business area")}),
+    "shrinkage_weekly": Spec(
+        label="Shrinkage", dates=("week", "date"), weekly=True, actual=True,
+        values={k: (k, k.replace("_", " ")) for k in ("ttw_hours", "ooo_hours", "ino_hours", "base_hours", "ooo_pct", "ino_pct",
+                                                     "overall_pct")},
+        nonneg=("ttw_hours", "ooo_hours", "ino_hours", "base_hours", "ooo_pct", "ino_pct", "overall_pct"),
+        key=("program", "sub_business_area", "channel"),
+        key_aliases={"program": ("program", "business area"), "sub_business_area": ("sub_business_area", "sub business area"),
+                     "channel": ("channel", "lob")}),
+    "headcount": Spec(
+        label="Headcount", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id")},
+        required={"BRID / employee id": ("brid", "employee id", "employee_id")}),
+    "roster_wide": Spec(
+        label="Shift schedule", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id", "agent id")},
+        required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}),
+    "new_hire": Spec(
+        label="New-hire classes", need_value=False, key=("class_reference",),
+        key_aliases={"class_reference": ("class_reference", "class reference")},
+        values={k: (k, k.replace("_", " ")) for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks")},
+        nonneg=("grads_needed", "billable_hc", "training_weeks", "nesting_weeks")),
+    "hiring_actuals": Spec(
+        label="Hiring results", need_value=False, key=("plan_id", "class_reference"),
+        key_aliases={"plan_id": ("plan_id",), "class_reference": ("class_reference",)},
+        required={"plan_id": ("plan_id",), "class_reference": ("class_reference",)},
+        values={k: (k,) for k in ("requisitions", "offers", "offers_accepted", "joined", "early_dropouts")},
+        nonneg=("requisitions", "offers", "offers_accepted", "joined", "early_dropouts")),
+}
+
+
+def spec_for(kind: str) -> Spec:
+    if kind.startswith("ts_"):
+        return _ts_spec(kind.rsplit("_", 1)[-1])
+    return SPECS[kind]
+
+
+class DQBlocked(HTTPException):
+    """A load rejected by blocking data-quality errors. The request transaction is
+    committed (only the dq_results row has been written) so the rejection stays on
+    record; see app.db.get_db."""
+
+    def __init__(self, result: dict):
+        n = sum(1 for i in result["issues"] if i["severity"] == "error")
+        first = next(i for i in result["issues"] if i["severity"] == "error")
+        super().__init__(422, {"message": f"Data quality check failed ({n} blocking problem{'s' if n != 1 else ''}): "
+                                          f"{first['message']} Nothing was saved.",
+                               "data_quality": result})
+        self.result = result
+
+
+# ---------------------------------------------------------------------------- helpers
+
+def _norm(k: Any) -> str:
+    import re
+    return re.sub(r"[^a-z0-9]", "", str(k).lower())
+
+
+def _col(row: dict, aliases: tuple[str, ...]) -> tuple[str | None, Any]:
+    """(column name, raw value) for the first alias present (value may be blank)."""
+    norm = {_norm(k): k for k in row}
+    for a in aliases:
+        k = norm.get(_norm(a))
+        if k is not None and row[k] not in (None, ""):
+            return k, row[k]
+    for a in aliases:
+        k = norm.get(_norm(a))
+        if k is not None:
+            return k, row[k]
+    return None, None
+
+
+def _blank(v: Any) -> bool:
+    return v is None or (isinstance(v, str) and not v.strip())
+
+
+def _issue(check: str, severity: str, message: str, details: list[str] | None = None, rows: list[int] | None = None) -> dict:
+    out: dict[str, Any] = {"check": check, "severity": severity, "message": message}
+    if details:
+        out["details"] = details[:MAX_DETAILS]
+        out["count"] = len(details)
+    if rows:
+        out["rows"] = rows[:MAX_DETAILS]
+    return out
+
+
+def thresholds(db: Db | None, scope_key: str) -> dict[str, float]:
+    if db is None:
+        return dict(DEFAULTS)
+    from .calc.loader import make_settings_resolver, settings_scope_keys
+
+    parts = (scope_key.split("|") + ["", "", "", ""])[:4] if scope_key not in ("global", "") and not scope_key.startswith("location|") else ["", "", "", ""]
+    loc = scope_key.split("|", 1)[1] if scope_key.startswith("location|") else ""
+    keys = settings_scope_keys(loc, parts[0], parts[1], parts[2], parts[3]) if any(parts) or loc else ["global"]
+    s = make_settings_resolver(db, keys)(dt.date.today())
+    return {k: float(to_float(s.get(k), v) if s.get(k) not in (None, "") else v) for k, v in DEFAULTS.items()}
+
+
+# ---------------------------------------------------------------------------- checks
+
+def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
+    """Blocking checks on the rows as received (after column mapping)."""
+    today = today or dt.date.today()
+    issues: list[dict] = []
+    rows = [r for r in rows if isinstance(r, dict) and any(not _blank(v) for v in r.values())]
+    if not rows:
+        return [_issue("schema", "error", "The file has no data rows.")]
+    cols = {_norm(k) for r in rows[:200] for k in r}
+    has = lambda aliases: any(_norm(a) in cols for a in aliases)  # noqa: E731
+    if spec.dates and not has(spec.dates):
+        issues.append(_issue("schema", "error", f"Required column missing: a date column ({', '.join(spec.dates[:4])}).",
+                             [f"columns found: {', '.join(sorted({str(k) for r in rows[:1] for k in r}))[:300]}"]))
+    for label, aliases in spec.required.items():
+        if not has(aliases):
+            issues.append(_issue("schema", "error", f"Required column missing: {label}."))
+    if spec.need_value and spec.values and not any(has(a) for a in spec.values.values()):
+        names = ", ".join(a[0] for a in list(spec.values.values())[:4])
+        issues.append(_issue("schema", "error", f"Required column missing: at least one value column ({names}, ...)."))
+    if issues:
+        return issues
+
+    bad_types: list[str] = []
+    negatives: list[str] = []
+    out_of_range: list[str] = []
+    seen: dict[tuple, int] = {}
+    dups: list[str] = []
+    lo = today.replace(year=today.year - int(cfg["dq_max_years_back"]))
+    try:
+        hi = today.replace(year=today.year + int(cfg["dq_max_years_ahead"]))
+    except ValueError:  # 29 Feb
+        hi = today + dt.timedelta(days=365 * int(cfg["dq_max_years_ahead"]))
+    for n, row in enumerate(rows, start=1):
+        d = None
+        if spec.dates:
+            col, raw = _col(row, spec.dates)
+            if _blank(raw):
+                bad_types.append(f"row {n}: no date")
+            else:
+                d = to_date(raw)
+                if d is None:
+                    bad_types.append(f"row {n}: {col} '{str(raw)[:40]}' is not a date")
+                elif not lo <= d <= hi:
+                    out_of_range.append(f"row {n}: {col} {d.isoformat()} is outside {lo.isoformat()} to {hi.isoformat()}")
+        ivl = None
+        if spec.interval:
+            col, raw = _col(row, INTERVAL_ALIASES)
+            if not _blank(raw):
+                ivl = to_hhmm(raw)
+                if ivl is None:
+                    bad_types.append(f"row {n}: {col} '{str(raw)[:20]}' is not a time (HH:MM)")
+        for field_, aliases in spec.values.items():
+            col, raw = _col(row, aliases)
+            if _blank(raw):
+                continue
+            v = to_float(raw)
+            if v is None:
+                bad_types.append(f"row {n}: {col} '{str(raw)[:40]}' is not a number")
+            elif v < 0 and field_ in spec.nonneg:
+                negatives.append(f"row {n}: {col} is {v:g}")
+        ident: list[Any] = []
+        if spec.dates:
+            if d is None:
+                continue
+            ident.append((monday(d) if spec.weekly else d).isoformat())
+            ident.append(ivl or "")
+        for k in spec.key:
+            _c, raw = _col(row, spec.key_aliases.get(k, (k,)))
+            ident.append(str(raw or "").strip().lower())
+        if spec.key and not spec.dates and not any(ident):
+            continue
+        if ident:
+            t = tuple(ident)
+            if t in seen:
+                what = " / ".join(str(x) for x in t if x != "")
+                dups.append(f"row {n} repeats row {seen[t]} ({what[:80]})")
+            else:
+                seen[t] = n
+    if bad_types:
+        issues.append(_issue("types", "error", f"{len(bad_types)} cell(s) cannot be read: {bad_types[0]}.", bad_types))
+    if negatives:
+        issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
+    if dups:
+        issues.append(_issue("duplicates", "error", f"{len(dups)} duplicate row(s): {dups[0]}.", dups))
+    if out_of_range:
+        issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}.", out_of_range))
+    return issues
+
+
+def _period_of(d: dt.date, grain: str) -> dt.date:
+    if grain == "week":
+        return monday(d)
+    if grain == "month":
+        return d.replace(day=1)
+    return d
+
+
+def _grain(spec: Spec, rows: list[dict], date_field: str) -> str:
+    if any(r.get("interval") for r in rows):
+        return "interval"
+    if spec.weekly:
+        return "week"
+    g = next((r.get("_grain") for r in rows if r.get("_grain")), None)
+    if g:
+        return str(g)
+    from .calc.util import detect_grain
+
+    return detect_grain([d for d in (to_date(r.get(date_field)) for r in rows) if d], False)
+
+
+def _series(rows: list[dict], date_field: str, value: str, grain: str) -> dict[dt.date, float]:
+    out: dict[dt.date, float] = defaultdict(float)
+    for r in rows:
+        d, v = to_date(r.get(date_field)), to_float(r.get(value))
+        if d is None or v is None:
+            continue
+        out[_period_of(d, "day" if grain == "interval" else grain)] += v
+    return dict(out)
+
+
+def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None,
+                 raw: list[dict] | None = None) -> list[dict]:
+    """Warnings on the normalised rows (new = this load, combined = dataset after it)."""
+    today = today or dt.date.today()
+    issues: list[dict] = []
+    if not spec.dates or not new:
+        return issues
+    date_field = "week" if spec.weekly else "date"
+    grain = _grain(spec, new, date_field)
+    step = "day" if grain == "interval" else grain
+    periods = sorted({_period_of(d, step) for d in (to_date(r.get(date_field)) for r in new) if d})
+
+    # gaps
+    if len(periods) >= 2:
+        expected: list[dt.date] = []
+        cur = periods[0]
+        weekend_data = any(p.weekday() >= 5 for p in periods)
+        while cur <= periods[-1]:
+            if step != "day" or weekend_data or cur.weekday() < 5:
+                expected.append(cur)
+            if step == "week":
+                cur += dt.timedelta(weeks=1)
+            elif step == "month":
+                cur = (cur.replace(day=28) + dt.timedelta(days=4)).replace(day=1)
+            else:
+                cur += dt.timedelta(days=1)
+        have = set(periods)
+        missing = [p for p in expected if p not in have]
+        if missing:
+            unit = {"week": "week", "month": "month"}.get(step, "day")
+            issues.append(_issue("gaps", "warning",
+                                 f"{len(missing)} missing {unit}(s) between {periods[0].isoformat()} and {periods[-1].isoformat()}"
+                                 f" (first: {missing[0].isoformat()}).", [p.isoformat() for p in missing]))
+
+    # stale
+    all_dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d]
+    latest = max(all_dates) if all_dates else None
+    if latest:
+        end = latest + (dt.timedelta(days=6) if step == "week" else dt.timedelta(days=0))
+        if step == "month":
+            end = (latest.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+        if spec.actual:
+            limit = int(cfg["dq_stale_days_actual"])
+            if end < today - dt.timedelta(days=limit):
+                issues.append(_issue("stale", "warning", f"Latest {spec.label.lower()} period is {latest.isoformat()}, older than"
+                                                         f" {limit} days."))
+        elif spec.forecast:
+            limit = int(cfg["dq_stale_days_forecast"])
+            if end < today - dt.timedelta(days=limit):
+                issues.append(_issue("stale", "warning", f"{spec.label} ends on {end.isoformat()}, which is in the past"
+                                                         f"{f' by more than {limit} days' if limit else ''}: no future periods."))
+
+    # outliers vs history
+    if spec.outlier_field:
+        field_ = spec.outlier_field
+        series = _series(combined, date_field, field_, grain) or {}
+        if field_ == "volume" and not series:
+            series = _series(combined, date_field, "items", grain)
+        new_periods = set(periods)
+        z_thr, pct_thr, min_hist = cfg["dq_outlier_z"], cfg["dq_outlier_pct"], int(cfg["dq_outlier_min_history"])
+        flagged: list[str] = []
+        ordered = sorted(series)
+        for p in ordered:
+            if p not in new_periods:
+                continue
+            v = series[p]
+            if step == "day":  # weekday seasonality: compare with the same weekday
+                hist = [series[q] for q in ordered if q < p and q.weekday() == p.weekday()][-8:]
+                ly = p - dt.timedelta(days=364)
+            elif step == "week":
+                hist = [series[q] for q in ordered if q < p][-13:]
+                ly = p - dt.timedelta(days=364)
+            else:
+                hist = [series[q] for q in ordered if q < p][-12:]
+                ly = p.replace(year=p.year - 1)
+            reason = ""
+            if len(hist) >= min_hist:
+                med = statistics.median(hist)
+                mad = statistics.median([abs(h - med) for h in hist])
+                if mad > 0:
+                    z = 0.6745 * (v - med) / mad
+                    if abs(z) > z_thr:
+                        reason = f"robust z {z:+.1f} vs trailing median {med:g}"
+                elif med > 0 and abs(v - med) / med * 100 > pct_thr:
+                    reason = f"{(v - med) / med * 100:+.0f}% vs trailing median {med:g}"
+            if not reason and ly in series and series[ly] > 0:
+                chg = (v - series[ly]) / series[ly] * 100
+                if abs(chg) > pct_thr:
+                    reason = f"{chg:+.0f}% vs same period last year ({series[ly]:g})"
+            if reason:
+                flagged.append(f"{p.isoformat()}: {v:g} ({reason})")
+        if flagged:
+            issues.append(_issue("outlier", "warning", f"{len(flagged)} period(s) look unusual against history: {flagged[0]}.",
+                                 flagged))
+
+    # totals that don't reconcile
+    tol = cfg["dq_reconcile_tolerance_pct"]
+    mismatches: list[str] = []
+    if spec.interval and any(r.get("interval") for r in new):
+        vf = "items" if any("items" in r for r in new) else ("volume" if spec.outlier_field == "volume" else spec.outlier_field)
+        ivl_sum: dict[str, float] = defaultdict(float)
+        day_total: dict[str, float] = {}
+        for r in new:
+            v = to_float(r.get(vf))
+            if v is None:
+                continue
+            if r.get("interval"):
+                ivl_sum[str(r.get(date_field))] += v
+            else:
+                day_total[str(r.get(date_field))] = v
+        for d, tot in sorted(day_total.items()):
+            if d in ivl_sum and tot and abs(ivl_sum[d] - tot) / abs(tot) * 100 > tol:
+                mismatches.append(f"{d}: intervals add up to {ivl_sum[d]:g}, daily total says {tot:g}")
+    if spec.outlier_field == "total_fte":
+        for r in new:
+            p, t, s = to_float(r.get("productive_fte")), to_float(r.get("total_fte")), to_float(r.get("shrinkage_pct"))
+            if r.get("_given") == "both" and r.get("_shrink_source") == "file" and p is not None and t and s is not None:
+                expect = t * (1 - s / 100.0)
+                if abs(expect - p) / t * 100 > tol:
+                    mismatches.append(f"{r.get('date')}{' ' + r['interval'] if r.get('interval') else ''}: productive {p:g} vs total"
+                                      f" {t:g} x (1 - {s:g}%) = {expect:.2f}")
+    if mismatches:
+        issues.append(_issue("reconcile", "warning", f"{len(mismatches)} total(s) do not reconcile (tolerance {tol:g}%): {mismatches[0]}.",
+                             mismatches))
+    return issues
+
+
+# ---------------------------------------------------------------------------- recording / gate
+
+def status_of(issues: list[dict]) -> str:
+    if any(i["severity"] == "error" for i in issues):
+        return "blocked"
+    return "warning" if issues else "ok"
+
+
+def source_of(db: Db) -> str:
+    return getattr(db, "source", "upload") or "upload"
+
+
+def record(db: Db, kind: str, scope_key: str, issues: list[dict], rows_in: int, latest: dt.date | None) -> dict:
+    result = {"kind": kind, "scope_key": scope_key, "status": status_of(issues), "issues": issues, "rows_in": rows_in,
+              "latest_period": latest.isoformat() if latest else None, "source": source_of(db)}
+    db.run("INSERT INTO app.dq_results (kind, scope_key, source, status, rows_in, issues, latest_period)"
+           " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+           (kind, scope_key[:600] or "global", result["source"], result["status"], rows_in, jsonb(issues), latest))
+    db.dq_last = result  # surfaced in API responses and feed run history
+    return result
+
+
+class Gate:
+    """Usage inside a save endpoint (after the write permission check):
+
+        g = dq.start(db, "fte_demand", key, raw_rows)    # blocking checks; raises DQBlocked
+        rows = normalise(raw_rows)                       # existing validation
+        g.finish(rows, combined_rows_after_load)         # warnings; records the result
+    """
+
+    def __init__(self, db: Db, kind: str, scope_key: str, raw: list[dict], today: dt.date | None = None):
+        self.db, self.kind, self.scope_key, self.raw, self.today = db, kind, scope_key, raw, today
+        self.spec = spec_for(kind)
+        self.cfg = thresholds(db, scope_key)
+        self.issues = check_raw(self.spec, raw, self.cfg, today)
+        if status_of(self.issues) == "blocked":
+            raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None))
+
+    def finish(self, new: list[dict], combined: list[dict] | None = None) -> dict:
+        combined = new if combined is None else combined
+        self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today, self.raw)
+        date_field = "week" if self.spec.weekly else "date"
+        dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
+        return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None)
+
+
+def start(db: Db, kind: str, scope_key: str, raw: list[dict]) -> Gate:
+    from .store import check_dataset_write
+
+    if kind != "hiring_actuals":
+        check_dataset_write(db, kind, scope_key)  # a clean 403 before any check is recorded
+    return Gate(db, kind, scope_key, raw)
+
+
+# ---------------------------------------------------------------------------- status
+
+def latest_status(db: Db, kind_prefix: str | None = None) -> list[dict]:
+    """Latest check per dataset kind and scope the caller can read (RLS)."""
+    rows = db.all(
+        "SELECT DISTINCT ON (kind, scope_key) kind, scope_key, source, status, rows_in, issues, latest_period, checked_at"
+        " FROM app.dq_results WHERE (%s::text IS NULL OR kind LIKE %s)"
+        " ORDER BY kind, scope_key, checked_at DESC, id DESC",
+        (kind_prefix, f"{kind_prefix}%" if kind_prefix else None),
+    )
+    out = []
+    for r in rows:
+        issues = r["issues"] if isinstance(r["issues"], list) else []
+        out.append({"kind": r["kind"], "label": _label(r["kind"]), "scope_key": r["scope_key"], "source": r["source"],
+                    "status": r["status"], "rows_in": r["rows_in"],
+                    "latest_period": r["latest_period"].isoformat() if r["latest_period"] else None,
+                    "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
+                    "errors": sum(1 for i in issues if i.get("severity") == "error"),
+                    "warnings": sum(1 for i in issues if i.get("severity") == "warning"),
+                    "issues": [{k: v for k, v in i.items() if k != "details"} | {"details": (i.get("details") or [])[:10]}
+                               for i in issues][:20]})
+    return out
+
+
+def _label(kind: str) -> str:
+    if kind.startswith("ts_"):
+        ch, series = kind[3:].rsplit("_", 1)
+        names = {"voice": "Voice", "bo": "Back Office", "chat": "Chat", "ob": "Outbound"}
+        return f"Volume & AHT ({names.get(ch, ch)} {series})"
+    try:
+        return spec_for(kind).label
+    except KeyError:
+        return kind

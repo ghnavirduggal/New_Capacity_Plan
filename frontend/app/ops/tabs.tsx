@@ -1,5 +1,8 @@
 "use client";
 
+import DataQualityTable from "../_components/DataQualityTable";
+import { alertHref } from "../_components/AlertBell";
+
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import EChart from "../_components/EChart";
@@ -345,7 +348,7 @@ export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by
 type AlertRow = { id: string; sig: string; level: string; kind: string; plan_id: number; plan_name: string; text: string; snoozed_until?: string };
 const KIND_LABEL: Record<string, string> = {
   shortfall: "Shortfall", budget_variance: "Budget variance", achievement: "Hiring achievement",
-  stale_demand: "FTE demand", stale_shrinkage: "Shrinkage upload"
+  stale_demand: "FTE demand", stale_shrinkage: "Shrinkage upload", data_quality: "Data quality"
 };
 
 export function FreshnessTab({ data }: { data: any }) {
@@ -379,7 +382,7 @@ export function FreshnessTab({ data }: { data: any }) {
       notify("error", e?.message || "Could not restore the alert.");
     }
   };
-  const href = (a: AlertRow) => (a.kind === "achievement" ? "/new-hire" : `/plan/${a.plan_id}`);
+  const href = (a: AlertRow) => alertHref(a);
   return (
     <div className="hub-tabpanel">
       <section className="section hub-card">
@@ -435,6 +438,17 @@ export function FreshnessTab({ data }: { data: any }) {
             ) : null}
           </div>
         ) : null}
+      </section>
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Data quality of the latest loads</h4>
+          <Link className="link-button" href="/settings#settings-uploads">Upload data</Link>
+        </div>
+        <p className="forecast-muted hub-hint">
+          Every upload, API push and scheduled feed is checked before it reaches the plans. Rejected loads change nothing; loads with warnings are
+          saved and flagged here and in the alerts above.
+        </p>
+        <DataQualityTable rows={data.data_quality ?? []} />
       </section>
       <section className="section hub-card">
         <div className="rollup-section-head">
