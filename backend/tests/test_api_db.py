@@ -303,3 +303,78 @@ def test_workspace_summary_reads_saved_gap_and_approval(client):
     assert card["approval"] == "submitted"
     assert "gap" in card and r["business_areas"]["Retail"]["plans"] >= 1
     assert r["business_areas"]["Retail"]["pending"] >= 1
+
+
+# ---------------------------------------------------------------------------
+# Red-team regressions
+# ---------------------------------------------------------------------------
+
+def test_reference_data_writes_need_planner_in_that_business_area(client):
+    """R-1: data keyed to a business area needs planner rights in THAT business area."""
+    cards = {"business_area": "Cards", "sub_business_area": "X", "channel": "Voice"}
+    retail = {"business_area": "Retail", "sub_business_area": "X", "channel": "Voice"}
+    rows = [{"week": MON, "productive_fte": 5}]
+    assert client.post("/api/demand", headers=ALICE, json={"scope": cards, "rows": rows}).status_code == 403
+    assert client.post("/api/demand", headers=ALICE, json={"scope": {**cards, "business_area": "cArDs "}, "rows": rows}).status_code == 403
+    assert client.post("/api/demand", headers=ALICE, json={"scope": retail, "rows": rows}).status_code == 200
+    hier = lambda ba: {"scope_type": "hier", "business_area": ba, "sub_business_area": "S", "channel": "Back Office"}  # noqa: E731
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": hier("Mortgages"), "settings": {"shrinkage_pct": 0.9}}).status_code == 403
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": hier("Retail"), "settings": {"shrinkage_pct": 0.3}}).status_code == 200
+    assert client.post("/api/forecast/budget", headers=ALICE, json={"scope": cards, "rows": [{"week": MON, "budget_headcount": 5}]}).status_code == 403
+    assert client.post("/api/forecast/budget", headers=ALICE, json={"scope": retail, "rows": [{"week": MON, "budget_headcount": 5}]}).status_code == 200
+    assert client.post("/api/forecast/holidays", headers=ALICE, json={"scope": hier("Cards"), "rows": [{"date": MON, "name": "x"}]}).status_code == 403
+    ts = {"kind": "voice_forecast", "rows": [{"date": MON, "volume": 10, "aht_sec": 300}]}
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**ts, "scope_key": "Cards|X|Voice"}).status_code == 403
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**ts, "scope_key": "Retail|X|Voice"}).status_code == 200
+    assert client.post("/api/forecast/attrition", headers=ALICE, json={"scope": cards, "rows": [{"week": MON, "attrition_pct": 1}]}).status_code == 403
+    # Nothing was written for Cards; a Cards planner (or tenant-wide planner) still can.
+    assert client.get("/api/demand/rows", headers=ERIN, params={"ba": "Cards", "sba": "X", "channel": "Voice"}).json()["rows"] == []
+    assert client.post("/api/demand", headers=ERIN, json={"scope": cards, "rows": rows}).status_code == 200
+    # Tenant-wide data is unchanged (pending a decision): any planner may still write it.
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}).status_code == 200
+
+
+def test_saveas_starts_as_unapproved_draft(client):
+    """R-3: Save-As must not copy the source plan's approval."""
+    pid = new_plan(client, ALICE, name="approved src").json()["id"]
+    client.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"})
+    assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"}).json()["status"] == "approved"
+    client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}})
+    new = client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": "approved copy"}).json()["id"]
+    st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
+    assert st["status"] == "draft" and st["history"] == []
+    assert client.get(f"/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
+    # Other tables (what-if) are still copied.
+    assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {"vol_delta": 5.0}
+
+
+def test_promoting_a_plan_demotes_the_current_one(client):
+    """R-19: updating a plan to current applies the single-current-per-scope rule."""
+    scope = {"business_area": "Retail", "sub_business_area": "Promo", "channels": ["Voice"], "location": "UK", "site": "Leeds",
+             "plan_type": "FTE Demand Based", "start_week": MON}
+    a = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur A", "is_current": True}).json()["id"]
+    b = client.post("/api/planning/plan", headers=ALICE, json={**scope, "plan_name": "cur B", "is_current": False}).json()["id"]
+    p = client.get(f"/api/planning/plan?plan_id={b}", headers=ALICE).json()["plan"]
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 200
+    status = {x: client.get(f"/api/planning/plan?plan_id={x}", headers=ALICE).json()["plan"]["status"] for x in (a, b)}
+    assert status == {a: "history", b: "current"}
+    # Re-saving the current plan keeps it current (it does not demote itself).
+    p = client.get(f"/api/planning/plan?plan_id={b}", headers=ALICE).json()["plan"]
+    assert client.post("/api/planning/plan", headers=ALICE, json={**p, "id": b, "is_current": True}).status_code == 200
+    assert client.get(f"/api/planning/plan?plan_id={b}", headers=ALICE).json()["plan"]["status"] == "current"
+
+
+def test_planner_elsewhere_can_open_plan_they_only_view(client):
+    """R-20: write rights are checked for the plan's business area, not any business area."""
+    pid = new_plan(client, DAVE, ba="Cards", name="cards view only").json()["id"]
+    r = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert r.status_code == 200, r.text
+    assert client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["available_actions"] == []
+    assert client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"] == []
+
+
+def test_registry_needs_tenant_wide_admin(client):
+    """R-21: a business-area admin cannot replace the tenant-wide dimension list."""
+    ba_admin = as_("carol", ["capacity.admin@Retail"])
+    assert client.post("/api/planning/dimensions", headers=ba_admin, json={"dimensions": [{"label": "Hijacked"}]}).status_code == 403
+    assert client.post("/api/planning/dimensions", headers=DAVE, json={"dimensions": [{"label": "Tenure"}]}).status_code == 200

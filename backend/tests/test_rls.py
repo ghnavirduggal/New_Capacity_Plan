@@ -87,8 +87,8 @@ def plan_names(s):
 
 def insert_plan(s, ba="Retail", name="x", created_by="app.current_user_id()"):
     return s.one(
-        "INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, created_by)"
-        f" VALUES (%s, %s, 'Volume Based', '2026-01-05', '2026-02-02', {created_by}) RETURNING id",
+        "INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, status, is_current, created_by)"
+        f" VALUES (%s, %s, 'Volume Based', '2026-01-05', '2026-02-02', 'draft', false, {created_by}) RETURNING id",
         (ba, name),
     )
 
@@ -310,3 +310,41 @@ def test_concurrent_first_sign_in_creates_one_user(db):
     assert len(ids) == 1
     with Session(db, "dave") as s:
         assert s.one("SELECT count(*) FROM app.users WHERE idp_subject = 'newbie'") == 1
+
+
+def test_business_area_datasets_need_that_business_area(db):
+    """R-1: rows keyed to a business area need planner rights there (case-insensitive)."""
+    with Session(db, "alice") as s:
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'Retail|Cards|Voice', '[]')")
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('budget', 'global', '[]')")
+        assert s.one("SELECT app.can_write_dataset('budget', 'location|UK')") is True
+    for key in ("Cards|X|Voice", "cards|X|Voice", " CARDS |X", "Cards"):
+        with Session(db, "alice") as s:
+            with pytest.raises(errors.InsufficientPrivilege):
+                s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', %s, '[]')", (key,))
+    with Session(db, "erin") as s:  # tenant-wide planner
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'Cards|X|Voice', '[]')")
+        s.conn.commit()
+    with Session(db, "alice") as s:  # cannot change or delete another business area's rows either
+        assert s.q("UPDATE app.datasets SET rows='[1]' WHERE scope_key='Cards|X|Voice' RETURNING kind") == []
+        assert s.q("DELETE FROM app.datasets WHERE scope_key='Cards|X|Voice' RETURNING kind") == []
+
+
+def test_registry_is_tenant_admin_only(db):
+    """R-21: a business-area admin cannot write the tenant-wide dimension registry."""
+    with Session(db, "dave") as s:
+        s.conn.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)",
+                       (ISS, "baadmin", "org-a", "Ba Admin", "baadmin@example.test", [f"{ADMIN}@Retail"]))
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
+
+
+def test_one_current_plan_per_scope(db):
+    """R-19: the database refuses a second live current plan for the same scope."""
+    with Session(db, "dave") as s:
+        insert_plan(s, "Retail", name="uniq-1")
+        s.q("UPDATE app.plans SET sub_business_area='Uniq', status='current', is_current=true WHERE plan_name='uniq-1'")
+        s.q("INSERT INTO app.plans (business_area, sub_business_area, plan_name, plan_type, start_week, end_week, status, is_current, created_by)"
+            " VALUES ('retail', 'uniq', 'uniq-2', 'Volume Based', '2026-01-05', '2026-02-02', 'draft', false, app.current_user_id())")
+        with pytest.raises(errors.UniqueViolation):
+            s.q("UPDATE app.plans SET status='current', is_current=true WHERE plan_name='uniq-2'")

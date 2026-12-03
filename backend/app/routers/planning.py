@@ -138,6 +138,16 @@ def business_areas(status: str | None = "current", db: Db = Depends(get_db)) -> 
     return {"business_areas": sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})}
 
 
+def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
+    """Same scope can't have two current plans: demote the other one(s) to history."""
+    db.run(
+        "UPDATE app.plans SET status='history', is_current=false WHERE deleted_at IS NULL AND status='current'"
+        " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
+        " AND lower(location)=lower(%s) AND lower(site)=lower(%s) AND id IS DISTINCT FROM %s",
+        (*scope, keep_id),
+    )
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -174,6 +184,9 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
               status, is_current)
     if data.get("id"):
         existing = get_plan(db, data["id"])
+        if is_current:
+            # Same single-current-per-scope rule as on create (excluding this plan).
+            _demote_current(db, values[:5], existing["id"])
         db.run(
             "UPDATE app.plans SET business_area=%s, sub_business_area=%s, channel=%s, location=%s, site=%s, org=%s,"
             " business_entity=%s, plan_name=%s, plan_type=%s, start_week=%s, end_week=%s, ft_weekly_hours=%s,"
@@ -193,12 +206,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
         if dup:
             raise HTTPException(409, "A plan with this name already exists for the same scope")
         if is_current:
-            db.run(
-                "UPDATE app.plans SET status='history', is_current=false WHERE deleted_at IS NULL AND status='current'"
-                " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
-                " AND lower(location)=lower(%s) AND lower(site)=lower(%s)",
-                values[:5],
-            )
+            _demote_current(db, values[:5])
         pid = db.one(
             "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
             " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta, created_by)"
@@ -259,7 +267,9 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(plann
         (name, src["id"]),
     )["id"]
     db.run(
-        "INSERT INTO app.plan_tables (plan_id, name, rows) SELECT %s, name, rows FROM app.plan_tables WHERE plan_id=%s",
+        # The copy is a new draft: never carry the source's approval state over.
+        "INSERT INTO app.plan_tables (plan_id, name, rows) SELECT %s, name, rows FROM app.plan_tables"
+        " WHERE plan_id=%s AND name <> 'approval'",
         (new_id, src["id"]),
     )
     db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
@@ -308,6 +318,9 @@ def get_dimensions(db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/planning/dimensions")
 def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+    if not db.principal.is_admin:
+        # The registry applies to every business area, so a business-area admin may not replace it.
+        raise HTTPException(403, "Only a tenant-wide admin can change the dimension list")
     raw = payload.get("dimensions")
     if not isinstance(raw, list):
         raise HTTPException(422, "dimensions must be a list")
@@ -461,6 +474,12 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
+def _can_write_plan(db: Db, pid: int) -> bool:
+    """Planner (or higher) in THIS plan's business area (the RLS rule for plan tables)."""
+    row = db.one("SELECT app.can_access_plan(%s, 'capacity.planner') AS ok", (pid,))
+    return bool(row and row["ok"])
+
+
 def _stored_whatif(db: Db, pid: int) -> dict | None:
     wf = load_table(db, pid, "whatif")
     return wf if isinstance(wf, dict) and wf else None
@@ -481,7 +500,7 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         return {"status": "ready", "job": {"locked": True, "cached": True}, "data": {"grain": grain, "tables": tables, "upper": upper}}
     whatif = payload.get("whatif") if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
     result = _run(db, plan, grain, whatif, interval_date)
-    can_write = db.principal.has_at_least(ROLE_PLANNER)
+    can_write = _can_write_plan(db, pid)
     if payload.get("persist", True) and not isinstance(payload.get("whatif"), dict) and can_write:
         for k, rows in result["tables"].items():
             save_table(db, pid, f"{k}{suffix}", rows)
@@ -923,7 +942,7 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
         acts = [a for a in acts if a not in ("approve", "reject")]
     elif "withdraw" in acts and not is_admin_for_ba:
         acts = [a for a in acts if a != "withdraw"]  # only the submitter (or an admin) can withdraw
-    if not db.principal.has_at_least(ROLE_PLANNER):
+    if not _can_write_plan(db, int(plan["id"])):
         acts = []
     return acts
 
