@@ -350,3 +350,37 @@ def test_tactical_hc_uplift_attrites():
     assert hc[iso(W0)] == pytest.approx(30)
     assert hc[iso(W1)] == pytest.approx(27, abs=0.01)
     assert hc[iso(W2)] == pytest.approx(24.3, abs=0.01)
+
+
+def _volume_and_fte_results():
+    vol = compute(inputs(plan(ptype="Volume Based"),
+                         timeseries={"bo_forecast": [{"week": iso(w), "items": 4000, "sut_sec": 360} for w in (W0, W1, W2, W3)]}))
+    fte = compute(inputs(plan(), demand_rows=[{"week": iso(w), "productive_fte": 10} for w in (W0, W1, W2, W3)]))
+    return vol, fte
+
+
+def test_workspace_card_gap_for_volume_plans():
+    """R-16: a computed Volume Based plan shows its gap on the workspace card."""
+    from app.routers.planning import _gap_next_weeks
+
+    vol, fte = _volume_and_fte_results()
+    req = row(vol, "upper", "FTE Required @ Forecast Volume")[iso(W0)]
+    g = _gap_next_weeks(vol["upper"], W0)
+    assert g["weeks"] == 4 and g["gap"] == pytest.approx(-req, abs=0.1) and g["required"] == pytest.approx(req, abs=0.1)
+    assert _gap_next_weeks(fte["upper"], W0)["gap"] == pytest.approx(-10 / 0.7, abs=0.1)
+
+
+def test_mixed_rollup_has_total_requirement():
+    """R-17: a roll-up of Volume and FTE plans carries the total requirement and gap."""
+    from app.routers.planning import combine_plan_results
+
+    vol, fte = _volume_and_fte_results()
+    comb = combine_plan_results([vol, fte])
+    v_req = row(vol, "upper", "FTE Required @ Forecast Volume")[iso(W0)]
+    f_req = row(fte, "upper", "FTE Required (#)")[iso(W0)]
+    assert row(comb, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(v_req + f_req, abs=0.02)
+    assert row(comb, "upper", "FTE Over/Under (#)")[iso(W0)] == pytest.approx(-(v_req + f_req), abs=0.02)
+    # A single-type roll-up is unchanged.
+    same = combine_plan_results([fte, fte])
+    assert row(same, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(2 * f_req, abs=0.02)
+    assert not any(r["metric"] == "FTE Over/Under vs MTP" for r in same["upper"])

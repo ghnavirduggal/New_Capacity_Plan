@@ -91,10 +91,14 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
     """Average FTE Over/Under and FTE Required over the next few weeks, from a saved
     week-grain summary grid (no recompute)."""
     rows = upper if isinstance(upper, list) else []
-    def series(metric: str) -> dict[str, float]:
-        r = next((x for x in rows if isinstance(x, dict) and x.get("metric") == metric), None) or {}
-        return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
-    gap, req = series("FTE Over/Under (#)"), series("FTE Required (#)")
+    def series(metrics: tuple[str, ...]) -> dict[str, float]:
+        # First metric the plan type has (Volume plans report "... vs MTP" / "... @ Forecast Volume").
+        for metric in metrics:
+            r = next((x for x in rows if isinstance(x, dict) and x.get("metric") == metric), None)
+            if r:
+                return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
+        return {}
+    gap, req = series(CARD_OVER_METRICS), series(CARD_REQ_METRICS)
     start = monday(today).isoformat()
     keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
     if not keys:
@@ -696,6 +700,10 @@ def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
 # ---------------------------------------------------------------------------
 
 REQ_METRICS = ("FTE Required @ Forecast Volume", "FTE Required (#)", "Headcount Required With Shrinkage (#)")
+OVER_METRICS = ("FTE Over/Under vs MTP", "FTE Over/Under (#)")
+# Workspace cards read the canonical rows first (also present on mixed roll-ups).
+CARD_REQ_METRICS = ("FTE Required (#)", "FTE Required @ Forecast Volume", "Headcount Required With Shrinkage (#)")
+CARD_OVER_METRICS = ("FTE Over/Under (#)", "FTE Over/Under vs MTP")
 
 
 def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
@@ -1105,7 +1113,30 @@ def combine_plan_results(results: list[dict]) -> dict:
             combined.append(row)
         out[table] = combined
     upper = out.pop("upper")
+    _add_canonical_totals(results, upper)
     return {"upper": upper, "tables": out}
+
+
+def _add_canonical_totals(results: list[dict], upper: list[dict]) -> None:
+    """Plans of different types report the requirement under different names (e.g.
+    "FTE Required @ Forecast Volume" vs "FTE Required (#)"). When a roll-up mixes
+    them, "FTE Required (#)" and "FTE Over/Under (#)" carry the total across all plans."""
+    def first(res: dict, metrics: tuple[str, ...]) -> str | None:
+        return next((m for m in metrics if any(r.get("metric") == m for r in res["upper"])), None)
+
+    if len({first(res, REQ_METRICS) for res in results} - {None}) < 2:
+        return
+    for name, metrics in (("FTE Required (#)", REQ_METRICS), ("FTE Over/Under (#)", OVER_METRICS)):
+        total: dict[str, float] = {}
+        for res in results:
+            for k, v in _series(res["upper"], metrics).items():
+                total[k] = total.get(k, 0.0) + v
+        row = {"metric": name, **{k: round(total[k], 2) for k in sorted(total)}}
+        idx = next((i for i, r in enumerate(upper) if r.get("metric") == name), None)
+        if idx is None:
+            upper.insert(0, row)
+        else:
+            upper[idx] = row
 
 
 ROLLUP_LEVELS = {
