@@ -6133,3 +6133,4 @@ html[data-theme="dark"] .wsx-az button.on, html[data-theme="dark"] .wsx .hub-chi
 .feeds-form .hub-alert-kinds { margin-bottom: 10px; }
 .feeds-check { display: inline-flex; gap: 8px; align-items: center; margin-top: 22px; }
 .feeds .hub-actions, .feeds td.hub-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.dq-name { text-align: left; min-width: 180px; }

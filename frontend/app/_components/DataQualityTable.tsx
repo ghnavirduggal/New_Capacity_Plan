@@ -50,9 +50,9 @@ export default function DataQualityTable({ rows, empty }: { rows: DqDataset[]; e
   if (!rows.length) return <p className="forecast-muted">{empty ?? "No loads have been checked yet."}</p>;
   return (
     <div className="table-wrap">
-      <table className="table rollup-table">
+      <table className="table">
         <thead>
-          <tr><th>Dataset</th><th>Scope</th><th>Status</th><th>Latest period</th><th>Last load</th><th>From</th><th>Rows</th><th><span className="visually-hidden">Details</span></th></tr>
+          <tr><th>Dataset and scope</th><th>Status</th><th>Latest period</th><th>Last load</th><th>From</th><th>Rows</th><th><span className="visually-hidden">Details</span></th></tr>
         </thead>
         <tbody>
           {rows.map((d) => {
@@ -61,8 +61,7 @@ export default function DataQualityTable({ rows, empty }: { rows: DqDataset[]; e
             return (
               <Fragment key={id}>
                 <tr>
-                  <td>{d.label}</td>
-                  <td>{scopeLabel(d.scope_key)}</td>
+                  <td className="dq-name">{d.label}<div className="forecast-muted">{scopeLabel(d.scope_key)}</div></td>
                   <td><span className={`rag rag--${s.rag}`}>{s.label}{d.status === "warning" ? ` (${d.warnings})` : d.status === "blocked" ? ` (${d.errors})` : ""}</span></td>
                   <td>{d.latest_period ?? "—"}</td>
                   <td>{d.checked_at ? new Date(d.checked_at).toLocaleString() : "—"}</td>
@@ -77,7 +76,7 @@ export default function DataQualityTable({ rows, empty }: { rows: DqDataset[]; e
                   </td>
                 </tr>
                 {open === id ? (
-                  <tr><td colSpan={8}><DqIssues issues={d.issues} /></td></tr>
+                  <tr><td colSpan={7}><DqIssues issues={d.issues} /></td></tr>
                 ) : null}
               </Fragment>
             );
