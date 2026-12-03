@@ -17,6 +17,9 @@ const tocItems = [
   { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
+  { id: "data-quality", label: "Data-Quality Checks" },
+  { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
+  { id: "notifications", label: "E-mail and Teams Notifications" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
   { id: "hiring", label: "Hiring Cadence (HR)" },
@@ -156,6 +159,46 @@ const sections: Section[] = [
       "Volume and billable figures for the same dates live together: Add / update rows changes only the columns in your file.",
       "Weekly volume files (a week column): weeks run Monday to Sunday and are booked on their Monday. A row dated on another day goes to the Monday of the same week, so a Sunday-dated week goes to the Monday six days before it. If two rows fall in the same week the upload is refused, naming the rows, so nothing is dropped or doubled.",
       "Shrinkage and attrition keep their own page (Upload Shrinkage) because they convert raw WFM exports."
+    ]
+  },
+  {
+    id: "data-quality",
+    title: "Data-Quality Checks",
+    body: "Every load is checked before it reaches the plans: a file you upload, rows another system pushes with an API key, and files a scheduled feed fetches. The checks never change your numbers; they either reject a load or flag it.",
+    bullets: [
+      "Blocking problems reject the whole load and nothing is saved. You get the row numbers and the reason: a required column is missing (e.g. no date column), a date, time or number cannot be read (e.g. a 'Total' row in the date column), a value is negative, the same period appears twice, or a date is more than 10 years back or 3 years ahead.",
+      "Warnings save the data and flag it: missing periods (gaps), stale data (actuals older than 14 days, or a forecast that has already ended), values far from history, and totals that do not add up.",
+      "Outliers: each period is compared with the median of the periods before it (the same weekday for daily data, the last 13 weeks for weekly data). Robust z = 0.6745 × (value − median) ÷ MAD, where MAD is the median distance from that median; above 3.5 is flagged. It is also flagged if it is more than 50% off the same week last year.",
+      "Worked example: weekly FTE demand of 100, 102, 98, 101, 99, 100, 103, 97, then 130. Median = 100; the distances are 0, 2, 2, 1, 1, 0, 3, 3 so MAD = 1.5; robust z = 0.6745 × 30 ÷ 1.5 = 13.5, so week 9 gets a warning. A value of 104 gives 1.8 and passes.",
+      "Totals: interval rows for a date must add up to that date's daily total row (within 1%), and productive FTE must equal total FTE × (1 − shrinkage %) when a file gives all three. Example: total 100, shrinkage 25%, productive 70 → expected 75, so it is flagged.",
+      "All thresholds are in Settings › Data-quality checks and, like other settings, can be stricter for one business area, LOB or site.",
+      "Where to see results: the preview when you choose a file, the message after saving, 'Data quality of recent loads' under Settings › Data uploads, the Operational Dashboard's Data freshness tab, and the alert bell (rejected = Action, warnings = Check). You only see datasets of your own business areas."
+    ]
+  },
+  {
+    id: "feeds",
+    title: "Automatic Data Feeds (API keys and scheduled pulls)",
+    body: "Tenant administrators can let other systems (ACD, WFM, HR) load data without anyone uploading files. Find it under Settings › Feeds & API keys. Nothing runs until an administrator sets it up.",
+    bullets: [
+      "API keys (push): create a key, tick the data it may load (e.g. Volume & AHT actuals, FTE demand) and the business areas (or * for all). The key is shown once — store it in the sending system. It can be revoked at any time; 'Last used' shows when it was last accepted.",
+      "The other system sends POST /api/feeds/push/<kind> with the header X-API-Key, and a JSON body {\"scope\": {\"business_area\": \"Retail\", \"sub_business_area\": \"Cards\", \"channel\": \"Voice\"}, \"rows\": [...]} or a CSV/Excel file with the scope in the address.",
+      "A key follows the same rules as a person: a key for Retail cannot load Mortgages data, and organisation-wide data (headcount, shift schedule, shrinkage, new-hire classes) needs a key for all business areas. Changes it makes are recorded under the key's name ('API key: …') in the audit trail.",
+      "Scheduled feeds (pull): give an https:// address of a CSV, JSON or Excel file, what it loads and for which scope, how often (every N hours, or a cron expression such as 30 5 * * 1-5 = 05:30 UTC on weekdays), and how to sign in (none, bearer token, user name and password, or an API key header). SFTP is not supported.",
+      "Column mapping: one line per column, e.g. 'Week Start = week' and 'Gross FTE = total_fte', when the source uses different names from our templates.",
+      "Run now fetches the file straight away. History lists every run: when, rows received and loaded, and the reasons for a rejection. Failed runs can be e-mailed to tenant administrators (My notifications).",
+      "Passwords and tokens are encrypted and never shown again; leave the field blank when editing to keep the saved one."
+    ]
+  },
+  {
+    id: "notifications",
+    title: "E-mail and Teams Notifications",
+    body: "Everything is off until you turn it on in Settings › My notifications (also in the user menu).",
+    bullets: [
+      "Events: a plan submitted for your approval (business-area admins), your plan approved, rejected or edited after approval (owner and submitter), alerts on plans you can see (shortfall, budget variance, hiring, data quality), and failed data feeds (tenant administrators).",
+      "Choose e-mail and/or Teams per event. For Teams, create a Workflow 'Post to a chat when a webhook request is received' and paste its address; it is stored encrypted.",
+      "As it happens, or a daily digest at the hour you choose, e.g. '2 plans awaiting your approval; Cards Voice short by 12 FTE from week 14'. Quiet hours hold messages until they end, in your time zone (UK, India or UTC).",
+      "Messages only mention plans and data you can see. Colleagues are named only to people with planner rights in that business area; others see 'A colleague'. Each alert is sent once and again only if its numbers change.",
+      "Send me a test queues a test message; My recent messages shows whether it was sent, is waiting (quiet hours or retry) or failed. If e-mail or Teams is unavailable the message is retried a few times; the action that caused it (e.g. approving a plan) is never affected."
     ]
   },
   {
