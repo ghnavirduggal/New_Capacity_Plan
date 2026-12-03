@@ -114,7 +114,7 @@ const sections: Section[] = [
     id: "settings-uploads",
     title: "Settings and Data Uploads",
     bullets: [
-      "Settings has a section menu: Scope & effective date, Staffing parameters, Back office, Productivity, Shrinkage, Learning curve, Supply planning, Rebalancing, Dashboard alerts, Data uploads and Plan dimensions.",
+      "Settings has a section menu: Scope & effective date, Channel parameters, Learning curve, Supply planning, Rebalancing, Dashboard alerts, Data uploads and Plan dimensions. Channel parameters shows one channel at a time (Voice, Back Office, Chat, Outbound); when the scope is a team, it locks to that team's channel.",
       "Choose the scope first (Global, Location, or Business Area › Sub Business Area › Channel › Site). Parameters and uploads are saved to that scope.",
       "Data uploads: pick what you are updating — Volume & AHT/SUT, FTE demand, Billable hours / transactions, Budget, Holidays or Headcount hierarchy — then download the template, upload your file, check the preview and save (Replace existing, or Add / update rows).",
       "Volume and billable figures for the same dates live together: Add / update rows changes only the columns in your file.",

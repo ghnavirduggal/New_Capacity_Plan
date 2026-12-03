@@ -274,9 +274,17 @@ type SettingsClientProps = {
   onChanged?: () => void;
 };
 
+const CHANNELS_FOR_PARAMS = ["Voice", "Back Office", "Chat", "Outbound"];
+function canonicalChannel(ch: string) {
+  const c = ch.toLowerCase();
+  if (c.includes("back") || c === "bo") return "Back Office";
+  if (c.includes("chat") || c.includes("message")) return "Chat";
+  if (c.includes("out") || c === "ob") return "Outbound";
+  return "Voice";
+}
+
 const SETTINGS_NAV: Array<[string, string]> = [
-  ["settings-scope", "Scope & effective date"], ["settings-parameters", "Staffing parameters"], ["settings-bo", "Back office"],
-  ["settings-productivity", "Productivity"], ["settings-shrinkage", "Shrinkage"], ["settings-learning", "Learning curve"],
+  ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
   ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
   ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
 ];
@@ -291,6 +299,7 @@ export default function SettingsClient({
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [scopeMode, setScopeMode] = useState<ScopeMode>(initialScopeMode ?? "global");
+  const [paramChannelPick, setParamChannelPick] = useState<string>("Voice");
   const [scope, setScope] = useState<ScopeState>({ ...DEFAULT_SCOPE, ...(initialScope || {}) });
   const [options, setOptions] = useState<HeadcountOptions>({
     businessAreas: [],
@@ -824,6 +833,17 @@ export default function SettingsClient({
     ? "Uploads are saved to the plan scope below."
     : "Uploads are saved to the selected scope. Choose scope before uploading.";
 
+  // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
+  const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
+  const paramChannel = scopeChannel || paramChannelPick;
+  const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => (
+    <div key={String(key)}>
+      <div className="label">{label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}</div>
+      <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max} value={settings[key] as number}
+        onChange={(event) => setSettings({ ...settings, [key]: Number(event.target.value) || 0 })} />
+    </div>
+  );
+
   return (
     <div className={embedded ? "settings-embedded" : "settings-layout"}>
       {!embedded ? (
@@ -972,247 +992,68 @@ export default function SettingsClient({
       </section>
 
       <section id="settings-parameters" className="section gauravi settings-block">
-        <h2>Staffing parameters</h2>
-        <div className="grid grid-2">
-          <div>
-            <div className="label">Interval Minutes (Voice)</div>
-            <input
-              className="input"
-              type="number"
-              min={5}
-              max={120}
-              step={5}
-              value={settings.intervalMinutes}
-              onChange={(event) =>
-                setSettings({ ...settings, intervalMinutes: Number(event.target.value) || 0 })
-              }
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Work Hours per FTE / Day
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={12}
-              step={0.25}
-              value={settings.hoursPerFte}
-              onChange={(event) => setSettings({ ...settings, hoursPerFte: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Shrinkage % (0-100)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.shrinkagePct}
-              onChange={(event) => setSettings({ ...settings, shrinkagePct: Number(event.target.value) || 0 })}
-            />
+        <h2>Channel parameters</h2>
+        <div className="settings-channel-head">
+          <div className="seg" role="group" aria-label="Channel">
+            {CHANNELS_FOR_PARAMS.map((ch) => (
+              <button key={ch} type="button" className={paramChannel === ch ? "active" : ""} aria-pressed={paramChannel === ch}
+                disabled={Boolean(scopeChannel) && scopeChannel !== ch} onClick={() => setParamChannelPick(ch)}>
+                {ch}
+              </button>
+            ))}
           </div>
-
-          <div>
-            <div className="label">Service Level % (0-100)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={99}
-              step={1}
-              value={settings.targetSlPct}
-              onChange={(event) => setSettings({ ...settings, targetSlPct: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Service Level T (seconds)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={120}
-              step={1}
-              value={settings.slSeconds}
-              onChange={(event) => setSettings({ ...settings, slSeconds: Number(event.target.value) || 0 })}
-            />
-
-            <div className="label" style={{ marginTop: 12 }}>
-              Max Occupancy % (Voice)
-            </div>
-            <input
-              className="input"
-              type="number"
-              min={60}
-              max={100}
-              step={1}
-              value={settings.occupancyCapVoicePct}
-              onChange={(event) =>
-                setSettings({ ...settings, occupancyCapVoicePct: Number(event.target.value) || 0 })
-              }
-            />
-          </div>
+          <span className="forecast-muted">
+            {scopeChannel
+              ? `Scope is ${scope.businessArea} › ${scope.subBusinessArea} › ${scopeChannel}: showing ${scopeChannel} parameters.`
+              : "Pick a channel to see its parameters. Values apply to every plan of that channel in the chosen scope."}
+          </span>
         </div>
-
-        <div id="settings-bo" style={{ marginTop: 18 }} className="forecast-section-title">
-          Back Office (TAT / Capacity)
+        <div className="grid grid-2 settings-params">
+          {numField("hoursPerFte", "Work hours per FTE / day", { step: 0.25, min: 0, hint: "All channels" })}
+          {paramChannel === "Voice" || paramChannel === "Chat" ? (
+            <>
+              {numField("intervalMinutes", "Interval minutes", { step: 15, min: 15, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+              {numField("targetSlPct", "Service level %", { min: 0, max: 100, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+              {numField("slSeconds", "Service level threshold (seconds)", { min: 0, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
+            </>
+          ) : null}
+          {paramChannel === "Voice" ? (
+            <>
+              {numField("occupancyCapVoicePct", "Max occupancy %", { min: 0, max: 100 })}
+              {numField("shrinkagePct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Chat" ? (
+            <>
+              {numField("chatConcurrency", "Chat concurrency", { step: 0.1, min: 1 })}
+              {numField("utilChatPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("chatShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Back Office" ? (
+            <>
+              <div>
+                <div className="label">Capacity model</div>
+                <select className="input" value={settings.boCapacityModel}
+                  onChange={(event) => setSettings({ ...settings, boCapacityModel: event.target.value as typeof settings.boCapacityModel })}>
+                  <option value="tat">TAT (within X days)</option>
+                  <option value="erlang">Erlang (queueing)</option>
+                </select>
+              </div>
+              {numField("boTatDays", "TAT (days)", { min: 0 })}
+              {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
+              {numField("boHoursPerDay", "Hours per day for TAT capacity", { step: 0.25, min: 0 })}
+              {numField("utilBoPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("boShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
+          {paramChannel === "Outbound" ? (
+            <>
+              {numField("utilObPct", "Utilisation %", { min: 0, max: 100 })}
+              {numField("obShrinkPct", "Shrinkage %", { min: 0, max: 95 })}
+            </>
+          ) : null}
         </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">Capacity Model</div>
-            <select
-              className="select"
-              value={settings.boCapacityModel}
-              onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  boCapacityModel: event.target.value === "erlang" ? "erlang" : "tat"
-                })
-              }
-            >
-              <option value="tat">TAT (Within X days)</option>
-              <option value="erlang">Erlang (queueing)</option>
-            </select>
-          </div>
-          <div>
-            <div className="label">TAT (days)</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={30}
-              step={1}
-              value={settings.boTatDays}
-              onChange={(event) => setSettings({ ...settings, boTatDays: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Workdays per Week</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={7}
-              step={1}
-              value={settings.boWorkdaysPerWeek}
-              onChange={(event) =>
-                setSettings({ ...settings, boWorkdaysPerWeek: Number(event.target.value) || 0 })
-              }
-            />
-          </div>
-          <div>
-            <div className="label">Work Hours / Day (BO)</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={12}
-              step={0.25}
-              value={settings.boHoursPerDay}
-              onChange={(event) => setSettings({ ...settings, boHoursPerDay: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
-        <div id="settings-productivity" style={{ marginTop: 18 }} className="forecast-section-title">
-          Productivity Targets
-        </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">Utilization % (Back Office)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilBoPct}
-              onChange={(event) => setSettings({ ...settings, utilBoPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Utilization % (Outbound)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilObPct}
-              onChange={(event) => setSettings({ ...settings, utilObPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Chat Concurrency</div>
-            <input
-              className="input"
-              type="number"
-              min={1}
-              max={10}
-              step={0.1}
-              value={settings.chatConcurrency}
-              onChange={(event) => setSettings({ ...settings, chatConcurrency: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Utilization % (Chat)</div>
-            <input
-              className="input"
-              type="number"
-              min={50}
-              max={100}
-              step={1}
-              value={settings.utilChatPct}
-              onChange={(event) => setSettings({ ...settings, utilChatPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
-        <div id="settings-shrinkage" style={{ marginTop: 18 }} className="forecast-section-title">
-          Shrinkage Targets
-        </div>
-        <div className="grid grid-2" style={{ marginTop: 8 }}>
-          <div>
-            <div className="label">BO Shrinkage % (0-100)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.boShrinkPct}
-              onChange={(event) => setSettings({ ...settings, boShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Shrinkage % (Chat)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.chatShrinkPct}
-              onChange={(event) => setSettings({ ...settings, chatShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-          <div>
-            <div className="label">Shrinkage % (Outbound)</div>
-            <input
-              className="input"
-              type="number"
-              min={0}
-              max={100}
-              step={0.5}
-              value={settings.obShrinkPct}
-              onChange={(event) => setSettings({ ...settings, obShrinkPct: Number(event.target.value) || 0 })}
-            />
-          </div>
-        </div>
-
         <div id="settings-learning" style={{ marginTop: 18 }} className="forecast-section-title">
           Learning Curve & SDA
         </div>

@@ -5724,6 +5724,8 @@ html[data-theme="dark"] .alert-amber { color: #fbbf24; }
 .settings-savebar { position: sticky; bottom: 0; z-index: 5; margin: 16px -16px -16px; padding: 12px 16px; display: flex; align-items: center; gap: 12px;
   background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(6px); border-top: 1px solid var(--border);
   border-radius: 0 0 12px 12px; }
+.settings-channel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 14px; }
+.settings-params { row-gap: 12px; }
 .uploads { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
 .uploads-items { display: flex; flex-direction: column; gap: 6px; }
 .uploads-item { text-align: left; border: 1px solid var(--border); background: var(--panel); border-radius: 10px; padding: 10px 12px; cursor: pointer;
