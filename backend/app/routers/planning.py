@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from ..access import access, mask_row
 from ..calc import engine
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.loader import load_inputs
@@ -36,6 +37,7 @@ from ..store import (
     delete_tables,
     ds_get,
     ds_put,
+    ds_scopes,
     get_plan,
     list_plans,
     load_table,
@@ -364,10 +366,26 @@ def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_d
     return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
 
 
+def _scope_dimension_map(db: Db) -> dict[str, dict]:
+    """Scope tags by lower-case scope key. Each scope is its own dataset row (keyed by the
+    scope, so the business area's admins can edit it); the older single tenant-wide map is
+    still read underneath. RLS hides other business areas' rows; the old map is filtered here."""
+    acc = access(db.principal)
+    legacy = ds_get(db, "scope_dimensions", "global")
+    legacy = legacy[0] if legacy and isinstance(legacy[0], dict) else {}
+    out = {k: v for k, v in legacy.items() if isinstance(v, dict) and acc.can_read_ba(str(k).split("|")[0])}
+    for r in ds_scopes(db, "scope_dimensions"):
+        if r["scope_key"] == "global":
+            continue
+        rows = r["rows"] if isinstance(r["rows"], list) else []
+        dims = rows[0] if rows and isinstance(rows[0], dict) else {}
+        out[r["scope_key"]] = dims
+    return {k: v for k, v in out.items() if v}
+
+
 @router.get("/api/planning/scope/dimensions")
 def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db)) -> dict:
-    allmap = ds_get(db, "scope_dimensions", "global")
-    allmap = allmap[0] if allmap and isinstance(allmap[0], dict) else {}
+    allmap = _scope_dimension_map(db)
     if scope_key:
         return {"scope_key": scope_key, "dimensions": allmap.get(scope_key.lower(), {})}
     return {"scopes": allmap}
@@ -375,15 +393,16 @@ def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db))
 
 @router.post("/api/planning/scope/dimensions")
 def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+    """Tenant admins tag any scope; a business-area admin tags scopes in their own business area."""
     key = text(payload.get("scope_key"), 600).lower()
     dims = payload.get("dimensions")
     if not key or not isinstance(dims, dict):
         raise HTTPException(422, "scope_key and dimensions are required")
-    current = ds_get(db, "scope_dimensions", "global")
-    allmap = current[0] if current and isinstance(current[0], dict) else {}
-    allmap[key] = {_slug(k): text(v, 120) for k, v in list(dims.items())[:50] if text(v, 120)}
-    ds_put(db, "scope_dimensions", "global", [allmap])
-    return {"status": "saved", "scope_key": key, "dimensions": allmap[key]}
+    if key == "global":
+        raise HTTPException(422, "scope_key must name a scope (business area|sub business area|channel[|site])")
+    clean_dims = {_slug(k): text(v, 120) for k, v in list(dims.items())[:50] if text(v, 120)}
+    ds_put(db, "scope_dimensions", key, [clean_dims])  # 403 unless admin in that business area
+    return {"status": "saved", "scope_key": key, "dimensions": clean_dims}
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +433,12 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
 def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     get_plan(db, plan_id)
     rows = load_table(db, plan_id, name[:90])
-    return {"rows": rows if isinstance(rows, list) else []}
+    rows = rows if isinstance(rows, list) else []
+    if name == "emp" and rows and not _can_write_plan(db, plan_id):
+        # Viewers see the plan roster without personal details (names, employee ids, managers).
+        masked = [mask_row(r) if isinstance(r, dict) else r for r in rows]
+        return {"rows": masked, "pii_hidden": masked != rows}
+    return {"rows": rows}
 
 
 def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> None:
@@ -1369,6 +1393,8 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streamin
     ws.title = "Summary"
     sheets = [("Summary", res["upper"])] + [(k.upper(), v) for k, v in res["tables"].items()]
     extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
+    if isinstance(extra["emp"], list) and not _can_write_plan(db, pid):
+        extra["emp"] = [mask_row(r) if isinstance(r, dict) else r for r in extra["emp"]]
     sheets += [(k.upper(), v) for k, v in extra.items() if isinstance(v, list) and v]
     for i, (title, rows) in enumerate(sheets):
         sheet = ws if i == 0 else wb.create_sheet(title[:31])

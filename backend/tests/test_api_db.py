@@ -330,8 +330,6 @@ def test_reference_data_writes_need_planner_in_that_business_area(client):
     # Nothing was written for Cards; a Cards planner (or tenant-wide planner) still can.
     assert client.get("/api/demand/rows", headers=ERIN, params={"ba": "Cards", "sba": "X", "channel": "Voice"}).json()["rows"] == []
     assert client.post("/api/demand", headers=ERIN, json={"scope": cards, "rows": rows}).status_code == 200
-    # Tenant-wide data is unchanged (pending a decision): any planner may still write it.
-    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}).status_code == 200
 
 
 def test_saveas_starts_as_unapproved_draft(client):
@@ -459,3 +457,108 @@ def test_weekly_volume_upload_needs_monday_dates(client):
     # Daily rows on any weekday are fine.
     daily = [{"date": (mon - dt.timedelta(days=1)).isoformat(), "items": 10}]
     assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": daily}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Product decisions on the parked findings
+# ---------------------------------------------------------------------------
+
+def test_tenant_wide_reference_data_needs_tenant_admin(client):
+    """Decision R-1: organisation-wide data is written by tenant admins only, with a clear 403."""
+    ba_admin = as_("carol", ["capacity.admin@Retail"])
+    wk = [{"week": MON, "program": "Retail", "overall_pct": 30}]
+    writes = [
+        ("/api/forecast/settings", {"scope": {"scope_type": "global"}, "settings": {"target_sl": 0.8}}),
+        ("/api/forecast/settings", {"scope": {"scope_type": "location", "location": "UK"}, "settings": {"target_sl": 0.8}}),
+        ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": MON, "name": "x"}]}),
+        ("/api/forecast/roster", {"wide": [{"BRID": "R1", "Business Area": "Retail"}]}),
+        ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
+        ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
+        ("/api/forecast/shrinkage", {"rows": wk}),
+        ("/api/forecast/attrition", {"rows": [{"week": MON, "attrition_pct": 1}]}),
+        ("/api/uploads/timeseries", {"kind": "voice_forecast", "scope_key": "global", "rows": [{"date": MON, "volume": 1}]}),
+    ]
+    for url, body in writes:
+        for who in (ERIN, ALICE, ba_admin):
+            r = client.post(url, headers=who, json=body)
+            assert r.status_code == 403, (url, r.text)
+            assert "tenant administrator" in r.json()["detail"], url
+        assert client.post(url, headers=DAVE, json=body).status_code == 200, url
+    # Business-area data is unaffected: a planner there still writes it.
+    hier = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "S", "channel": "Voice"}
+    assert client.post("/api/forecast/settings", headers=ALICE, json={"scope": hier, "settings": {"target_sl": 0.8}}).status_code == 200
+
+
+PII_VIEWER = as_("vic", ["capacity.viewer@PiiBA"])
+PII_PLANNER = as_("pam", ["capacity.planner@PiiBA", "capacity.viewer@OtherBA"])
+
+
+def test_viewers_read_own_business_areas_without_personal_details(client):
+    """Decision R-2: viewers read only their business areas' data; roster personal details are hidden."""
+    wide = [{"BRID": "P1", "Name": "Pat Doe", "Team Manager": "Max Roe", "Business Area": "PiiBA", "LOB": "Voice", MON: "09:00-17:00"},
+            {"BRID": "O1", "Name": "Oli Doe", "Team Manager": "Max Roe", "Business Area": "OtherBA", "LOB": "Voice", MON: "09:00-17:00"},
+            {"BRID": "S1", "Name": "Sam Doe", "Team Manager": "Max Roe", "Business Area": "SecretBA", "LOB": "Voice", MON: "09:00-17:00"}]
+    assert client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide}).status_code == 200
+    hc = [{"BRID": "P1", "Full Name": "Pat Doe", "Line Manager Full Name": "Max Roe", "Journey": "PiiBA", "Position Group": "Voice"},
+          {"BRID": "S1", "Full Name": "Sam Doe", "Line Manager Full Name": "Max Roe", "Journey": "SecretBA", "Position Group": "Voice"}]
+    assert client.post("/api/forecast/headcount", headers=DAVE, json={"rows": hc}).status_code == 200
+
+    r = client.get("/api/forecast/roster", headers=PII_VIEWER).json()
+    assert [x["Business Area"] for x in r["wide"]] == ["PiiBA"] and r["pii_hidden"] is True
+    assert r["wide"][0]["BRID"] == "" and r["wide"][0]["Name"] == "" and r["wide"][0]["Team Manager"] == ""
+    assert r["wide"][0][MON] == "09:00-17:00"            # the schedule itself is still there
+    assert {x["Business Area"] for x in r["long"]} == {"PiiBA"} and all(x["BRID"] == "" for x in r["long"])
+    r = client.get("/api/forecast/roster", headers=PII_PLANNER).json()
+    by = {x["Business Area"]: x for x in r["wide"]}
+    assert set(by) == {"PiiBA", "OtherBA"}
+    assert by["PiiBA"]["Name"] == "Pat Doe" and by["OtherBA"]["Name"] == ""   # only a viewer in OtherBA
+    h = client.get("/api/forecast/headcount", headers=PII_VIEWER).json()
+    assert [x["Journey"] for x in h["rows"]] == ["PiiBA"] and h["rows"][0]["Full Name"] == "" and h["pii_hidden"]
+    assert client.get("/api/forecast/headcount", headers=DAVE).json()["rows"][1]["Full Name"] == "Sam Doe"
+    opts = client.get("/api/forecast/headcount/options", headers=PII_VIEWER).json()
+    assert "SecretBA" not in opts["business_areas"]
+
+    # Business-area keyed data of another business area is invisible.
+    sec = {"business_area": "SecretBA", "sub_business_area": "S", "channel": "Voice"}
+    assert client.post("/api/demand", headers=DAVE, json={"scope": sec, "rows": [{"week": MON, "total_fte": 5}]}).status_code == 200
+    q = {"ba": "SecretBA", "sba": "S", "channel": "Voice"}
+    assert client.get("/api/demand/rows", headers=PII_VIEWER, params=q).json()["rows"] == []
+    assert "SecretBA|S|Voice" not in [s["scope_key"] for s in client.get("/api/demand", headers=PII_VIEWER).json()["scopes"]]
+    assert client.get("/api/demand/rows", headers=DAVE, params=q).json()["rows"] != []
+    acts = client.get("/api/planning/activity?limit=200", headers=PII_VIEWER).json()["rows"]
+    assert not any("FTE demand" in a["action"] for a in acts)
+
+    # Plan roster: names and ids hidden from viewers, kept for planners; plans still calculate.
+    pid = new_plan(client, PII_PLANNER, ba="PiiBA", name="pii plan").json()["id"]
+    emp = [{"brid": "P1", "name": "Pat Doe", "team_leader": "Max Roe", "role": "Agent", "ftpt_status": "Full-time"}]
+    assert client.post("/api/planning/plan/table", headers=PII_PLANNER, json={"plan_id": pid, "name": "emp", "rows": emp}).status_code == 200
+    seen = client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=PII_VIEWER).json()
+    assert seen["pii_hidden"] is True and seen["rows"][0]["brid"] == "" and seen["rows"][0]["name"] == ""
+    assert seen["rows"][0]["role"] == "Agent"
+    assert client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=PII_PLANNER).json()["rows"][0]["name"] == "Pat Doe"
+    res = client.post("/api/planning/plan/detail/compute", headers=PII_VIEWER, json={"plan_id": pid}).json()
+    assert upper(res, "Projected Supply HC")[MON] == pytest.approx(1)
+    import io as _io
+
+    from openpyxl import load_workbook
+    x = client.post("/api/planning/plan/export", headers=PII_VIEWER, json={"plan_id": pid})
+    ws = load_workbook(_io.BytesIO(x.content))["EMP"]
+    values = [c.value for row in ws.iter_rows() for c in row]
+    assert "Pat Doe" not in values and "P1" not in values
+
+
+def test_business_area_admin_edits_own_scope_tags(client):
+    """Decision R-21: a business-area admin tags scopes in their own business area only."""
+    ba_admin = as_("carol", ["capacity.admin@Retail"])
+    r = client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Retail|Cards|Voice", "dimensions": {"tier": "Gold"}})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Cards|X|Voice", "dimensions": {"tier": "Gold"}})
+    assert r.status_code == 403 and "admin rights in business area" in r.json()["detail"]
+    assert client.post("/api/planning/scope/dimensions", headers=ALICE, json={"scope_key": "Retail|Cards|Voice", "dimensions": {}}).status_code == 403
+    assert client.get("/api/planning/scope/dimensions?scope_key=retail|cards|voice", headers=BOB).json()["dimensions"] == {"tier": "Gold"}
+    cards_only = as_("carl", ["capacity.viewer@Cards"])
+    assert "retail|cards|voice" not in client.get("/api/planning/scope/dimensions", headers=cards_only).json()["scopes"]
+    # A tenant admin can tag any scope; clearing stores an empty set.
+    assert client.post("/api/planning/scope/dimensions", headers=DAVE, json={"scope_key": "Cards|X|Voice", "dimensions": {"tier": "Silver"}}).status_code == 200
+    assert client.post("/api/planning/scope/dimensions", headers=ba_admin, json={"scope_key": "Retail|Cards|Voice", "dimensions": {}}).status_code == 200
+    assert "retail|cards|voice" not in client.get("/api/planning/scope/dimensions", headers=DAVE).json()["scopes"]

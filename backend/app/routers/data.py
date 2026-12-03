@@ -2,7 +2,12 @@
 headcount hierarchy, schedule roster, new-hire classes, shrinkage, attrition
 and FTE demand.
 
-Reads need any role; writes need planner (enforced here AND by RLS).
+Writes (enforced here AND by RLS, migrations 004/005): data keyed to a business
+area needs planner rights in that business area; organisation-wide data (scope
+"global" or "location|...") needs a tenant administrator.
+Reads: business-area keyed data only inside the reader's business areas (RLS);
+tenant-wide documents are filtered per row and personal details blanked for
+non-planners (see app.access).
 """
 
 from __future__ import annotations
@@ -14,6 +19,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
 
 from .. import domain
+from ..access import access, visible_rows
 from ..calc.loader import make_settings_resolver, settings_scope_keys
 from ..calc.util import canon_channel, monday, pick, to_date
 from ..db import Db, get_db
@@ -197,7 +203,10 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 @router.get("/api/forecast/headcount")
 def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db)) -> dict:
-    return {"status": "ok", "rows": ds_get(db, "headcount", "global")[:rows]}
+    # Tenant-wide file: other business areas' rows are left out, personal details
+    # blanked for people without planner rights in the row's business area.
+    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access(db.principal), HEADCOUNT_BA_FIELDS)
+    return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
 
 
 @router.post("/api/forecast/headcount")
@@ -215,8 +224,11 @@ def headcount_template(rows: int = Query(5, ge=1, le=50), _db: Db = Depends(get_
     return {"rows": domain.headcount_template(rows)}
 
 
+HEADCOUNT_BA_FIELDS = ("Journey", "Level 3", "Business Area", "business_area")
+
+
 def _hierarchy(db: Db) -> list[dict]:
-    rows = list(ds_get(db, "hierarchy", "global"))
+    rows, _ = visible_rows(ds_get(db, "hierarchy", "global"), access(db.principal), ("ba",), mask=False)
     # Plans the caller can see also contribute their scopes.
     for p in db.all("SELECT business_area, sub_business_area, channel, location, site FROM app.plans WHERE deleted_at IS NULL"):
         for ch in [c.strip() for c in (p["channel"] or "").split(",") if c.strip()] or [""]:
@@ -256,9 +268,15 @@ def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str
 # Schedule roster
 # ---------------------------------------------------------------------------
 
+ROSTER_BA_FIELDS = ("Business Area", "business_area")
+
+
 @router.get("/api/forecast/roster")
 def get_roster(db: Db = Depends(get_db)) -> dict:
-    return {"wide": ds_get(db, "roster_wide", "global"), "long": ds_get(db, "roster_long", "global")}
+    acc = access(db.principal)
+    wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
+    long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
+    return {"wide": wide, "long": long, "pii_hidden": h1 or h2}
 
 
 @router.post("/api/forecast/roster")
@@ -291,7 +309,8 @@ def roster_template(start: str = Query(...), end: str = Query(...), sample: bool
 
 @router.get("/api/forecast/new-hire")
 def get_new_hires(db: Db = Depends(get_db)) -> dict:
-    return {"rows": ds_get(db, "new_hire", "global")}
+    rows, _ = visible_rows(ds_get(db, "new_hire", "global"), access(db.principal), ("business_area",), mask=False)
+    return {"rows": rows}
 
 
 @router.post("/api/forecast/new-hire")
@@ -322,7 +341,8 @@ def new_hire_template(_db: Db = Depends(get_db)) -> dict:
 
 @router.get("/api/forecast/shrinkage")
 def get_shrinkage(db: Db = Depends(get_db)) -> dict:
-    return {"rows": ds_get(db, "shrinkage_weekly", "global")}
+    rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), ("program",), mask=False)
+    return {"rows": rows}
 
 
 @router.post("/api/forecast/shrinkage")
@@ -378,18 +398,25 @@ def _attr_scope(payload_scope: Any) -> tuple[str, dict | None]:
     return "global", None
 
 
+def _attrition_rows(db: Db, key: str) -> list[dict]:
+    rows = ds_get(db, "attrition_weekly", key)
+    if key != "global":
+        return rows  # business-area keyed: RLS already decided
+    return visible_rows(rows, access(db.principal), ("program",), mask=False)[0]
+
+
 @router.get("/api/forecast/attrition")
 def get_attrition(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
                   db: Db = Depends(get_db)) -> dict:
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
-    return {"rows": ds_get(db, "attrition_weekly", key)}
+    return {"rows": _attrition_rows(db, key)}
 
 
 @router.get("/api/forecast/attrition/forecast")
 def attrition_forecast(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
                        horizon: int = Query(12, ge=1, le=104), db: Db = Depends(get_db)) -> dict:
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
-    return domain.project_attrition(domain.normalize_attrition_weekly(ds_get(db, "attrition_weekly", key)), horizon)
+    return domain.project_attrition(domain.normalize_attrition_weekly(_attrition_rows(db, key)), horizon)
 
 
 @router.post("/api/forecast/attrition")

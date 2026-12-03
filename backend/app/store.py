@@ -103,15 +103,25 @@ def ds_meta(db: Db, kind: str, scope: str = "global") -> dict | None:
     )
 
 
-def ds_put(db: Db, kind: str, scope: str, rows: Any, meta: dict | None = None) -> None:
-    # Same rule as the RLS policy (migration 004): data keyed to a business area
-    # needs write rights in that business area. Checked here for a clear 403.
-    chk = db.one("SELECT app.can_write_dataset(%s, %s) AS ok, app.dataset_ba(%s) AS ba",
-                 (_kind(kind), scope[:600], scope[:600]))
+TENANT_WIDE_WRITE_MSG = ("Only a tenant administrator can change organisation-wide data (shift schedule, headcount, "
+                         "new-hire register, global or location settings and holidays, organisation-wide uploads).")
+
+
+def check_dataset_write(db: Db, kind: str, scope: str) -> None:
+    """Same rule as the RLS policy (migrations 004/005), checked first for a clear 403:
+    tenant-wide data needs a tenant admin; business-area data needs the kind's
+    write role in that business area."""
+    chk = db.one("SELECT app.can_write_dataset(%s, %s) AS ok, app.dataset_ba(%s) AS ba, app.dataset_write_role(%s) AS role",
+                 (_kind(kind), scope[:600], scope[:600], _kind(kind)))
     if chk and not chk["ok"]:
         if chk["ba"]:
-            raise HTTPException(403, f"You need planner rights in business area '{chk['ba']}' to change this data.")
-        raise HTTPException(403, "You do not have permission to change this data.")
+            who = "admin" if chk["role"] == "capacity.admin" else "planner"
+            raise HTTPException(403, f"You need {who} rights in business area '{chk['ba']}' to change this data.")
+        raise HTTPException(403, TENANT_WIDE_WRITE_MSG)
+
+
+def ds_put(db: Db, kind: str, scope: str, rows: Any, meta: dict | None = None) -> None:
+    check_dataset_write(db, kind, scope)
     db.run(
         "INSERT INTO app.datasets (kind, scope_key, rows, meta) VALUES (%s, %s, %s, %s)"
         " ON CONFLICT (tenant_id, kind, scope_key) DO UPDATE SET rows = EXCLUDED.rows, meta = EXCLUDED.meta",
