@@ -442,21 +442,28 @@ def test_malformed_input_gets_clear_errors(client):
         "training_start": MON, "grads_needed": 3, "training_weeks": ""}}).status_code == 200
 
 
-def test_weekly_volume_upload_needs_monday_dates(client):
-    """R-10: week-column uploads dated on another weekday are refused, naming the rows, instead
-    of silently landing in the wrong week."""
+def test_weekly_upload_rows_map_to_monday_of_their_iso_week(client):
+    """Decision R-10: weekly rows dated on another weekday map to the Monday of the same ISO
+    week (Sunday -> the Monday before); two rows landing on one Monday are refused."""
     mon = dt.date.fromisoformat(MON)
-    sundays = [{"week": (mon - dt.timedelta(days=1) + dt.timedelta(weeks=i)).isoformat(), "items": 1000 * (i + 1)} for i in range(3)]
-    body = {"kind": "bo_forecast", "scope_key": "Retail|Cards|Back Office", "rows": sundays}
-    r = client.post("/api/uploads/timeseries", headers=ALICE, json=body)
-    assert r.status_code == 422
-    assert "row 1" in r.json()["detail"] and "Sunday" in r.json()["detail"]
-    assert client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).status_code == 422
-    mondays = [{"week": (mon + dt.timedelta(weeks=i)).isoformat(), "items": 1000} for i in range(3)]
-    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": mondays}).status_code == 200
-    # Daily rows on any weekday are fine.
+    # Sunday, Wednesday and Saturday dates -> Mondays mon-6, mon+7, mon+14.
+    rows = [{"week": (mon - dt.timedelta(days=1)).isoformat(), "items": 1000},
+            {"week": (mon + dt.timedelta(days=9)).isoformat(), "items": 2000},
+            {"week": (mon + dt.timedelta(days=19)).isoformat(), "items": 3000}]
+    body = {"kind": "bo_forecast", "scope_key": "Retail|R10|Back Office", "rows": rows, "mode": "replace"}
+    prev = client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).json()["rows"]
+    want = [(mon - dt.timedelta(days=7)).isoformat(), (mon + dt.timedelta(days=7)).isoformat(), (mon + dt.timedelta(days=14)).isoformat()]
+    assert [r["date"] for r in prev] == want and [r["items"] for r in prev] == [1000, 2000, 3000]
+    assert client.post("/api/uploads/timeseries", headers=ALICE, json=body).json()["total"] == 3
+    # Two rows in the same ISO week (a Sunday and the Monday six days before it) are refused, naming both.
+    clash = [{"week": MON, "items": 5}, {"week": (mon + dt.timedelta(days=6)).isoformat(), "items": 7}]
+    r = client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": clash})
+    assert r.status_code == 422 and "row 1" in r.json()["detail"] and "row 2" in r.json()["detail"]
+    assert "same week" in r.json()["detail"]
+    # Daily rows on any weekday are kept as days.
     daily = [{"date": (mon - dt.timedelta(days=1)).isoformat(), "items": 10}]
-    assert client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": daily}).status_code == 200
+    r = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={**body, "rows": daily})
+    assert r.json()["rows"][0]["date"] == (mon - dt.timedelta(days=1)).isoformat()
 
 
 # ---------------------------------------------------------------------------

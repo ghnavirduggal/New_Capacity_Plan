@@ -36,18 +36,19 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         raise HTTPException(422, f"Unknown upload kind '{kind}'")
     is_bo = kind.startswith("bo_")
     out = []
-    not_monday: list[str] = []
+    week_rows: dict[dt.date, list[str]] = defaultdict(list)
     for n, row in enumerate(rows, start=1):
         d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
         if d is None:
             continue
         weekly = (pick(row, "date", "day") is None and pick(row, "week") is not None) or \
             str(pick(row, "grain", "_grain") or "").strip().lower() == "week"
-        if weekly and d.weekday() != 0:
-            # The plan books a week on its Monday; guessing another rule would move
-            # volume to the wrong week (or out of the plan), so ask for Mondays.
-            not_monday.append(f"row {n} ({d.isoformat()}, {d:%A})")
-            continue
+        if weekly:
+            # A week is booked on its Monday: a row dated on any other day belongs to the
+            # ISO week (Monday to Sunday) containing that date, so Sunday maps to the
+            # Monday before it.
+            week_rows[monday(d)].append(f"row {n} ({d.isoformat()}, {d:%A})")
+            d = monday(d)
         vol = to_float(pick(
             row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
             "forecast items", "actual items", "txns", "transactions",
@@ -69,10 +70,14 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
             rec["sut_sec" if is_bo else "aht_sec"] = aht
         rec.update(billable)
         out.append(rec)
-    if not_monday:
-        more = f" and {len(not_monday) - 10} more" if len(not_monday) > 10 else ""
-        raise HTTPException(422, "Weekly rows must be dated on the Monday the week starts (week commencing Monday). "
-                                 f"Not a Monday: {', '.join(not_monday[:10])}{more}. Nothing was saved.")
+    clashes = [f"week of {w.isoformat()}: {' and '.join(r)}" for w, r in sorted(week_rows.items()) if len(r) > 1]
+    if clashes:
+        # Two rows for the same week would otherwise overwrite each other (uploads replace
+        # rows by date, they never add them up), so refuse rather than drop one silently.
+        more = f"; and {len(clashes) - 5} more" if len(clashes) > 5 else ""
+        raise HTTPException(422, "More than one row falls in the same week (weeks run Monday to Sunday and are "
+                                 f"booked on the Monday): {'; '.join(clashes[:5])}{more}. "
+                                 "Keep one row per week or add them up in the file. Nothing was saved.")
     if not out:
         raise HTTPException(422, "No rows with a recognisable date were found")
     return out

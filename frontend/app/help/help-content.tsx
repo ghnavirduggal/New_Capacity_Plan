@@ -153,6 +153,7 @@ const sections: Section[] = [
       "Data uploads: pick what you are updating — Volume & AHT/SUT, FTE demand, Billable hours / transactions, Budget, Holidays, Shift schedule (optional) or Headcount hierarchy — then download the template, upload your file, check the preview and save (Replace existing, or Add / update rows).",
       "Shift schedule (optional): who works which hours on which day. It is used only for scheduled-vs-required agents in the interval view of voice/chat plans and to map leavers to business areas in attrition uploads. It is not a plan's Employee Roster tab, which is the headcount list the plan counts as supply.",
       "Volume and billable figures for the same dates live together: Add / update rows changes only the columns in your file.",
+      "Weekly volume files (a week column): weeks run Monday to Sunday and are booked on their Monday. A row dated on another day goes to the Monday of the same week, so a Sunday-dated week goes to the Monday six days before it. If two rows fall in the same week the upload is refused, naming the rows, so nothing is dropped or doubled.",
       "Shrinkage and attrition keep their own page (Upload Shrinkage) because they convert raw WFM exports."
     ]
   },
