@@ -53,7 +53,7 @@ def env(admin_dsn):
     app = create_app(settings, pool=pool)
     app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _t: SimpleNamespace(key=KEY.public_key()))
     with TestClient(app) as c:
-        yield SimpleNamespace(c=c, pool=pool, settings=settings, smtp=smtp, web=web, su=dsns["su"])
+        yield SimpleNamespace(c=c, pool=pool, settings=settings, smtp=smtp, web=web, su=dsns["su"], app=dsns["app"])
     pool.close()
     smtp.close()
     web.close()
@@ -140,11 +140,8 @@ def test_push_with_scoped_key(env):
 
 
 def test_app_role_cannot_read_key_hashes(env):
-    import psycopg.conninfo as ci
-
-    info = ci.conninfo_to_dict(env.su)
-    info["user"] = "capacity_app"
-    with psycopg.connect(ci.make_conninfo(**info)) as conn:
+    # The runtime role's own DSN (its password differs from the superuser's in CI).
+    with psycopg.connect(env.app) as conn:
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute("SELECT secret_hash FROM app.api_keys").fetchall()
 
