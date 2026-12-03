@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..erlang import average_speed_of_answer, required_agents, service_level
+from .cost import CostSeries, plan_cost
 from .util import (
     canon_channel,
     detect_grain,
@@ -172,6 +173,8 @@ class PlanInputs:
     classes: list[dict] = field(default_factory=list)                # new-hire classes
     holidays: set[dt.date] = field(default_factory=set)
     overrides: dict[str, dict[str, dict[str, float]]] = field(default_factory=dict)  # table -> metric -> week -> value
+    # Cost settings (calc.cost.CostConfig); only set for callers allowed to see costs.
+    cost: Any = None
 
 
 # ---------------------------------------------------------------------------
@@ -888,6 +891,10 @@ class Supply:
     events: dict[str, dict[dt.date, float]] = field(default_factory=dict)  # train/nest start/end, nh
 
 
+# People starting training (roster new hires and class starts): priced at the cost per hire.
+HIRES_EVENT = "_hires"
+
+
 def _role(row: dict) -> str:
     return str(pick(row, "role", "position", "job_role") or "agent").strip().lower()
 
@@ -1037,6 +1044,7 @@ def build_supply(ctx: Ctx) -> Supply:
                 add(sup.leavers, term, weight)
         if tr_s:
             _event(sup, "Actual New Hire HC (#)", tr_s, 1)
+            _event(sup, HIRES_EVENT, tr_s, 1)
         is_tl = any(k in role for k in ("team leader", "team lead", "tl", "manager", "supervisor"))
         is_sme = "sme" in role
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
@@ -1095,6 +1103,7 @@ def build_supply(ctx: Ctx) -> Supply:
         tp_nest = min(max((to_float(s.get("throughput_nest_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
         _event(sup, "Planned New Hire HC (#)", tr_s, planned)
         _event(sup, "Training Start (#)", tr_s, n)
+        _event(sup, HIRES_EVENT, tr_s, n)
         _event(sup, "Training End (#)", tr_e, n * tp_train)
         if ne_e:
             _event(sup, "Nesting Start (#)", ne_s, n * tp_train)
@@ -1584,7 +1593,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Variance (#)": {p: (actual_fte[p] - budget_fte[p]) if actual_fte[p] is not None and p in budget_fte else None for p in ids},
     }, ids)
 
-    return {
+    out = {
         "grain": grain,
         "upper": upper_rows,
         "tables": {
@@ -1593,6 +1602,14 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype},
     }
+    if inputs.cost is not None:
+        out["cost"] = plan_cost(inputs.cost, CostSeries(
+            days=ctx.span.days, period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
+            production=sup.production,
+            trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
+            hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day, required=req_total, supply=supply,
+            budget_fte=budget_fte, actual_fte=actual_fte))
+    return out
 
 
 def _pdate(p: str) -> dt.date:

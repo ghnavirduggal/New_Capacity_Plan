@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from ..access import access, mask_row
-from ..calc import engine
+from ..calc import engine, hiring_solver
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.loader import load_inputs
 from ..calc.util import monday, to_date, to_float
@@ -897,32 +897,9 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         attr_source = "plan"
     today_w = monday(dt.date.today())
     lead = tw + nw
-    shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
-    added = [0.0] * len(weeks)
-    classes = []
-    too_soon: list[str] = []  # gaps before a class starting this week could reach production
-    for i, w in enumerate(weeks):
-        gap = shortfall[i] - added[i]
-        if gap <= 0.01:
-            continue
-        prod_w = dt.date.fromisoformat(w)
-        start_w = prod_w - dt.timedelta(weeks=lead)
-        if start_w < today_w:
-            # Hiring cannot close this gap in time; recommending a class for it
-            # would only add people after the gap has passed.
-            too_soon.append(w)
-            continue
-        grads = math.ceil(gap)
-        classes.append({"start_week": start_w.isoformat(), "production_week": prod_w.isoformat(), "grads_needed": grads,
-                        "addresses_week": w, "uncoverable_in_time": False})
-        keep = 1.0
-        for j in range(len(weeks)):
-            wj = dt.date.fromisoformat(weeks[j])
-            if wj > prod_w:
-                keep *= 1 - attr_by_week[weeks[j]]
-            if wj >= prod_w:
-                added[j] += grads * keep
-    residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(weeks))]
+    solved = hiring_solver.solve(weeks, req, sup, attr_by_week, lead, buffer, today_w)
+    shortfall, classes, too_soon = solved["shortfall"], solved["classes"], solved["too_soon"]
+    residual = solved["residual"]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
             "residual_after": [round(x, 2) for x in residual], "classes": classes,
             "too_soon_weeks": too_soon, "lead_weeks": lead,
