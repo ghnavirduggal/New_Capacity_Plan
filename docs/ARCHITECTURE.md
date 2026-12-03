@@ -12,7 +12,7 @@ Plan types:
 
 | Plan type | Demand input | Requirement |
 |---|---|---|
-| Volume Based | Volume + AHT/SUT uploads (interval, day, week or month) | Voice/chat: Erlang C per interval (SL target, occupancy cap); back office/outbound: workload ÷ utilisation; ÷ (1 − shrinkage) |
+| Volume Based | Volume + AHT/SUT uploads (interval, day, week or month) | Voice/chat: Erlang C per interval (SL target, occupancy cap); back office: linear, TAT-window or Erlang model (Settings) plus a day-by-day backlog projection against supply; outbound: dials × connect rate, linear or Erlang dialler model; ÷ (1 − shrinkage) |
 | Billable Hours Based | Billable hours per week (grid or upload) | hours ÷ FT weekly hours, ÷ (1 − shrinkage) |
 | FTE Based | Billable FTE per week | FTE ÷ (1 − shrinkage) |
 | FTE Based Billable Transaction | Transactions × SUT ÷ efficiency | as above |
@@ -297,7 +297,7 @@ tenant). Set the `capacity_app` password from a secrets manager, or use IAM/Entr
 ## 9. Roadmap / next enhancements
 
 1. ~~UI enhancements~~ done: summary charts, grain switch, roll-ups, plan-type badges, dark mode, responsive layout, accessibility.
-2. Queue/backlog modelling for back office ("FTE Required @ Queue", TAT model).
+2. ~~Queue/backlog modelling for back office ("FTE Required @ Queue", TAT model)~~ done.
 3. Signed request context in the database (closes the residual risk in §5).
 4. Admin screens: membership overview, audit-log viewer, tenant settings.
 5. Platform controls marked 📋 (IaC for WAF, private networking, KMS, backups, SIEM).

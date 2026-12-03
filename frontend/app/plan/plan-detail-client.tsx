@@ -352,7 +352,7 @@ const WHATIF_DEFAULT: WhatIfState = {
   attrDelta: 0,
   volDelta: 0,
   fteDelta: 0,
-  backlogCarryover: true,
+  backlogCarryover: false,
   rebalanceEnabled: true,
   xskillEfficiencyPct: 85,
   xskillMaxLendPct: 60,
@@ -505,7 +505,7 @@ function overridesToWhatIf(overrides: Record<string, any>): WhatIfState {
     attrDelta: Number(o.attr_delta ?? 0),
     volDelta: Number(o.vol_delta ?? 0),
     fteDelta: Number(o.fte_delta ?? 0),
-    backlogCarryover: Boolean(o.backlog_carryover ?? true),
+    backlogCarryover: Boolean(o.backlog_carryover ?? false),
     rebalanceEnabled: Boolean(o.rebalance_enabled ?? true),
     xskillEfficiencyPct: Math.round(Number(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? 0.85) * 100),
     xskillMaxLendPct: Math.round(Number(o.max_lend_pct ?? o.xskill_max_lend_pct ?? 0.6) * 100),
@@ -1742,7 +1742,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         attrDelta: Number(overrides.attr_delta ?? 0),
         volDelta: Number(overrides.vol_delta ?? 0),
         fteDelta: Number(overrides.fte_delta ?? 0),
-        backlogCarryover: Boolean(overrides.backlog_carryover ?? true),
+        backlogCarryover: Boolean(overrides.backlog_carryover ?? false),
         rebalanceEnabled: Boolean(overrides.rebalance_enabled ?? true),
         xskillEfficiencyPct: toPct(
           overrides.cross_skill_efficiency_pct ?? overrides.xskill_efficiency_pct,
@@ -3876,7 +3876,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   checked={whatIf.backlogCarryover}
                   onChange={(event) => setWhatIf((prev) => ({ ...prev, backlogCarryover: event.target.checked }))}
                 />
-                Apply backlog to next week (Back Office)
+                Apply backlog to next week (Back Office: adds the projected backlog to the next week&apos;s requirement)
               </label>
               <label className="plan-whatif-checkbox">
                 <input
