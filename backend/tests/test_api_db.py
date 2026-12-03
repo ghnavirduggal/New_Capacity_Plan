@@ -378,3 +378,30 @@ def test_registry_needs_tenant_wide_admin(client):
     ba_admin = as_("carol", ["capacity.admin@Retail"])
     assert client.post("/api/planning/dimensions", headers=ba_admin, json={"dimensions": [{"label": "Hijacked"}]}).status_code == 403
     assert client.post("/api/planning/dimensions", headers=DAVE, json={"dimensions": [{"label": "Tenure"}]}).status_code == 200
+
+
+def test_fte_delta_whatif_is_kept_and_applied(client):
+    """R-5: the FTE Demand Delta dial survives Apply and saved scenarios."""
+    pid = new_plan(client, ALICE, name="fte delta").json()["id"]
+    client.post("/api/demand", headers=ALICE, json={
+        "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "total_fte": 20}]})
+    base = upper(client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json(), "FTE Required (#)")[MON]
+    r = client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"fte_delta": 10, "vol_delta": 0}})
+    assert r.json()["overrides"]["fte_delta"] == 10
+    assert client.get(f"/api/planning/plan/whatif?plan_id={pid}", headers=ALICE).json()["overrides"]["fte_delta"] == 10
+    res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()
+    assert upper(res, "FTE Required (#)")[MON] == pytest.approx(base + 10)
+    sc = client.post("/api/planning/plan/scenarios", headers=ALICE, json={"plan_id": pid, "name": "plus ten", "overrides": {"fte_delta": 10}})
+    assert sc.json()["scenarios"][-1]["overrides"] == {"fte_delta": 10.0}
+
+
+def test_compute_whatif_is_validated(client):
+    """R-6: a what-if sent to compute is cleaned like an applied one (no negative FTE)."""
+    pid = new_plan(client, ALICE, name="neg whatif").json()["id"]
+    client.post("/api/demand", headers=ALICE, json={
+        "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "total_fte": 20}]})
+    for wf in ({"vol_delta": -300}, {"vol_delta": "1e300"}):
+        res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "whatif": wf}).json()
+        assert 0 <= upper(res, "FTE Required (#)")[MON] <= 20 * 6

@@ -498,7 +498,8 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         if not upper:
             raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
         return {"status": "ready", "job": {"locked": True, "cached": True}, "data": {"grain": grain, "tables": tables, "upper": upper}}
-    whatif = payload.get("whatif") if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
+    # A what-if sent with the request gets the same validation as an applied one.
+    whatif = _clean_whatif(payload["whatif"]) if isinstance(payload.get("whatif"), dict) else _stored_whatif(db, pid)
     result = _run(db, plan, grain, whatif, interval_date)
     can_write = _can_write_plan(db, pid)
     if payload.get("persist", True) and not isinstance(payload.get("whatif"), dict) and can_write:
@@ -559,8 +560,10 @@ def get_whatif(plan_id: int, db: Db = Depends(get_db)) -> dict:
     return {"overrides": _stored_whatif(db, plan_id) or {}}
 
 
-WHATIF_KEYS = {"aht_delta", "shrink_delta", "attr_delta", "vol_delta", "backlog_carryover", "rebalance_enabled",
+WHATIF_KEYS = {"aht_delta", "shrink_delta", "attr_delta", "vol_delta", "fte_delta", "backlog_carryover", "rebalance_enabled",
                "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams"}
+# fte_delta is an absolute number of FTE, not a percentage: only a sanity bound.
+FTE_DELTA_LIMIT = 100000.0
 
 
 def _clean_whatif(o: Any) -> dict:
@@ -576,7 +579,8 @@ def _clean_whatif(o: Any) -> dict:
         else:
             f = to_float(v)
             if f is not None:
-                out[k] = max(min(f, 500.0), -100.0)
+                lo, hi = (-FTE_DELTA_LIMIT, FTE_DELTA_LIMIT) if k == "fte_delta" else (-100.0, 500.0)
+                out[k] = max(min(f, hi), lo)
     return out
 
 

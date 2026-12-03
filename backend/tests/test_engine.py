@@ -279,3 +279,74 @@ def test_back_office_uses_its_own_default_sut():
     vo = compute(inputs(plan("Volume Based", channel="Voice"), settings=s, timeseries={"voice_forecast": rows}))
     assert row(bo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(1800)
     assert row(vo, "fw", "Forecast AHT/SUT")[iso(W0)] == pytest.approx(300)
+
+
+# ---- Red-team regressions -------------------------------------------------
+
+ROSTER10 = [{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT", "production_start": "2029-01-01"} for i in range(10)]
+
+
+def test_whatif_never_gives_negative_requirement():
+    """R-6: an extreme volume what-if is floored at zero demand."""
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}]), whatif={"vol_delta": -300})
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == 0
+    vres = compute(inputs(plan(ptype="Volume Based", channel="Voice"),
+                          timeseries={"voice_forecast": [{"week": iso(W0), "volume": 1000, "aht_sec": 300}]}),
+                   whatif={"vol_delta": -300, "aht_delta": -300})
+    assert row(vres, "upper", "FTE Required @ Forecast Volume")[iso(W0)] == 0
+
+
+def test_whatif_applies_only_from_the_current_week(monkeypatch):
+    """R-12: dials apply to the active/future window, never to past periods."""
+    monkeypatch.setattr(engine, "TODAY", lambda: W1 + dt.timedelta(days=2))  # Wednesday of week 2
+    rows = [{"week": iso(w), "total_fte": 10} for w in (W0, W1, W2)]
+    res = compute(inputs(plan(), demand_rows=rows), whatif={"vol_delta": 50, "fte_delta": 2})
+    req = row(res, "upper", "FTE Required (#)")
+    assert req[iso(W0)] == pytest.approx(10)            # past week untouched
+    assert req[iso(W1)] == pytest.approx(17)            # current week is active
+    assert req[iso(W2)] == pytest.approx(17)
+    vol = compute(inputs(plan(ptype="Volume Based", channel="Voice"),
+                         timeseries={"voice_forecast": [{"week": iso(w), "volume": 1000, "aht_sec": 360} for w in (W0, W1)]}),
+                  whatif={"vol_delta": 100, "shrink_delta": 10})
+    fc = row(vol, "fw", "Forecast")
+    assert fc[iso(W0)] == pytest.approx(1000) and fc[iso(W1)] == pytest.approx(2000)
+    req = row(vol, "upper", "FTE Required @ Forecast Volume")
+    assert req[iso(W0)] == pytest.approx(1000 * 360 / 3600 / 0.85 / 0.7 / 40, abs=0.01)   # 30% shrinkage
+    assert req[iso(W1)] == pytest.approx(2000 * 360 / 3600 / 0.85 / 0.6 / 40, abs=0.01)   # 30% + 10 points
+
+
+def test_attrition_applies_between_today_and_a_future_plan_start(monkeypatch):
+    """R-8: a plan starting 26 weeks out starts from the roster eroded by 26 weeks of attrition."""
+    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+    start = dt.date(2030, 7, 1)
+    p = plan(start_week=iso(start), end_week=iso(start + dt.timedelta(weeks=3)))
+    res = compute(inputs(p, settings={"planned_attrition_annual_pct": 52}, roster=ROSTER10))
+    assert row(res, "upper", "Projected Supply HC")[iso(start)] == pytest.approx(10 * 0.99 ** 26, abs=0.01)
+    # A plan already running is unaffected.
+    res = compute(inputs(plan(), settings={"planned_attrition_annual_pct": 52}, roster=ROSTER10))
+    assert row(res, "upper", "Projected Supply HC")[iso(W0)] == pytest.approx(9.9, abs=0.01)
+
+
+@pytest.mark.parametrize("typed,expected_pct", [(1, 1), (0.5, 0.5), (2, 2), (30, 30)])
+def test_shrinkage_override_is_a_percentage(typed, expected_pct):
+    """R-9: typing 1 into 'Planned Shrinkage %' means 1%, not 100% (capped 95%)."""
+    res = compute(inputs(plan(), demand_rows=[{"week": iso(W0), "productive_fte": 10}],
+                         overrides={"fw": {"Planned Shrinkage %": {iso(W0): typed}}}))
+    assert row(res, "fw", "Planned Shrinkage %")[iso(W0)] == pytest.approx(expected_pct)
+    assert row(res, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(10 / (1 - expected_pct / 100), abs=0.01)
+
+
+def test_fte_input_plan_shrinkage_override_is_a_percentage():
+    """R-9: same for the 'Shrinkage' row of FTE Based plans."""
+    res = compute(inputs(plan(ptype="FTE Based"), overrides={"fw": {"Billable FTE Required": {iso(W0): 10}, "Shrinkage": {iso(W0): 1}}}))
+    assert row(res, "fw", "Shrinkage")[iso(W0)] == pytest.approx(1)
+
+
+def test_tactical_hc_uplift_attrites():
+    """R-26: headcount added by a tactical override leaves at the planned attrition rate too."""
+    res = compute(inputs(plan(weeks=3), settings={"planned_attrition_annual_pct": 520}, roster=ROSTER10,
+                         overrides={"hc": {"Planned/Tactical HC (#)": {iso(W0): 30}}}))
+    hc = row(res, "hc", "Planned/Tactical HC (#)")
+    assert hc[iso(W0)] == pytest.approx(30)
+    assert hc[iso(W1)] == pytest.approx(27, abs=0.01)
+    assert hc[iso(W2)] == pytest.approx(24.3, abs=0.01)
