@@ -208,6 +208,7 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
              rec["join_date"], rec["notes"]),
         )
         db.activity(f"updated hiring results for {ref[:60]}", "hiring", plan["id"],
-                    payload={k: rec[k] for k in ACTUAL_FIELDS})
+                    payload={**{k: rec[k] for k in ACTUAL_FIELDS},
+                             "old": {k: existing.get(k) for k in ACTUAL_FIELDS} if existing else {}})
         saved += 1
     return {"status": "saved", "rows": saved}
