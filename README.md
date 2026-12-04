@@ -113,7 +113,7 @@ notifications). Calculated numbers do not change.
 
 | Variable | Used by | Purpose |
 |---|---|---|
-| `CAPACITY_SECRETS_KEY` | API + worker | 32 random bytes, base64 (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Encrypts feed credentials and Teams webhook URLs (AES-256-GCM). Required for those two features; keep it in your secrets manager |
+| `CAPACITY_SECRETS_KEY` | API + worker | 32 random bytes, base64 (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Encrypts feed credentials, feed URL query strings (e.g. SAS tokens) and Teams webhook URLs (AES-256-GCM). Required for those features; keep it in your secrets manager |
 | `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only); re-save the feeds/webhooks, then remove it |
 | `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
 | `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
@@ -121,6 +121,7 @@ notifications). Calculated numbers do not change.
 | `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (local relay only) |
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
+| `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Settings › People & access |
 | `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30) | API + worker | limits for fetched files |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
 

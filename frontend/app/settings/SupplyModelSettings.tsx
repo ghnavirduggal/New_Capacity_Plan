@@ -64,6 +64,8 @@ type Suggestion = {
   active: number;
   weeks_of_history: number;
   note: string | null;
+  left_before_production?: number;
+  still_in_training_or_nesting?: number;
 };
 
 /** Blank input = not set (null), so "no limit" stays distinguishable from 0. */
@@ -255,9 +257,10 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       {/* ---------------- Tenure attrition ---------------- */}
       <div id="settings-tenure" className="forecast-section-title" style={{ marginTop: 18 }}>Attrition by tenure</div>
       <p className="forecast-muted">
-        New starters leave faster than experienced agents. With bands set, each roster agent (by hire date, else training
-        start) and each new-hire class (from its training start) leaves at the rate of its own tenure band, in training and
-        nesting too. Without bands the flat <em>Planned attrition (annualised %)</em> above is used, so existing plans do not change.
+        New starters leave faster than experienced agents. With bands set, each roster agent (tenure from hire date, else training
+        start) and each new-hire class (tenure from its training start) leaves at the rate of its own tenure band from its
+        production start. Losses in training and nesting are the Throughput Train / Nest % (Supply planning), so they are not counted twice. Without bands
+        the flat <em>Planned attrition (annualised %)</em> above is used, so existing plans do not change.
       </p>
       <div className="seg" role="group" aria-label="Attrition model">
         <button type="button" className={!bandsOn ? "active" : ""} aria-pressed={!bandsOn} disabled={readOnly}
@@ -330,6 +333,12 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
             {suggest ? (
               <div className="sup-suggest" role="region" aria-label="Suggested band rates">
                 <div className="label">Suggested weekly rates ({suggest.leavers} leavers over {suggest.weeks_of_history} weeks, {suggest.active} current agents with hire dates)</div>
+                {suggest.left_before_production || suggest.still_in_training_or_nesting ? (
+                  <p className="forecast-muted sup-small">
+                    Left out: {suggest.left_before_production ?? 0} who left before production and {suggest.still_in_training_or_nesting ?? 0} still
+                    in training or nesting (those losses belong in throughput %).
+                  </p>
+                ) : null}
                 <ul>
                   {suggest.bands.map((b) => (
                     <li key={b.label}>

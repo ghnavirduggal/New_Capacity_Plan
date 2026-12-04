@@ -306,7 +306,11 @@ export default function FeedsSettings() {
                 <label><span className="label">Name</span>
                   <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
                 <label><span className="label">File address (https://)</span>
-                  <input className="input" value={draft.url} onChange={(e) => setDraft({ ...draft, url: e.target.value })} /></label>
+                  <input className="input" value={draft.url} aria-describedby="feed-url-help"
+                    onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
+                  <span id="feed-url-help" className="forecast-muted" style={{ fontSize: 12 }}>
+                    Values after <code>?</code> (e.g. a SAS signature) are stored encrypted and shown as “…”. Leave a “…” as it is to keep the saved value.
+                  </span></label>
                 <label><span className="label">File format</span>
                   <select className="select" value={draft.format} onChange={(e) => setDraft({ ...draft, format: e.target.value })}>
                     {cat.formats.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}

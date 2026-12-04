@@ -6,6 +6,7 @@ import DimensionSettings from "./DimensionSettings";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import FeedsSettings from "./FeedsSettings";
 import NotificationPrefs from "./NotificationPrefs";
+import PeopleSettings from "./PeopleSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
@@ -319,7 +320,7 @@ const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-supply", "Supply planning"], ["settings-tenure", "Attrition by tenure"], ["settings-hiring-limits", "Hiring limits"],
   ["settings-leave", "Leave & training calendar"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
   ["settings-cost", "Cost"], ["settings-dq", "Data-quality checks"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"],
-  ["settings-feeds-section", "Feeds & API keys"], ["settings-notifications", "My notifications"]
+  ["settings-feeds-section", "Feeds & API keys"], ["settings-people", "People & access"], ["settings-notifications", "My notifications"]
 ];
 
 export default function SettingsClient({
@@ -1508,6 +1509,11 @@ export default function SettingsClient({
       <section id="settings-feeds-section" className="section gauravi settings-block">
         <h2>Feeds &amp; API keys</h2>
         <FeedsSettings />
+      </section>
+
+      <section id="settings-people" className="section gauravi settings-block">
+        <h2>People &amp; access</h2>
+        <PeopleSettings />
       </section>
 
       <section id="settings-notifications" className="section gauravi settings-block">
