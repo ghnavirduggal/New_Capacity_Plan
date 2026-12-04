@@ -153,3 +153,58 @@ def test_summary_and_comparison():
     cmp = {c["key"]: c for c in bl.compare_summaries(s, s2)}
     assert cmp["roster.agents"]["change"] == 2 and cmp["roster.agents"]["changed"]
     assert not cmp["classes.count"]["changed"]
+
+
+# ---- Review round 2 -----------------------------------------------------------------
+
+SIX = [MON + dt.timedelta(weeks=i) for i in range(6)]
+
+
+def _sup_inputs(settings):
+    p = plan(end_week=iso(SIX[-1]))
+    return inputs(p, {"bo_shrinkage_pct": 0.3, **settings}, demand_rows=[{"week": iso(w), "productive_fte": 14} for w in SIX],
+                  roster=[{**a, "hire_date": "2029-12-01"} for a in agents(10)])
+
+
+@pytest.mark.parametrize("setting,expected", [
+    ({"leave_allowance_days": 25}, "shrinkage"),
+    ({"training_events": [{"start": iso(SIX[0]), "end": iso(SIX[-1]), "hours_per_week": 4}]}, "shrinkage"),
+    ({"tenure_attrition_bands": [{"from_months": 0, "to_months": None, "rate_pct": 5}]}, "attrition"),
+])
+def test_supply_settings_drift_under_the_right_driver(setting, expected):
+    """R2-6: the leave and training calendar moves the requirement through shrinkage, so its
+    drift is reported as Shrinkage (not 'model settings' / 'hiring classes')."""
+    base, now = _sup_inputs({}), _sup_inputs(setting)
+    res = bl.decompose(bl.thaw_inputs(bl.freeze_inputs(base)), now, compute(base, "week")["upper"], "week")
+    moved = {d["key"]: abs(d["avg_d_req"] or 0) + abs(d["avg_d_sup"] or 0) for d in res["drivers"]}
+    total = sum(moved.values())
+    assert total > 0.1
+    assert moved[expected] >= 0.99 * total, moved
+
+
+def test_settings_driver_mapping():
+    assert bl.settings_driver("leave_phasing_monthly") == "shrinkage"
+    assert bl.settings_driver("training_events") == "shrinkage"
+    assert bl.settings_driver("hiring_max_class_size") == "other"
+    assert bl.settings_driver("tenure_attrition_bands") == "attrition"
+    assert bl.settings_driver("throughput_train_pct") == "classes"     # unchanged
+    assert bl.settings_driver("occupancy_voice") == "model"
+
+
+def test_frozen_inputs_are_clipped_without_changing_numbers():
+    """R2-14: three years of daily history are cut to a year before the plan (+ the plan),
+    and the frozen copy still gives exactly the same grid."""
+    days = [dt.date(2027, 1, 4) + dt.timedelta(days=i) for i in range(3 * 365 + 60)]
+    ts = {"bo_actual": [{"date": iso(d), "items": 900 + (i % 7) * 10, "sut_sec": 600} for i, d in enumerate(days)],
+          "bo_forecast": [{"date": iso(d), "items": 1000, "sut_sec": 600} for d in days]}
+    attr = [{"week": iso(dt.date(2027, 1, 4) + dt.timedelta(weeks=i)), "attrition_pct": 1 + (i % 3)} for i in range(150)]
+    inp = inputs(plan("Volume Based"), {"util_bo": 0.85, "bo_shrinkage_pct": 0.3}, timeseries=ts, attrition_weekly=attr,
+                 roster=agents(20))
+    frozen = bl.freeze_inputs(inp)
+    lo = W0 - dt.timedelta(days=bl.LOOKBACK_DAYS)
+    assert len(frozen["timeseries"]["bo_actual"]) < len(days) / 2
+    assert min(dt.date.fromisoformat(r["date"]) for r in frozen["timeseries"]["bo_actual"]) >= lo
+    assert max(dt.date.fromisoformat(r["date"]) for r in frozen["timeseries"]["bo_forecast"]) <= W1 + dt.timedelta(days=6)
+    assert frozen["attrition_weekly"][-8:] == attr[-8:]
+    for g in ("week", "day", "month"):
+        assert compute(bl.thaw_inputs(frozen), g)["upper"] == compute(inp, g)["upper"]

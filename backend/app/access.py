@@ -7,8 +7,14 @@ column; plans need the whole document to calculate, so these rules are applied
 by the API when such rows are returned to a person:
 
 * rows tagged with a business area the caller holds no role in are left out;
-* personal details (names, employee ids, managers, e-mail) are blanked unless
-  the caller has planner rights in the row's business area.
+* personal details (names, employee ids, managers / supervisors / team leads,
+  e-mail, phone, address, date of birth) are blanked unless the caller has planner
+  rights in the row's business area.
+
+Change history shows roster fields to other readers only from an allowlist of
+fields the calculation uses (ROSTER_SAFE_FIELDS); everything else is hidden.
+Colleague (app user) names are not personal details in this sense: they are shown
+to anyone who can read the plan (approver, owner, note authors), never their e-mail.
 """
 
 from __future__ import annotations
@@ -24,7 +30,24 @@ PII_EXACT = {
     "employeeid", "empid", "staffid", "agentid", "teammanager", "teamleader", "teamlead", "linemanager",
     "manager", "managername", "avp", "phone", "mobile",
 }
-PII_PARTS = ("brid", "email", "fullname", "managerbrid")
+PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supervisor", "lead", "reportsto", "tlname",
+             "phone", "mobile", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal", "emergency",
+             "contactno", "contactnumber", "nextofkin")
+PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor"}
+
+# Roster fields shown in change history to readers without planner rights: the ones
+# the calculation uses (normalised names). Anything else is "(hidden)".
+ROSTER_SAFE_FIELDS = {
+    "role", "position", "jobrole", "ftptstatus", "ftpthours", "workstatus", "currentstatus", "status", "classref",
+    "classreference", "emptype", "businessarea", "bizarea", "subbusinessarea", "subbizarea", "program", "journey",
+    "level3", "lob", "channel", "site", "location", "hiredate", "dateofjoining", "doj", "joiningdate", "trainingstart",
+    "trainingend", "nestingstart", "nestingend", "productionstart", "terminatedate", "terminationdate", "exitdate",
+    "loadate", "backfromloadate", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
+}
+
+
+def is_safe_roster_field(key: Any) -> bool:
+    return _norm(key) in ROSTER_SAFE_FIELDS
 HIDDEN = ""
 
 
@@ -34,7 +57,7 @@ def _norm(key: Any) -> str:
 
 def is_pii_column(key: Any) -> bool:
     k = _norm(key)
-    return k in PII_EXACT or any(p in k for p in PII_PARTS)
+    return k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS)
 
 
 class Access:

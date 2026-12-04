@@ -103,6 +103,10 @@ def create_baseline(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
         raise HTTPException(409, "Plan is locked (history); its last snapshot is already frozen.")
     if not _can_write_plan(db, pid):
         raise HTTPException(403, f"You need planner rights in business area '{plan['business_area']}' to take a baseline.")
+    n = (db.one("SELECT count(*) AS n FROM app.plan_baselines WHERE plan_id = %s AND kind = 'manual'", (pid,)) or {}).get("n") or 0
+    if n >= bl.MAX_MANUAL_BASELINES:
+        raise HTTPException(422, f"This plan already has {bl.MAX_MANUAL_BASELINES} baselines taken by hand (the most allowed). "
+                                 "Ask an admin of the business area to delete ones you no longer need, then try again.")
     return {"status": "saved", "baseline": take_baseline(db, plan, name, "manual", note)}
 
 
@@ -208,7 +212,7 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
     # Only fixed clauses enter the SQL text; every value is a bound parameter.
     rows = db.all(
         "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
-        " COALESCE(NULLIF(u.display_name,''), u.email) AS actor FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
+        " u.display_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
         f" WHERE {' AND '.join(where)} ORDER BY a.at DESC, a.id DESC LIMIT 3000",  # nosec B608
         tuple(params),
     )
@@ -217,6 +221,8 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
     pii = _can_write_plan(db, pid)
     entries, users = [], {}
     for r in rows:
+        # Colleagues are named; their e-mail (contact details) only to planners.
+        r["actor"] = r["display_name"] or (r["email"] if pii else "") or "A colleague"
         if r["plan_id"] is None:
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             if not scope_matches(payload.get("scope"), plan, keys, r["entity_type"]):
@@ -309,13 +315,19 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
     return out
 
 
+def _colleague(name: Any) -> str:
+    """A colleague's name for the shareable PDF pack: never an e-mail address."""
+    n = str(name or "").strip()
+    return "A colleague" if not n or "@" in n else n
+
+
 def _notes(db: Db, plan: dict) -> list[dict]:
     rows = load_table(db, int(plan["id"]), "notes")
     rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
     keys = [str(r.get("user") or "") for r in rows]
     uuids = [k for k in keys if len(k) == 36 and k.count("-") == 4]
     names = user_names(db, uuids) if uuids else {}
-    return [{"when": str(r.get("when") or ""), "user": names.get(str(r.get("user") or ""), str(r.get("user") or "")),
+    return [{"when": str(r.get("when") or ""), "user": _colleague(names.get(str(r.get("user") or ""), str(r.get("user") or ""))),
              "note": str(r.get("note") or "")[:1000]} for r in rows][-20:]
 
 
@@ -368,8 +380,9 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingRe
         "scope": [("Business area", plan["business_area"]), ("Sub business area", plan["sub_business_area"]),
                   ("Channel", plan["channel"]), ("Location", plan["location"]), ("Site", plan["site"]),
                   ("Plan type", plan["plan_type"]), ("Weeks", f"{plan['start_week']} to {plan['end_week']}"),
-                  ("Plan status", plan["status"]), ("Owner", plan.get("owner") or "")],
-        "approval": {"status": appr.get("status") or "draft", "by": (approved or {}).get("actor"),
+                  ("Plan status", plan["status"]), ("Owner", _colleague(plan.get("owner")) if plan.get("owner") else "")],
+        "approval": {"status": appr.get("status") or "draft",
+                     "by": _colleague((approved or {}).get("actor")) if (approved or {}).get("actor") else None,
                      "at": (approved or {}).get("ts"), "note": (approved or {}).get("note")},
         "kpis": _kpis(week["upper"], today),
         "chart": {"periods": sorted(bl.req_supply(week["upper"])[0]), "required": bl.req_supply(week["upper"])[0],
@@ -380,7 +393,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingRe
         "drift": _drift_section(db, plan, decompose=True, fallback=True),
         "notes": _notes(db, plan),
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "generated_by": db.principal.name or db.principal.email,
+        "generated_by": _colleague(db.principal.name),
     }
     data = build_pack(pack)
     db.activity("exported PDF leadership pack", "export", pid)
@@ -436,7 +449,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streaming
         "drift": None,
         "notes": [],
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
-        "generated_by": db.principal.name or db.principal.email,
+        "generated_by": _colleague(db.principal.name),
     }
     data = build_pack(pack)
     db.activity(f"exported PDF leadership pack for {ba}", "export", None, {"business_area": ba})

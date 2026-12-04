@@ -34,16 +34,19 @@ volume     volume uploads (forecast, actual, tactical) and FTE demand, typed
 aht        AHT/SUT in the uploads (rows matched by date and interval; a row
            with no baseline counterpart counts entirely as volume), typed
            AHT/SUT and efficiency
-shrinkage  shrinkage settings, uploaded shrinkage, typed planned shrinkage
+shrinkage  shrinkage settings, uploaded shrinkage, typed planned shrinkage,
+           the leave and training calendar (planned leave %, training events)
 model      occupancy, service level, capacity models, working days,
            interval length and every other requirement setting; holidays;
            typed training %
 roster     the plan roster, shift schedule and typed planned/tactical HC
 classes    new-hire classes, recorded hiring results, training/nesting and
            ramp settings
-attrition  attrition settings and uploads, typed planned attrition
+attrition  attrition settings (flat and tenure bands) and uploads, typed
+           planned attrition
 overtime   typed overtime hours
-other      anything else (budget uploads, typed budgets, seats, ratios)
+other      anything else (budget uploads, typed budgets, seats, ratios, hiring
+           limits, which only the hiring solver uses)
 =========  ==================================================================
 
 Because the order matters for interactions (e.g. a volume rise priced at the
@@ -60,6 +63,7 @@ from typing import Any, Callable
 from .access import mask_row
 from .calc.engine import PlanInputs, compute, shrinkage_rows_for
 from .calc.loader import resolver_from_versions
+from .calc.supply_model import HIRING_LIMIT_KEYS, LEAVE_KEYS, TENURE_KEY, TRAINING_KEY
 from .calc.util import pick, plan_channels, to_date, to_float, to_hhmm
 
 FREEZE_VERSION = 1
@@ -105,6 +109,14 @@ def settings_driver(key: str) -> str:
     k = str(key).lower()
     if k.startswith("alert_"):
         return "other"
+    # Supply-model settings first: the leave and training calendar is shrinkage (the
+    # engine adds it to shrinkage), hiring limits only steer the solver.
+    if k in LEAVE_KEYS or k.startswith("leave_") or k == TRAINING_KEY:
+        return "shrinkage"
+    if k in HIRING_LIMIT_KEYS or k.startswith("hiring_"):
+        return "other"
+    if k == TENURE_KEY:
+        return "attrition"
     if "shrink" in k:
         return "shrinkage"
     if "attrition" in k:
@@ -120,21 +132,46 @@ def settings_driver(key: str) -> str:
 # Freezing inputs
 # ---------------------------------------------------------------------------
 
+# Dated inputs are kept from a year (plus a week) before the plan starts to a week after
+# it ends: the calculation looks back at most a year (same week last year, recent
+# attrition), so drift and the PDF pack give the same numbers from the clipped copy.
+LOOKBACK_DAYS = 371
+MAX_MANUAL_BASELINES = 50
+
+
+def _clip_rows(rows: Any, lo: dt.date | None, hi: dt.date | None, keep_last: int = 0) -> list:
+    if not isinstance(rows, list) or lo is None or hi is None:
+        return rows if isinstance(rows, list) else []
+    keep = set(range(max(len(rows) - keep_last, 0), len(rows)))
+    out = []
+    for i, r in enumerate(rows):
+        d = to_date(pick(r, "date", "week", "week_start", "start_week", "month", "day")) if isinstance(r, dict) else None
+        if d is None or lo <= d <= hi or i in keep:
+            out.append(r)
+    return out
+
+
 def freeze_inputs(inputs: PlanInputs) -> dict:
-    """A JSON-safe copy of everything the calculation needs. Personal details are
-    removed from the roster and shift schedule (the calculation never uses them)."""
+    """A JSON-safe copy of everything the calculation needs, bounded to what it uses:
+    dated rows from a year before the plan to its end (see LOOKBACK_DAYS). Personal
+    details are removed from the roster and shift schedule (the calculation never uses
+    them)."""
     plan = {k: inputs.plan.get(k) for k in PLAN_FIELDS if k in inputs.plan}
+    start, end = to_date(inputs.plan.get("start_week")), to_date(inputs.plan.get("end_week"))
+    lo = start - dt.timedelta(days=LOOKBACK_DAYS) if start else None
+    hi = end + dt.timedelta(days=6) if end else None
     return {
         "v": FREEZE_VERSION,
         "plan": plan,
         "settings_keys": list(inputs.settings_keys),
         "settings_versions": inputs.settings_versions,
-        "timeseries": inputs.timeseries,
-        "demand_rows": inputs.demand_rows,
-        "budget_rows": inputs.budget_rows,
+        "timeseries": {k: _clip_rows(v, lo, hi) for k, v in (inputs.timeseries or {}).items()},
+        "demand_rows": _clip_rows(inputs.demand_rows, lo, hi),
+        "budget_rows": _clip_rows(inputs.budget_rows, lo, hi),
         # Only this plan's shrinkage rows (the upload holds every business area).
         "shrinkage_weekly": shrinkage_rows_for(inputs.plan, plan_channels(inputs.plan.get("channel")), inputs.shrinkage_weekly),
-        "attrition_weekly": inputs.attrition_weekly,
+        # The engine's default rate is the average of the last 8 rows: always kept.
+        "attrition_weekly": _clip_rows(inputs.attrition_weekly, lo, hi, keep_last=8),
         "roster": [mask_row(r) for r in inputs.roster if isinstance(r, dict)],
         "schedule": [mask_row(r) for r in inputs.schedule if isinstance(r, dict)],
         "classes": inputs.classes,

@@ -7,8 +7,10 @@ payloads and turns activity rows back into plain-language entries.
 
 Personal details: roster entries name the employee (employee id or name) and
 may include personal fields. They are shown only to callers with planner rights
-in the plan's business area; everyone else sees "Employee 1, 2 ..." and
-"(hidden)" for personal fields, the same rule as the roster table itself.
+in the plan's business area; everyone else sees "Employee 1, 2 ..." and only the
+fields the calculation uses (role, FT/PT, status, dates, business area ...;
+access.ROSTER_SAFE_FIELDS), with "(hidden)" for every other field (names,
+managers, supervisors, team leads, contact details, ...).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from .access import is_pii_column
+from .access import is_safe_roster_field
 from .calc.util import pick
 
 MAX_DETAILS = 200
@@ -184,7 +186,7 @@ def render(row: dict, can_see_pii: bool) -> dict:
             label = f"{noun} {who}".strip()
             fields = []
             for f in it.get("fields") or []:
-                hide = typ == "roster" and not can_see_pii and is_pii_column(f.get("field"))
+                hide = typ == "roster" and not can_see_pii and not is_safe_roster_field(f.get("field"))
                 old, new = ("(hidden)", "(hidden)") if hide else (_fmt(f.get("old")), _fmt(f.get("new")))
                 fields.append(f"{f.get('field')} {new}" if it.get("op") == "added" else f"{f.get('field')}: {old} → {new}")
             details.append(f"{label} {it.get('op')}" + (f" ({'; '.join(fields)})" if fields else ""))

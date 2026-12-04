@@ -235,3 +235,60 @@ def test_baselines_rls_in_the_database(client, plan):  # noqa: F811
         ctx("gov-out", ["capacity.planner@OtherBA"])
         assert conn.execute("SELECT count(*) AS n FROM app.plan_baselines").fetchone()["n"] == 0
         conn.rollback()
+
+
+# ---- Review round 2 -----------------------------------------------------------------
+
+def test_roster_history_hides_manager_type_fields_from_viewers(client, plan):  # noqa: F811
+    """R2-7: only the fields the calculation uses are shown to viewers / recruiters in the
+    roster history; supervisor, line lead, mobile, personal e-mail ... are hidden."""
+    rows = roster(2, prefix="M")
+    assert client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": plan, "name": "emp", "rows": rows}).status_code == 200
+    rows2 = [{**rows[0], "ftpt_status": "PT", "line_lead": "Lead X", "supervisor": "Sup Y", "tl_name": "TL Z",
+              "mobile": "07700 900000", "personal_email": "zed@home.example", "site_manager": "Boss"}, rows[1]]
+    assert client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": plan, "name": "emp", "rows": rows2}).status_code == 200
+    for who in (VIEWER, HR):
+        blob = str(client.get(f"/api/planning/plan/history?plan_id={plan}&type=roster", headers=who).json()["entries"])
+        for secret in ("Lead X", "Sup Y", "TL Z", "07700", "zed@home", "Boss", "M0"):
+            assert secret not in blob, (secret, blob[:500])
+        assert "ftpt_status: FT → PT" in blob                 # a field the calculation uses stays visible
+    planner = str(client.get(f"/api/planning/plan/history?plan_id={plan}&type=roster", headers=PLANNER).json()["entries"])
+    assert "Sup Y" in planner and "M0" in planner
+
+
+def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  # noqa: F811
+    """R2-7 (product decision): colleague names are shown to anyone who can read the plan;
+    e-mail addresses are contact details and never appear for viewers or in the PDF."""
+    h = client.get(f"/api/planning/plan/history?plan_id={plan}", headers=VIEWER).json()
+    assert "Gov-Admin" in {e["actor"] for e in h["entries"]}
+    assert "@example.test" not in str(h)
+    pytest.importorskip("reportlab")
+    import app.pdf_pack as pp
+
+    captured = {}
+    real = pp.build_pack
+    monkeypatch.setattr(pp, "build_pack", lambda pack: (captured.update(pack), real(pack))[1])
+    client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": plan, "name": "notes", "rows": [
+        {"when": TODAY.isoformat(), "user": "someone@example.test", "note": "check week 2"}]})
+    assert client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan}).status_code == 200
+    assert captured["approval"]["by"] == "Gov-Admin"
+    assert "@" not in str({k: captured[k] for k in ("approval", "notes", "scope", "generated_by")})
+    assert captured["notes"][-1]["user"] == "A colleague"
+
+
+def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811
+    """R2-14: at most 50 baselines taken by hand per plan (approval baselines do not count)."""
+    pool = client.app.state.pool
+    with pool.connection() as conn:
+        conn.execute("SELECT * FROM app.begin_request(%s, %s, 'org-b', %s, %s, %s)",
+                     ("https://idp.example.test/", "gov-planner", "gov-planner", "gov-planner@example.test",
+                      ["capacity.planner@GovBA"]))
+        n = conn.execute("SELECT count(*) AS n FROM app.plan_baselines WHERE plan_id=%s AND kind='manual'", (plan,)).fetchone()["n"]
+        for i in range(50 - n):
+            conn.execute("INSERT INTO app.plan_baselines (plan_id, name, kind) VALUES (%s, %s, 'manual')", (plan, f"filler {i}"))
+    r = client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "one too many"})
+    assert r.status_code == 422 and "50" in r.json()["detail"]
+    # Deleting one makes room again.
+    bid = next(b["id"] for b in baselines(client, plan)["baselines"] if b["name"] == "filler 0")
+    assert client.post("/api/planning/plan/baselines/delete", headers=ADMIN, json={"id": bid}).status_code == 200
+    assert client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "fits"}).status_code == 200
