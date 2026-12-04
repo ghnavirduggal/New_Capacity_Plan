@@ -206,6 +206,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 @router.get("/api/forecast/settings/tenure-suggestions")
 def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
+                       pre_production_weeks: float | None = Query(None, ge=0, le=104),
                        db: Db = Depends(get_db)) -> dict:
     """Suggested weekly leaving rates per tenure band (the planner confirms them).
 
@@ -213,12 +214,27 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     history (raw leaver file) and plan rosters; the agents currently employed by
     tenure come from the plan rosters of this scope (read under the caller's RLS).
     rate = leavers in the band per week of history ÷ (agents in the band now + half the
-    band's leavers)."""
+    band's leavers).
+
+    Tenure bands apply from the production start (losses in training and nesting are
+    the throughput %), so people who left before reaching production are left out, and
+    so are agents still in training or nesting. A row's production start is used when
+    it has one; otherwise anyone whose tenure is within ``pre_production_weeks`` (default:
+    4 training weeks + the scope's nesting weeks, else 2) counts as pre-production."""
     today = dt.date.today()
     since = today - dt.timedelta(weeks=52)
     leavers: list[tuple[dt.date, dt.date]] = []
     active: list[dt.date] = []
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
+    if pre_production_weeks is None:
+        keys = settings_scope_keys("", ba or "", sba or "", channel or "", site or "") if ba else ["global"]
+        nest = to_float(make_settings_resolver(db, keys)(today).get("nesting_weeks"))
+        pre_production_weeks = 4.0 + (nest if nest else 2.0)
+    pre = dt.timedelta(weeks=pre_production_weeks)
+    skipped = {"leavers": 0, "active": 0}
+
+    def in_production(hire: dt.date, when: dt.date, prod: dt.date | None) -> bool:
+        return when >= prod if prod else when - hire > pre
     raw = ds_get(db, "attrition_raw", key) or ds_get(db, "attrition_raw", "global")
     # Tenant-wide leaver files: only rows of business areas the caller can read, and of this BA.
     raw, _ = visible_rows(raw, access(db.principal), ("Business Area", "business area", "business_area", "journey"), mask=False)
@@ -228,8 +244,12 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
             continue
         end = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
         hire = to_date(pick(row, "hire date", "hire_date", "date of joining", "doj", "joining date", "start date"))
+        prod = to_date(pick(row, "production start", "production_start", "production date"))
         if end and hire and since <= end <= today and hire <= end:
-            leavers.append((hire, end))
+            if in_production(hire, end, prod):
+                leavers.append((hire, end))
+            else:
+                skipped["leavers"] += 1
     plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
     for p in plans[:200]:
         emp = load_table(db, int(p["id"]), "emp")
@@ -238,13 +258,19 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
                 continue
             hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "training_start", "production_start"))
             end = to_date(pick(row, "terminate_date", "termination_date"))
+            prod = to_date(pick(row, "production_start"))
             if not hire:
                 continue
             if end and end <= today:
                 if end >= since and hire <= end:
-                    leavers.append((hire, end))
-            else:
+                    if in_production(hire, end, prod):
+                        leavers.append((hire, end))
+                    else:
+                        skipped["leavers"] += 1
+            elif in_production(hire, today, prod):
                 active.append(hire)
+            else:
+                skipped["active"] += 1
     weeks = 52.0
     if leavers:
         weeks = max(min((today - min(e for _, e in leavers)).days / 7.0, 52.0), 1.0)
@@ -254,7 +280,9 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     if not leavers or not active:
         note = ("Not enough history: suggestions need leavers with hire and leaving dates (attrition upload or plan "
                 "rosters) and current agents with hire dates in plan rosters.")
-    return {"bands": rows, "leavers": len(leavers), "active": len(active), "weeks_of_history": round(weeks, 1), "note": note}
+    return {"bands": rows, "leavers": len(leavers), "active": len(active), "weeks_of_history": round(weeks, 1), "note": note,
+            "pre_production_weeks": round(pre_production_weeks, 1), "left_before_production": skipped["leavers"],
+            "still_in_training_or_nesting": skipped["active"]}
 
 
 @router.get("/api/forecast/holidays")

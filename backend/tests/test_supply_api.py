@@ -121,17 +121,23 @@ def test_hiring_solver_respects_site_limits(client, supply_plan):  # noqa: F811
 
 
 def test_tenure_suggestions(client, supply_plan):  # noqa: F811
-    hire_old = (TODAY - dt.timedelta(weeks=60)).isoformat()
-    roster = [{"brid": f"S{i}", "role": "Agent", "hire_date": (TODAY - dt.timedelta(weeks=4)).isoformat()} for i in range(8)]
-    roster += [{"brid": "L1", "role": "Agent", "hire_date": (TODAY - dt.timedelta(weeks=10)).isoformat(),
-                "terminate_date": (TODAY - dt.timedelta(weeks=5)).isoformat()},
-               {"brid": "L2", "role": "Agent", "hire_date": hire_old, "terminate_date": (TODAY - dt.timedelta(weeks=2)).isoformat()}]
+    """Bands apply from production (review R2-10): leavers before production (training /
+    nesting drop-outs, covered by throughput) and agents still ramping up are left out."""
+    wk = lambda n: (TODAY - dt.timedelta(weeks=n)).isoformat()  # noqa: E731
+    roster = [{"brid": f"S{i}", "role": "Agent", "hire_date": wk(8)} for i in range(8)]
+    roster += [{"brid": "L1", "role": "Agent", "hire_date": wk(15), "terminate_date": wk(5)},
+               {"brid": "L2", "role": "Agent", "hire_date": wk(60), "terminate_date": wk(2)},
+               # left in training (production was to start a week ago): a throughput loss
+               {"brid": "L3", "role": "Agent", "hire_date": wk(5), "production_start": wk(1), "terminate_date": wk(3)},
+               # still in training: not exposed to production attrition yet
+               {"brid": "T1", "role": "Agent", "hire_date": wk(1)}]
     assert client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": supply_plan, "name": "emp", "rows": roster}).status_code == 200
     r = client.get("/api/forecast/settings/tenure-suggestions", headers=VIEWER,
                    params={"ba": "SupplyBA", "sba": "Cards", "channel": "Back Office", "site": "Leeds"})
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["leavers"] == 2 and out["active"] == 8
+    assert out["left_before_production"] == 1 and out["still_in_training_or_nesting"] == 1 and out["pre_production_weeks"] == 6
     first = out["bands"][0]
     assert first["leavers"] == 1 and first["active"] == 8 and first["suggested_weekly_pct"] > 0
     # Another business area's planner sees none of this roster (RLS).

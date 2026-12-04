@@ -22,10 +22,13 @@ Plan cost rows (each period = sum of its days, so day, week and month agree):
 
     Supply Cost        = sum over days of FTE in production x daily cost
     Overtime Cost      = overtime hours x overtime hourly rate
-    Hiring Cost        = new hires x cost per hire (on the class start day)
-                         + FTE in training or nesting x daily cost (trainee salary)
+    Hiring Cost        = people hired (early drop-outs included) x cost per hire (on the
+                         class start day) + FTE in training or nesting x daily cost
+                         (trainee salary; drop-outs are not paid)
     Total Cost         = Supply + Overtime + Hiring
-    Cost of FTE Gap    = max(FTE required - projected supply, 0) x daily cost x days
+    Cost of FTE Gap    = sum over days of the week's gap max(FTE required - projected
+                         supply, 0) x daily cost (netted within each week, so a month
+                         is the sum of its weeks' days)
     Budgeted Cost      = budgeted FTE x daily cost x days (where a budget exists)
     Actual Cost        = actual FTE x daily cost x days (periods started)
     Actual vs Budget Cost = Actual Cost - Budgeted Cost
@@ -242,6 +245,7 @@ class CostSeries:
     supply: dict[str, float]                # projected supply FTE per period
     budget_fte: dict[str, float]
     actual_fte: dict[str, float | None]
+    gap_week: dict[dt.date, float] | None = None   # max(required - supply, 0) per week (keyed by Monday)
 
 
 def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
@@ -253,6 +257,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     supply_c = {p: 0.0 for p in ids}
     ot_c = {p: 0.0 for p in ids}
     hire_c = {p: 0.0 for p in ids}
+    gap_c = {p: 0.0 for p in ids}
     for d in cs.days:
         p = cs.period_of(d)
         if p not in priced:
@@ -265,11 +270,14 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         supply_c[p] += cs.production.get(d, 0.0) * rt.daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
         hire_c[p] += cs.trainees.get(d, 0.0) * rt.daily + cs.hires.get(d, 0.0) * rt.per_hire
+        if cs.gap_week is not None:
+            gap_c[p] += cs.gap_week.get(monday(d), 0.0) * rt.daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 
     total = {p: supply_c[p] + ot_c[p] + hire_c[p] for p in ids}
-    gap = {p: max(cs.required.get(p, 0.0) - cs.supply.get(p, 0.0), 0.0) * rate_sum[p] for p in ids}
+    gap = gap_c if cs.gap_week is not None else \
+        {p: max(cs.required.get(p, 0.0) - cs.supply.get(p, 0.0), 0.0) * rate_sum[p] for p in ids}
     budget = {p: (cs.budget_fte[p] * rate_sum[p]) if p in cs.budget_fte else None for p in ids}
     actual = {p: (cs.actual_fte[p] * rate_sum[p]) if cs.actual_fte.get(p) is not None else None for p in ids}
     var = {p: (actual[p] - budget[p]) if actual[p] is not None and budget[p] is not None else None for p in ids}
@@ -304,13 +312,20 @@ def to_reporting(cost: dict | None) -> dict | None:
 # ---------------------------------------------------------------------------
 
 def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], supply: dict[str, float],
-              ft_hours: float, today: dt.date, hiring: dict, training_weeks: int, nesting_weeks: int) -> dict:
+              ft_hours: float, today: dt.date, hiring: dict, training_weeks: int, nesting_weeks: int,
+              planned_ot_hours: dict[str, float] | None = None) -> dict:
     """Cost of closing the plan's shortfall from this week on, four ways.
 
     ``hiring`` is the hiring solver's output for the same weeks (classes, added FTE per
     week after attrition, too-soon weeks). Each option reports its cost, the FTE-weeks
     it covers and the weeks it cannot cover (fully) in time. Nothing is saved.
+
+    Class sizes are starters (sized for throughput and post-production attrition); each
+    class may carry ``trainee_fte_weeks`` (starters x training weeks + those who pass x
+    nesting weeks) for the trainee salary. ``planned_ot_hours`` is the overtime the plan
+    already has per week (included in ``supply``): the overtime cap covers both.
     """
+    planned_ot_hours = planned_ot_hours or {}
     this_w = monday(today)
     idx = {w: i for i, w in enumerate(weeks)}
     future = [w for w in weeks if dt.date.fromisoformat(w) >= this_w]
@@ -341,25 +356,36 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         sw = c["start_week"]
         rs = rates(cfg.settings_for(dt.date.fromisoformat(sw)), ft_hours)
         one_off += c["grads_needed"] * rs.per_hire
-        salary_train += c["grads_needed"] * (rs.weekly or 0.0) * lead
+        salary_train += (to_float(c.get("trainee_fte_weeks")) if to_float(c.get("trainee_fte_weeks")) is not None
+                         else c["grads_needed"] * lead) * (rs.weekly or 0.0)
     for w in weeks:
         if w in added:
             salary_prod += added[w] * weekly(w)
     hire_cost = one_off + salary_train + salary_prod
     hire_opt = _option("hiring", "Hire (new classes)", hire_cost, hire_cov, gap,
                        {"classes": hiring["classes"], "new_hires": sum(c["grads_needed"] for c in hiring["classes"]),
+                        "expected_graduates": r(sum(to_float(c.get("expected_graduates"), c["grads_needed"]) or 0.0
+                                                    for c in hiring["classes"]), 2),
                         "one_off_hiring_cost": r(one_off, 2), "training_and_nesting_salary": r(salary_train, 2),
                         "salary_in_production": r(salary_prod, 2), "lead_weeks": lead,
                         "note": "New hires stay on the payroll to the end of the plan, so their salary after the gap counts too."})
 
     # (b) overtime ---------------------------------------------------------------
-    ot_cap_h = {w: rt[w].max_ot_pct / 100.0 * supply.get(w, 0.0) * ft_hours for w in future}
+    # Total overtime (already planned + suggested) stays within the maximum % of the
+    # contracted (non-overtime) supply hours (review R2-12).
+    ot_cap_h = {}
+    for w in future:
+        planned_h = max(planned_ot_hours.get(w, 0.0), 0.0)
+        contracted_h = max(supply.get(w, 0.0) * ft_hours - planned_h, 0.0)
+        ot_cap_h[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0)
     ot_h = {w: min(gap[w] * ft_hours, ot_cap_h[w]) for w in future}
     ot_cost = sum(ot_h[w] * (rt[w].overtime_hourly or 0.0) for w in future)
     ot_opt = _option("overtime", "Overtime", ot_cost, {w: ot_h[w] / ft_hours for w in future}, gap,
                      {"hours": r(sum(ot_h.values()), 1), "max_overtime_pct": rt[future[0]].max_ot_pct,
                       "hourly_rate": r(rt[future[0]].overtime_hourly, 2),
-                      "note": "Capped at the maximum overtime % of projected supply hours each week."})
+                      "planned_overtime_hours": r(sum(max(planned_ot_hours.get(w, 0.0), 0.0) for w in future), 1),
+                      "note": "Capped at the maximum overtime % of contracted supply hours each week, less overtime "
+                              "already planned."})
 
     # (c) agency -----------------------------------------------------------------
     ag_ok = all(rt[w].agency_hourly is not None for w in future if gap[w] > 0)

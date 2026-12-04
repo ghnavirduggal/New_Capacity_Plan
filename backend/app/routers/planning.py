@@ -945,6 +945,7 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             "earliest_start_week": out["earliest_start_week"],
             "limits": limits.as_dict(), "unclosed": out["unclosed"],
             "summary": {"total_grads": sum(c["grads_needed"] for c in classes), "num_classes": len(classes),
+                        "total_expected_graduates": round(sum(c["expected_graduates"] for c in classes), 2),
                         "weeks_short_before": sum(1 for x in shortfall if x > 0.01),
                         "weeks_short_after": sum(1 for x in residual if x > 0.01),
                         "weeks_too_soon": len(too_soon),
@@ -974,13 +975,16 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     res = compute(inputs, "week")
     req = _series(res["upper"], REQ_METRICS)
     sup = _series(res["upper"], ("Projected Supply HC",))
+    ot_hours = _series(res["tables"].get("fw", []), ("Overtime Hours (#)",))
     weeks = sorted(req)
     if not weeks:
         return {"weeks": []}
     lead = tw + nw
-    # Attrition eroding the new hires: the planner's weekly figure if given; else the
-    # plan's tenure bands (from the class start, so people leave during training and
-    # nesting too); else the plan's own flat planned attrition from production on.
+    # Losses before production are the training / nesting throughput (at the settings in
+    # force on the class start, as the engine applies them). Attrition then erodes the
+    # graduates from production on: the planner's weekly figure if given; else the
+    # plan's tenure bands (tenure counted from the class start, erosion from production,
+    # exactly as the engine does); else the plan's own flat planned attrition.
     typed = to_float(p.get("attrition_weekly_pct"))
     ctx = engine.Ctx(inputs, None)
     model = engine.AttritionModel(ctx)
@@ -996,13 +1000,17 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
         attr_source = "plan"
 
+    def throughput(start: dt.date) -> float:
+        tp_train, tp_nest = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, nw > 0)
+        return tp_train * tp_nest
+
     if attr_source == "tenure":
-        def keep(start: dt.date, _prod: dt.date, week: dt.date) -> float:
+        def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             curve = model.survival(start)
-            return curve.get(week, 1.0) / curve.get(start, 1.0)
+            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12)
     else:
-        def keep(_start: dt.date, prod: dt.date, week: dt.date) -> float:
-            k = 1.0
+        def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
+            k = throughput(start)
             for wj in wk_dates:
                 if prod < wj <= week:
                     k *= 1 - attr_by_week[wj.isoformat()]
@@ -1028,11 +1036,17 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
+    for c in classes:
+        # Class size = starters; this many are expected to reach production.
+        sd = dt.date.fromisoformat(c["start_week"])
+        tp_train, tp_nest = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(sd) or {})}, nw > 0)
+        c["expected_graduates"] = round(c["grads_needed"] * tp_train * tp_nest, 2)
+        c["trainee_fte_weeks"] = round(c["grads_needed"] * tw + c["grads_needed"] * tp_train * nw, 4)
     avg_attr = (sum(attr_by_week.values()) / len(weeks) * 100) if attr_by_week else \
         sum(model.rate(w, today_w) for w in wk_dates) / len(wk_dates)
     return {"weeks": weeks, "req": req, "sup": sup, "shortfall": shortfall, "classes": classes,
             "residual": residual, "too_soon": too_soon, "out": out, "limits": limits, "lead": lead,
-            "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr}
+            "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr, "ot_hours": ot_hours}
 
 
 @router.post("/api/planning/plan/close-gap")
@@ -1055,7 +1069,7 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
               "classes": h["classes"], "too_soon": h["too_soon"]}
     out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
-                    h["tw"], h["nw"])
+                    h["tw"], h["nw"], h["ot_hours"])
     return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
 
 

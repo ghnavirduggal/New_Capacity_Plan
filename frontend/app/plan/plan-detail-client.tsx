@@ -387,6 +387,7 @@ type HiringClass = {
   start_week: string;
   production_week: string;
   grads_needed: number;
+  expected_graduates?: number;
   addresses_week?: string;
   uncoverable_in_time?: boolean;
   start_date?: string;
@@ -404,6 +405,7 @@ type HiringPlan = {
   classes?: HiringClass[];
   summary?: {
     total_grads?: number;
+    total_expected_graduates?: number;
     num_classes?: number;
     weeks_short_before?: number;
     weeks_short_after?: number;
@@ -4266,7 +4268,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <strong>{hiringPlan.summary?.weeks_short_after ?? 0}</strong>
                       </span>
                       <span>
-                        Total grads: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
+                        Starters: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
+                        {hiringPlan.summary?.total_expected_graduates != null &&
+                        hiringPlan.summary.total_expected_graduates !== hiringPlan.summary.total_grads ? (
+                          <> (expected graduates <strong>{hiringPlan.summary.total_expected_graduates}</strong>)</>
+                        ) : null}
                       </span>
                       <span>
                         Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
@@ -4285,7 +4291,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       ) : null}
                       {hiringPlan.attrition_source === "tenure" ? (
                         <span>
-                          Attrition: <strong>tenure bands</strong> (class sizes include people expected to leave in training and nesting)
+                          Attrition: <strong>tenure bands</strong> from production start (class sizes allow for training and
+                          nesting throughput, then for leavers by tenure)
                         </span>
                       ) : null}
                     </div>
@@ -4309,6 +4316,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                               <th>Start date</th>
                               <th>Production week</th>
                               <th className="num">Starters</th>
+                              <th className="num">Expected graduates</th>
                               <th>Notes</th>
                             </tr>
                           </thead>
@@ -4318,6 +4326,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                 <td>{c.start_date || c.start_week}</td>
                                 <td>{c.production_week}</td>
                                 <td className="num">{c.grads_needed}</td>
+                                <td className="num">{c.expected_graduates ?? c.grads_needed}</td>
                                 <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
                               </tr>
                             ))}

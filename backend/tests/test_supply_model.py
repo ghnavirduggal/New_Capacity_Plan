@@ -108,14 +108,37 @@ def test_twenty_new_hires_three_pct_for_13_weeks_then_one_pct():
     assert res["meta"]["tenure_attrition"] is True
 
 
-def test_tenure_attrition_applies_during_training():
-    """A class in training for 2 weeks: tenure attrition erodes it in training too.
-    W1 in training: 20 × 0.97 = 19.4 (flat attrition never touches trainees)."""
+def test_tenure_attrition_starts_at_production():
+    """Review R2-10: throughput covers losses in training and nesting; tenure-band
+    attrition erodes from the production start (tenure still counted from the class
+    start for the band). A class in training for 2 weeks keeps all 20 in training."""
     res = compute(inputs(plan(), {"tenure_attrition_bands": BANDS},
                          classes=[cls(training_end=None, training_weeks=2)]))
-    assert row(res, "train", "In Training (#)")[iso(W[1])] == pytest.approx(19.4)
+    assert row(res, "train", "In Training (#)")[iso(W[1])] == pytest.approx(20)
     flat = compute(inputs(plan(), {"planned_attrition_annual_pct": 156}, classes=[cls(training_end=None, training_weeks=2)]))
     assert row(flat, "train", "In Training (#)")[iso(W[1])] == pytest.approx(20)
+
+
+def test_tenure_and_throughput_do_not_double_count():
+    """Class of 20 starting Mon W0, 4 training weeks (W0–W3), no nesting, production from
+    Mon W4; 80% training throughput; 0–3 m at 3%/week, then 1%/week.
+      W4  = 20 × 0.8               = 16          (production start: not eroded)
+      W5  = 16 × 0.97              = 15.52       (tenure week 5, band 0–3 m)
+      W6  = 16 × 0.97²             = 15.0544     (red team saw 13.74 = 20 × 0.97^5 × 0.8)
+      W13 = 16 × 0.97^9            = 12.1637
+      W14 = 16 × 0.97^9 × 0.99     = 12.0421     (tenure week 14: band 3–6 m although only
+                                                  10 weeks in production)"""
+    c = cls(training_end=None, training_weeks=4)
+    res = compute(inputs(plan(), {"tenure_attrition_bands": BANDS, "throughput_train_pct": 80}, classes=[c]))
+    sup = row(res, "upper", "Projected Supply HC")
+    assert row(res, "train", "In Training (#)")[iso(W[3])] == pytest.approx(20)
+    assert sup[iso(W[4])] == pytest.approx(16)
+    assert sup[iso(W[5])] == pytest.approx(15.52)
+    assert sup[iso(W[6])] == pytest.approx(15.0544, abs=0.01)
+    assert sup[iso(W[13])] == pytest.approx(16 * 0.97 ** 9, abs=0.01)
+    assert sup[iso(W[14])] == pytest.approx(16 * 0.97 ** 9 * 0.99, abs=0.01)
+    assert row(res, "attr", "Leavers 0–3 m tenure (#)")[iso(W[5])] == pytest.approx(0.48)
+    assert row(res, "attr", "Leavers 0–3 m tenure (#)").get(iso(W[4])) in (None, 0, 0.0)
 
 
 def test_roster_agents_by_hire_date():

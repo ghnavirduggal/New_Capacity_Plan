@@ -960,6 +960,16 @@ class Supply:
 HIRES_EVENT = "_hires"
 
 
+def class_throughput(s: dict, has_nesting: bool) -> tuple[float, float]:
+    """(training pass rate, nesting retention) as fractions for a class starting under
+    settings ``s``. Throughput covers ALL losses before production; attrition (flat or
+    by tenure band) applies from the production start. Shared by the engine and the
+    hiring solver so the two can never disagree."""
+    tp_train = min(max((to_float(s.get("throughput_train_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
+    tp_nest = min(max((to_float(s.get("throughput_nest_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
+    return tp_train, (tp_nest if has_nesting else 1.0)
+
+
 def _role(row: dict) -> str:
     return str(pick(row, "role", "position", "job_role") or "agent").strip().lower()
 
@@ -1149,7 +1159,9 @@ def build_supply(ctx: Ctx) -> Supply:
         survival[d] = f
 
     # Tenure attrition: every cohort (roster agent by hire date, new-hire class by its
-    # training start) erodes at the rate of its own tenure band, in every phase.
+    # training start) erodes at the rate of its own tenure band (tenure counted from
+    # hire), from its PRODUCTION start: losses in training and nesting are what the
+    # throughput % covers, so they are not counted twice (review R2-10).
     tenure = model.tenure_on
     hc_before: dict[dt.date, float] = {}
 
@@ -1207,9 +1219,12 @@ def build_supply(ctx: Ctx) -> Supply:
         is_tl = any(k in role for k in ("team leader", "team lead", "tl", "manager", "supervisor"))
         is_sme = "sme" in role
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
+        base_k = None   # tenure: survival at the production start of an agent still ramping up
         if tenure:
             hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "joining_date")) or tr_s or ne_s or prod_s
             surv, leave = cohort(hire)
+            if prod_s and (tr_s or ne_s):
+                base_k = max(surv(prod_s), 1e-12)
         else:
             surv, leave = (lambda d: survival[d]), None
         for d in days:
@@ -1225,10 +1240,17 @@ def build_supply(ctx: Ctx) -> Supply:
                 continue
             if is_sme:
                 add(sup.sme, d, weight)
-            # Flat attrition erodes agents in production only; tenure attrition every phase.
-            k = surv(d) if tenure else 1.0
-            if leave:
-                leave(d, weight)
+            # Attrition erodes agents in production only (flat and tenure alike) when the
+            # production start is known; tenure without one erodes every phase.
+            ramping = bool(prod_s and d < prod_s)
+            if tenure and base_k is not None:
+                k = 1.0 if ramping else surv(d) / base_k
+                if leave and not ramping and monday(d) > monday(prod_s):
+                    leave(d, weight / base_k)
+            else:
+                k = surv(d) if tenure else 1.0
+                if leave:
+                    leave(d, weight)
             if tr_s and d >= tr_s and (tr_e is None or d <= tr_e) and not (ne_s and d >= ne_s):
                 add(sup.training, d, weight * k)
                 continue
@@ -1239,7 +1261,7 @@ def build_supply(ctx: Ctx) -> Supply:
                 continue
             if d <= today:
                 add(sup.actual_hc, d, weight)
-            k = surv(d)
+            k = surv(d) / base_k if (tenure and base_k is not None) else surv(d)
             add(sup.production, d, weight * k)
             add(sup.hc_no_attr, d, weight)
             loss = _sda_loss(ctx, d, prod_s)
@@ -1263,6 +1285,11 @@ def build_supply(ctx: Ctx) -> Supply:
             continue
         if joined is not None:
             _event(sup, "Actual New Hire HC (#)", to_date(c.get("_join_date")) or tr_s, joined)
+        # Cost per hire is spent on everyone hired, early drop-outs included (R2-13);
+        # supply and trainee pay use the people who stayed (n).
+        hired = joined if joined is not None else planned
+        if hired > 0:
+            _event(sup, HIRES_EVENT, tr_s, hired)
         if n <= 0:
             if planned > 0:
                 _event(sup, "Planned New Hire HC (#)", tr_s, planned)
@@ -1270,36 +1297,32 @@ def build_supply(ctx: Ctx) -> Supply:
         weight = _fte_weight(ctx, {}, c.get("emp_type")) * n
         s = ctx.settings(tr_s)
         tr_s, tr_e, ne_s, ne_e, prod_s = _class_dates(ctx, c)  # type: ignore[misc]
-        tp_train = min(max((to_float(s.get("throughput_train_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
-        tp_nest = min(max((to_float(s.get("throughput_nest_pct"), 100.0) or 100.0) / 100.0, 0.0), 1.0)
+        tp_train, tp_nest = class_throughput(s, bool(ne_e))
         _event(sup, "Planned New Hire HC (#)", tr_s, planned)
         _event(sup, "Training Start (#)", tr_s, n)
-        _event(sup, HIRES_EVENT, tr_s, n)
         _event(sup, "Training End (#)", tr_e, n * tp_train)
         if ne_e:
             _event(sup, "Nesting Start (#)", ne_s, n * tp_train)
             _event(sup, "Nesting End (#)", ne_e, n * tp_train * tp_nest)
         surv, leave = cohort(tr_s) if tenure else ((lambda d: 1.0), None)
+        # Tenure months count from the class start (band choice); the erosion starts at
+        # production: survival is re-based on the production start.
+        base_k = max(surv(prod_s), 1e-12) if tenure else 1.0
         for d in days:
             if d < tr_s:
                 continue
-            k = surv(d)
             if d <= tr_e:
-                if leave:
-                    leave(d, weight)
-                add(sup.training, d, weight * k)
+                add(sup.training, d, weight)
             elif ne_e and d <= ne_e:
-                if leave:
-                    leave(d, weight * tp_train)
-                add(sup.nesting, d, weight * tp_train * k)
-                add(sup.nesting_eff, d, weight * tp_train * k * _nesting_productivity(ctx, d, ne_s))
+                add(sup.nesting, d, weight * tp_train)
+                add(sup.nesting_eff, d, weight * tp_train * _nesting_productivity(ctx, d, ne_s))
                 add(sup.hc_no_attr, d, weight * tp_train)
             elif d >= prod_s:
-                base = weight * tp_train * (tp_nest if ne_e else 1.0)
+                base = weight * tp_train * tp_nest
                 if tenure:
-                    if leave:
-                        leave(d, base)
-                    prod_fte = base * k
+                    if leave and monday(d) > monday(prod_s):
+                        leave(d, base / base_k)
+                    prod_fte = base * surv(d) / base_k
                 else:
                     prod_fte = base * survival[d] / max(survival.get(prod_s, 1.0), 1e-9)
                 add(sup.production, d, prod_fte)
@@ -1828,13 +1851,28 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                  "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings()},
     }
     if inputs.cost is not None:
+        # The FTE gap is netted within each week (the plan's unit) and costed on every
+        # day of that week, so day, week and month totals agree (review R2-2).
+        wids = period_ids(ctx.span, "week")
+        req_w = req_total if grain == "week" else _fte(_sum(total_hours, wids, "week"), ctx, "week")
+        sup_w = supply if grain == "week" else _week_supply(ctx, sup, ot_day, wids)
+        gap_week = {dt.date.fromisoformat(w): max(req_w.get(w, 0.0) - sup_w.get(w, 0.0), 0.0) for w in wids}
         out["cost"] = plan_cost(inputs.cost, CostSeries(
             days=ctx.span.days, period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
             production=sup.production,
             trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
             hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day, required=req_total, supply=supply,
-            budget_fte=budget_fte, actual_fte=actual_fte))
+            budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week))
     return out
+
+
+def _week_supply(ctx: Ctx, sup: Supply, ot_day: dict[dt.date, float], wids: list[str]) -> dict[str, float]:
+    """Projected supply FTE per week (as the week grain computes it)."""
+    ot_hours = _sum(ot_day, wids, "week")
+    production = _mean(sup.production, ctx, wids, "week")
+    nesting_eff = _mean(sup.nesting_eff, ctx, wids, "week")
+    sda_loss = _mean(sup.sda_loss, ctx, wids, "week")
+    return {p: max(production[p] - sda_loss[p], 0.0) + nesting_eff[p] + ot_hours[p] / ctx.paid_hours(p, "week") for p in wids}
 
 
 def _pdate(p: str) -> dt.date:

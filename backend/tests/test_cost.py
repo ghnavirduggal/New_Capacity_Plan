@@ -193,3 +193,139 @@ def test_close_the_gap_hiring_too_late_and_not_configured():
     assert opt["agency"]["fte_weeks_covered"] == 40          # 10 FTE x 4 weeks, available at once
     none = CostConfig(make_resolver({}, ["global"]), as_of=dt.date(2030, 1, 1))
     assert close_gap(none, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2)["status"] == "not_configured"
+
+
+# ---- Review round 2 -----------------------------------------------------------------
+
+def test_gap_cost_agrees_at_day_week_and_month():
+    """R2-2: 4 weeks across a month boundary (21 Jan - 17 Feb 2030), 20 FTE required, 10 in
+    supply, 36,400 a year (100 a day). The 10-FTE gap is netted within each week and
+    costed on all 7 days: 10 x 100 x 28 days = 28,000 at every grain (day grain gave
+    20,000 before, because weekend days have no requirement)."""
+    weeks = [dt.date(2030, 1, 21) + dt.timedelta(weeks=i) for i in range(4)]
+    versions = {"global": [{"effective_date": "2029-01-01", "settings": {"reporting_currency": "GBP", "annual_cost_per_fte": 36400}}]}
+    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    plan = {"plan_type": "FTE Demand Based", "start_week": iso(weeks[0]), "end_week": iso(weeks[-1]), "channel": "Back Office",
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+    s = {"bo_shrinkage_pct": 0.3, "shrinkage_pct": 0.3}
+
+    def inp():
+        return PlanInputs(plan=plan, settings_for=lambda d: s, demand_rows=[{"week": iso(w), "productive_fte": 14} for w in weeks],
+                          roster=[{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(10)], cost=c)
+    tot = {}
+    for g in ("day", "week", "month"):
+        row = crow(compute(inp(), g), "Cost of FTE Gap")
+        tot[g] = sum(v for k, v in row.items() if k != "metric" and v is not None)
+    assert tot["day"] == pytest.approx(28000) and tot["week"] == pytest.approx(28000) and tot["month"] == pytest.approx(28000)
+    # January holds 21 Jan - 3 Feb minus 1-3 Feb: 11 days x 10 x 100 = 11,000; February 17 days = 17,000.
+    month = crow(compute(inp(), "month"), "Cost of FTE Gap")
+    assert month["2030-01-01"] == pytest.approx(11000) and month["2030-02-01"] == pytest.approx(17000)
+
+
+def test_gap_cost_month_is_the_sum_of_its_weeks():
+    """A surplus week no longer hides a short week of the same month: W0 has 8 FTE short,
+    W1 is 8 FTE over. Month = W0's gap only (8 x 700 = 5,600), not max(0, 0) = 0."""
+    inp = plan_inputs(cfg(**RATES))
+    inp.classes, inp.overrides = [], {}
+    inp.demand_rows = [{"week": iso(W0), "productive_fte": 12.6}, {"week": iso(W1), "productive_fte": 1.4}]   # 18 and 2 FTE
+    week = crow(compute(inp, "week"), "Cost of FTE Gap")
+    assert week[iso(W0)] == pytest.approx(5600) and week[iso(W1)] == pytest.approx(0)
+    assert crow(compute(inp, "month"), "Cost of FTE Gap")["2030-01-01"] == pytest.approx(5600)
+
+
+def test_cost_per_hire_counts_early_dropouts():
+    """R2-13: a class with HR results joined 20, early drop-outs 5. Cost per hire is spent on
+    all 20 (20 x 1,000 = 20,000 one-off); trainee pay and supply use the 15 who stayed:
+    W0 trainee pay = 15 x 7 x 100 = 10,500, so Hiring Cost W0 = 30,500."""
+    inp = plan_inputs(cfg(**RATES))
+    inp.overrides = {}
+    inp.classes = [{"class_reference": "C1", "training_start": iso(W0), "training_weeks": 1, "nesting_weeks": 0, "grads_needed": 2,
+                    "_joined": 20, "_early_dropouts": 5}]
+    res = compute(inp, "week")
+    assert crow(res, "Hiring Cost")[iso(W0)] == pytest.approx(20000 + 10500)
+    # Everyone dropped out: the recruiting cost is still spent.
+    inp.classes[0]["_early_dropouts"] = 20
+    assert crow(compute(inp, "week"), "Hiring Cost")[iso(W0)] == pytest.approx(20000)
+
+
+def _gap_case(planned_ot):
+    this_w = dt.date(2029, 12, 31)
+    weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 3)]
+    # 10 FTE contracted + planned overtime (as FTE) in supply; 20 required.
+    sup = {w: 10.0 + planned_ot / 40.0 for w in weeks}
+    req = {w: 20.0 for w in weeks}
+    versions = {"global": [{"effective_date": "2029-01-01", "settings": {**RATES, "max_overtime_pct": 10}}]}
+    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    solved = hiring_solver.solve(weeks, req, sup, {w: 0.0 for w in weeks}, 6, 0.0, this_w)
+    out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2, {w: planned_ot for w in weeks})
+    return {o["key"]: o for o in out["options"]}["overtime"]
+
+
+def test_overtime_cap_includes_overtime_already_planned():
+    """R2-12: 10 FTE contracted = 400 h a week, max 10% = 40 h of overtime in total.
+    80 h already planned -> no extra overtime (was 10% x 12 x 40 = 48 h on top);
+    20 h planned -> 20 h extra."""
+    assert _gap_case(80)["detail"]["hours"] == 0
+    assert _gap_case(20)["detail"]["hours"] == pytest.approx(2 * 20)
+    assert _gap_case(0)["detail"]["hours"] == pytest.approx(2 * 40)
+
+
+# ---- R2-9 / R2-10: the solver sizes classes for throughput and production attrition ----
+
+def _solver_plan(extra):
+    from app.domain import auto_dates
+    from app.routers.planning import REQ_METRICS, _series, _solve_hiring_plan
+
+    weeks = [dt.date(2030, 1, 7) + dt.timedelta(weeks=i) for i in range(20)]
+    plan = {"id": 1, "plan_type": "FTE Demand Based", "start_week": iso(weeks[0]), "end_week": iso(weeks[-1]),
+            "channel": "Back Office", "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+    s = {"bo_shrinkage_pct": 0.3, "nesting_weeks": 2, **extra}
+
+    def mk(classes):
+        return PlanInputs(plan=plan, settings_for=lambda d: s,
+                          demand_rows=[{"week": iso(w), "productive_fte": (14 if i < 10 else 28)} for i, w in enumerate(weeks)],
+                          roster=[{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(20)], classes=classes)
+    h = _solve_hiring_plan(mk([]), {"training_weeks": 4, "nesting_weeks": 2}, no_buffer=True)
+    cls = [auto_dates({"class_reference": f"C{i}", "status": "tentative", "emp_type": "full-time", "grads_needed": c["grads_needed"],
+                       "training_weeks": 4, "nesting_weeks": 2, "training_start": c.get("start_date") or c["start_week"],
+                       "training_end": "", "nesting_start": "", "nesting_end": "", "production_start": ""})
+           for i, c in enumerate(h["classes"])]
+    res = compute(mk(cls), "week")
+    req, sup = _series(res["upper"], REQ_METRICS), _series(res["upper"], ("Projected Supply HC",))
+    after = [max(req[w] - sup.get(w, 0.0), 0.0) for w in sorted(req)]
+    return h, after
+
+
+@pytest.mark.parametrize("extra,starters", [
+    ({}, [20]),                                                            # control: 20 short from week 11, 100% throughput
+    ({"throughput_train_pct": 80, "throughput_nest_pct": 90}, [28]),       # 20 / (0.8 x 0.9) = 27.8 -> 28 starters
+    ({"throughput_train_pct": 80, "tenure_attrition_bands": [{"from_months": 0, "to_months": 3, "rate_pct": 2},
+                                                             {"from_months": 3, "to_months": None, "rate_pct": 0}]}, None),
+])
+def test_solver_classes_close_the_gap_once_applied(extra, starters):
+    """Requirement steps from 20 to 40 FTE in week 11 with 20 on the roster. The solver's
+    classes, applied to the plan, leave no gap (red team: 5.6 FTE short every week with
+    80%/90% throughput, because the solver ignored throughput)."""
+    h, after = _solver_plan(extra)
+    if starters is not None:
+        assert [c["grads_needed"] for c in h["classes"]][:1] == starters
+    assert max(h["residual"]) < 0.01
+    assert max(after) < 0.05, after
+    for c in h["classes"]:
+        tp = (extra.get("throughput_train_pct", 100) / 100) * (extra.get("throughput_nest_pct", 100) / 100)
+        assert c["expected_graduates"] == pytest.approx(c["grads_needed"] * tp, abs=0.01)
+
+
+def test_close_the_gap_prices_the_starters():
+    """Close-the-gap prices the solver's starters: 28 x cost per hire, and trainee pay for
+    28 x 4 training weeks + 28 x 0.8 x 2 nesting weeks = 156.8 FTE-weeks."""
+    h, _ = _solver_plan({"throughput_train_pct": 80, "throughput_nest_pct": 90})
+    versions = {"global": [{"effective_date": "2029-01-01", "settings": {**RATES, "agency_cost_per_hour": 24}}]}
+    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"], "classes": h["classes"],
+              "too_soon": h["too_soon"]}
+    out = close_gap(c, h["weeks"], h["req"], h["sup"], 40, dt.date(2030, 1, 1), solved, h["tw"], h["nw"], h["ot_hours"])
+    hire = next(o for o in out["options"] if o["key"] == "hiring")["detail"]
+    assert hire["new_hires"] == 28 and hire["expected_graduates"] == pytest.approx(20.16)
+    assert hire["one_off_hiring_cost"] == pytest.approx(28000)
+    assert hire["training_and_nesting_salary"] == pytest.approx(156.8 * 700, abs=0.01)

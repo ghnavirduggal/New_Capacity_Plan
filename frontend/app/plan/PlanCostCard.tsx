@@ -259,14 +259,15 @@ function OptionDetail({ o, currency }: { o: GapOption; currency: string }) {
   if (o.key === "hiring") {
     return (
       <span className="forecast-muted">
-        {d.new_hires ?? 0} new hire{d.new_hires === 1 ? "" : "s"} in {(d.classes ?? []).length} class{(d.classes ?? []).length === 1 ? "" : "es"}
+        {d.new_hires ?? 0} new hire{d.new_hires === 1 ? "" : "s"}
+        {d.expected_graduates != null && d.expected_graduates !== d.new_hires ? ` (${d.expected_graduates} expected to reach production)` : ""} in {(d.classes ?? []).length} class{(d.classes ?? []).length === 1 ? "" : "es"}
         {(d.classes ?? []).length ? ` (first starts ${fmtWeek(d.classes[0].start_week)})` : ""}: hiring {fmtMoney(d.one_off_hiring_cost, currency)},
         training + nesting pay {fmtMoney(d.training_and_nesting_salary, currency)}, pay in production {fmtMoney(d.salary_in_production, currency)}.
       </span>
     );
   }
   if (o.key === "overtime") {
-    return <span className="forecast-muted">{(d.hours ?? 0).toLocaleString()} h at {fmtMoney(d.hourly_rate, currency, 2)}/h, capped at {d.max_overtime_pct}% of supply hours.</span>;
+    return <span className="forecast-muted">{(d.hours ?? 0).toLocaleString()} h at {fmtMoney(d.hourly_rate, currency, 2)}/h, capped at {d.max_overtime_pct}% of contracted hours{d.planned_overtime_hours ? `, less ${Number(d.planned_overtime_hours).toLocaleString()} h already planned` : ""}.</span>;
   }
   if (o.key === "agency") {
     return <span className="forecast-muted">{(d.hours ?? 0).toLocaleString()} h at {fmtMoney(d.hourly_rate, currency, 2)}/h{d.lead_weeks ? `, from ${d.lead_weeks} weeks out` : ""}.</span>;
