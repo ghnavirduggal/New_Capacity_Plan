@@ -7,6 +7,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
+from .cost import CostConfig, cost_scope_keys, make_resolver
 from .engine import INPUT_METRICS, PlanInputs
 from .util import channel_kind, plan_channels, to_date
 
@@ -32,8 +33,8 @@ def _versions(db: Db, key: str) -> list[dict]:
     return sorted((r for r in rows if isinstance(r, dict)), key=lambda r: str(r.get("effective_date") or ""))
 
 
-def make_settings_resolver(db: Db, keys: list[str]):
-    """Return f(date) -> merged settings effective on that date (cached per key)."""
+def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
+    """Effective-dated settings versions per scope key (sorted by effective date)."""
     versions = {k: _versions(db, k) for k in keys}
     # Also allow case-insensitive scope matches (uploads are free text).
     if len(keys) > 2:
@@ -43,6 +44,11 @@ def make_settings_resolver(db: Db, keys: list[str]):
             k = wanted.get(norm_key(row["scope_key"]))
             if k and not versions.get(k) and isinstance(row["rows"], list):
                 versions[k] = sorted(row["rows"], key=lambda r: str(r.get("effective_date") or ""))
+    return versions
+
+
+def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
+    """Return f(date) -> merged settings effective on that date."""
 
     def resolve(d: dt.date) -> dict:
         merged: dict[str, Any] = {}
@@ -62,6 +68,11 @@ def make_settings_resolver(db: Db, keys: list[str]):
         return merged
 
     return resolve
+
+
+def make_settings_resolver(db: Db, keys: list[str]):
+    """Return f(date) -> merged settings effective on that date."""
+    return resolver_from_versions(keys, settings_versions(db, keys))
 
 
 # ---------------------------------------------------------------------------
@@ -129,11 +140,26 @@ def schedule_rows_for(plan: dict, rows: list[dict]) -> list[dict]:
     return out
 
 
-def load_inputs(db: Db, plan: dict) -> PlanInputs:
+def cost_config_for(db: Db, plan: dict) -> CostConfig:
+    """Cost settings for a plan. Read under RLS (migration 007): someone without planner
+    rights in the plan's business area reads no rows, so their plan has no costs."""
+    keys = cost_scope_keys(plan)
+    wanted = {norm_key(k): k for k in keys}
+    versions: dict[str, list[dict]] = {}
+    for row in db.all("SELECT scope_key, versions FROM app.cost_settings"):
+        k = wanted.get(norm_key(row["scope_key"]))
+        if k and isinstance(row["versions"], list):
+            versions[k] = row["versions"]
+    return CostConfig(make_resolver(versions, keys))
+
+
+def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
+    """``with_cost``: also price the plan (only for callers allowed to see costs)."""
     pid = int(plan["id"])
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-    resolver = make_settings_resolver(db, keys)
+    versions = settings_versions(db, keys)
+    resolver = resolver_from_versions(keys, versions)
     timeseries: dict[str, list[dict]] = {}
     demand: list[dict] = []
     for ch in plan_channels(plan.get("channel")):
@@ -188,4 +214,7 @@ def load_inputs(db: Db, plan: dict) -> PlanInputs:
         classes=classes if isinstance(classes, list) else [],
         holidays=holidays,
         overrides=overrides_for(db, pid),
+        cost=cost_config_for(db, plan) if with_cost else None,
+        settings_keys=keys,
+        settings_versions=versions,
     )

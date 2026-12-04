@@ -163,6 +163,11 @@ tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<
                                                         fte_demand, budget, headcount, roster,
                                                         new_hire, shrinkage, attrition, registries
 tenants ─< activity (feed)          audit_log (append-only, trigger-written)
+tenants ─< cost_settings (scope_key, versions jsonb)   planners/admins only (migration 007)
+plans ─< plan_baselines (kind approval|manual, outputs, inputs, summary; immutable)
+tenants ─< api_keys (hash only) · data_feeds (encrypted credentials) ─< feed_runs
+tenants ─< dq_results (kind, scope_key, status, issues)
+users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification_outbox
 ```
 
 * **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
@@ -196,7 +201,8 @@ at that grain or any coarser one.
 **Supply** is a daily FTE built from:
 * the plan roster (part-timers weighted, LOA and leavers excluded, team leaders counted separately);
 * new-hire classes moving through training → nesting (nesting productivity curve) → production,
-  with training and nesting throughput;
+  with training and nesting throughput (the only losses before production: attrition, flat or by
+  tenure, starts at the production start; `engine.class_throughput` is shared with the hiring solver);
 * planned attrition on future weeks (plan override, then settings annual % ÷ 52, then the uploaded
   history);
 * tactical HC overrides, which re-base the projection;
@@ -209,6 +215,33 @@ flat weekly requirement reads the same in every month.
 supplied. If the file carries its own shrinkage %, both figures are kept as given. Otherwise the other
 figure is derived inside each plan from that plan's effective-dated Settings shrinkage, so a Settings
 change flows straight into the plan.
+
+**Supply model upgrades** (`backend/app/calc/supply_model.py`, all stored as ordinary effective-dated settings
+under the existing `datasets` RLS, so no new table or migration; BA/site scopes need planner rights in that BA,
+global/location scopes a tenant admin; `POST /api/forecast/settings` rejects malformed values with 422 and reasons):
+* *Attrition by tenure* (`tenure_attrition_bands`): weekly (or annual ÷ 52) rates per band, months → weeks at 52/12.
+  Each cohort (roster agent by hire date, else first phase date, else longest-serving band; class by training start)
+  erodes on each Monday after today at its band's rate for tenure week k (tenure counted from hire / class start),
+  from its production start: survival is re-based on the production start, because losses in training and
+  nesting are the throughput % (no double counting). Agents without a known production start erode in every
+  phase as before. Tenure suggestions leave out leavers before production and agents still ramping up. A typed weekly
+  "Planned Attrition %" overrides the bands for that week; the what-if attrition dial adds to every band. No bands =
+  the flat model, unchanged. The Attrition grid adds leavers by band and HC before/after attrition.
+* *Leave and training calendar* (`leave_*`, `training_events`): the allowance is placed on working, non-holiday days of
+  the leave year by weight (monthly phasing × peak multiplier, 0 in blackouts), with an optional daily cap
+  (water-filling; unplaceable days are warned about). Weekly Planned Leave % = leave days ÷ working days per week;
+  Training % = Σ hours × share × covered working days ÷ week working days ÷ FT hours. With a calendar, planned
+  shrinkage = channel % (now "other") + leave + training; without one, the flat % as before.
+* *Hiring limits* (`hiring_*`): the hiring solver (`solve_hiring`) respects trainer capacity (trainees and classes in
+  training at once), classroom seats, class size min/max, weeks between starts, recruiting lead time, start weekdays and
+  blackout weeks, counting existing classes; it moves classes earlier or splits them, and reports each unclosed week
+  range with the binding constraint. Classes are sized as starters: keep(start, prod, week) = training ×
+  nesting throughput at the class start × attrition survival from production (typed %, tenure bands re-based at
+  production, or the plan's flat rate), so applied classes close the gap; each class reports expected graduates
+  and trainee FTE-weeks, which close-the-gap prices.
+* Read-only helpers: `POST /api/forecast/settings/supply-preview` (tenure curve, weekly leave/training %, warnings) and
+  `GET /api/forecast/settings/tenure-suggestions` (aggregated counts only, under the caller's RLS; tenant-wide leaver
+  rows filtered to readable business areas).
 
 **Settings effective dating.** A scoped setting (location, BA/SBA/channel, site) applies from its
 effective date; earlier weeks use the next broader scope. The organisation-wide (global) baseline also
@@ -228,7 +261,41 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 | Hiring Cadence | planned hires = graduates of plan classes starting in the window; achievement % = joined ÷ planned over classes already started; in pipeline = accepted offers not yet joined for classes not started; class status: joined (started) or accepted (upcoming) ÷ planned — on track ≥ 95%, watch ≥ the alert threshold (Settings, default 80%), at risk below |
 | Hiring need everywhere | sum of each plan's own shortfall (gross); net over/under nets surpluses against shortfalls |
 
-### 6.2 Hiring results and alerts
+### 6.2 Cost view and service level at projected supply
+
+**Cost settings** live in `app.cost_settings` (migration 007), not in `app.datasets`, because datasets are
+readable by viewers. One row per scope, holding effective-dated versions: `global` (tenant-wide defaults,
+reporting currency, conversion rates), `site|<Site>`, `<BA>` and `<BA>|site|<Site>`; a plan merges them in that
+order (`backend/app/calc/cost.py`). RLS (FORCED, RESTRICTIVE tenant policy):
+
+| Scope | Read | Write |
+|---|---|---|
+| `global`, `site|…` | planner or admin in any business area (`app.has_any_role('capacity.planner')`) | tenant admin |
+| `<BA>`, `<BA>|site|…` | planner or admin in that business area | planner in that business area |
+
+Viewers and recruiters read no cost rows. The API applies the same rule (`routers/cost.py: can_see_costs`): the
+plan compute response, close-the-gap, scenario and plan compare, roll-ups and the Excel export carry costs only
+for planners/admins of the plan's business area (roll-ups: of every plan included). Cost rows are never written to
+`plan_tables` (the saved snapshot viewers read). The activity feed records that cost settings changed, never the
+figures; the audit log (tenant admins only) keeps the full before/after.
+
+**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 364;
+Overtime = OT hours × OT rate (rate, or annual ÷ 52 ÷ FT hours × premium); Hiring = people hired (joined incl. early
+drop-outs, else planned) × cost per hire + trainees/nesting (who stayed) × daily cost; Total; Cost of FTE Gap = the
+week's max(required − supply, 0) × daily cost on each day of the week (netted within the week, so month = Σ weeks); Budgeted,
+Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conversion rate into the reporting currency.
+
+**Close the gap** (`POST /api/planning/plan/close-gap`) compares hiring (hiring solver classes, `calc/hiring_solver.py`),
+overtime (total overtime, planned + extra, capped at a max % of contracted non-overtime supply hours), agency and a
+blend for the shortfall from this week on. Read-only:
+no writes, no approval change.
+
+**SL @ Projected Supply** (Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per week from
+projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents) and
+Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
+Back Office keeps its % within TAT.
+
+### 6.3 Hiring results and alerts
 
 HR records results per new-hire class in `app.hiring_actuals` (FORCE RLS: tenant isolation, read with
 the plan, write as recruiter/planner/admin for the plan's business area, delete as planner; audited,
@@ -245,7 +312,7 @@ organisation default. Snooze is per person, stored on the caller's own `app.user
 they may update); every alert carries a signature of its key numbers and comes back early when that
 changes. The top-bar bell shows the count (cached for 5 minutes in the browser session).
 
-### 6.3 Roll-ups (Capacity Roll-up page)
+### 6.4 Roll-ups (Capacity Roll-up page)
 
 `POST /api/planning/rollup/hierarchy` sums current plans along one of two hierarchies:
 
@@ -262,6 +329,94 @@ Each plan is first computed at week or month grain, then added up per period:
 The query runs inside the caller's RLS context, so a planner scoped to one business area sees a
 roll-up of only that area's plans; nothing is aggregated server-side across scopes they can't read.
 
+### 6.4 Baselines, drift, change history and the PDF pack
+
+**Baselines** (`app.plan_baselines`, migration 008) freeze a plan of record (never a personal
+what-if): `outputs` (upper and lower grids at week and month), `inputs` (the calculation input
+bundle with settings versions; dated rows clipped to a year before the plan start through its end,
+plus the last 8 attrition rows, which gives identical numbers; roster and shift schedule with personal
+columns blanked, shrinkage rows limited to the plan's own) and `summary` (key inputs in plain numbers).
+At most 50 `manual` baselines per plan (API 422). An `approval` baseline
+is written inside the approve transition; planners take `manual` ones. RLS: FORCE, RESTRICTIVE
+tenant policy; SELECT = viewer of the plan's business area (`can_access_plan`); INSERT = planner
+there, `created_by` server-stamped and checked; no UPDATE grant (and a trigger refuses updates);
+DELETE = admin of the business area and `kind = 'manual'` only — approval baselines can go only
+with their plan (cascade). Inserts and deletes are audited by their own trigger with a compact row
+(the jsonb payloads are not copied into `audit_log`). Taking a baseline never touches the plan, so it
+never reopens an approved plan.
+
+**Drift** (`backend/app/baselines.py`) compares the stored baseline grid with the plan now, per week
+or month, and attributes the change by **sequential substitution**: starting from the thawed baseline
+inputs, drivers are switched to their current values in a fixed order (plan dates/hours → volume /
+FTE demand → AHT/SUT → shrinkage (+ leave and training calendar) → occupancy & model settings (+ holidays)
+→ roster → hiring classes (+ results, training/nesting settings) → attrition (+ tenure bands) → overtime →
+other (+ hiring limits)), recalculating after
+each. Step differences telescope, so driver effects sum exactly to the total change. A first
+"passage of time" term = baseline inputs recalculated today − baseline as stored. Settings keys and
+typed grid overrides are mapped to drivers; volume vs AHT uses upload rows matched on
+date + interval. Read-only for every role that can read the plan.
+
+**History** comes from `app.activity`: plan writes now store before/after values in the activity
+payload (plan detail fields, typed grid cells old → new, roster and class row diffs, approval
+from/to + note, baselines, hiring results old → new, shared scenarios). `audit_log` stays the
+tamper-proof record (tenant admins only; it holds row counts, not cell values). The History API
+renders entries in plain language; unless the caller has planner rights in the plan's business area,
+roster identities are masked and only allowlisted roster fields (`access.ROSTER_SAFE_FIELDS`: the ones the
+calculation uses) are shown. Colleague names are shown (product decision); their e-mail only to planners.
+Rows mentioning the personal what-if are never shown.
+
+**PDF leadership pack** (`backend/app/pdf_pack.py`, ReportLab, pure Python): generated on the
+server from the same RLS-scoped data; all data text is XML-escaped before ReportLab markup; no
+employee personal details (ids, roster names, contact details); colleague names of the owner, approver
+and note authors are shown, never an e-mail address; exporting writes an activity line but is not an edit.
+### 6.4 Feeds, data quality and notifications (migration 010)
+
+```mermaid
+flowchart LR
+  SRC[ACD / WFM / HR system] -->|POST /api/feeds/push/kind<br/>X-API-Key| API
+  W[worker<br/>python -m app.worker] -->|HTTPS GET, no redirects,<br/>public IPs only| FILE[Source file<br/>CSV / JSON / XLSX]
+  API & W -->|begin_request as key / feed identity| UP[Same upload endpoint<br/>validation + DQ gate]
+  UP -->|RLS: planner in THAT BA| DB[(datasets, dq_results,<br/>feed_runs, audit_log)]
+  API -->|app.notify: plan events| OUT[(notification_outbox)]
+  W -->|alerts in each person's RLS context| OUT
+  W -->|SMTP / Teams webhook, retries,<br/>quiet hours, digests| PEOPLE[People]
+```
+
+* **One load path.** A push or pull calls the very endpoint function a person's upload uses, inside a
+  transaction opened with `app.begin_request` for a synthetic identity (`urn:cap-connect:api-key` /
+  `urn:cap-connect:feed`, subject = key or feed id). Its roles are the least that allow the load:
+  `capacity.planner@<BA>` per business area; `capacity.admin` only for organisation-wide kinds, which
+  require a key scoped to all business areas. Validation, normalisation, the data-quality gate, the
+  business-area write rule (API check and RLS) and the audit trail are therefore identical. The API also
+  limits a key to its listed kinds and business areas.
+* **Data-quality gate** (`app/dq.py`) runs before any write: blocking errors raise a 422 with row-level
+  reasons and the request transaction commits only the `dq_results` row (`get_db` treats `DQBlocked`
+  specially), so rejections stay on record; warnings save the data unchanged. `dq_results` is readable
+  under the dataset rule (`can_read_dataset`) and, for tenant-wide files, only by readers of the business
+  areas named in the file's rows (`business_areas`, migration 011; a personal file naming none: tenant
+  admins). Messages never quote cells of personal files (headcount, shift schedule), quote at most a
+  12-character sanitised snippet otherwise, and the latest non-clean result per dataset/scope becomes a
+  `data_quality` alert whose text carries counts only. Duplicates are keyed on each file's real grain
+  (weekly shrinkage / attrition: every identity column present; repeats there are warnings).
+* **Run records.** `feed_runs` rows are written only by SECURITY DEFINER functions
+  (`feed_run_begin/end`), which check the caller is a tenant admin or that run's own feed/key identity. A
+  run opens, fetches, loads and closes in separate transactions, so a failed load still leaves a record.
+* **Scheduling.** `app.worker_claim_feeds` leases due feeds with `FOR UPDATE SKIP LOCKED` (several workers
+  are safe); the run end sets the next time from the cron expression or interval (UTC).
+* **Notifications.** `app.notify()` (SECURITY DEFINER, needs a request context) chooses recipients from
+  memberships (BA admins for a submission, owner + submitter for decisions, tenant admins for feed
+  failures), skips service identities and the actor, requires every recipient to hold a role in the
+  business area, applies their preferences, and names the actor only to recipients with planner rights
+  there ("A colleague" otherwise). Alerts are computed by the worker per subscriber after
+  `app.begin_worker_context(user)`, i.e. in that person's own RLS context with the memberships synced at
+  their last sign-in, and de-duplicated by alert signature. Because roles are those of the last sign-in,
+  nobody who has not signed in for `NOTIFY_MAX_IDLE_DAYS` (default 30; `app.can_receive_notifications`,
+  migration 011) is a recipient, and delivery re-checks it (queued messages are skipped). Tenant admins can
+  deactivate a person (`app.set_user_active`, audited): memberships, preferences (incl. Teams webhook) and
+  queued messages are deleted and `begin_request` refuses their sign-in until reactivated. Queuing happens in a savepoint so it never
+  fails the triggering action; delivery retries with exponential back-off (5 attempts), defers during quiet
+  hours and folds digest messages into one per person per day.
+
 ## 7. Threat model (STRIDE summary)
 
 | Threat | Example | Controls |
@@ -272,6 +427,20 @@ roll-up of only that area's plans; nothing is aggregated server-side across scop
 | Information disclosure | cross-tenant/BA reads, PII to third parties, verbose errors | RESTRICTIVE tenant RLS, BA policies, local avatars, generic errors |
 | Denial of service | huge uploads, zip bombs, wide plans | body/upload caps, zip-bomb guard, row caps, plan span cap, rate limits, WAF |
 | Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
+
+### 7.1 Keys, credentials and outbound calls (feeds & notifications)
+
+| Threat | Controls |
+|---|---|
+| Stolen API key | 256-bit random secret shown once; only SHA-256 stored, in a column the runtime role cannot SELECT; checked by `app.authenticate_api_key` (revoked/expired refused); scoped to kinds + business areas; revocable at once; `last_used_at` and run history per key; optional expiry; per-IP rate limit; every write audited as `API key: <name>` |
+| Key used outside its scope | API check (kinds, business areas) **and** RLS through the key's derived roles (planner in its BAs only); organisation-wide kinds need an all-BA key |
+| Feed credentials / Teams URL disclosure | AES-256-GCM with `CAPACITY_SECRETS_KEY` held only by API/worker (not in the DB, code or images); associated data binds each value to its purpose and tenant; never returned by the API, never logged (errors report only exception types), stripped from the audit log; feed URL query strings (pre-signed / SAS tokens) are encrypted the same way (`data_feeds.url_query_enc`, migration 011), the stored URL and the audit trail hold "…" placeholders only, and an edited redacted URL gets its stored values back; rotation via `CAPACITY_SECRETS_KEY_OLD`. Audit rows written before migration 011 may still hold query values: rotate any SAS token saved earlier |
+| SSRF via feed URL or webhook | https only; no user-info in URLs; DNS resolved once and private, loopback, link-local, reserved and IPv4-embedding IPv6 addresses (mapped, compatible, NAT64, 6to4/Teredo to private) refused; the connection is pinned to the validated address (TLS still verified for the host name), so DNS rebinding cannot move it; redirects refused; size and time limits; Teams webhooks limited to `TEAMS_ALLOWED_HOSTS`; fetched content is never echoed back beyond a short sanitised snippet in data-quality messages. With `HTTPS_PROXY` set the egress proxy resolves and connects (it must enforce the same deny list). `FEEDS_ALLOW_HTTP` / `FEEDS_ALLOW_PRIVATE_HOSTS` are development only |
+| Malicious file content | same parser guards as uploads (UTF-8, row cap, zip-bomb guard), then the data-quality gate and normalisers |
+| Information disclosure by messages | recipients must hold a role in the business area; alerts computed in the recipient's own RLS context; colleague names only to planners of that BA; data-quality alerts carry counts only; outbox readable by the recipient (and tenant admins, without bodies in the UI) |
+| Access revoked in the identity provider | roles are synced at each sign-in, so a revoked role takes effect on the next request; push channels stop after `NOTIFY_MAX_IDLE_DAYS` without a sign-in, re-checked at delivery; tenant admins can deactivate a person at once (Settings › People & access). Residual: a role change for someone who keeps signing in elsewhere is only seen at their next sign-in here (next step: SCIM / IdP group check before delivery) |
+| Abuse of worker functions | `worker_*`, `notify`, `begin_worker_context` are SECURITY DEFINER and callable by `capacity_app`: code running as `capacity_app` could act for another person or read pending messages. Same residual-risk class as `begin_request` (§5); mitigated by parameterised code only, review, and the audit trail. Next step: a separate worker DB role holding these grants |
+| Feed identity with tenant-admin role | only organisation-wide feeds get it, and the identity is only ever used for that feed's load inside the worker/API code |
 
 ## 8. Configuration
 
@@ -287,6 +456,10 @@ API (`backend`):
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
 | `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `DB_POOL_MAX` | limits |
+
+Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
+`SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
+`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL` only.
 
 Web (`frontend`): `BACKEND_URL` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.

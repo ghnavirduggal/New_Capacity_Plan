@@ -152,7 +152,12 @@ def freshness_tab(db: Db, f: dict) -> dict:
         row["status"] = status
         rows.append(row)
     active, snoozed = split_snoozed(db, compute_alerts(db, f))
-    return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None)}
+    from ..dq import latest_status
+
+    want = {str(b).strip().lower() for b in (f.get("ba") or []) if str(b).strip()} if isinstance(f.get("ba"), list) else set()
+    quality = [d for d in latest_status(db) if not want or d["scope_key"] == "global" or d["scope_key"].startswith("location|")
+               or d["scope_key"].split("|", 1)[0].strip().lower() in want]
+    return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None), "data_quality": quality}
 
 
 @router.post("/api/ops/hub")

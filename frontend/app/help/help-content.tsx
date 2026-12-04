@@ -14,10 +14,19 @@ const tocItems = [
   { id: "end-to-end", label: "End-to-End Flow" },
   { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
   { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
+  { id: "tenure-attrition", label: "Attrition by Tenure" },
+  { id: "hiring-limits", label: "Hiring Limits in the Solver" },
+  { id: "leave-calendar", label: "Leave and Training Calendar" },
   { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
+  { id: "cost-view", label: "Cost View: FTE in Money (New)" },
+  { id: "sl-supply", label: "Service Level at Projected Supply (New)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
+  { id: "data-quality", label: "Data-Quality Checks" },
+  { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
+  { id: "notifications", label: "E-mail and Teams Notifications" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
+  { id: "governance", label: "Baselines, Drift, History and the PDF Pack" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
   { id: "hiring", label: "Hiring Cadence (HR)" },
   { id: "capacity-overview", label: "Capacity Planning Overview" },
@@ -68,16 +77,63 @@ const sections: Section[] = [
     title: "Supply: Roster, Hiring, Training, Attrition",
     bullets: [
       "Employee Roster (Plan Detail): each agent counts as 1 FTE (part-timers as FT/PT hours / FT hours). Training, nesting and production dates, LOA and terminate dates move people between states; team leaders feed the TL/Agent ratio.",
-      "New-hire classes: graduates are in training for the training weeks (no output), then nesting, then production. Throughput Train % and Nest % reduce the cohort at each step.",
+      "New-hire classes: graduates are in training for the training weeks (no output), then nesting, then production. Throughput Train % and Nest % reduce the cohort at each step; they are the only losses before production (attrition, flat or by tenure, starts at production).",
       "Ramp-up (Settings › Learning curve): each nesting week has a productivity % and an AHT uplift %. Productivity is a share of the person's own contracted hours, so a part-timer at 60% gives 60% of their part-time hours. Output = productivity ÷ (1 + AHT uplift). Example: 10 part-timers on 20 of 40 hours at 60% = 10 × 0.5 × 0.6 = 3 FTE of supply.",
       "SDA (phase 2) weeks follow nesting: people count fully in headcount but give the SDA productivity % (and AHT uplift) of their output until the SDA weeks end. With no weekly values set, nesting counts at 50% and SDA at 100%; a week past the last value uses the last value.",
       "Roster agents linked to a new-hire class (Class Ref) with no training/nesting/production dates of their own take the class's dates, so they ramp up with the class instead of counting as fully productive.",
       "Headcount (Planned/Tactical HC) counts nesting staff in full; only Projected Supply is reduced by the ramp-up, which is why supply can be below headcount.",
-      "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history.",
+      "Planned attrition applies to future weeks: the plan's Planned Attrition % (weekly) when entered, else Settings 'Planned attrition (annualised %)' / 52, else the recent uploaded attrition history. With Settings › Attrition by tenure set, each cohort uses its own tenure band instead (see Attrition by Tenure).",
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Actual Agent HC (and BvA Actual FTE) count roster agents in production on each day up to today. For the week or month in progress the figure is the average over the days elapsed so far, not over the whole period; future periods are blank.",
       "Paid hours per FTE per day always come from the plan: FT weekly hours ÷ working days per week (e.g. 37.5 h ÷ 5 = 7.5 h). The day, week and month views therefore agree.",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
+    ]
+  },
+  {
+    id: "tenure-attrition",
+    title: "Attrition by Tenure",
+    body: "New starters leave much faster than experienced agents. Settings › Attrition by tenure (for a business area, site or wider scope, effective-dated like every setting) holds a leaving rate for each tenure band; the default bands are 0–3, 3–6, 6–12 and 12+ months.",
+    bullets: [
+      "Turn it on with 'By tenure band' and type a rate for each band, per week or per year (a yearly rate is divided by 52, like the flat setting). Months become weeks at 52 ÷ 12, so 0–3 months = tenure weeks 1–13, 3–6 = weeks 14–26, 6–12 = weeks 27–52, 12+ = week 53 on.",
+      "Every cohort ages week by week: roster agents from their Hire Date (or, if blank, their training/nesting/production start; no date at all = the longest-serving band), new-hire classes from their training start. That age picks the band; the band's rate is applied from the cohort's production start. Losses in training and nesting are the Throughput Train % and Nest % (Settings › Supply planning), so the two are never counted twice.",
+      "Leave it on 'Flat rate' (the default) and nothing changes: plans keep the single Planned attrition %. Throughput % applies in training and nesting with either setting.",
+      "A week where the planner typed a Planned Attrition % still uses that flat figure for everyone. The what-if Attrition Delta adds its points to every band.",
+      "Plan › Attrition shows Planned Attrition HC (all leavers), Planned Attrition % (the effective rate for the whole team that week), and at the bottom Leavers by band, HC Before Planned Attrition and HC After Tenure Attrition.",
+      "Suggest from history: with a business-area scope, the page counts leavers in the last 52 weeks with a hire and leaving date (attrition upload or plan rosters) and current agents by tenure in the plan rosters, and suggests rate = leavers in the band per week ÷ (agents in the band now + half the band's leavers). People who left before reaching production, and agents still in training or nesting, are left out: those losses belong in Throughput %. A row's production start is used when it has one; otherwise anyone within the first 4 training weeks + the scope's nesting weeks counts as not yet in production. Review the suggestion, then Save Settings.",
+      "Worked example: a class of 20 goes straight into production on a Monday; 0–3 months at 3% a week, later bands 1%. After week 1: 20 × 0.97 = 19.4 (0.6 leavers). After 13 weeks: 20 × 0.97^13 = 13.46. Week 14 moves to the 3–6 month band: 13.46 × 0.99 = 13.32, so only 0.13 leave that week. The Settings chart shows the same curve for 100 hires (67.3 left after 13 weeks).",
+      "With training: a class of 20 trains for 4 weeks with 80% training throughput. 20 × 0.8 = 16 reach production in week 4; then 16 × 0.97 = 15.52 in week 5 and 16 × 0.97² = 15.05 in week 6 (tenure weeks 5 and 6, still the 0–3 month band). Week 14 is tenure week 14, so the 1% band applies although they have been in production for only 10 weeks.",
+      "Settings changes (only saved settings change plans): planners for the business area save BA/site scopes; organisation-wide (global or location) settings need a tenant administrator."
+    ]
+  },
+  {
+    id: "hiring-limits",
+    title: "Hiring Limits in the Solver",
+    body: "Settings › Hiring limits tell the Hiring Plan Solver what a site can actually run. Blank means no limit, so without them the solver behaves as before.",
+    bullets: [
+      "Trainer capacity: the most trainees, and/or classes, in training at the same time. Classroom seats: the most trainees in classrooms at once. Classes already in the plan count against both.",
+      "Maximum class size splits a large need into several classes; minimum class size rounds a small need up (the note says so) or, if even that does not fit, leaves the gap open.",
+      "Minimum weeks between class starts, the allowed start weekdays (the class starts on the first ticked day of its week) and blackout weeks (no class starts) move classes to an earlier week; the note says 'brought forward N weeks'.",
+      "Recruiting lead time: weeks from requisition to class start, counted from today, so no class is recommended to start sooner than that.",
+      "How it works: for each short week, the ideal class starts training + nesting weeks earlier. If that start is blocked, the solver tries earlier weeks down to the earliest allowed start, adding classes until the week is covered. Whatever is left is reported with the limit that bound, grouped into week ranges, e.g. 'trainer capacity in weeks 10–14'.",
+      "Class sizes are starters. They allow for the Throughput Train % and Nest % in force when the class starts, then for attrition from production on: the typed weekly % if given; else the plan's tenure bands; else the plan's planned attrition. Each class also shows the graduates expected to reach production. Applied to the plan, the classes close the gap they were sized for.",
+      "Worked example: 10 FTE short from week 6, 2 training + 2 nesting weeks, trainer capacity 6. The ideal class starts in week 2 but only 6 fit (they train in weeks 2–3). A week-1 start would overlap week 2, which is full, so the other 4 start in week 0. With a 1-week recruiting lead time week 0 is not allowed, so weeks 6 and 7 stay 4 FTE short and the result names 'trainer capacity' for those two weeks (shown as ISO week numbers with dates); a week-4 class closes week 8 onward.",
+      "Sizing example: 20 FTE short from week 11, 4 training + 2 nesting weeks, 80% training and 90% nesting throughput: 20 ÷ (0.8 × 0.9) = 27.8, so 28 starters, of whom 20.2 are expected to graduate. With tenure attrition of 3% a week as well and the gap lasting 2 weeks after production starts, the class must still have 20 in the second week: 20 ÷ (0.8 × 0.9 × 0.97) = 28.6 → 29 starters.",
+      "Recommend is read-only analysis (it never sends a plan back to Draft); Apply as classes adds the classes and does."
+    ]
+  },
+  {
+    id: "leave-calendar",
+    title: "Leave and Training Calendar",
+    body: "Settings › Leave and training calendar turns the annual leave allowance and scheduled training into weekly shrinkage, so busy and quiet leave weeks show up in the requirement.",
+    bullets: [
+      "Annual leave allowance: days per FTE per year, placed on the working days of the leave year (choose the month it starts). Public holidays from the Holidays list for the scope and non-working days get no leave.",
+      "Monthly phasing gives each month a relative weight (2 = twice as much leave per day as 1, 0 = none). Leave peaks (e.g. school holidays) multiply the weight for their dates. Peak blackout periods allow no leave. 'Most of the team on leave on any day' caps a day; the excess moves to other days.",
+      "Planned Leave % for a week = leave days placed in that week ÷ working days per week. Training % = Σ events (hours per FTE per week × share of agents × share of the week's working days covered) ÷ FT weekly hours.",
+      "When a calendar is set, the channel shrinkage % in Settings is the Other shrinkage (breaks, sickness, coaching), and Planned Shrinkage = Other + Planned Leave + Training. Plan › Shrinkage shows the three rows under Planned Shrinkage %. No calendar = the flat % as before.",
+      "Validation: the whole allowance is always placed over the year unless blackouts and the daily cap leave no room; then Settings and the plan's Shrinkage tab warn how many days cannot be placed.",
+      "Worked example: 26 days, 5-day weeks, 2030 with New Year's Day as a holiday = 260 working days, so 0.1 day of leave per working day = 10% in a normal week. With 30% other shrinkage, Planned Shrinkage = 40%, and 10 productive FTE need 10 ÷ 0.6 = 16.7 FTE. Black out one week and the other weeks get 26 ÷ 255 = 10.2%; double the weight of one school-holiday week and that week gets 2 × 26 ÷ 265 = 19.6%.",
+      "Training example: a 4-hour product briefing per week for half the team = 4 × 50% ÷ 40 h = 5% for that week; if it runs Wednesday to Friday only, 3/5 of that = 3%.",
+      "The Settings chart previews the weekly leave and training % for a year (use the year buttons) before you save."
     ]
   },
   {
@@ -98,7 +154,7 @@ const sections: Section[] = [
       "Rebalancing dials: Cross-Skill Efficiency % (how productive borrowed staff are), Max Lend % (most of a team you will lend), Apply backlog to next week (Back Office: adds the projected carried backlog to the requirement), Enable cross-skill borrowing/lending and Lock Critical Teams (never lend from them). Preview Rebalance shows the suggested moves without changing anything.",
       "Saved Scenarios: type a name and click Save current dials. Apply puts a scenario's dials back; Delete removes it; Compare scenarios opens a table of every scenario against the baseline (no dials), with the difference under each value.",
       "Risk-Based Staffing: Compute risk band shows the FTE you would need to staff for busier-than-forecast weeks (P75, P90, P95). Leave Demand CV blank to use this team's own forecast accuracy.",
-      "Hiring Plan Solver: enter training weeks, nesting weeks, buffer % and weekly attrition %, then Recommend hiring plan. It suggests class start weeks and sizes that close the shortfall in time. Short weeks that come before a class starting now could be productive are listed separately: cover those with overtime, borrowing or other levers. Apply as classes adds the suggestions to the New Hire tab.",
+      "Hiring Plan Solver: enter training weeks, nesting weeks, buffer % and weekly attrition %, then Recommend hiring plan. It suggests class start dates and sizes that close the shortfall in time, within the site's hiring limits (Settings › Hiring limits). Weeks it cannot close are listed with the limit that stopped it, e.g. 'trainer capacity in weeks 10–14'. Short weeks that come before a class starting at the earliest allowed start could be productive are listed separately: cover those with overtime, borrowing or other levers. Apply as classes adds the suggestions to the New Hire tab.",
       "Monte Carlo (Demand Risk): Run simulation draws thousands of possible demand outcomes and shows the chance that current supply covers demand and the range of FTE needed.",
       "Segment: an optional label (e.g. Tenured, Spanish, Premier) used to filter plans in the Planning Workspace. It does not change any numbers.",
       "Approval: planners click Submit for approval and can Withdraw submission while it waits. Admins for the business area Approve, Reject or Reopen; whoever submitted a plan cannot approve or reject it.",
@@ -132,6 +188,22 @@ const sections: Section[] = [
     ]
   },
   {
+    id: "governance",
+    title: "Baselines, Drift, History and the PDF Pack",
+    body:
+      "A baseline is a frozen copy of a plan: its summary and lower grids at week and month grain, plus the inputs behind them (demand, roster headcount without personal details, new-hire classes, attrition and shrinkage, settings versions). Drift shows how far the plan has moved since a baseline and why.",
+    bullets: [
+      "When a baseline is taken: automatically every time a plan is approved (an approval baseline, kept for good), and whenever a planner in the plan's business area clicks Take baseline on the plan's Baselines & Drift tab (a named, manual baseline such as \"Budget 2027\" or \"Q1 reforecast\"). A plan can hold up to 50 manual baselines; business-area admins can delete ones no longer needed. A baseline keeps the dated inputs from a year before the plan starts to its end (all the calculation looks at). Taking a baseline is not an edit: a submitted or approved plan stays as it is.",
+      "Drift (Baselines & Drift tab): pick a baseline and Week or Month. For each period you see the change in FTE Required, Projected Supply and Over/Under (Over/Under = supply − required, so its change = change in supply − change in required), a chart (bars for required and supply, line for over/under; focus it and use the arrow keys to read each period), the key inputs side by side and the recorded changes made since the baseline.",
+      "What changed (sequential substitution): starting from the baseline inputs, the drivers are switched one at a time to their values now, in this order — plan dates and weekly hours, volume / FTE demand, AHT/SUT, shrinkage (including the leave and training calendar), occupancy and model settings, roster, hiring classes, attrition (flat or by tenure), overtime, other inputs (budget, seats, ratios, hiring limits) — and the plan is recalculated after each switch. The change at each step is that driver's effect, so the effects always add up exactly to the total. \"Passage of time\" is the baseline recalculated today minus the baseline as stored (weeks that have become actuals, calculation updates).",
+      "Worked example: at the baseline the forecasting team's productive demand was 14 FTE a week and shrinkage 30%, so FTE Required = 14 ÷ (1 − 0.30) = 20; the roster had 18 agents, so Over/Under = 18 − 20 = −2. Now demand is 21 FTE, shrinkage 40% and the roster 22. Volume first, at the old shrinkage: 21 ÷ 0.70 = 30, so volume adds +10. Then shrinkage: 21 ÷ 0.60 = 35, so shrinkage adds +5. Roster adds +4 to supply. Total: required +15 (20 → 35), supply +4 (18 → 22), Over/Under −11 (−2 → −13).",
+      "Volume and AHT in volume-based plans are split by matching upload rows on date and interval: volume is priced at the baseline AHT first, then the AHT change at the new volume. E.g. 1,000 → 1,200 items and 600 → 720 seconds: the workload grows by 1,200 × 720 − 1,000 × 600 = 264,000 item-seconds, of which 200 × 600 = 120,000 is volume and 1,200 × 120 = 144,000 is AHT.",
+      "Compare (Options › Compare) can also put a baseline of this plan on the comparison side, at week or month grain.",
+      "History tab: who changed what and when, in plain language — plan details (old → new), grid cells typed into (old → new value, or back to the calculated value), roster and new-hire class changes (added, removed, changed fields), approvals with their notes, baselines, hiring results and shared scenarios. Filter by type, person and dates; pick Reference data to include settings and uploads that feed the plan. Personal what-ifs are never recorded. Viewers and recruiters see roster changes as \"Employee 1, 2 …\" and only the fields the calculation uses (role, FT/PT, status, dates, business area, site); names, employee ids, managers, supervisors, team leads and contact details show as (hidden). Colleagues who made a change are named.",
+      "PDF pack (button in the plan header, and on a business-area roll-up): a leadership pack built on the server with the plan of record — cover with scope, status and approval, key figures, required vs supply chart, over/under by month, hiring plan, the largest shortfall weeks, drift vs the last approved baseline (or the latest baseline if never approved) with the driver table, and notes. The roll-up version adds a line per plan. Anyone who can read the plan can download it; it is not an edit. It contains no employee personal details (no employee ids, roster names or contact details such as e-mail); the names of colleagues who own, approved or wrote notes on the plan are shown."
+    ]
+  },
+  {
     id: "rollup",
     title: "Capacity Roll-up and Charts",
     bullets: [
@@ -159,12 +231,90 @@ const sections: Section[] = [
     ]
   },
   {
+    id: "data-quality",
+    title: "Data-Quality Checks",
+    body: "Every load is checked before it reaches the plans: a file you upload, rows another system pushes with an API key, and files a scheduled feed fetches. The checks never change your numbers; they either reject a load or flag it.",
+    bullets: [
+      "Blocking problems reject the whole load and nothing is saved. You get the row numbers and the reason: a required column is missing (e.g. no date column), a date, time or number cannot be read (e.g. a 'Total' row in the date column), a value is negative, the same period appears twice, or a date is more than 10 years back or 3 years ahead.",
+      "Duplicates follow each file's real grain: weekly shrinkage and attrition files may have one row per site, team or other column for the same week and business area (shrinkage hours are added up). Rows that repeat on every column are a warning there, not a rejection.",
+      "Messages refer to row numbers and columns. They never quote cells of the headcount or shift-schedule files (employee ids, names), and quote at most a short, cleaned-up snippet of other files. Results of organisation-wide files are shown only to people who can read the business areas in the file (tenant administrators when it names none), and alerts and e-mails give counts only, e.g. '1 duplicate row'.",
+      "Warnings save the data and flag it: missing periods (gaps), stale data (actuals older than 14 days, or a forecast that has already ended), values far from history, and totals that do not add up.",
+      "Outliers: each period is compared with the median of the periods before it (the same weekday for daily data, the last 13 weeks for weekly data). Robust z = 0.6745 × (value − median) ÷ MAD, where MAD is the median distance from that median; above 3.5 is flagged. It is also flagged if it is more than 50% off the same week last year.",
+      "Worked example: weekly FTE demand of 100, 102, 98, 101, 99, 100, 103, 97, then 130. Median = 100; the distances are 0, 2, 2, 1, 1, 0, 3, 3 so MAD = 1.5; robust z = 0.6745 × 30 ÷ 1.5 = 13.5, so week 9 gets a warning. A value of 104 gives 1.8 and passes.",
+      "Totals: interval rows for a date must add up to that date's daily total row (within 1%), and productive FTE must equal total FTE × (1 − shrinkage %) when a file gives all three. Example: total 100, shrinkage 25%, productive 70 → expected 75, so it is flagged.",
+      "All thresholds are in Settings › Data-quality checks and, like other settings, can be stricter for one business area, LOB or site.",
+      "Where to see results: the preview when you choose a file, the message after saving, 'Data quality of recent loads' under Settings › Data uploads, the Operational Dashboard's Data freshness tab, and the alert bell (rejected = Action, warnings = Check). You only see datasets of your own business areas."
+    ]
+  },
+  {
+    id: "feeds",
+    title: "Automatic Data Feeds (API keys and scheduled pulls)",
+    body: "Tenant administrators can let other systems (ACD, WFM, HR) load data without anyone uploading files. Find it under Settings › Feeds & API keys. Nothing runs until an administrator sets it up.",
+    bullets: [
+      "API keys (push): create a key, tick the data it may load (e.g. Volume & AHT actuals, FTE demand) and the business areas (or * for all). The key is shown once — store it in the sending system. It can be revoked at any time; 'Last used' shows when it was last accepted.",
+      "The other system sends POST /api/feeds/push/<kind> with the header X-API-Key, and a JSON body {\"scope\": {\"business_area\": \"Retail\", \"sub_business_area\": \"Cards\", \"channel\": \"Voice\"}, \"rows\": [...]} or a CSV/Excel file with the scope in the address.",
+      "A key follows the same rules as a person: a key for Retail cannot load Mortgages data, and organisation-wide data (headcount, shift schedule, shrinkage, new-hire classes) needs a key for all business areas. Changes it makes are recorded under the key's name ('API key: …') in the audit trail.",
+      "Scheduled feeds (pull): give an https:// address of a CSV, JSON or Excel file, what it loads and for which scope, how often (every N hours, or a cron expression such as 30 5 * * 1-5 = 05:30 UTC on weekdays), and how to sign in (none, bearer token, user name and password, or an API key header). SFTP is not supported.",
+      "Column mapping: one line per column, e.g. 'Week Start = week' and 'Gross FTE = total_fte', when the source uses different names from our templates.",
+      "Run now fetches the file straight away. History lists every run: when, rows received and loaded, and the reasons for a rejection. Failed runs can be e-mailed to tenant administrators (My notifications).",
+      "Passwords and tokens are encrypted and never shown again; leave the field blank when editing to keep the saved one.",
+      "Pre-signed or SAS addresses: everything after the ? is stored encrypted and shown as 'sig=…'. When you edit the feed, leave a … as it is to keep the saved value, or type a new one.",
+      "Feeds only reach public internet addresses: the address is checked when it is fetched and the connection goes to exactly the address that was checked."
+    ]
+  },
+  {
+    id: "notifications",
+    title: "E-mail and Teams Notifications",
+    body: "Everything is off until you turn it on in Settings › My notifications (also in the user menu).",
+    bullets: [
+      "Events: a plan submitted for your approval (business-area admins), your plan approved, rejected or edited after approval (owner and submitter), alerts on plans you can see (shortfall, budget variance, hiring, data quality), and failed data feeds (tenant administrators).",
+      "Choose e-mail and/or Teams per event. For Teams, create a Workflow 'Post to a chat when a webhook request is received' and paste its address; it is stored encrypted.",
+      "As it happens, or a daily digest at the hour you choose, e.g. '2 plans awaiting your approval; Cards Voice short by 12 FTE from week 14'. Quiet hours hold messages until they end, in your time zone (UK, India or UTC).",
+      "Messages only mention plans and data you can see. Colleagues are named only to people with planner rights in that business area; others see 'A colleague'. Each alert is sent once and again only if its numbers change.",
+      "Your roles are taken from your organisation's sign-in each time you sign in. If you have not signed in for 30 days (your administrator can change this), messages stop until you sign in again. A tenant administrator can deactivate a person in Settings › People & access: their access, notification settings and waiting messages are removed at once and they cannot sign in until reactivated. Both actions are recorded in the audit trail.",
+      "Send me a test queues a test message; My recent messages shows whether it was sent, is waiting (quiet hours or retry) or failed. If e-mail or Teams is unavailable the message is retried a few times; the action that caused it (e.g. approving a plan) is never affected."
+    ]
+  },
+  {
     id: "staffing-calculator",
     title: "Staffing Calculator (Erlang C)",
     bullets: [
       "Builds an interval-level requirement for a call forecast (sample or CSV upload) using Erlang C with a service-level target, answer-time threshold and occupancy cap.",
       "Shows agents per interval, daily hours, weekly required FTE and the gap to current headcount; the quick calculator sizes a single interval.",
       "It is a what-if tool: nothing is saved."
+    ]
+  },
+  {
+    id: "cost-view",
+    title: "Cost View: FTE in Money (New)",
+    body:
+      "Puts a price on the plan so finance can sign it off. Costs are only shown to planners and admins of the plan's business " +
+      "area (viewers and recruiters never see them, and the database does not return cost settings to them). Until a loaded " +
+      "cost per FTE applies to a plan its Cost rows are empty, and no FTE number on any plan changes.",
+    bullets: [
+      "Set up (Settings › Cost): loaded annual cost per FTE (salary + on-costs, full-time; part-timers count pro rata by weekly hours), overtime hourly rate or a premium over the base hourly rate (default ×1.5), the maximum overtime as % of contracted supply hours (default 10%), cost per hire (recruiting + onboarding, charged for everyone hired, including early drop-outs), agency cost per FTE-hour or per FTE-week, and the currency (e.g. UK sites GBP, India sites INR). Each save is a version effective from its date.",
+      "Scopes, least to most specific: Organisation-wide → Site → Business area → Business area at a site. Organisation-wide and site figures, the reporting currency and the conversion rates (value of 1 unit in the reporting currency, e.g. 1 INR = 0.0095 GBP) are set by a tenant administrator; business-area figures by a planner in that business area.",
+      "Rates: weekly cost per FTE = annual ÷ 52; daily = annual ÷ 364; base hourly = annual ÷ 52 ÷ the plan's FT weekly hours; overtime hourly = the overtime rate, or base hourly × premium; agency hourly = the hourly rate, or the weekly rate ÷ FT weekly hours.",
+      "Cost rows on the plan page (Cost card under the Upper Summary, in the plan's currency): Supply Cost = FTE in production × daily cost, day by day; Overtime Cost = overtime hours × overtime rate; Hiring Cost = people hired × cost per hire on the day their class starts (early drop-outs included, once hiring results are recorded) + trainees and nesting agents × daily cost (drop-outs are not paid); Total Cost = Supply + Overtime + Hiring; Cost of FTE Gap = the week's shortfall FTE × daily cost, on every day of the week (the shortfall is netted within each week, so a month is the sum of its weeks); Budgeted Cost = budgeted FTE × daily cost × days (where a budget exists); Actual Cost = actual FTE × daily cost × days; Actual vs Budget Cost = Actual − Budgeted. Because rows are summed day by day, the days of a week add up to the week and the weeks to the month.",
+      "Worked example (one week, UK site): 10 agents in production, loaded cost £36,400 a year → £100 a day, £700 a week, £17.50 an hour on 40 h. Supply Cost = 10 × £700 = £7,000. 80 overtime hours at ×1.5 = 80 × £26.25 = £2,100. A class of 2 starts training: 2 × £1,000 cost per hire + 2 × 7 days × £100 trainee pay = £3,400. Total = £12,500. Required 20 FTE vs supply 12 → Cost of FTE Gap = 8 × £700 = £5,600 (8 × £100 on each of the 7 days at day grain). With hiring results of 20 joined and 5 early drop-outs, the cost per hire is 20 × £1,000 = £20,000 while trainee pay counts the 15 who stayed.",
+      "Close the gap (button on the Cost card): the cost of covering the plan's shortfall from this week on, four ways, side by side: (a) hiring, using the hiring solver's classes (starters sized for throughput, so the cost per hire and training pay are for everyone who starts), so weeks nearer than training + nesting cannot be covered and new hires stay on the payroll to the end of the plan; (b) overtime, capped so that overtime already planned plus the extra stays within the maximum overtime % of contracted (non-overtime) supply hours each week (e.g. 10 FTE × 40 h = 400 h, 10% = 40 h; with 25 h already planned only 15 h more); (c) agency, from its lead time; (d) a blend that hires only when that is cheaper per FTE-week than the cheapest stop-gap, then fills each week with the cheaper of overtime (to its cap) and agency. Each option shows its cost (and in the reporting currency), FTE-weeks covered, and weeks not fully covered in time. It is analysis only: nothing is saved and a submitted or approved plan stays as it is.",
+      "Worked example: 12 FTE short for 8 weeks (weeks 9–16 of a 16-week plan, 100 FTE supply), £30,000 a year (£576.92 a week), 37.5 h week (£15.38 an hour), overtime ×1.5 = £23.08/h capped at 10%, agency £24/h, cost per hire £2,500, 4 weeks training + 2 nesting. (a) Hire 12: 12 × £2,500 = £30,000 + training and nesting pay 12 × £576.92 × 6 = £41,538 + pay in production 12 × £576.92 × 8 = £55,385 → £126,923 for 96 FTE-weeks (£1,322 per FTE-week). (b) Overtime: 12 × 37.5 = 450 h needed a week but only 10% × 100 × 37.5 = 375 h allowed → 3,000 h × £23.08 = £69,231, covering 80 FTE-weeks; 2 FTE stay uncovered in all 8 weeks. (c) Agency: 3,600 h × £24 = £86,400 for all 96 FTE-weeks. (d) Blend: hiring costs more per FTE-week than overtime (£865), so overtime to its cap (£69,231) + agency for the other 2 FTE (2 × 37.5 h × 8 × £24 = £14,400) = £83,631 for all 96 FTE-weeks. If the gap lasted to the end of a long plan, hiring would win, because pay is cheaper than overtime or agency once the one-off cost is spread.",
+      "Scenarios and compare: Compare scenarios adds Total cost and Cost of the FTE gap per scenario with the difference from the baseline; Compare plans adds both plans' total cost in the reporting currency and the difference. Business-area roll-ups show the Cost rows summed in the reporting currency (a plan without a conversion rate is listed as not included). The Excel export adds a COST sheet for planners and admins only."
+    ]
+  },
+  {
+    id: "sl-supply",
+    title: "Service Level at Projected Supply (New)",
+    body:
+      "Staffing to target in reverse: instead of 'how many people do we need for 80/20?', 'what service level and speed of answer " +
+      "does the supply we have give?'. Shown on Volume Based Voice and Chat plans, and Outbound plans on the Erlang dialler model, " +
+      "at day, week and month grain.",
+    bullets: [
+      "Rows: SL @ Projected Supply %, ASA @ Projected Supply (s) and SL Gap vs Target (pts) = SL − target, under Projected Service Level. They also appear in the summary chart's hover read-out.",
+      "Method: productive agent-hours per week = (projected supply FTE × FT weekly hours + overtime hours) × (1 − shrinkage), the same hours as the Projected Supply HC row. They are scheduled to the forecast's shape: each day gets a share in proportion to its required hours and, with interval demand, each interval in proportion to its required agents. Erlang C then gives each interval's (or, for daily/weekly/monthly volume, each day's) SL and ASA; periods are contact-weighted averages.",
+      "Worked example: 384 calls on a Monday, AHT 300 s, 8 open hours of 60-minute intervals → 48 calls an hour = 4 Erlangs. Supply 1.25 FTE × 40 h × (1 − 20% shrinkage) = 40 productive hours → 5 agents an hour. Erlang C: P(wait) = 0.554, SL(20 s) = 1 − 0.554 × e^(−(5 − 4) × 20 / 300) = 48.2%, ASA = 0.554 × 300 ÷ (5 − 4) = 166 s; gap to an 80% target = −31.8 points.",
+      "Chat uses AHT ÷ concurrency; Outbound uses connected calls and its abandon target (answered within 2 seconds). Agents are whole people, so a fraction of an agent is dropped. ASA is blank when the supply is below the workload in some interval (the queue would never clear).",
+      "Projected Service Level (the older row) spreads supply evenly over the open hours and is kept unchanged. Back Office already reports its service level as % of items worked within the TAT at projected supply (Projected Service Level), so no extra rows are added there."
     ]
   },
   {
@@ -317,7 +467,8 @@ const sections: Section[] = [
       "Viewer: read plans, dashboards and reference data of the business areas granted, plus organisation-wide data (global settings, holidays, shrinkage) that plans need; use the Staffing Calculator. Personal details in rosters and the headcount file (names, employee IDs, managers) are hidden from viewers.",
       "Planner: everything a Viewer can do, plus create/edit plans and upload business-area data (volumes, FTE demand, budgets, attrition, team settings and holidays), for the business areas granted.",
       "Admin: everything a Planner can do, plus delete any plan and approve/reject plans (not ones they submitted). A business-area admin can tag scopes of their own business area with dimension values.",
-      "Tenant administrator (Admin for all business areas): the only role that can change organisation-wide data: the shift schedule, headcount file, new-hire register, global or location settings and holidays, organisation-wide shrinkage, attrition and volume uploads, and the list of plan dimensions. Other people see these controls disabled with a note."
+      "Tenant administrator (Admin for all business areas): the only role that can change organisation-wide data: the shift schedule, headcount file, new-hire register, global or location settings and holidays, organisation-wide shrinkage, attrition and volume uploads, and the list of plan dimensions. Other people see these controls disabled with a note.",
+      "Costs (Settings › Cost, the plan's Cost card, close-the-gap, cost in compare, roll-ups and exports): planners and admins of the plan's business area only; viewers and recruiters never see them. Organisation-wide and site costs, the reporting currency and conversion rates: tenant administrator; business-area costs: a planner in that business area."
     ]
   },
   {

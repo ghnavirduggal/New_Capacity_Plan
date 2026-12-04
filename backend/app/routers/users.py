@@ -79,3 +79,65 @@ def users_display(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         for r in rows:
             out[r["id"]] = {"name": r["name"], "photo": r["photo_url"]}
     return out
+
+
+# ---------------------------------------------------------------------------- tenant admin: people and access
+
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _require_tenant_admin(db: Db) -> None:
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    if not row or not row["ok"]:
+        raise HTTPException(403, "Only a tenant administrator can manage people's access.")
+
+
+def _user_id(payload: dict) -> str:
+    uid = payload.get("id") if isinstance(payload, dict) else None
+    if not isinstance(uid, str) or not _UUID.match(uid):
+        raise HTTPException(422, "id must be a user id")
+    return uid
+
+
+@router.get("/api/admin/users")
+def admin_users(db: Db = Depends(get_db)) -> dict:
+    """People who have signed in to this tenant, with their roles (as of their last
+    sign-in) and whether they still receive notifications. Tenant admins only."""
+    _require_tenant_admin(db)
+    idle = (db.one("SELECT app.notify_idle_days() AS d") or {}).get("d") or 30
+    rows = db.all(
+        "SELECT u.id::text AS id, COALESCE(NULLIF(u.display_name, ''), u.email) AS name, u.email, u.is_active, u.last_seen_at,"
+        " app.can_receive_notifications(u.is_active, u.last_seen_at) AS notifiable,"
+        " COALESCE((SELECT array_agg(CASE WHEN m.business_area = '*' THEN m.role ELSE m.role || '@' || m.business_area END"
+        "                            ORDER BY m.business_area) FROM app.memberships m WHERE m.user_id = u.id), ARRAY[]::text[]) AS roles"
+        " FROM app.users u WHERE u.idp_issuer NOT LIKE 'urn:cap-connect:%%'"
+        " ORDER BY u.is_active DESC, lower(COALESCE(NULLIF(u.display_name, ''), u.email)) LIMIT 2000"
+    )
+    me = db.user_id
+    return {"idle_days": idle, "users": [
+        {"id": r["id"], "name": r["name"], "email": r["email"], "active": r["is_active"],
+         "last_seen_at": r["last_seen_at"].isoformat() if r["last_seen_at"] else None, "receives_notifications": r["notifiable"],
+         "roles": list(r["roles"] or []), "is_me": r["id"] == me} for r in rows]}
+
+
+def _set_active(db: Db, uid: str, active: bool) -> dict:
+    _require_tenant_admin(db)
+    if uid == db.user_id:
+        raise HTTPException(422, "You cannot deactivate your own account.")
+    row = db.one("SELECT app.set_user_active(%s::uuid, %s) AS ok", (uid, active))
+    if not row or row["ok"] is None:
+        raise HTTPException(404, "User not found")
+    return {"status": "active" if active else "deactivated", "id": uid}
+
+
+@router.post("/api/admin/users/deactivate")
+def deactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Remove a person's access now: memberships, notification preferences and queued
+    messages are deleted and sign-in is refused until they are reactivated."""
+    return _set_active(db, _user_id(payload), False)
+
+
+@router.post("/api/admin/users/reactivate")
+def reactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Allow sign-in again; roles come back from the identity provider at the next sign-in."""
+    return _set_active(db, _user_id(payload), True)

@@ -1,7 +1,12 @@
 "use client";
 
 import DataUploads from "./DataUploads";
+import CostSettings from "./CostSettings";
 import DimensionSettings from "./DimensionSettings";
+import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
+import FeedsSettings from "./FeedsSettings";
+import NotificationPrefs from "./NotificationPrefs";
+import PeopleSettings from "./PeopleSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
@@ -98,6 +103,12 @@ type SettingsState = {
   alertAchievementPct: number;
   alertShortfallFte: number;
   alertStaleDays: number;
+  dqOutlierZ: number;
+  dqOutlierPct: number;
+  dqStaleDaysActual: number;
+  dqStaleDaysForecast: number;
+  dqReconcileTolerancePct: number;
+  dqMaxYearsAhead: number;
   alertBudgetVariancePct: number;
   tlAgentRatio: number;
   workdaysPerWeek: number;
@@ -172,6 +183,12 @@ const DEFAULT_SETTINGS: SettingsState = {
   alertAchievementPct: 80,
   alertShortfallFte: 5,
   alertStaleDays: 14,
+  dqOutlierZ: 3.5,
+  dqOutlierPct: 50,
+  dqStaleDaysActual: 14,
+  dqStaleDaysForecast: 0,
+  dqReconcileTolerancePct: 1,
+  dqMaxYearsAhead: 3,
   alertBudgetVariancePct: 10,
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
@@ -300,8 +317,10 @@ function canonicalChannel(ch: string) {
 
 const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
-  ["settings-supply", "Supply planning"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
-  ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"]
+  ["settings-supply", "Supply planning"], ["settings-tenure", "Attrition by tenure"], ["settings-hiring-limits", "Hiring limits"],
+  ["settings-leave", "Leave & training calendar"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
+  ["settings-cost", "Cost"], ["settings-dq", "Data-quality checks"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"],
+  ["settings-feeds-section", "Feeds & API keys"], ["settings-people", "People & access"], ["settings-notifications", "My notifications"]
 ];
 
 export default function SettingsClient({
@@ -330,6 +349,7 @@ export default function SettingsClient({
   const [activeTab, setActiveTab] = useState<(typeof FORECAST_TABS)[number]["key"]>("voice");
   const [activeTacticalTab, setActiveTacticalTab] = useState<(typeof TACTICAL_TABS)[number]["key"]>("voice");
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
+  const [supply, setSupply] = useState<SupplyValues>({});
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
@@ -607,6 +627,7 @@ export default function SettingsClient({
     const nestingAht = ensureLength(toNumberList(data.nesting_aht_uplift_pct), nestingWeeks, 0);
     const sdaLogin = ensureLength(toNumberList(data.sda_productivity_pct), sdaWeeks, 100);
     const sdaAht = ensureLength(toNumberList(data.sda_aht_uplift_pct), sdaWeeks, 0);
+    setSupply(pickSupply(data));
 
     setSettings({
       intervalMinutes: Number(data.interval_minutes ?? DEFAULT_SETTINGS.intervalMinutes),
@@ -648,6 +669,12 @@ export default function SettingsClient({
       alertAchievementPct: Number(data.alert_achievement_pct ?? DEFAULT_SETTINGS.alertAchievementPct),
       alertShortfallFte: Number(data.alert_shortfall_fte ?? DEFAULT_SETTINGS.alertShortfallFte),
       alertStaleDays: Number(data.alert_stale_days ?? DEFAULT_SETTINGS.alertStaleDays),
+      dqOutlierZ: Number(data.dq_outlier_z ?? DEFAULT_SETTINGS.dqOutlierZ),
+      dqOutlierPct: Number(data.dq_outlier_pct ?? DEFAULT_SETTINGS.dqOutlierPct),
+      dqStaleDaysActual: Number(data.dq_stale_days_actual ?? DEFAULT_SETTINGS.dqStaleDaysActual),
+      dqStaleDaysForecast: Number(data.dq_stale_days_forecast ?? DEFAULT_SETTINGS.dqStaleDaysForecast),
+      dqReconcileTolerancePct: Number(data.dq_reconcile_tolerance_pct ?? DEFAULT_SETTINGS.dqReconcileTolerancePct),
+      dqMaxYearsAhead: Number(data.dq_max_years_ahead ?? DEFAULT_SETTINGS.dqMaxYearsAhead),
       alertBudgetVariancePct: Number(data.alert_budget_variance_pct ?? DEFAULT_SETTINGS.alertBudgetVariancePct),
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
@@ -705,6 +732,12 @@ export default function SettingsClient({
       alert_achievement_pct: settings.alertAchievementPct,
       alert_shortfall_fte: settings.alertShortfallFte,
       alert_stale_days: settings.alertStaleDays,
+      dq_outlier_z: settings.dqOutlierZ,
+      dq_outlier_pct: settings.dqOutlierPct,
+      dq_stale_days_actual: settings.dqStaleDaysActual,
+      dq_stale_days_forecast: settings.dqStaleDaysForecast,
+      dq_reconcile_tolerance_pct: settings.dqReconcileTolerancePct,
+      dq_max_years_ahead: settings.dqMaxYearsAhead,
       alert_budget_variance_pct: settings.alertBudgetVariancePct,
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
@@ -713,7 +746,8 @@ export default function SettingsClient({
       throughput_nest_pct: settings.throughputNestPct,
       cross_skill_efficiency_pct: settings.crossSkillEfficiencyPct / 100,
       max_lend_pct: settings.maxLendPct / 100,
-      lock_critical_teams: settings.lockCriticalTeams
+      lock_critical_teams: settings.lockCriticalTeams,
+      ...supplyPayload(supply)
     };
 
     const now = new Date();
@@ -1271,6 +1305,45 @@ export default function SettingsClient({
               onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
           </div>
         </div>
+        <div id="settings-dq" style={{ marginTop: 18 }} className="forecast-section-title">
+          Data-quality checks
+        </div>
+        <p className="forecast-muted" style={{ marginTop: 4 }}>
+          Applied to every upload, API push and scheduled feed. Blocking problems (missing columns, unreadable or negative values, duplicate
+          rows, dates out of range) reject the load; these thresholds decide when a load is saved with a warning instead.
+        </p>
+        <div className="grid grid-2" style={{ marginTop: 12 }}>
+          <div>
+            <div className="label">Outlier: robust z-score above</div>
+            <input className="input" type="number" step={0.5} min={0} value={settings.dqOutlierZ}
+              onChange={(event) => setSettings({ ...settings, dqOutlierZ: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Outlier: change vs history above (%)</div>
+            <input className="input" type="number" step={5} min={0} value={settings.dqOutlierPct}
+              onChange={(event) => setSettings({ ...settings, dqOutlierPct: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Actuals are stale after (days)</div>
+            <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysActual}
+              onChange={(event) => setSettings({ ...settings, dqStaleDaysActual: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Forecast is stale when it ended more than (days) ago</div>
+            <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysForecast}
+              onChange={(event) => setSettings({ ...settings, dqStaleDaysForecast: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Totals must reconcile within (%)</div>
+            <input className="input" type="number" step={0.5} min={0} value={settings.dqReconcileTolerancePct}
+              onChange={(event) => setSettings({ ...settings, dqReconcileTolerancePct: Number(event.target.value) || 0 })} />
+          </div>
+          <div>
+            <div className="label">Reject dates more than (years) ahead</div>
+            <input className="input" type="number" step={1} min={0} value={settings.dqMaxYearsAhead}
+              onChange={(event) => setSettings({ ...settings, dqMaxYearsAhead: Number(event.target.value) || 0 })} />
+          </div>
+        </div>
         <div id="settings-supply" style={{ marginTop: 18 }} className="forecast-section-title">
           Supply Planning Defaults
         </div>
@@ -1331,6 +1404,14 @@ export default function SettingsClient({
             />
           </div>
         </div>
+
+        <SupplyModelSettings
+          value={supply}
+          onChange={setSupply}
+          scopePayload={scopePayload}
+          workdaysPerWeek={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+          readOnly={Boolean(me) && !canSaveScope}
+        />
 
         <div id="settings-rebalancing" style={{ marginTop: 18 }} className="forecast-section-title">
           Cross-Skill Rebalancing Policy
@@ -1407,6 +1488,13 @@ export default function SettingsClient({
         </div>
       </section>
 
+      {!embedded ? (
+        <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
+          <h2 id="settings-cost-title">Cost</h2>
+          <CostSettings />
+        </section>
+      ) : null}
+
       <section id="settings-uploads" className="section gauravi settings-block">
         <h2>Data uploads</h2>
         <DataUploads scopeMode={scopeMode} scope={scope} scopePayload={scopePayload} />
@@ -1416,6 +1504,23 @@ export default function SettingsClient({
         <h2>Plan dimensions</h2>
         <DimensionSettings />
       </section>
+
+      {!embedded ? (<>
+      <section id="settings-feeds-section" className="section gauravi settings-block">
+        <h2>Feeds &amp; API keys</h2>
+        <FeedsSettings />
+      </section>
+
+      <section id="settings-people" className="section gauravi settings-block">
+        <h2>People &amp; access</h2>
+        <PeopleSettings />
+      </section>
+
+      <section id="settings-notifications" className="section gauravi settings-block">
+        <h2>My notifications</h2>
+        <NotificationPrefs />
+      </section>
+      </>) : null}
 
       {saveUploadModalOpen ? (
         <div className="ws-modal-backdrop">

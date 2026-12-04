@@ -1,0 +1,581 @@
+"""Feeds & notifications API.
+
+Tenant administrators: API keys (push), pull feeds, run history.
+Machines: POST /api/feeds/push/{kind} with an API key (X-API-Key header).
+Everyone: data-quality status (what they can read), their own notification
+preferences and messages.
+
+Secrets (key secrets, feed credentials, Teams webhook URLs) are accepted here
+but never returned: keys are shown once at creation; credentials and webhook
+URLs are encrypted (app.crypto) before they reach the database.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import urllib.parse
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+
+from .. import cron, dq, feeds, ingest, notify
+from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
+from ..db import Db, get_db, jsonb
+from ..fileparse import FORMATS, apply_mapping, parse_table
+from ..store import as_rows, text
+
+router = APIRouter()
+
+AUTH_TYPES = ("none", "bearer", "basic", "header")
+
+
+def _require_tenant_admin(db: Db) -> None:
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    if not row or not row["ok"]:
+        raise HTTPException(403, "Only a tenant administrator can manage data feeds and API keys.")
+
+
+def _iso(v: Any) -> str | None:
+    return v.isoformat() if v else None
+
+
+# ---------------------------------------------------------------------------- catalogue
+
+@router.get("/api/integrations/catalogue")
+def catalogue(request: Request, db: Db = Depends(get_db)) -> dict:
+    s = request.app.state.settings
+    return {
+        "kinds": [{"key": k.key, "label": k.label, "scope": k.scope, "help": k.help} for k in ingest.KINDS.values()],
+        "formats": list(FORMATS), "auth_types": list(AUTH_TYPES),
+        "events": [{"key": k, "label": v} for k, v in notify.EVENTS.items()], "timezones": list(notify.TIMEZONES),
+        "secrets_configured": vault_from(s).available,
+        "email_configured": bool(s.smtp_host and s.smtp_from),
+        "teams_allowed_hosts": s.teams_allowed_hosts,
+        "dq_defaults": dq.DEFAULTS,
+    }
+
+
+# ---------------------------------------------------------------------------- API keys
+
+def _key_out(r: dict) -> dict:
+    return {"id": str(r["id"]), "name": r["name"], "hint": r["hint"], "kinds": r["kinds"], "business_areas": r["business_areas"],
+            "created_at": _iso(r["created_at"]), "expires_at": _iso(r["expires_at"]), "last_used_at": _iso(r["last_used_at"]),
+            "revoked_at": _iso(r["revoked_at"]), "created_by": r.get("created_by_name") or "",
+            "status": "revoked" if r["revoked_at"] else ("expired" if r["expires_at"] and r["expires_at"] < dt.datetime.now(dt.timezone.utc)
+                                                         else "active")}
+
+
+@router.get("/api/integrations/keys")
+def list_keys(db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    rows = db.all("SELECT k.id, k.name, k.hint, k.kinds, k.business_areas, k.created_at, k.expires_at, k.last_used_at, k.revoked_at,"
+                  " COALESCE(NULLIF(u.display_name, ''), u.email) AS created_by_name"
+                  " FROM app.api_keys k LEFT JOIN app.users u ON u.id = k.created_by ORDER BY k.revoked_at NULLS FIRST, k.created_at DESC")
+    return {"keys": [_key_out(r) for r in rows]}
+
+
+@router.post("/api/integrations/keys")
+def create_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    name = text(payload.get("name"), 120)
+    if not name:
+        raise HTTPException(422, "name is required")
+    kinds = payload.get("kinds")
+    if not isinstance(kinds, list) or not kinds or len(kinds) > 20 or any(not isinstance(k, str) or k not in ingest.KINDS for k in kinds):
+        raise HTTPException(422, f"kinds must be a non-empty list of: {', '.join(ingest.KINDS)}")
+    bas = payload.get("business_areas")
+    if not isinstance(bas, list) or not bas or len(bas) > 50 or any(not isinstance(b, str) or not text(b) for b in bas):
+        raise HTTPException(422, "business_areas must be a non-empty list of business areas, or ['*'] for all")
+    bas = ["*"] if "*" in [text(b) for b in bas] else sorted({text(b) for b in bas})
+    org = sorted(k for k in kinds if ingest.KINDS[k].scope == "org")
+    if org and bas != ["*"]:
+        raise HTTPException(422, f"Organisation-wide data ({', '.join(org)}) needs a key for all business areas ('*').")
+    expires = None
+    if payload.get("expires_days") not in (None, ""):
+        try:
+            days = int(payload["expires_days"])
+        except (TypeError, ValueError):
+            raise HTTPException(422, "expires_days must be a whole number") from None
+        if not 1 <= days <= 730:
+            raise HTTPException(422, "expires_days must be between 1 and 730")
+        expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+    kid, full, digest, hint = new_api_key()
+    db.run("INSERT INTO app.api_keys (id, name, secret_hash, hint, kinds, business_areas, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
+           (kid, name, digest, hint, sorted(set(kinds)), bas, expires))
+    db.activity(f"created API key {name}", "integration", payload={"key": str(kid), "kinds": kinds, "business_areas": bas})
+    row = db.one("SELECT id, name, hint, kinds, business_areas, created_at, expires_at, last_used_at, revoked_at FROM app.api_keys WHERE id = %s",
+                 (kid,))
+    # The full key is returned exactly once; only its hash is stored.
+    return {"key": _key_out(row), "secret": full}
+
+
+@router.post("/api/integrations/keys/revoke")
+def revoke_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    kid = text(payload.get("id"), 40)
+    try:
+        n = db.run("UPDATE app.api_keys SET revoked_at = now() WHERE id = %s::uuid AND revoked_at IS NULL", (kid,))
+    except Exception:
+        raise HTTPException(422, "id is not a valid key id") from None
+    if not n:
+        raise HTTPException(404, "Key not found or already revoked")
+    db.activity("revoked API key", "integration", payload={"key": kid})
+    return {"status": "revoked"}
+
+
+# ---------------------------------------------------------------------------- push (machine)
+
+def _key_auth(request: Request) -> tuple[Any, dict]:
+    raw = request.headers.get("x-api-key") or ""
+    auth = request.headers.get("authorization") or ""
+    if not raw and auth.lower().startswith("bearer cck_"):
+        raw = auth.split(" ", 1)[1]
+    parsed = parse_api_key(raw)
+    if parsed is None:
+        raise HTTPException(401, "A valid API key is required (X-API-Key header).", headers={"WWW-Authenticate": "ApiKey"})
+    pool = request.app.state.pool
+    if pool is None:
+        raise HTTPException(503, "Database is not configured")
+    with pool.connection() as conn:
+        row = conn.execute("SELECT * FROM app.authenticate_api_key(%s, %s)", parsed).fetchone()
+    if not row:
+        raise HTTPException(401, "The API key is unknown, revoked or expired.", headers={"WWW-Authenticate": "ApiKey"})
+    s = request.app.state.settings
+    if not s.tenant_claim and row["tenant_key"] != s.tenant_key:
+        raise HTTPException(401, "The API key is unknown, revoked or expired.")
+    return parsed[0], row
+
+
+@router.post("/api/feeds/push/{kind}")
+async def push(kind: str, request: Request, business_area: str = "", sub_business_area: str = "", channel: str = "",
+               site: str = "", mode: str = "replace", format: str = "") -> Any:  # noqa: A002
+    """Load rows for one dataset kind with an API key.
+
+    JSON body: {"scope": {"business_area", "sub_business_area", "channel", "site"}, "rows": [...],
+                "mode": "replace"|"append", "mapping": {"source column": "field"}, "default_shrinkage_pct": 30}
+    or a CSV / JSON / XLSX file as the raw body (Content-Type text/csv, application/json or the xlsx
+    type, or ?format=) with the scope in the query string.
+    """
+    from fastapi.concurrency import run_in_threadpool
+    from fastapi.responses import JSONResponse
+
+    key_id, key = await run_in_threadpool(_key_auth, request)
+    request.state.principal = feeds.key_principal(str(key_id), key["name"], key["kinds"], key["business_areas"], key["tenant_key"])
+    body = await request.body()
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    fmt = format.lower() or {"text/csv": "csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx"}.get(ctype, "")
+    options: dict = {"mode": mode}
+    scope_in: dict = {"business_area": business_area, "sub_business_area": sub_business_area, "channel": channel, "site": site}
+    mapping: dict = {}
+    if fmt:
+        rows = parse_table(body, fmt)
+    else:
+        try:
+            doc = json.loads(body or b"{}")
+        except ValueError:
+            raise HTTPException(422, "Body must be JSON (or send a file with ?format=csv|json|xlsx)") from None
+        if not isinstance(doc, dict):
+            raise HTTPException(422, "JSON body must be an object with 'rows'")
+        rows = as_rows(doc.get("rows"))
+        if isinstance(doc.get("scope"), dict):
+            scope_in = doc["scope"]
+        options = {"mode": doc.get("mode") or mode, "default_shrinkage_pct": doc.get("default_shrinkage_pct")}
+        mapping = doc.get("mapping") if isinstance(doc.get("mapping"), dict) else {}
+    if not rows:
+        raise HTTPException(422, "No rows to load")
+    scope = ingest.clean_scope(kind, scope_in)
+    ingest.check_allowed(kind, scope, key["kinds"], key["business_areas"])
+    rows = apply_mapping(rows, _clean_mapping(mapping))
+    res = await run_in_threadpool(feeds.push, request.app.state.pool, request.state.principal, str(key_id), kind, scope, rows, options)
+    code = {"ok": 200, "warning": 200, "blocked": 422}.get(res["status"], 422 if res["errors"] and res["errors"][0].get("status") == 422
+                                                             else (403 if res["errors"] and res["errors"][0].get("status") in (403, 404) else 400))
+    return JSONResponse(res, status_code=code)
+
+
+# ---------------------------------------------------------------------------- pull feeds
+
+def _clean_mapping(m: Any) -> dict[str, str]:
+    if not isinstance(m, dict):
+        return {}
+    if len(m) > 100:
+        raise HTTPException(422, "mapping can have at most 100 columns")
+    return {text(k, 120): text(v, 120) for k, v in m.items() if text(k, 120) and text(v, 120)}
+
+
+def _feed_out(r: dict) -> dict:
+    return {"id": r["id"], "name": r["name"], "url": _redact_url(r["url"]), "format": r["format"], "kind": r["kind"],
+            "scope": r["scope"], "options": r["options"], "mapping": r["mapping"], "auth_type": r["auth_type"],
+            "credentials_set": bool(r["credentials_enc"]), "query_set": bool(r.get("url_query_enc")),
+            "schedule_cron": r["schedule_cron"], "every_hours": r["every_hours"],
+            "enabled": r["enabled"], "next_run_at": _iso(r["next_run_at"]), "last_run_at": _iso(r["last_run_at"]),
+            "last_status": r["last_status"], "last_error": r["last_error"], "updated_at": _iso(r["updated_at"])}
+
+
+PLACEHOLDER = "…"
+_PLACEHOLDERS = (PLACEHOLDER, urllib.parse.quote(PLACEHOLDER), urllib.parse.quote(PLACEHOLDER).lower())
+
+
+def _redact_query(query: str) -> str:
+    """Parameter names kept, every value replaced by "…" (raw segments, order kept)."""
+    return "&".join(f"{seg.split('=', 1)[0]}={PLACEHOLDER}" for seg in query.split("&") if seg)
+
+
+def _redact_url(url: str) -> str:
+    """Query strings often carry tokens (pre-signed / SAS URLs): never show their values."""
+    u = urllib.parse.urlsplit(url)
+    if not u.query:
+        return url
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, _redact_query(u.query), ""))
+
+
+def _merge_query(submitted: str, existing: str) -> str:
+    """Put the stored value back wherever the form sent a "…" placeholder (matched by
+    parameter name and occurrence), so editing one parameter or the path keeps the
+    secret ones. A placeholder with nothing stored to restore is refused."""
+    old: dict[str, list[str]] = {}
+    for seg in (existing or "").split("&"):
+        if seg:
+            k, _, v = seg.partition("=")
+            old.setdefault(k, []).append(v)
+    seen: dict[str, int] = {}
+    out = []
+    for seg in (submitted or "").split("&"):
+        if not seg:
+            continue
+        k, eq, v = seg.partition("=")
+        i = seen.get(k, 0)
+        seen[k] = i + 1
+        if eq and v in _PLACEHOLDERS:
+            prev = old.get(k, [])
+            if i >= len(prev) or prev[i] in _PLACEHOLDERS:
+                raise HTTPException(422, f"Re-enter the value of the URL parameter '{urllib.parse.unquote(k)[:60]}'"
+                                         " (only its placeholder was sent).")
+            v = prev[i]
+        out.append(f"{k}{eq}{v}")
+    return "&".join(out)
+
+
+def _stored_query(settings, db: Db, row: dict | None) -> str:
+    """The real query string of a saved feed (decrypted), or a legacy plain one."""
+    if not row:
+        return ""
+    if row.get("url_query_enc"):
+        try:
+            return vault_from(settings).decrypt(row["url_query_enc"], feeds.URL_QUERY_PURPOSE, db.tenant_id)
+        except SecretsUnavailable as exc:
+            raise HTTPException(422, f"The stored URL parameters cannot be read: {exc}") from None
+    return urllib.parse.urlsplit(row["url"]).query
+
+
+def _store_url(settings, db: Db, base: urllib.parse.SplitResult, query: str) -> tuple[str, str | None]:
+    """(url column: address with "…" placeholders, encrypted query string or None)."""
+    if not query:
+        return urllib.parse.urlunsplit((base.scheme, base.netloc, base.path, "", "")), None
+    try:
+        enc = vault_from(settings).encrypt(query, feeds.URL_QUERY_PURPOSE, db.tenant_id)
+    except SecretsUnavailable as exc:
+        raise HTTPException(422, f"URL parameters are stored encrypted: {exc}") from None
+    return urllib.parse.urlunsplit((base.scheme, base.netloc, base.path, _redact_query(query), "")), enc
+
+
+def _upgrade_plain_queries(settings, db: Db, rows: list[dict]) -> None:
+    """Feeds saved before query strings were encrypted: move them now (best effort)."""
+    for r in rows:
+        u = urllib.parse.urlsplit(r["url"])
+        if r.get("url_query_enc") or not u.query or u.query == _redact_query(u.query):
+            continue
+        try:
+            url, enc = _store_url(settings, db, u, u.query)
+        except HTTPException:
+            return  # no secrets key configured: leave as is
+        db.run("UPDATE app.data_feeds SET url = %s, url_query_enc = %s WHERE id = %s", (url, enc, r["id"]))
+        r["url"], r["url_query_enc"] = url, enc
+
+
+FEED_COLS = ("id, name, url, url_query_enc, format, kind, scope, options, mapping, auth_type, credentials_enc, schedule_cron,"
+             " every_hours, enabled, next_run_at, last_run_at, last_status, last_error, updated_at")
+
+
+@router.get("/api/integrations/feeds")
+def list_feeds(request: Request, db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    rows = db.all(f"SELECT {FEED_COLS} FROM app.data_feeds ORDER BY name")  # nosec B608
+    _upgrade_plain_queries(request.app.state.settings, db, rows)
+    return {"feeds": [_feed_out(r) for r in rows]}
+
+
+@router.post("/api/integrations/feeds")
+def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    settings = request.app.state.settings
+    fid = payload.get("id")
+    existing = None
+    if fid not in (None, ""):
+        if isinstance(fid, bool) or not isinstance(fid, (int, str)) or not str(fid).strip().isdigit():
+            raise HTTPException(422, "id must be a feed id")
+        existing = db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (int(fid),))  # nosec B608
+        if not existing:
+            raise HTTPException(404, "Feed not found")
+    name = text(payload.get("name"), 120)
+    if not name:
+        raise HTTPException(422, "name is required")
+    url = payload.get("url")
+    if url is not None and not isinstance(url, str):
+        raise HTTPException(422, "url must be text")
+    url = (url or "").strip()
+    old_query = _stored_query(settings, db, existing)
+    if existing and not url:
+        url = _redact_url(existing["url"])  # unchanged: placeholders are filled in below
+    try:
+        u = urllib.parse.urlsplit(url)
+        _port = u.port
+    except ValueError:
+        raise HTTPException(422, "url is not valid") from None
+    query = _merge_query(u.query, old_query)
+    if len(url) > 2000 or len(query) > 4000 or u.scheme not in ("https", "http") or not u.hostname or u.username or u.password \
+            or (u.scheme == "http" and not settings.feeds_allow_http):
+        raise HTTPException(422, "url must be an https:// address with a host name and no user name or password "
+                                 "(SFTP is not supported; put credentials in the credentials fields)")
+    fmt = str(payload.get("format") or "csv").lower()
+    if fmt not in FORMATS:
+        raise HTTPException(422, f"format must be one of {', '.join(FORMATS)}")
+    kind = str(payload.get("kind") or "")
+    scope = ingest.clean_scope(kind, payload.get("scope"))
+    opts_in = payload.get("options") if isinstance(payload.get("options"), dict) else {}
+    options: dict[str, Any] = {"mode": "append" if opts_in.get("mode") == "append" else "replace"}
+    if opts_in.get("default_shrinkage_pct") not in (None, ""):
+        try:
+            options["default_shrinkage_pct"] = float(opts_in["default_shrinkage_pct"])
+        except (TypeError, ValueError):
+            raise HTTPException(422, "default_shrinkage_pct must be a number") from None
+    mapping = _clean_mapping(payload.get("mapping"))
+    auth_type = str(payload.get("auth_type") or "none")
+    if auth_type not in AUTH_TYPES:
+        raise HTTPException(422, f"auth_type must be one of {', '.join(AUTH_TYPES)}")
+    creds_enc = existing["credentials_enc"] if existing else None
+    creds = payload.get("credentials")
+    if auth_type == "none":
+        creds_enc = None
+    elif isinstance(creds, dict) and any(str(v or "").strip() for v in creds.values()):
+        need = {"bearer": ("token",), "basic": ("username", "password"), "header": ("header", "value")}[auth_type]
+        clean = {k: str(creds.get(k) or "")[:4000] for k in need}
+        if any(not clean[k] for k in need):
+            raise HTTPException(422, f"credentials need: {', '.join(need)}")
+        if auth_type == "header" and not all(c.isalnum() or c == "-" for c in clean["header"]):
+            raise HTTPException(422, "header name may only contain letters, digits and '-'")
+        try:
+            creds_enc = vault_from(settings).encrypt(json.dumps(clean), feeds.CRED_PURPOSE, db.tenant_id)
+        except SecretsUnavailable as exc:
+            raise HTTPException(422, str(exc)) from None
+    elif not creds_enc or (existing and existing["auth_type"] != auth_type):
+        raise HTTPException(422, "credentials are required for this authentication type")
+    sched_cron = text(payload.get("schedule_cron"), 120) or None
+    every = payload.get("every_hours")
+    every = None if every in (None, "") or sched_cron else every
+    try:
+        every = int(every) if every is not None else None
+        cron.validate(sched_cron, every)
+    except (cron.CronError, ValueError, TypeError) as exc:
+        raise HTTPException(422, f"schedule: {exc}") from None
+    enabled = bool(payload.get("enabled", False))
+    if enabled and not (sched_cron or every):
+        raise HTTPException(422, "an enabled feed needs a schedule (cron expression or every N hours)")
+    nxt = cron.next_run(sched_cron, every) if enabled else None
+    url, query_enc = _store_url(settings, db, u, query)
+    vals = (name, url, query_enc, fmt, kind, jsonb(scope), jsonb(options), jsonb(mapping), auth_type, creds_enc, sched_cron, every,
+            enabled, nxt)
+    if existing:
+        db.run("UPDATE app.data_feeds SET name=%s, url=%s, url_query_enc=%s, format=%s, kind=%s, scope=%s, options=%s, mapping=%s,"
+               " auth_type=%s, credentials_enc=%s, schedule_cron=%s, every_hours=%s, enabled=%s, next_run_at=%s WHERE id=%s",
+               (*vals, existing["id"]))
+        new_id = existing["id"]
+    else:
+        new_id = db.one("INSERT INTO app.data_feeds (name, url, url_query_enc, format, kind, scope, options, mapping, auth_type,"
+                        " credentials_enc, schedule_cron, every_hours, enabled, next_run_at)"
+                        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", vals)["id"]
+    db.activity(f"{'updated' if existing else 'created'} data feed {name}", "integration", payload={"feed": new_id, "kind": kind})
+    return {"feed": _feed_out(db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (new_id,)))}  # nosec B608
+
+
+@router.post("/api/integrations/feeds/delete")
+def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    try:
+        fid = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "id must be a feed id") from None
+    if not db.run("DELETE FROM app.data_feeds WHERE id = %s", (fid,)):
+        raise HTTPException(404, "Feed not found")
+    db.activity("deleted data feed", "integration", payload={"feed": fid})
+    return {"status": "deleted"}
+
+
+@router.post("/api/integrations/feeds/run")
+def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Run a feed now (tenant admin). The run uses the feed's own identity, exactly
+    like a scheduled run, and is recorded in its history."""
+    _require_tenant_admin(db)
+    try:
+        fid = int(payload.get("id"))
+    except (TypeError, ValueError):
+        raise HTTPException(422, "id must be a feed id") from None
+    f = db.one("SELECT id, name, kind, scope FROM app.data_feeds WHERE id = %s", (fid,))
+    if not f:
+        raise HTTPException(404, "Feed not found")
+    tenant_key = db.one("SELECT tenant_key FROM app.tenants WHERE id = app.current_tenant_id()")["tenant_key"]
+    return feeds.run_feed(request.app.state.pool, request.app.state.settings, f["id"], tenant_key, f["name"], f["kind"],
+                          f["scope"] if isinstance(f["scope"], dict) else {}, "manual")
+
+
+@router.post("/api/integrations/feeds/preview")
+def preview_feed_file(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Column mapping helper: apply a mapping to sample rows and run the data-quality
+    checks without saving anything."""
+    _require_tenant_admin(db)
+    kind = str(payload.get("kind") or "")
+    scope = ingest.clean_scope(kind, payload.get("scope"))
+    rows = apply_mapping(as_rows(payload.get("rows"), 5000), _clean_mapping(payload.get("mapping")))
+    return {"rows": rows[:50], "issues": _dry_run(db, kind, scope, rows)}
+
+
+@router.get("/api/integrations/runs")
+def list_runs(feed_id: int | None = None, key_id: str | None = None, limit: int = Query(20, ge=1, le=200),
+              db: Db = Depends(get_db)) -> dict:
+    _require_tenant_admin(db)
+    rows = db.all("SELECT id, feed_id, api_key_id::text AS api_key_id, source, trigger, kind, scope_key, status, rows_in, rows_loaded,"
+                  " errors, warnings, started_at, finished_at FROM app.feed_runs"
+                  " WHERE (%s::bigint IS NULL OR feed_id = %s) AND (%s::text IS NULL OR api_key_id::text = %s)"
+                  " ORDER BY started_at DESC, id DESC LIMIT %s", (feed_id, feed_id, key_id, key_id, limit))
+    return {"runs": [{**r, "started_at": _iso(r["started_at"]), "finished_at": _iso(r["finished_at"])} for r in rows]}
+
+
+# ---------------------------------------------------------------------------- data quality
+
+DQ_KIND_FOR = {"volume_forecast": "ts_{ch}_forecast", "volume_actual": "ts_{ch}_actual", "volume_tactical": "ts_{ch}_tactical",
+               "fte_demand": "fte_demand", "budget": "budget", "attrition": "attrition_weekly", "shrinkage": "shrinkage_weekly",
+               "headcount": "headcount", "roster": "roster_wide", "new_hire": "new_hire", "hiring_results": "hiring_actuals"}
+
+
+def _dry_run(db: Db, kind: str, scope: dict, rows: list[dict]) -> list[dict]:
+    dkind = DQ_KIND_FOR[kind].format(ch=ingest.CH_KIND.get(scope.get("channel", ""), "voice"))
+    spec = dq.spec_for(dkind)
+    cfg = dq.thresholds(db, ingest.target_key(kind, scope))
+    issues = dq.check_raw(spec, rows, cfg)
+    if not any(i["severity"] == "error" for i in issues) and spec.dates:
+        try:
+            normalised = _normalise_for_check(kind, scope, rows)
+            issues += dq.check_loaded(spec, normalised, normalised, cfg)
+        except HTTPException as exc:
+            issues.append({"check": "load", "severity": "error", "message": str(exc.detail)[:500]})
+    return issues
+
+
+def _normalise_for_check(kind: str, scope: dict, rows: list[dict]) -> list[dict]:
+    from .. import domain
+
+    if kind.startswith("volume_"):
+        return domain.normalize_timeseries(f"{ingest.CH_KIND[scope['channel']]}_{kind.split('_', 1)[1]}", rows)
+    if kind == "fte_demand":
+        return domain.normalize_demand(rows, scope.get("channel") or "Voice", None)[0]
+    if kind == "budget":
+        return domain.normalize_budget(rows)
+    if kind == "attrition":
+        return domain.normalize_attrition_weekly(rows)
+    if kind == "shrinkage":
+        return domain.normalize_shrink_weekly(rows)
+    return rows
+
+
+@router.post("/api/dq/check")
+def dq_check(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Data-quality preview for an upload (nothing is saved or recorded)."""
+    kind = str(payload.get("kind") or "")
+    scope = ingest.clean_scope(kind, payload.get("scope"))
+    issues = _dry_run(db, kind, scope, as_rows(payload.get("rows")))
+    return {"status": dq.status_of(issues), "issues": issues}
+
+
+@router.get("/api/dq/status")
+def dq_status(kind: str | None = None, db: Db = Depends(get_db)) -> dict:
+    """Latest data-quality result per dataset and scope the caller can read."""
+    return {"datasets": dq.latest_status(db, text(kind, 60) or None)}
+
+
+# ---------------------------------------------------------------------------- notification preferences
+
+def _prefs_out(db: Db, settings) -> dict:
+    row = db.one("SELECT prefs, teams_webhook_enc IS NOT NULL AS teams_set FROM app.notification_prefs WHERE user_id = app.current_user_id()")
+    me = db.one("SELECT email FROM app.users WHERE id = app.current_user_id()") or {}
+    return {"prefs": notify.merged_prefs(row["prefs"] if row else {}), "teams_webhook_set": bool(row and row["teams_set"]),
+            "email": me.get("email") or "", "email_configured": bool(settings.smtp_host and settings.smtp_from),
+            "secrets_configured": vault_from(settings).available,
+            "is_tenant_admin": bool((db.one("SELECT app.is_tenant_admin() AS ok") or {}).get("ok"))}
+
+
+@router.get("/api/notifications/prefs")
+def get_prefs(request: Request, db: Db = Depends(get_db)) -> dict:
+    return _prefs_out(db, request.app.state.settings)
+
+
+@router.post("/api/notifications/prefs")
+def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    settings = request.app.state.settings
+    raw = payload.get("prefs")
+    if not isinstance(raw, dict):
+        raise HTTPException(422, "prefs must be an object")
+    if raw.get("timezone") not in (None, "") and not notify._zone(raw.get("timezone")):
+        raise HTTPException(422, "timezone is not a known time zone")
+    q = raw.get("quiet_hours") if isinstance(raw.get("quiet_hours"), dict) else {}
+    for k in ("start", "end"):
+        if q.get(k) not in (None, "") and not notify._hhmm(q.get(k)):
+            raise HTTPException(422, f"quiet_hours.{k} must be HH:MM")
+    if raw.get("digest_hour") not in (None, "") and not (isinstance(raw.get("digest_hour"), int)
+                                                       and not isinstance(raw["digest_hour"], bool) and 0 <= raw["digest_hour"] <= 23):
+        raise HTTPException(422, "digest_hour must be a whole hour from 0 to 23")
+    prefs = notify.merged_prefs(raw)
+    if not (db.one("SELECT app.is_tenant_admin() AS ok") or {}).get("ok"):
+        prefs["events"]["feed_failure"] = {c: False for c in notify.CHANNELS}
+    enc_sql, enc_val = "", None
+    hook = payload.get("teams_webhook_url")
+    if hook is not None:
+        hook = str(hook).strip()
+        if hook:
+            try:
+                u = urllib.parse.urlsplit(hook)
+            except ValueError:
+                raise HTTPException(422, "Teams webhook URL is not valid") from None
+            host = (u.hostname or "").lower()
+            if (u.scheme != "https" and not (settings.feeds_allow_http and u.scheme == "http")) or len(hook) > 2000 \
+                    or not any(host == h or host.endswith("." + h) for h in settings.teams_allowed_hosts):
+                raise HTTPException(422, "Teams webhook URL must be an https:// URL on an allowed Microsoft host "
+                                         f"({', '.join(settings.teams_allowed_hosts)})")
+            try:
+                enc_val = vault_from(settings).encrypt(hook, notify.TEAMS_PURPOSE, db.tenant_id)
+            except SecretsUnavailable as exc:
+                raise HTTPException(422, str(exc)) from None
+        enc_sql = ", teams_webhook_enc = EXCLUDED.teams_webhook_enc"
+    db.run("INSERT INTO app.notification_prefs (prefs, teams_webhook_enc) VALUES (%s, %s)"
+           f" ON CONFLICT (user_id) DO UPDATE SET prefs = EXCLUDED.prefs{enc_sql}",  # nosec B608 - constant fragment
+           (jsonb(prefs), enc_val))
+    return _prefs_out(db, settings)
+
+
+@router.get("/api/notifications/outbox")
+def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db = Depends(get_db)) -> dict:  # noqa: A002
+    """Your recent messages and their delivery status (tenant admins: everyone's, without bodies)."""
+    if all:
+        _require_tenant_admin(db)
+    rows = db.all("SELECT o.id, o.event_type, o.channel, o.subject, o.status, o.attempts, o.last_error, o.created_at, o.sent_at,"
+                  " COALESCE(NULLIF(u.display_name, ''), u.email) AS recipient FROM app.notification_outbox o"
+                  " LEFT JOIN app.users u ON u.id = o.user_id WHERE (%s OR o.user_id = app.current_user_id())"
+                  " ORDER BY o.created_at DESC, o.id DESC LIMIT %s", (all, limit))
+    return {"messages": [{**r, "created_at": _iso(r["created_at"]), "sent_at": _iso(r["sent_at"])} for r in rows]}
+
+
+@router.post("/api/notifications/test")
+def test_message(request: Request, db: Db = Depends(get_db)) -> dict:
+    n = notify.enqueue(db, "test", "*", "capacity.viewer", [db.user_id], "", "CAP-CONNECT test message",
+                       "This is a test message. If you can read it, your notification settings work.",
+                       f"{request.app.state.settings.app_base_url}/settings#settings-notifications", None)
+    return {"queued": n}

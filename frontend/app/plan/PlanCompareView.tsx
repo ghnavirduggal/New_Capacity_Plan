@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { fmtMoney } from "../../lib/money";
 
 type Row = Record<string, any>;
 
@@ -38,7 +39,9 @@ export default function PlanCompareView({
   intervalDate,
   intervalOptions = [],
   onIntervalDateChange,
-  busy = false
+  busy = false,
+  cost,
+  grains = ["interval", "day", "week", "month"]
 }: {
   current: Row[];
   compare: Row[];
@@ -50,6 +53,11 @@ export default function PlanCompareView({
   intervalOptions?: Array<{ value: string; label: string }>;
   onIntervalDateChange?: (d: string) => void;
   busy?: boolean;
+  /** Total cost of each plan in the reporting currency (planners/admins only). */
+  cost?: { currency: string | null; current_total: number | null; compare_total: number | null; difference: number | null;
+    gap_current: number | null; gap_compare: number | null; note: string | null } | null;
+  /** Grains offered (a baseline is stored at week and month only). */
+  grains?: CompareGrain[];
 }) {
   const unit = GRAIN_LABEL[grain];
   const [mode, setMode] = useState<"side" | "delta">("side");
@@ -132,10 +140,31 @@ export default function PlanCompareView({
         </div>
       ) : null}
 
+      {cost ? (
+        <div className="pcmp-cards" aria-label="Cost comparison">
+          {([["Total cost", cost.current_total, cost.compare_total], ["Cost of FTE gap", cost.gap_current, cost.gap_compare]] as const).map(([title, a, b]) => {
+            const d = a !== null && b !== null ? a - b : null;
+            return (
+              <div key={title} className="pcmp-card">
+                <div className="pcmp-card-title">{title} <small>{cost.currency} · whole plan</small></div>
+                <div className="pcmp-card-vals">
+                  <span><small>Current</small>{fmtMoney(a, cost.currency)}</span>
+                  <span><small>Comparison</small>{fmtMoney(b, cost.currency)}</span>
+                  <span className={`pcmp-d ${d === null || Math.abs(d) < 0.5 ? "" : d > 0 ? "neg" : "pos"}`}>
+                    <small>Difference</small>{d === null ? "—" : `${d > 0 ? "+" : ""}${fmtMoney(d, cost.currency)}`}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+          {cost.note ? <p className="forecast-muted pcmp-note" role="note">{cost.note}</p> : null}
+        </div>
+      ) : null}
+
       {onGrainChange ? (
         <div className="pcmp-tools">
           <div className="seg-toggle" role="group" aria-label="Compare by">
-            {(["interval", "day", "week", "month"] as CompareGrain[]).map((g) => (
+            {grains.map((g) => (
               <button key={g} type="button" className={grain === g ? "on" : ""} aria-pressed={grain === g} disabled={busy}
                 onClick={() => onGrainChange(g)}>
                 {g[0].toUpperCase() + g.slice(1)}

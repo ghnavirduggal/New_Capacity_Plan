@@ -14,6 +14,8 @@ and see requirement against supply at interval, day, week or month.
 * **Operational Dashboard hub** (one filter bar, click-to-filter charts, Capacity · Hiring · Attrition &
   Shrinkage · Budget vs Actual · Data freshness tabs, saved views, chart export, alerts) and a **Hiring
   Cadence** page where HR (`capacity.recruiter`) records hiring results that flow back into plan supply.
+* **Automatic data feeds** (API keys for push, scheduled HTTPS pulls), **data-quality checks** on every
+  load, and **e-mail / Microsoft Teams notifications** with digests (see *Feeds & notifications*).
 * Security at every layer: OIDC sign-in with PKCE, per-request CSP, API role gates, and
   PostgreSQL **row-level security** by tenant and business area, with an append-only audit trail.
 
@@ -89,6 +91,41 @@ The database tests start a throwaway PostgreSQL if one is installed, or use `RLS
 | `shrinkage_pct` | Optional. Falls back to the page's default |
 
 Templates for each grain can be downloaded from the **FTE Demand** page.
+
+## Feeds & notifications
+
+Everything here is **off until configured**: no feed runs and no message is sent until a tenant admin
+creates a feed or key and a person turns notifications on (Settings › Feeds & API keys, Settings › My
+notifications). Calculated numbers do not change.
+
+* **Worker.** Scheduled pulls, message delivery, daily digests and alert notifications run in a separate
+  process: `python -m app.worker` (or `--once` from an external scheduler). In Docker it is the `worker`
+  service. It uses the same `DATABASE_URL` (as `capacity_app`) as the API. Several workers may run at once.
+* **Push API.** `POST /api/feeds/push/<kind>` with header `X-API-Key: cck_…`. Kinds: `volume_forecast`,
+  `volume_actual`, `volume_tactical`, `fte_demand`, `budget`, `attrition`, `shrinkage`, `headcount`,
+  `roster`, `new_hire`, `hiring_results`. Body: `{"scope": {"business_area", "sub_business_area",
+  "channel", "site"}, "rows": [...], "mode": "replace"|"append", "mapping": {"Source col": "field"}}`, or a
+  raw CSV/JSON/XLSX body with `?format=csv&business_area=…&sub_business_area=…&channel=…`.
+  `200` = loaded (`status` ok or warning), `422` = rejected by validation or data-quality checks (row-level
+  reasons in `errors`), `401` bad/revoked key, `403` outside the key's kinds or business areas.
+* **Pull feeds** fetch over **HTTPS only** (no SFTP: no SFTP library is available in this build), with
+  redirects refused and private/loopback addresses blocked.
+
+| Variable | Used by | Purpose |
+|---|---|---|
+| `CAPACITY_SECRETS_KEY` | API + worker | 32 random bytes, base64 (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Encrypts feed credentials, feed URL query strings (e.g. SAS tokens) and Teams webhook URLs (AES-256-GCM). Required for those features; keep it in your secrets manager |
+| `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only); re-save the feeds/webhooks, then remove it |
+| `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
+| `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login |
+| `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (local relay only) |
+| `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
+| `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
+| `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Settings › People & access |
+| `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30) | API + worker | limits for fetched files |
+| `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
+
+Data-quality thresholds are ordinary Settings (Settings › Data-quality checks), not environment variables.
 
 ## Production configuration
 

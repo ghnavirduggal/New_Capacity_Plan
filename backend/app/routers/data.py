@@ -13,18 +13,29 @@ non-planners (see app.access).
 from __future__ import annotations
 
 import datetime as dt
-import io
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
 
-from .. import domain
+from .. import domain, dq
 from ..access import access, visible_rows
 from ..calc.loader import make_settings_resolver, settings_scope_keys
-from ..calc.util import canon_channel, monday, pick, to_date
+from ..calc.supply_model import (
+    DEFAULT_TENURE_BANDS,
+    SUPPLY_SETTING_KEYS,
+    TENURE_KEY,
+    band_for,
+    calendar_configured,
+    leave_year,
+    parse_bands,
+    suggest_band_rates,
+    training_hours,
+    validate_supply_settings,
+)
+from ..calc.util import canon_channel, monday, pick, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_PLANNER, require_role
-from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, scope_key, text
+from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter()
 planner = require_role(ROLE_PLANNER)
@@ -100,6 +111,11 @@ ALLOWED_SETTINGS = {
     "bo_opening_backlog", "ob_capacity_model", "ob_connect_rate", "ob_attempt_sec", "ob_abandon_rate", "ob_hours_per_day",
     # Dashboard alerts (Operational Dashboard / Hiring Cadence)
     "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days", "alert_budget_variance_pct",
+    # Supply model: tenure attrition bands, hiring limits, leave and training calendar
+    *SUPPLY_SETTING_KEYS,
+    # Data-quality thresholds (app.dq)
+    "dq_outlier_z", "dq_outlier_pct", "dq_outlier_min_history", "dq_stale_days_actual", "dq_stale_days_forecast",
+    "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back",
 }
 
 
@@ -112,6 +128,9 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     unknown = set(settings) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
+    problems = validate_supply_settings(settings)
+    if problems:
+        raise HTTPException(422, "; ".join(problems[:10])[:1000])
     eff = to_date(payload.get("effective_date")) or monday(dt.date.today())
     versions = [v for v in ds_get(db, "settings", key) if str(v.get("effective_date")) != eff.isoformat()]
     versions.append({"effective_date": eff.isoformat(), "settings": settings})
@@ -119,6 +138,151 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     ds_put(db, "settings", key, versions[-200:])
     db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat()})
     return {"status": "saved", "settings": settings}
+
+
+@router.post("/api/forecast/settings/supply-preview")
+def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Read-only preview for Settings: the tenure survival curve and the weekly leave /
+    training shrinkage a set of (unsaved) supply settings would give, with the same
+    functions the plan engine uses, plus validation problems and warnings."""
+    settings = payload.get("settings")
+    if not isinstance(settings, dict):
+        raise HTTPException(422, "settings must be an object")
+    unknown = set(settings) - ALLOWED_SETTINGS
+    if unknown:
+        raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
+    errors = validate_supply_settings(settings)
+    ft = to_float(payload.get("ft_weekly_hours"), 40.0) or 40.0
+    if not 1 <= ft <= 80:
+        raise HTTPException(422, "ft_weekly_hours must be between 1 and 80")
+    workdays = int(to_float(settings.get("workdays_per_week"), 5) or 5)
+    workdays = min(max(workdays, 1), 7)
+    year_of = to_date(payload.get("date")) or dt.date.today()
+    if not dt.date(1900, 1, 1) <= year_of <= dt.date(2200, 12, 31):
+        raise HTTPException(422, "date must be between 1900-01-01 and 2200-12-31")
+    holidays: set[dt.date] = set()
+    scope = payload.get("scope") if isinstance(payload.get("scope"), dict) else {}
+    keys = _query_scope_key(str(scope.get("scope_type") or "global"), text(scope.get("location")) or None,
+                            text(scope.get("business_area") or scope.get("ba")) or None,
+                            text(scope.get("sub_business_area") or scope.get("sba")) or None,
+                            text(scope.get("channel")) or None, text(scope.get("site")) or None)
+    for k in keys:
+        for h in ds_get(db, "holidays", k):
+            d = to_date(h.get("date")) if isinstance(h, dict) else None
+            if d:
+                holidays.add(d)
+    out: dict[str, Any] = {"errors": errors, "warnings": [], "tenure": None, "leave": None}
+    if errors:
+        return out
+    bands = parse_bands(settings.get(TENURE_KEY))
+    if bands:
+        curve, f = [], 1.0
+        for k in range(0, 105):
+            b = band_for(bands, k) if k else None
+            if k:
+                f *= max(1.0 - (b.weekly_pct if b else 0.0) / 100.0, 0.0)
+            curve.append({"week": k, "remaining_pct": round(f * 100.0, 3), "band": b.label if b else None,
+                          "weekly_pct": round(b.weekly_pct, 4) if b else None})
+        out["tenure"] = {"bands": [{"label": b.label, "weekly_pct": round(b.weekly_pct, 4),
+                                    "annual_pct": round(b.weekly_pct * 52, 2)} for b in bands], "curve": curve}
+    if calendar_configured(settings):
+        ly = leave_year({**settings}, year_of, workdays, holidays)
+        weeks = []
+        w = monday(ly.start)
+        while w <= ly.end:
+            days = [w + dt.timedelta(days=i) for i in range(7)]
+            leave_days = sum(ly.daily.get(d, 0.0) for d in days)
+            tr = training_hours(settings, w, workdays, holidays) / ft
+            weeks.append({"week": w.isoformat(), "leave_pct": round(leave_days / workdays * 100.0, 3),
+                          "training_pct": round(tr * 100.0, 3),
+                          "holidays": sum(1 for d in days if d in holidays)})
+            w += dt.timedelta(weeks=1)
+        out["leave"] = {"year_start": ly.start.isoformat(), "year_end": ly.end.isoformat(), "allowance_days": ly.allowance,
+                        "placed_days": round(ly.placed, 2), "unplaced_days": round(ly.unplaced, 2), "weeks": weeks,
+                        "public_holidays": len([d for d in holidays if ly.start <= d <= ly.end])}
+        out["warnings"].extend(ly.warnings)
+    return out
+
+
+@router.get("/api/forecast/settings/tenure-suggestions")
+def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
+                       pre_production_weeks: float | None = Query(None, ge=0, le=104),
+                       db: Db = Depends(get_db)) -> dict:
+    """Suggested weekly leaving rates per tenure band (the planner confirms them).
+
+    Leavers with a hire date and a leaving date come from the uploaded attrition
+    history (raw leaver file) and plan rosters; the agents currently employed by
+    tenure come from the plan rosters of this scope (read under the caller's RLS).
+    rate = leavers in the band per week of history ÷ (agents in the band now + half the
+    band's leavers).
+
+    Tenure bands apply from the production start (losses in training and nesting are
+    the throughput %), so people who left before reaching production are left out, and
+    so are agents still in training or nesting. A row's production start is used when
+    it has one; otherwise anyone whose tenure is within ``pre_production_weeks`` (default:
+    4 training weeks + the scope's nesting weeks, else 2) counts as pre-production."""
+    today = dt.date.today()
+    since = today - dt.timedelta(weeks=52)
+    leavers: list[tuple[dt.date, dt.date]] = []
+    active: list[dt.date] = []
+    key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
+    if pre_production_weeks is None:
+        keys = settings_scope_keys("", ba or "", sba or "", channel or "", site or "") if ba else ["global"]
+        nest = to_float(make_settings_resolver(db, keys)(today).get("nesting_weeks"))
+        pre_production_weeks = 4.0 + (nest if nest else 2.0)
+    pre = dt.timedelta(weeks=pre_production_weeks)
+    skipped = {"leavers": 0, "active": 0}
+
+    def in_production(hire: dt.date, when: dt.date, prod: dt.date | None) -> bool:
+        return when >= prod if prod else when - hire > pre
+    raw = ds_get(db, "attrition_raw", key) or ds_get(db, "attrition_raw", "global")
+    # Tenant-wide leaver files: only rows of business areas the caller can read, and of this BA.
+    raw, _ = visible_rows(raw, access(db.principal), ("Business Area", "business area", "business_area", "journey"), mask=False)
+    for row in raw:
+        row_ba = str(pick(row, "business area", "journey") or "").strip().lower()
+        if ba and row_ba and row_ba != ba.strip().lower():
+            continue
+        end = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
+        hire = to_date(pick(row, "hire date", "hire_date", "date of joining", "doj", "joining date", "start date"))
+        prod = to_date(pick(row, "production start", "production_start", "production date"))
+        if end and hire and since <= end <= today and hire <= end:
+            if in_production(hire, end, prod):
+                leavers.append((hire, end))
+            else:
+                skipped["leavers"] += 1
+    plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
+    for p in plans[:200]:
+        emp = load_table(db, int(p["id"]), "emp")
+        for row in emp if isinstance(emp, list) else []:
+            if not isinstance(row, dict) or any(k in str(pick(row, "role") or "").lower() for k in ("team lead", "manager")):
+                continue
+            hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "training_start", "production_start"))
+            end = to_date(pick(row, "terminate_date", "termination_date"))
+            prod = to_date(pick(row, "production_start"))
+            if not hire:
+                continue
+            if end and end <= today:
+                if end >= since and hire <= end:
+                    if in_production(hire, end, prod):
+                        leavers.append((hire, end))
+                    else:
+                        skipped["leavers"] += 1
+            elif in_production(hire, today, prod):
+                active.append(hire)
+            else:
+                skipped["active"] += 1
+    weeks = 52.0
+    if leavers:
+        weeks = max(min((today - min(e for _, e in leavers)).days / 7.0, 52.0), 1.0)
+    bands = [{"from_months": b["from_months"], "to_months": b["to_months"]} for b in DEFAULT_TENURE_BANDS]
+    rows = suggest_band_rates(bands, leavers, active, weeks)
+    note = None
+    if not leavers or not active:
+        note = ("Not enough history: suggestions need leavers with hire and leaving dates (attrition upload or plan "
+                "rosters) and current agents with hire dates in plan rosters.")
+    return {"bands": rows, "leavers": len(leavers), "active": len(active), "weeks_of_history": round(weeks, 1), "note": note,
+            "pre_production_weeks": round(pre_production_weeks, 1), "left_before_production": skipped["leavers"],
+            "still_in_training_or_nesting": skipped["active"]}
 
 
 @router.get("/api/forecast/holidays")
@@ -154,13 +318,21 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
         parts = parts[:3]
     key = "|".join(parts) or "global"
     mode = str(payload.get("mode") or "append").lower()
-    rows = domain.normalize_timeseries(kind, as_rows(payload.get("rows")))
-    _refuse_empty_replace(db, f"ts_{kind}", key, rows, payload)
+    if kind not in domain.TS_KINDS:
+        raise HTTPException(422, f"Unknown upload kind '{kind[:40]}'")
+    raw = as_rows(payload.get("rows"))
+    if not raw:
+        _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
+    gate = dq.start(db, f"ts_{kind}", key, raw)
+    rows = domain.normalize_timeseries(kind, raw)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
     merged = domain.merge_fields(existing, rows, ("date", "interval"))
+    # Outliers are judged against everything already saved for this scope, even on replace.
+    history = domain.merge_fields(ds_get(db, f"ts_{kind}", key), rows, ("date", "interval")) if mode != "append" else merged
+    quality = gate.finish(rows, history)
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key}
+    return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key, "data_quality": quality}
 
 
 @router.post("/api/uploads/timeseries/preview")
@@ -190,13 +362,16 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
     ba, sba, ch, site = (text(scope.get(k)) for k in ("business_area", "sub_business_area", "channel", "site"))
     if not (ba and sba and ch):
         raise HTTPException(422, "business area, sub business area and channel are required")
-    rows = domain.normalize_budget(as_rows(payload.get("rows"), 20000))
     key = scope_key(ba, sba, ch, site)
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "budget", key, raw) if raw else None
+    rows = domain.normalize_budget(raw)
     existing = ds_get(db, "budget", key)
     merged = domain.merge_rows(existing, rows, ("week",))
+    quality = gate.finish(rows, merged) if gate else None
     ds_put(db, "budget", key, merged)
     db.activity("updated budget", "budget", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "rows": len(rows)}
+    return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
 # ---------------------------------------------------------------------------
@@ -215,10 +390,12 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db))
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     rows = as_rows(payload.get("rows"))
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
+    if rows:
+        dq.start(db, "headcount", "global", rows).finish(rows)
     ds_put(db, "headcount", "global", rows)
     ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
     db.activity("uploaded headcount", "headcount", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}}
+    return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}, "data_quality": db.dq_last}
 
 
 @router.get("/api/forecast/headcount/template")
@@ -286,10 +463,12 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long")) or domain.roster_wide_to_long(wide)
     _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
+    if wide:
+        dq.start(db, "roster_wide", "global", wide).finish(wide)
     ds_put(db, "roster_wide", "global", wide)
     ds_put(db, "roster_long", "global", long)
     db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long)})
-    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}}
+    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
 
 
 @router.post("/api/forecast/roster/normalize")
@@ -317,19 +496,25 @@ def get_new_hires(db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/forecast/new-hire")
 def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    rows = domain.normalize_new_hire(as_rows(payload.get("rows"), 20000))
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "new_hire", "global", raw) if raw else None
+    rows = domain.normalize_new_hire(raw)
     _refuse_empty_replace(db, "new_hire", "global", rows, payload)
+    quality = gate.finish(rows) if gate else None
     ds_put(db, "new_hire", "global", rows)
     db.activity("saved new hire classes", "newhire", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": len(rows)}
+    return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
 @router.post("/api/forecast/new-hire/ingest")
 def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    new = domain.normalize_new_hire(as_rows(payload.get("rows"), 20000), text(payload.get("default_ba")) or None)
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "new_hire", "global", raw) if raw else None
+    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None)
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
+    quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
-    return {"rows": merged}
+    return {"rows": merged, "data_quality": quality}
 
 
 @router.get("/api/forecast/new-hire/template")
@@ -349,11 +534,14 @@ def get_shrinkage(db: Db = Depends(get_db)) -> dict:
 
 @router.post("/api/forecast/shrinkage")
 def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
-    rows = domain.normalize_shrink_weekly(as_rows(payload.get("rows"), 50000))
+    raw = as_rows(payload.get("rows"), 50000)
+    gate = dq.start(db, "shrinkage_weekly", "global", raw) if raw else None
+    rows = domain.normalize_shrink_weekly(raw)
     _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
+    quality = gate.finish(rows) if gate else None
     ds_put(db, "shrinkage_weekly", "global", rows)
     db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows)})
-    return {"status": "saved", "rows": rows, "count": len(rows)}
+    return {"status": "saved", "rows": rows, "count": len(rows), "data_quality": quality}
 
 
 @router.get("/api/forecast/shrinkage/template")
@@ -379,11 +567,14 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
+        new_weekly = domain.normalize_shrink_weekly(result["weekly"])
+        if new_weekly:
+            dq.start(db, "shrinkage_weekly", "global", new_weekly).finish(new_weekly, combined)
         ds_put(db, f"shrinkage_raw_{'bo' if kind in ('bo', 'back office', 'backoffice') else kind if kind in ('chat', 'ob') else 'voice'}",
                "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
-    return {**result, "combined": combined}
+    return {**result, "combined": combined, "data_quality": db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -424,13 +615,16 @@ def attrition_forecast(ba: str | None = None, sba: str | None = None, channel: s
 @router.post("/api/forecast/attrition")
 def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     key, _scope = _attr_scope(payload.get("scope"))
-    rows = domain.normalize_attrition_weekly(as_rows(payload.get("rows"), 20000))
+    raw = as_rows(payload.get("rows"), 20000)
+    gate = dq.start(db, "attrition_weekly", key, raw) if raw else None
+    rows = domain.normalize_attrition_weekly(raw)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), rows, ("week", "program")) if mode == "append" else rows
     _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
+    quality = gate.finish(rows, combined) if gate else None
     ds_put(db, "attrition_weekly", key, combined)
     db.activity("uploaded attrition", "attrition", payload={"rows": len(rows), "scope": key})
-    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode}
+    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode, "data_quality": quality}
 
 
 @router.post("/api/forecast/attrition/raw")
@@ -444,10 +638,13 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
         combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), weekly, ("week", "program")) if mode == "append" else weekly
+        if weekly:
+            dq.start(db, "attrition_weekly", key, weekly).finish(weekly, combined)
         ds_put(db, "attrition_raw", key, raw)
         ds_put(db, "attrition_weekly", key, combined)
         db.activity("uploaded attrition", "attrition", payload={"rows": len(raw), "scope": key})
-    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0}}
+    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
+            "data_quality": db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -494,15 +691,20 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
         except (TypeError, ValueError):
             raise HTTPException(422, "default_shrinkage_pct must be a number") from None
         ds_ = ds_ / 100.0 if ds_ > 1 else ds_
-    rows, grain = domain.normalize_demand(as_rows(payload.get("rows")), ch, ds_)
+    raw = as_rows(payload.get("rows"))
+    gate = dq.start(db, "fte_demand", key, raw)
+    rows, grain = domain.normalize_demand(raw, ch, ds_)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
-    existing = ds_get(db, "fte_demand", key) if mode == "append" else []
+    saved = ds_get(db, "fte_demand", key)
+    existing = saved if mode == "append" else []
     if existing and existing[0].get("_grain") not in (None, grain):
         raise HTTPException(409, f"Existing demand for this scope is {existing[0].get('_grain')}-level; replace it instead of appending {grain}-level rows")
     merged = domain.merge_rows(existing, rows, ("date", "interval"))
+    same_grain = [r for r in saved if r.get("_grain") == grain]
+    quality = gate.finish(rows, domain.merge_rows(same_grain, rows, ("date", "interval")))
     ds_put(db, "fte_demand", key, merged, {"grain": grain, "channel": canon_channel(ch)})
     db.activity(f"uploaded FTE demand ({grain})", "demand", payload={"scope": key, "rows": len(rows)})
-    return {"status": "saved", "scope_key": key, "grain": grain, "rows": merged, "count": len(rows)}
+    return {"status": "saved", "scope_key": key, "grain": grain, "rows": merged, "count": len(rows), "data_quality": quality}
 
 
 @router.post("/api/demand/preview")
@@ -543,34 +745,6 @@ async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
         data += chunk
         if len(data) > limit:
             raise HTTPException(413, "File too large")
-    if name.endswith(".csv"):
-        import csv
+    from ..fileparse import parse_table
 
-        try:
-            textdata = bytes(data).decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(422, "CSV must be UTF-8") from None
-        return {"rows": as_rows([dict(r) for r in csv.DictReader(io.StringIO(textdata))])}
-    import zipfile
-
-    try:
-        with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
-            total = sum(i.file_size for i in zf.infolist())
-            if total > 200 * 1024 * 1024 or any(i.file_size > 100 * i.compress_size + 1024 * 1024 for i in zf.infolist()):
-                raise HTTPException(413, "Spreadsheet expands too much (possible zip bomb)")
-    except zipfile.BadZipFile:
-        raise HTTPException(422, "Not a valid .xlsx file") from None
-    from openpyxl import load_workbook
-
-    wb = load_workbook(io.BytesIO(bytes(data)), read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    it = ws.iter_rows(values_only=True)
-    header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
-    rows = []
-    for values in it:
-        if len(rows) >= 200_000:
-            break
-        if values and any(v not in (None, "") for v in values):
-            rows.append(dict(zip(header, values)))
-    wb.close()
-    return {"rows": as_rows(rows)}
+    return {"rows": parse_table(bytes(data), "csv" if name.endswith(".csv") else "xlsx")}

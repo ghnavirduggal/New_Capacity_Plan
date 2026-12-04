@@ -8,7 +8,10 @@ import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
+import PlanCostCard from "./PlanCostCard";
+import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
+import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
 import EditableTable from "../_components/EditableTable";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -80,6 +83,8 @@ type CompareResult = {
   current?: Array<Record<string, any>>;
   compare?: Array<Record<string, any>>;
   delta?: Array<Record<string, any>>;
+  cost?: { currency: string | null; current_total: number | null; compare_total: number | null; difference: number | null;
+    gap_current: number | null; gap_compare: number | null; note: string | null };
 };
 
 type WhatIfState = {
@@ -155,7 +160,11 @@ const TABLES: PlanTableConfig[] = [
   { key: "xskill", label: "Borrow / Lend" },
   { key: "emp", label: "Employee Roster"},
   { key: "notes", label: "Notes" },
+  { key: "drift", label: "Baselines & Drift", description: "Frozen copies of this plan and what has changed since, by driver." },
+  { key: "history", label: "History", description: "Who changed what and when, in plain language." },
 ];
+/** Tabs about one plan's record (not shown on a business-area roll-up). */
+const PLAN_ONLY_TABS = new Set(["drift", "history"]);
 
 /** Rows a planner may type into: exactly the inputs the server stores
  *  (backend INPUT_METRICS). Every other row is calculated and read-only. */
@@ -198,6 +207,7 @@ const ROSTER_COLUMNS = [
   { id: "ftpt_status", label: "FT/PT Status" },
   { id: "ftpt_hours", label: "FT/PT Hours" },
   { id: "current_status", label: "Current Status" },
+  { id: "hire_date", label: "Hire Date" },
   { id: "training_start", label: "Training Start" },
   { id: "training_end", label: "Training End" },
   { id: "nesting_start", label: "Nesting Start" },
@@ -304,6 +314,11 @@ const ROSTER_HEADER_ALIASES: Record<string, string> = {
   ftpthours: "ftpt_hours",
   currentst: "current_status",
   currentstatus: "current_status",
+  hiredate: "hire_date",
+  hire: "hire_date",
+  doj: "hire_date",
+  dateofjoining: "hire_date",
+  joiningdate: "hire_date",
   trainingst: "training_start",
   trainingstart: "training_start",
   traininge: "training_end",
@@ -372,9 +387,14 @@ type HiringClass = {
   start_week: string;
   production_week: string;
   grads_needed: number;
+  expected_graduates?: number;
   addresses_week?: string;
   uncoverable_in_time?: boolean;
+  start_date?: string;
+  notes?: string[];
 };
+
+type HiringUnclosed = { constraint: string; weeks: string[]; peak_gap_fte: number; message: string };
 
 type HiringPlan = {
   status: string;
@@ -385,6 +405,7 @@ type HiringPlan = {
   classes?: HiringClass[];
   summary?: {
     total_grads?: number;
+    total_expected_graduates?: number;
     num_classes?: number;
     weeks_short_before?: number;
     weeks_short_after?: number;
@@ -396,6 +417,11 @@ type HiringPlan = {
   too_soon_weeks?: string[];
   lead_weeks?: number;
   earliest_production_week?: string;
+  earliest_start_week?: string;
+  attrition_source?: string;
+  attrition_weekly_pct?: number;
+  unclosed?: HiringUnclosed[];
+  limits?: Record<string, any>;
 };
 
 type ScenarioColumn = {
@@ -403,6 +429,8 @@ type ScenarioColumn = {
   name: string;
   overrides?: Record<string, any>;
   upper: Array<Record<string, any>>;
+  /** total_cost / gap_cost only for planners and admins once costs are set up. */
+  summary?: Record<string, number | null>;
 };
 
 type MonteCarloResult = {
@@ -1002,6 +1030,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
+  const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
   const [intervalMeta, setIntervalMeta] = useState<{
     has_interval_demand?: boolean;
     has_schedule?: boolean;
@@ -1024,6 +1053,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [compareWarning, setCompareWarning] = useState("");
   const [compareResult, setCompareResult] = useState<CompareResult | null>(null);
   const [compareName, setCompareName] = useState("");
+  // Baselines of this plan offered as the comparison side (select value "b:<id>").
+  const [compareBaselines, setCompareBaselines] = useState<Baseline[]>([]);
+  const [compareBaselineId, setCompareBaselineId] = useState<number | "">("");
+  const [pdfBusy, setPdfBusy] = useState(false);
   const [compareGrain, setCompareGrain] = useState<CompareGrain>("week");
   const [compareIntervalDate, setCompareIntervalDate] = useState("");
   const [compareBusy, setCompareBusy] = useState(false);
@@ -1031,6 +1064,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [scenarios, setScenarios] = useState<SavedScenario[]>([]);
   const [scenarioName, setScenarioName] = useState("");
   const [scenarioCompare, setScenarioCompare] = useState<ScenarioColumn[] | null>(null);
+  const [scenarioCurrency, setScenarioCurrency] = useState<string | null>(null);
+  // Cost view: only sent by the API to planners/admins of the plan's business area.
+  const [planCost, setPlanCost] = useState<PlanCost | null>(null);
+  const [rollupCost, setRollupCost] = useState<RollupCost | null>(null);
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const [hiringPlan, setHiringPlan] = useState<HiringPlan | null>(null);
   const [hiringBusy, setHiringBusy] = useState(false);
@@ -1159,6 +1196,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     ftpt_hours: "",
     work_status: "Production",
     current_status: "Production",
+    hire_date: "",
     terminate_date: "",
     class_ref: "",
     training_start: "",
@@ -1223,7 +1261,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         supply: periods.map((k) => num(supRow, k)),
         hiringNeed: needRow ? periods.map((k) => num(needRow, k)) : undefined,
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
-      }
+      },
+      // Staff-to-target: the service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang).
+      extras: [["SL @ Projected Supply %", "SL at projected supply", "%", 1], ["ASA @ Projected Supply (s)", "ASA at projected supply", " s", 0]]
+        .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
+        .filter((e) => e.row)
+        .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))
     };
   }, [filteredUpperRows]);
   const rebalanceRows = useMemo(() => xskillPreview?.rebalancing ?? [], [xskillPreview?.rebalancing]);
@@ -1485,6 +1528,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             });
           }
         setUpperRows(res.data?.upper ?? []);
+        setPlanCost(((res.data as any)?.cost as PlanCost | undefined) ?? null);
+        if (String(res.data?.grain || "") !== "interval") {
+          const m = (res.data as any)?.meta ?? {};
+          setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
+        }
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
           setIntervalMeta(meta);
@@ -1554,12 +1602,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>> };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so rebalance-preview tables (xskill/
       // xskill_balance) written into the same map aren't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
       setUpperRows(res.data?.upper ?? []);
+      setRollupCost(res.data?.cost ?? null);
     } catch (error: any) {
       notify("error", error?.message || "Could not load rollup data.");
     }
@@ -1911,6 +1960,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     try {
       const res = await apiGet<{ options?: PlanOption[] }>(`/api/planning/plan/scope-options?plan_id=${planId}`);
       setScopeOptions(res.options ?? []);
+      setCompareBaselineId("");
+      apiGet<{ baselines: Baseline[] }>(`/api/planning/plan/baselines?plan_id=${planId}`)
+        .then((b) => {
+          setCompareBaselines(b.baselines ?? []);
+          // No other plans: start on the newest baseline so the dialog can compare at once.
+          if (!res.options?.length && b.baselines?.length) setCompareBaselineId(b.baselines[0].id);
+        })
+        .catch(() => setCompareBaselines([]));
       if (res.options?.length) {
         setSwitchPlanId(res.options[0].id);
         setComparePlanId(res.options[0].id);
@@ -2032,11 +2089,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     let active = true;
     setLoading(true);
     apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
-      plans: Array<{ id: number; plan_name: string }> } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
+      plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
       .then((res) => {
         if (!active) return;
         setTables((prev) => ({ ...prev, ...res.data.tables }));
         setUpperRows(res.data.upper);
+        setRollupCost(res.data.cost ?? null);
         setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans });
       })
       .catch((error: any) => active && notify("error", error?.message || "Could not load the roll-up."))
@@ -2054,6 +2112,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     void loadTablesWithLoader();
     void warmPlanCompute();
     setRollupInfo(null);
+    setRollupCost(null);
   }, [grain, intervalDate, isRollup, loadTablesWithLoader, warmPlanCompute, planId, viewLevel]);
 
   useEffect(() => {
@@ -2277,7 +2336,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onWrite = (event: Event) => {
       const path = String((event as CustomEvent).detail?.path || "");
-      if (!path.startsWith("/api/planning/plan") || /\/(approval|whatif|detail\/compute|compare|export|scenarios|hiring-plan$|risk-band|monte-carlo|rollup-view|rebalancing)/.test(path)) return;
+      if (!path.startsWith("/api/planning/plan") || /\/(approval|whatif|detail\/compute|compare|export|scenarios|hiring-plan$|risk-band|monte-carlo|rollup-view|rebalancing|baselines|drift|pdf)/.test(path)) return;
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => void loadApproval(), 300);
     };
@@ -2387,10 +2446,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
     setScenarioBusy(true);
     try {
-      const res = await apiPost<{ columns?: ScenarioColumn[] }>(
+      const res = await apiPost<{ columns?: ScenarioColumn[]; currency?: string | null }>(
         "/api/planning/plan/scenarios/compare",
         { plan_id: planId, include_baseline: true }
       );
+      setScenarioCurrency(res.currency ?? null);
       setScenarioCompare(Array.isArray(res.columns) ? res.columns : []);
     } catch (error: any) {
       notify("error", error?.message || "Could not compare scenarios.");
@@ -2670,6 +2730,29 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  const handlePdfPack = async () => {
+    if (!planId && !rollupBa) return;
+    setPdfBusy(true);
+    try {
+      // Server-rendered leadership pack (plan of record; exporting is not an edit).
+      const res = rollupBa
+        ? await apiPostRaw("/api/planning/rollup/pdf", { business_area: rollupBa })
+        : await apiPostRaw("/api/planning/plan/pdf", { plan_id: planId });
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      const base = (rollupBa ? `${rollupBa}_rollup` : planMeta?.plan_name || `plan_${planId}`).replace(/[^A-Za-z0-9]+/g, "_");
+      link.download = `${base}_leadership_pack.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error: any) {
+      notify("error", error?.message || "Could not create the PDF pack.");
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   const handleExport = async () => {
     if (!planId) return;
     setLoading(true);
@@ -2765,10 +2848,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const runCompare = async (g: CompareGrain, ivlDate?: string) => {
-    if (!planId || !comparePlanId) return null;
+    if (!planId || (!comparePlanId && !compareBaselineId)) return null;
     const res = await apiPost<CompareResult & { interval_date?: string | null }>("/api/planning/plan/compare", {
       plan_id: planId,
-      compare_id: comparePlanId,
+      ...(compareBaselineId ? { compare_baseline_id: compareBaselineId } : { compare_id: comparePlanId }),
       grain: g,
       ...(g === "interval" ? { interval_date: ivlDate || intervalDate || intervalOptions[0]?.value } : {})
     });
@@ -2776,18 +2859,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleCompare = async () => {
-    if (!planId || !comparePlanId) return;
+    if (!planId || (!comparePlanId && !compareBaselineId)) return;
     setLoading(true);
     try {
-      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable).
-      const g: CompareGrain = grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
+      // Open at the grain the plan is being viewed at (interval falls back to week if unavailable;
+      // a baseline is stored at week and month only).
+      const g: CompareGrain = compareBaselineId
+        ? (grain === "month" ? "month" : "week")
+        : grain === "interval" && (isBackOffice || !intervalOptions.length) ? "week" : (grain as CompareGrain);
       const res = await runCompare(g);
       if (!res) return;
       setCompareResult(res);
       setCompareGrain(g);
       setCompareIntervalDate(res.interval_date || intervalDate || "");
       const picked = scopeOptions.find((o) => o.id === comparePlanId);
-      setCompareName(picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
+      const pickedBaseline = compareBaselines.find((b) => b.id === compareBaselineId);
+      setCompareName(pickedBaseline ? `Baseline: ${pickedBaseline.name}` : picked?.plan_name || picked?.label || `Plan ${comparePlanId}`);
       setCompareWarning("");
       setCompareResultOpen(true);
       setCompareOpen(false);
@@ -2842,6 +2929,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       ftpt_hours: "",
       work_status: "Production",
       current_status: "Production",
+      hire_date: "",
       terminate_date: "",
       class_ref: "",
       training_start: "",
@@ -3466,6 +3554,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
+            <button type="button" className="btn btn-light" onClick={() => void handlePdfPack()} disabled={pdfBusy}
+              title={rollupBa ? "Download the business-area leadership pack (PDF)" : "Download the leadership pack (PDF)"}>
+              <Icon name="download" size={16} /><span>{pdfBusy ? "Preparing…" : "PDF pack"}</span>
+            </button>
             {!isRollup ? (
               <label className="plan-view-pick">
                 <span className="visually-hidden">View</span>
@@ -3607,6 +3699,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <SupplyDemandChart
                   periods={summaryChart.periods}
                   series={summaryChart.series}
+                  extras={summaryChart.extras}
                   dateMode={grain === "month" ? "month" : grain === "day" ? "day" : "week"}
                 />
               ) : (
@@ -3619,11 +3712,21 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 />
               )}
             </div>
+            {grain !== "interval" && ((viewLevel === "plan" && !isRollup) ? planCost : rollupCost) ? (
+              <PlanCostCard
+                planId={planId ?? 0}
+                businessArea={String(planMeta?.business_area ?? rollupBa ?? "")}
+                cost={viewLevel === "plan" && !isRollup ? planCost : null}
+                rollupCost={viewLevel === "plan" && !isRollup ? null : rollupCost}
+                filterRows={(rows) => filterRowsByDateRange(rows, viewFrom, viewTo)}
+                dateMode={grain === "month" ? "month" : "day"}
+              />
+            ) : null}
           </>
         ) : null}
 
         <div className="plan-tabs">
-          {TABLES.map((table) => (
+          {TABLES.filter((table) => !(isRollup && PLAN_ONLY_TABS.has(table.key))).map((table) => (
             <button
               key={table.key}
               type="button"
@@ -3639,6 +3742,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-tab-title">
             <h3>{activeConfig.label}</h3>
             {activeConfig.description ? <p>{activeConfig.description}</p> : null}
+            {activeConfig.key === "attr" && supplyMeta.tenure ? (
+              <p className="forecast-muted">
+                Attrition by tenure band is on (Settings › Attrition by tenure): each cohort leaves at its own band&apos;s rate, so
+                Planned Attrition % is the effective rate for the whole team. Leavers by band and headcount before/after
+                attrition are shown at the bottom.
+              </p>
+            ) : null}
+            {activeConfig.key === "shr" && supplyMeta.warnings.length ? (
+              <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
+                {supplyMeta.warnings.map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            ) : null}
           </div>
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
@@ -3663,6 +3778,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <DataTable data={scopeBalanceRows} emptyLabel="No scope balance rows available." />
               </div>
             </div>
+          ) : activeConfig.key === "drift" && planId && !isRollup ? (
+            <BaselinesDriftPanel planId={planId} isLocked={isLocked} />
+          ) : activeConfig.key === "history" && planId && !isRollup ? (
+            <HistoryPanel planId={planId} />
           ) : isRollup ? (
             <div className="plan-rollup">
               <DataTable
@@ -4084,7 +4203,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <h5>Hiring Plan Solver</h5>
                 <p className="plan-scenarios-hint">
                   Recommends new-hire class start weeks and sizes to close the projected FTE shortfall, accounting for
-                  the training + nesting lead time.
+                  the training + nesting lead time and this site&apos;s hiring limits (Settings › Hiring limits: trainer
+                  capacity, classroom seats, class sizes, gap between starts, recruiting lead time, start days, blackouts).
                 </p>
                 <div className="plan-hiring-params">
                   <label>
@@ -4125,7 +4245,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       min={0}
                       value={hiringParams.attritionPct}
                       placeholder="Plan's planned attrition"
-                      title="Leave blank to use the plan's planned attrition"
+                      title="Leave blank to use the plan's planned attrition (its tenure bands when set, which also count people leaving during training and nesting)"
                       onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: e.target.value }))}
                     />
                   </label>
@@ -4148,7 +4268,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <strong>{hiringPlan.summary?.weeks_short_after ?? 0}</strong>
                       </span>
                       <span>
-                        Total grads: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
+                        Starters: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
+                        {hiringPlan.summary?.total_expected_graduates != null &&
+                        hiringPlan.summary.total_expected_graduates !== hiringPlan.summary.total_grads ? (
+                          <> (expected graduates <strong>{hiringPlan.summary.total_expected_graduates}</strong>)</>
+                        ) : null}
                       </span>
                       <span>
                         Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
@@ -4159,30 +4283,51 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
                           {hiringPlan.too_soon_weeks[0]}
                           {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
-                          before a class starting now could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
+                          before a class starting at the earliest allowed start ({hiringPlan.earliest_start_week}, after any
+                          recruiting lead time) could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
                           so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
                           other levers.
                         </span>
                       ) : null}
+                      {hiringPlan.attrition_source === "tenure" ? (
+                        <span>
+                          Attrition: <strong>tenure bands</strong> from production start (class sizes allow for training and
+                          nesting throughput, then for leavers by tenure)
+                        </span>
+                      ) : null}
                     </div>
+                    {hiringPlan.unclosed?.length ? (
+                      <div className="plan-hiring-unclosed" role="note" aria-label="Gaps the hiring plan cannot close">
+                        <strong>Not closed, and why:</strong>
+                        <ul>
+                          {hiringPlan.unclosed.map((u) => (
+                            <li key={`${u.constraint}-${u.weeks[0]}`}>
+                              <span className="plan-hiring-warn">{u.message}</span> — up to {u.peak_gap_fte} FTE short
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     {hiringPlan.classes?.length ? (
                       <div className="table-wrap">
                         <table className="table plan-hiring-table">
                           <thead>
                             <tr>
-                              <th>Start week</th>
+                              <th>Start date</th>
                               <th>Production week</th>
-                              <th className="num">Grads</th>
+                              <th className="num">Starters</th>
+                              <th className="num">Expected graduates</th>
                               <th>Notes</th>
                             </tr>
                           </thead>
                           <tbody>
                             {hiringPlan.classes.map((c, idx) => (
                               <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
-                                <td>{c.start_week}</td>
+                                <td>{c.start_date || c.start_week}</td>
                                 <td>{c.production_week}</td>
                                 <td className="num">{c.grads_needed}</td>
-                                <td>{c.uncoverable_in_time ? "late (best effort)" : ""}</td>
+                                <td className="num">{c.expected_graduates ?? c.grads_needed}</td>
+                                <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -4731,6 +4876,30 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                               </tr>
                             );
                           })}
+                        {scenarioCurrency
+                          ? ([["total_cost", "Total cost over the plan"], ["gap_cost", "Cost of the FTE gap"]] as const).map(([key, label]) => {
+                              const base = scenarioCompare[0]?.summary?.[key] ?? null;
+                              return (
+                                <tr key={key} className="pcmp-first">
+                                  <th scope="row" className="pcmp-sticky pcmp-metric">{label} ({scenarioCurrency})</th>
+                                  {scenarioCompare.map((col, idx) => {
+                                    const v = col.summary?.[key] ?? null;
+                                    const d = idx > 0 && v !== null && base !== null ? v - base : null;
+                                    return (
+                                      <td key={col.scenario_id}>
+                                        {fmtMoney(v, scenarioCurrency)}
+                                        {d !== null ? (
+                                          <div className={`scn-delta ${Math.abs(d) < 0.5 ? "" : d > 0 ? "neg" : "pos"}`}>
+                                            {d > 0 ? "+" : ""}{fmtMoney(d, scenarioCurrency)}
+                                          </div>
+                                        ) : null}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })
+                          : null}
                       </tbody>
                     </table>
                   </div>
@@ -4911,26 +5080,45 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <span className="compare-pick-tag">Compare with</span>
                       <select
                         className="select"
-                        value={comparePlanId}
+                        aria-label="Plan or baseline to compare with"
+                        value={compareBaselineId ? `b:${compareBaselineId}` : comparePlanId}
                         onChange={(event) => {
                           const value = event.target.value;
-                          setComparePlanId(value ? Number(value) : "");
+                          if (value.startsWith("b:")) {
+                            setCompareBaselineId(Number(value.slice(2)));
+                          } else {
+                            setCompareBaselineId("");
+                            setComparePlanId(value ? Number(value) : "");
+                          }
                         }}
-                        disabled={!scopeOptions.length}
+                        disabled={!scopeOptions.length && !compareBaselines.length}
                       >
-                        {scopeOptions.map((option) => (
-                          <option key={option.id} value={option.id}>
-                            {option.label || `${option.plan_name || "Plan"} (id ${option.id})`}
-                          </option>
-                        ))}
+                        {scopeOptions.length ? (
+                          <optgroup label="Plans">
+                            {scopeOptions.map((option) => (
+                              <option key={option.id} value={option.id}>
+                                {option.label || `${option.plan_name || "Plan"} (id ${option.id})`}
+                              </option>
+                            ))}
+                          </optgroup>
+                        ) : null}
+                        {compareBaselines.length ? (
+                          <optgroup label="Baselines of this plan">
+                            {compareBaselines.map((b) => (
+                              <option key={`b:${b.id}`} value={`b:${b.id}`}>
+                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {String(b.created_at).slice(0, 10)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        ) : null}
                       </select>
                     </div>
                   </div>
-                  {!scopeOptions.length ? <div className="plan-message">No other plans in scope.</div> : null}
+                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message">No other plans or baselines to compare with.</div> : null}
                   {compareWarning ? <div className="plan-message plan-message--error">{compareWarning}</div> : null}
                 </div>
                 <div className="ws-modal-footer">
-                  <button type="button" className="btn btn-primary" onClick={handleCompare} disabled={!comparePlanId}>
+                  <button type="button" className="btn btn-primary" onClick={handleCompare} disabled={!comparePlanId && !compareBaselineId}>
                     Compare
                   </button>
                   <button type="button" className="btn btn-light" onClick={() => setCompareOpen(false)}>
@@ -4965,6 +5153,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     intervalOptions={intervalOptions}
                     onIntervalDateChange={(d) => void changeCompareGrain("interval", d)}
                     busy={compareBusy}
+                    cost={compareResult.cost ?? null}
+                    grains={compareBaselineId ? ["week", "month"] : undefined}
                   />
                 </div>
                 <div className="ws-modal-footer">
@@ -5750,6 +5940,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         value={rosterForm.production_start ?? ""}
                         onChange={(event) =>
                           setRosterForm((prev) => ({ ...prev, production_start: event.target.value }))
+                        }
+                      />
+                    </label>
+                    <label>
+                      Hire Date
+                      <input
+                        className="input"
+                        type="date"
+                        value={rosterForm.hire_date ?? ""}
+                        onChange={(event) =>
+                          setRosterForm((prev) => ({ ...prev, hire_date: event.target.value }))
                         }
                       />
                     </label>

@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from .. import dq
 from ..calc.loader import hiring_actuals_for
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
@@ -168,6 +169,8 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
         raise HTTPException(422, "rows must be a non-empty list")
     if len(rows) > 2000:
         raise HTTPException(413, "At most 2000 classes per upload")
+    first = rows[0] if isinstance(rows[0], dict) else {}
+    gate = dq.start(db, "hiring_actuals", get_plan(db, first.get("plan_id"))["business_area"], [r for r in rows if isinstance(r, dict)])
     classes_cache: dict[int, dict[str, str]] = {}
     saved = 0
     for i, r in enumerate(rows, start=1):
@@ -208,6 +211,7 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
              rec["join_date"], rec["notes"]),
         )
         db.activity(f"updated hiring results for {ref[:60]}", "hiring", plan["id"],
-                    payload={k: rec[k] for k in ACTUAL_FIELDS})
+                    payload={**{k: rec[k] for k in ACTUAL_FIELDS},
+                             "old": {k: existing.get(k) for k in ACTUAL_FIELDS} if existing else {}})
         saved += 1
-    return {"status": "saved", "rows": saved}
+    return {"status": "saved", "rows": saved, "data_quality": gate.finish([])}
