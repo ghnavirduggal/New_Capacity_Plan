@@ -126,6 +126,20 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     return sorted(alerts, key=lambda a: (order.get(a["level"], 2), a["plan_name"], a["kind"]))
 
 
+_DQ_NOUNS = {"schema": "missing column", "types": "unreadable cell", "negative": "negative value", "duplicates": "duplicate row",
+             "date_range": "date out of range", "gaps": "missing period", "stale": "stale data", "outlier": "unusual period",
+             "reconcile": "total that does not reconcile"}
+
+
+def _dq_count(issue: dict) -> str:
+    n = issue.get("count") if isinstance(issue.get("count"), int) else 1
+    noun = _DQ_NOUNS.get(str(issue.get("check")), "problem")
+    if noun == "stale data":
+        return noun
+    plural = noun.replace("total that does", "totals that do") if noun.startswith("total") else noun + "s"
+    return f"{n} {noun if n == 1 else plural}"
+
+
 def data_quality_alerts(db: Db, f: dict) -> list[dict]:
     """Latest data-quality result per dataset/scope that is not clean (blocked = red,
     warnings = amber). The signature is the check time, so a new load re-raises a
@@ -142,7 +156,11 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
         if want and ba and ba.lower() not in want:
             continue
         where = "organisation" if org else d["scope_key"].replace("|", " › ")
-        first = next((i["message"] for i in d["issues"] if i.get("severity") == ("error" if d["status"] == "blocked" else "warning")), "")
+        # Counts only: alerts (and the e-mails / Teams messages made from them) go to
+        # people who may not see the rows, so they never quote a data-quality message.
+        sev = "error" if d["status"] == "blocked" else "warning"
+        first = "; ".join(_dq_count(i) for i in d["issues"] if i.get("severity") == sev)
+        first = f"{first[0].upper()}{first[1:]}." if first else ""
         verb = "last load was rejected" if d["status"] == "blocked" else f"{d['warnings']} warning{'s' if d['warnings'] != 1 else ''}"
         out.append({"id": f"data_quality:{d['kind']}:{d['scope_key']}"[:200], "sig": str(d["checked_at"]), "kind": "data_quality",
                     "level": "red" if d["status"] == "blocked" else "amber", "plan_id": None, "plan_name": f"{d['label']} · {where}",

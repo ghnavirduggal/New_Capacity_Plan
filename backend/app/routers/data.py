@@ -158,6 +158,8 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     workdays = int(to_float(settings.get("workdays_per_week"), 5) or 5)
     workdays = min(max(workdays, 1), 7)
     year_of = to_date(payload.get("date")) or dt.date.today()
+    if not dt.date(1900, 1, 1) <= year_of <= dt.date(2200, 12, 31):
+        raise HTTPException(422, "date must be between 1900-01-01 and 2200-12-31")
     holidays: set[dt.date] = set()
     scope = payload.get("scope") if isinstance(payload.get("scope"), dict) else {}
     keys = _query_scope_key(str(scope.get("scope_type") or "global"), text(scope.get("location")) or None,

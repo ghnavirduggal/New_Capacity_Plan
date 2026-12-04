@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     app.state.settings = settings
     app.state.verifier = None if settings.auth_disabled else TokenVerifier(settings)
     if pool is None and settings.database_url:
-        pool = create_pool(settings.database_url, settings.db_pool_max)
+        pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days)
     app.state.pool = pool
 
     # Middleware runs outermost-last-added.

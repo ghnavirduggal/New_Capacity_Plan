@@ -169,9 +169,16 @@ def calendar_configured(s: dict) -> bool:
     return leave_configured(s) or bool(_ranges(s.get(TRAINING_KEY)))
 
 
+def _weekday(x: Any) -> bool:
+    """A whole weekday number 0-6 (not a bool, not 1.5)."""
+    v = None if isinstance(x, bool) else to_float(x)
+    return v is not None and v == int(v) and 0 <= v <= 6
+
+
 def leave_year_bounds(d: dt.date, start_month: int) -> tuple[dt.date, dt.date]:
     sm = min(max(int(start_month or 1), 1), 12)
     y = d.year if d.month >= sm else d.year - 1
+    y = min(max(y, 2), 9998)  # dates at the very ends of the calendar
     start = dt.date(y, sm, 1)
     end = dt.date(y + 1, sm, 1) - dt.timedelta(days=1)
     return start, end
@@ -356,7 +363,7 @@ class HiringLimits:
             return int(v) if v is not None else None
 
         wd = s.get("hiring_start_weekdays")
-        days = sorted({int(x) for x in wd if to_float(x) is not None and 0 <= int(to_float(x)) <= 6}) if isinstance(wd, list) else []  # type: ignore[arg-type]
+        days = sorted({int(to_float(x)) for x in wd if _weekday(x)}) if isinstance(wd, list) else []  # type: ignore[arg-type]
         return HiringLimits(
             max_trainees=pos("hiring_max_trainees"), max_classes=posint("hiring_max_concurrent_classes"),
             seats=pos("hiring_classroom_seats"), max_size=posint("hiring_max_class_size"),
@@ -409,7 +416,7 @@ def validate_hiring_limits(s: dict) -> list[str]:
             errs.append(f"hiring_min_class_size ({mn:g}) is larger than {cap_key} ({cap:g}): no class could ever start")
     wd = s.get("hiring_start_weekdays")
     if wd not in (None, "", []):
-        if not isinstance(wd, list) or any(to_float(x) is None or not 0 <= to_float(x) <= 6 for x in wd):  # type: ignore[operator]
+        if not isinstance(wd, list) or not all(_weekday(x) for x in wd):
             errs.append("hiring_start_weekdays must be a list of weekday numbers (0 = Monday … 6 = Sunday)")
     return errs
 

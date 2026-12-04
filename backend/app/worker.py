@@ -60,7 +60,7 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = settings_from_env()
-    pool = create_pool(settings.database_url, settings.db_pool_max)
+    pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days)
     pool.wait()
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))

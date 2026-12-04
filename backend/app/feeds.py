@@ -15,10 +15,12 @@ Each step is its own transaction, so a failed load still leaves its run record.
 from __future__ import annotations
 
 import datetime as dt
+import http.client
 import ipaddress
 import json
 import logging
 import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -38,6 +40,7 @@ log = logging.getLogger("capacity.feeds")
 FEED_ISSUER = "urn:cap-connect:feed"
 KEY_ISSUER = "urn:cap-connect:api-key"
 CRED_PURPOSE = "feed-credentials"
+URL_QUERY_PURPOSE = "feed-url-query"     # the feed URL's query string (pre-signed / SAS tokens)
 
 
 class FetchError(Exception):
@@ -59,13 +62,39 @@ def key_principal(key_id: str, name: str, kinds: list[str], bas: list[str], tena
 
 # ---------------------------------------------------------------------------- safe outbound HTTP
 
-def check_url(url: str, settings, allowed_hosts: list[str] | None = None) -> urllib.parse.SplitResult:
+_EMBEDS_V4 = [ipaddress.ip_network(n) for n in ("::ffff:0:0/96",      # IPv4-mapped
+                                                  "::/96",              # IPv4-compatible (deprecated)
+                                                  "64:ff9b::/96",       # NAT64 well-known prefix
+                                                  "64:ff9b:1::/48",     # NAT64 local-use prefix
+                                                  "::ffff:0:0:0/96")]   # IPv4-translated
+
+
+def blocked_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for anything that is not a plain public unicast address: private,
+    loopback, link-local, reserved, multicast, and IPv6 forms that embed an IPv4
+    address (mapped / compatible / NAT64 / translated, or 6to4 / Teredo carrying a
+    non-public IPv4), which some networks route to the embedded address."""
+    if not ip.is_global or ip.is_multicast:
+        return True
+    if ip.version == 6:
+        if any(ip in n for n in _EMBEDS_V4):
+            return True
+        embedded = [e for e in (ip.sixtofour, *(ip.teredo or ())) if e is not None]
+        if any(not e.is_global for e in embedded):
+            return True
+    return False
+
+
+def resolve_checked(url: str, settings, allowed_hosts: list[str] | None = None) -> tuple[urllib.parse.SplitResult, list[str]]:
     """HTTPS only (http:// only with FEEDS_ALLOW_HTTP in development), no credentials
     in the URL, and no private / loopback / link-local targets unless
     FEEDS_ALLOW_PRIVATE_HOSTS (development) - a guard against server-side request
-    forgery into the private network."""
+    forgery into the private network. Returns the parsed URL and the validated
+    addresses; the connection is made to one of THOSE addresses (no second DNS
+    lookup, so a name that changes its answer cannot slip past the check)."""
     try:
         u = urllib.parse.urlsplit((url or "").strip())
+        port = u.port or (443 if u.scheme == "https" else 80)
     except ValueError:
         raise FetchError("The URL is not valid.") from None
     if u.scheme not in ("https", "http") or (u.scheme == "http" and not settings.feeds_allow_http):
@@ -75,16 +104,56 @@ def check_url(url: str, settings, allowed_hosts: list[str] | None = None) -> url
     host = u.hostname.lower().rstrip(".")
     if allowed_hosts is not None and not any(host == h or host.endswith("." + h) for h in allowed_hosts):
         raise FetchError(f"Host '{host[:80]}' is not an allowed host.")
-    if not settings.feeds_allow_private:
-        try:
-            infos = socket.getaddrinfo(host, u.port or (443 if u.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-        except socket.gaierror:
-            raise FetchError(f"Host '{host[:80]}' could not be resolved.") from None
-        for info in infos:
-            ip = ipaddress.ip_address(info[4][0])
-            if not ip.is_global or ip.is_multicast:
-                raise FetchError(f"Host '{host[:80]}' resolves to a private or reserved address.")
-    return u
+    try:
+        infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, UnicodeError):
+        raise FetchError(f"Host '{host[:80]}' could not be resolved.") from None
+    ips: list[str] = []
+    for info in infos:
+        ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        if not settings.feeds_allow_private and blocked_address(ip):
+            raise FetchError(f"Host '{host[:80]}' resolves to a private or reserved address.")
+        if str(ip) not in ips:
+            ips.append(str(ip))
+    if not ips:
+        raise FetchError(f"Host '{host[:80]}' could not be resolved.")
+    return u, ips
+
+
+def check_url(url: str, settings, allowed_hosts: list[str] | None = None) -> urllib.parse.SplitResult:
+    return resolve_checked(url, settings, allowed_hosts)[0]
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    """Connects to a pre-validated address; the Host header stays the name."""
+
+    def __init__(self, host: str, port: int, ip: str, **kw: Any):
+        super().__init__(host, port, **kw)
+        self._ip = ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """TLS to a pre-validated address, verifying the certificate (and SNI) for the name."""
+
+    def __init__(self, host: str, port: int, ip: str, **kw: Any):
+        super().__init__(host, port, context=ssl.create_default_context(), **kw)
+        self._ip = ip
+
+    def connect(self) -> None:
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _proxy_for(u: urllib.parse.SplitResult) -> str | None:
+    """An egress proxy configured for this URL (HTTPS_PROXY / NO_PROXY): it then
+    resolves and connects, and enforces its own deny list."""
+    host = u.hostname or ""
+    if urllib.request.proxy_bypass(host):
+        return None
+    return urllib.request.getproxies().get(u.scheme)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -94,24 +163,49 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def http_request(url: str, settings, *, method: str = "GET", headers: dict | None = None, body: bytes | None = None,
                  allowed_hosts: list[str] | None = None, max_bytes: int | None = None) -> tuple[int, bytes]:
-    check_url(url, settings, allowed_hosts)
-    opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(url, data=body, method=method, headers={"User-Agent": "cap-connect-feeds/1", **(headers or {})})
+    u, ips = resolve_checked(url, settings, allowed_hosts)
     limit = max_bytes or settings.feeds_max_bytes
+    hdrs = {"User-Agent": "cap-connect-feeds/1", **(headers or {})}
     try:
-        with opener.open(req, timeout=settings.feeds_timeout) as resp:  # nosec B310 - scheme and host checked above
-            data = resp.read(limit + 1)
-            status = resp.status
+        if _proxy_for(u):
+            opener = urllib.request.build_opener(_NoRedirect)
+            req = urllib.request.Request(url, data=body, method=method, headers=hdrs)
+            with opener.open(req, timeout=settings.feeds_timeout) as resp:  # nosec B310 - scheme and host checked above
+                data, status = resp.read(limit + 1), resp.status
+        else:
+            status, data = _pinned(u, ips, settings.feeds_timeout, method, hdrs, body, limit)
     except urllib.error.HTTPError as exc:
         raise FetchError(f"The server answered HTTP {exc.code}.") from None
     except FetchError:
         raise
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         raise FetchError(f"Could not connect: {type(reason).__name__}.") from None
     if len(data) > limit:
         raise FetchError(f"The file is larger than the {limit // (1024 * 1024)} MB limit.")
     return status, data
+
+
+def _pinned(u: urllib.parse.SplitResult, ips: list[str], timeout: float, method: str, headers: dict, body: bytes | None,
+            limit: int) -> tuple[int, bytes]:
+    cls = _PinnedHTTPSConnection if u.scheme == "https" else _PinnedHTTPConnection
+    path = urllib.parse.urlunsplit(("", "", u.path or "/", u.query, ""))
+    last: Exception | None = None
+    for ip in ips[:4]:
+        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), ip, timeout=timeout)
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            if 300 <= resp.status < 400:
+                raise FetchError(f"The server redirected (HTTP {resp.status}); use the final URL instead.")
+            if resp.status >= 400:
+                raise FetchError(f"The server answered HTTP {resp.status}.")
+            return resp.status, resp.read(limit + 1)
+        except (ConnectionError, TimeoutError, socket.timeout) as exc:
+            last = exc  # try the next validated address
+        finally:
+            conn.close()
+    raise last or OSError("no address")
 
 
 def auth_headers(auth_type: str, creds: dict) -> dict[str, str]:
@@ -177,11 +271,21 @@ def notify_feed_failure(db: Db, feed_name: str, status: str, message: str, run_i
             f"{base_url}/settings#settings-feeds", f"feed-run:{run_id}")
 
 
+def feed_url(feed: dict, settings, tenant_id: str) -> str:
+    """The address to fetch: the stored URL with its encrypted query string put back
+    (feeds saved before migration 011 may still hold a plain one)."""
+    if not feed.get("url_query_enc"):
+        return feed["url"]
+    u = urllib.parse.urlsplit(feed["url"])
+    query = vault_from(settings).decrypt(feed["url_query_enc"], URL_QUERY_PURPOSE, tenant_id)
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, query, ""))
+
+
 def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str, scope: dict, trigger: str) -> dict:
     principal = feed_principal(feed_id, name, kind, scope, tenant_key)
     with session(pool, principal, "pull") as db:
-        feed = db.one("SELECT id, name, url, format, kind, scope, options, mapping, auth_type, credentials_enc, schedule_cron,"
-                      " every_hours, enabled FROM app.data_feeds WHERE id = %s", (feed_id,))
+        feed = db.one("SELECT id, name, url, url_query_enc, format, kind, scope, options, mapping, auth_type, credentials_enc,"
+                      " schedule_cron, every_hours, enabled FROM app.data_feeds WHERE id = %s", (feed_id,))
         if not feed:
             raise HTTPException(404, "Feed not found")
         run_id = db.one("SELECT app.feed_run_begin(%s, NULL, %s, %s, %s) AS id",
@@ -195,7 +299,7 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
             if not feed["credentials_enc"]:
                 raise FetchError("Credentials are not set.")
             creds = json.loads(vault_from(settings).decrypt(feed["credentials_enc"], CRED_PURPOSE, tenant_id))
-        _code, data = http_request(feed["url"], settings, headers=auth_headers(feed["auth_type"], creds))
+        _code, data = http_request(feed_url(feed, settings, tenant_id), settings, headers=auth_headers(feed["auth_type"], creds))
         rows = apply_mapping(parse_table(data, feed["format"]), feed["mapping"] if isinstance(feed["mapping"], dict) else {})
         status, summary, errs, warns = execute_load(pool, principal, "pull", feed["kind"], _scope_of(feed), rows,
                                                     feed["options"] if isinstance(feed["options"], dict) else {})

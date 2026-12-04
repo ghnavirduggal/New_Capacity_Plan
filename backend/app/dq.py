@@ -5,7 +5,11 @@ Blocking errors (the load is rejected, nothing is saved; row-level reasons):
   schema      a required column is missing (e.g. no date column, no value column)
   types       a date, interval or number cell that cannot be read
   negative    a negative volume, handle time, FTE, headcount or hours value
-  duplicates  the same period (and interval / class / employee) twice in one file
+  duplicates  the same period (and interval / class / employee) twice in one file.
+              Weekly shrinkage and attrition files are keyed on every identity
+              column present (site, team, ...): legitimate multi-site rows are
+              fine, and repeats on that grain are only a warning (the loaders
+              sum shrinkage hours; attrition append keeps the last row)
   date_range  a date more than dq_max_years_back years in the past or
               dq_max_years_ahead years in the future
 
@@ -17,6 +21,13 @@ Warnings (the data is saved and flagged):
               change of more than dq_outlier_pct % against the same week last year
   reconcile   totals that do not add up: interval rows vs a daily total row for
               the same date, or productive FTE vs total FTE x (1 - shrinkage)
+
+Personal data: messages never quote cell values of the organisation-wide
+personal files (headcount, shift schedule): issues refer to row numbers and
+column names only. Other kinds quote at most a short, sanitised snippet of a
+cell (pull feeds fetch content from elsewhere). Results of tenant-wide files are
+tagged with the business areas of their rows so they are only shown to readers
+of those areas (personal files without a business-area column: tenant admins).
 
 Thresholds are ordinary Settings (resolved for the data's scope like any other
 setting, so a team can be stricter than the organisation). Every result is
@@ -71,6 +82,11 @@ class Spec:
     actual: bool = False                              # history (staleness = actuals limit)
     forecast: bool = False                            # forward-looking (staleness = forecast limit)
     outlier_field: str = ""                           # value field summed per period for outliers
+    personal: bool = False                            # organisation-wide personal file: never quote cell values
+    identity_columns: bool = False                    # duplicates keyed on every non-value column present
+    dup_severity: str = "error"                       # severity of duplicate rows on the key
+    dup_note: str = ""                                # explanation appended to a duplicates warning
+    ba_fields: tuple[str, ...] = ()                   # business-area column aliases (tenant-wide files)
 
 
 TS_VALUES = {
@@ -111,7 +127,9 @@ SPECS: dict[str, Spec] = {
         values={"leavers_fte": ("leavers_fte", "leavers"), "avg_active_fte": ("avg_active_fte", "active_fte", "headcount"),
                 "attrition_pct": ("attrition_pct", "attrition %", "attrition")},
         nonneg=("leavers_fte", "avg_active_fte", "attrition_pct"), key=("program",),
-        key_aliases={"program": ("program", "business area")}),
+        key_aliases={"program": ("program", "business area")}, identity_columns=True, dup_severity="warning",
+        dup_note="In append mode the last of them is kept; in replace mode they are averaged.",
+        ba_fields=("program", "business area", "business_area")),
     "shrinkage_weekly": Spec(
         label="Shrinkage", dates=("week", "date"), weekly=True, actual=True,
         values={k: (k, k.replace("_", " ")) for k in ("ttw_hours", "ooo_hours", "ino_hours", "base_hours", "ooo_pct", "ino_pct",
@@ -119,18 +137,22 @@ SPECS: dict[str, Spec] = {
         nonneg=("ttw_hours", "ooo_hours", "ino_hours", "base_hours", "ooo_pct", "ino_pct", "overall_pct"),
         key=("program", "sub_business_area", "channel"),
         key_aliases={"program": ("program", "business area"), "sub_business_area": ("sub_business_area", "sub business area"),
-                     "channel": ("channel", "lob")}),
+                     "channel": ("channel", "lob")}, identity_columns=True, dup_severity="warning",
+        dup_note="Their hours are added together.", ba_fields=("program", "business area", "business_area")),
     "headcount": Spec(
         label="Headcount", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id")},
-        required={"BRID / employee id": ("brid", "employee id", "employee_id")}),
+        required={"BRID / employee id": ("brid", "employee id", "employee_id")}, personal=True,
+        ba_fields=("journey", "level 3", "business area", "business_area")),
     "roster_wide": Spec(
         label="Shift schedule", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id", "agent id")},
-        required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}),
+        required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}, personal=True,
+        ba_fields=("business area", "business_area")),
     "new_hire": Spec(
         label="New-hire classes", need_value=False, key=("class_reference",),
         key_aliases={"class_reference": ("class_reference", "class reference")},
         values={k: (k, k.replace("_", " ")) for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks")},
-        nonneg=("grads_needed", "billable_hc", "training_weeks", "nesting_weeks")),
+        nonneg=("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"),
+        ba_fields=("business_area", "business area", "program")),
     "hiring_actuals": Spec(
         label="Hiring results", need_value=False, key=("plan_id", "class_reference"),
         key_aliases={"plan_id": ("plan_id",), "class_reference": ("class_reference",)},
@@ -181,6 +203,20 @@ def _col(row: dict, aliases: tuple[str, ...]) -> tuple[str | None, Any]:
     return None, None
 
 
+def _safe(v: Any, limit: int = 12) -> str:
+    """A short, sanitised snippet of a cell or column name for messages: only
+    letters, digits and simple punctuation, at most `limit` characters."""
+    import re
+    t = re.sub(r"[^A-Za-z0-9 .,:/_%+()#-]", "?", str(v))
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t) <= limit else t[:limit] + "…"
+
+
+def _cell(spec: "Spec", raw: Any) -> str:
+    """How a bad cell is quoted: never for personal files."""
+    return "" if spec.personal else f" '{_safe(raw)}'"
+
+
 def _blank(v: Any) -> bool:
     return v is None or (isinstance(v, str) and not v.strip())
 
@@ -220,7 +256,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     has = lambda aliases: any(_norm(a) in cols for a in aliases)  # noqa: E731
     if spec.dates and not has(spec.dates):
         issues.append(_issue("schema", "error", f"Required column missing: a date column ({', '.join(spec.dates[:4])}).",
-                             [f"columns found: {', '.join(sorted({str(k) for r in rows[:1] for k in r}))[:300]}"]))
+                             [f"columns found: {_safe(', '.join(sorted({str(k) for r in rows[:1] for k in r})), 200)}"]))
     for label, aliases in spec.required.items():
         if not has(aliases):
             issues.append(_issue("schema", "error", f"Required column missing: {label}."))
@@ -249,41 +285,56 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
             else:
                 d = to_date(raw)
                 if d is None:
-                    bad_types.append(f"row {n}: {col} '{str(raw)[:40]}' is not a date")
+                    bad_types.append(f"row {n}: {_safe(col, 40)}{_cell(spec, raw)} is not a date")
                 elif not lo <= d <= hi:
-                    out_of_range.append(f"row {n}: {col} {d.isoformat()} is outside {lo.isoformat()} to {hi.isoformat()}")
+                    out_of_range.append(f"row {n}: {_safe(col, 40)}{'' if spec.personal else ' ' + d.isoformat()} is outside"
+                                        f" {lo.isoformat()} to {hi.isoformat()}")
         ivl = None
         if spec.interval:
             col, raw = _col(row, INTERVAL_ALIASES)
             if not _blank(raw):
                 ivl = to_hhmm(raw)
                 if ivl is None:
-                    bad_types.append(f"row {n}: {col} '{str(raw)[:20]}' is not a time (HH:MM)")
+                    bad_types.append(f"row {n}: {_safe(col, 40)}{_cell(spec, raw)} is not a time (HH:MM)")
         for field_, aliases in spec.values.items():
             col, raw = _col(row, aliases)
             if _blank(raw):
                 continue
             v = to_float(raw)
             if v is None:
-                bad_types.append(f"row {n}: {col} '{str(raw)[:40]}' is not a number")
+                bad_types.append(f"row {n}: {_safe(col, 40)}{_cell(spec, raw)} is not a number")
             elif v < 0 and field_ in spec.nonneg:
-                negatives.append(f"row {n}: {col} is {v:g}")
+                negatives.append(f"row {n}: {_safe(col, 40)} is {'negative' if spec.personal else f'{v:g}'}")
         ident: list[Any] = []
         if spec.dates:
             if d is None:
                 continue
             ident.append((monday(d) if spec.weekly else d).isoformat())
             ident.append(ivl or "")
+        key_cols: set[str] = set()
         for k in spec.key:
-            _c, raw = _col(row, spec.key_aliases.get(k, (k,)))
+            c, raw = _col(row, spec.key_aliases.get(k, (k,)))
+            if c is not None:
+                key_cols.add(c)
             ident.append(str(raw or "").strip().lower())
+        if spec.identity_columns:
+            # The dataset's real grain: every other non-value column present
+            # (site, team, location, ...), in a stable order.
+            skip = {_norm(a) for a in spec.dates + INTERVAL_ALIASES} | {_norm(a) for al in spec.values.values() for a in al}
+            for c in sorted((c for c in row if c not in key_cols and _norm(c) not in skip), key=_norm):
+                v = row[c]
+                if not _blank(v) and to_float(v) is None:
+                    ident.append(f"{_norm(c)}={str(v).strip().lower()}")
         if spec.key and not spec.dates and not any(ident):
             continue
         if ident:
             t = tuple(ident)
             if t in seen:
-                what = " / ".join(str(x) for x in t if x != "")
-                dups.append(f"row {n} repeats row {seen[t]} ({what[:80]})")
+                if spec.personal:
+                    dups.append(f"row {n} repeats row {seen[t]}")
+                else:
+                    what = " / ".join(_safe(str(x).split("=", 1)[-1], 40) for x in t if x != "")
+                    dups.append(f"row {n} repeats row {seen[t]} ({what[:80]})")
             else:
                 seen[t] = n
     if bad_types:
@@ -291,7 +342,8 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     if negatives:
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
     if dups:
-        issues.append(_issue("duplicates", "error", f"{len(dups)} duplicate row(s): {dups[0]}.", dups))
+        note = f" {spec.dup_note}" if spec.dup_severity != "error" and spec.dup_note else ""
+        issues.append(_issue("duplicates", spec.dup_severity, f"{len(dups)} duplicate row(s): {dups[0]}.{note}", dups))
     if out_of_range:
         issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}.", out_of_range))
     return issues
@@ -467,12 +519,36 @@ def source_of(db: Db) -> str:
     return getattr(db, "source", "upload") or "upload"
 
 
-def record(db: Db, kind: str, scope_key: str, issues: list[dict], rows_in: int, latest: dt.date | None) -> dict:
+def row_business_areas(spec: Spec, scope_key: str, rows: list[dict]) -> list[str] | None:
+    """Business areas a result of a tenant-wide file is about (None = everyone who
+    can read the dataset). Business-area keyed results follow their key (RLS).
+    A personal file whose rows name no business area is for tenant admins only ([])."""
+    if scope_key not in ("global", "") and not scope_key.startswith("location|"):
+        return None
+    found: dict[str, str] = {}
+    if spec.ba_fields:
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            _c, v = _col(r, spec.ba_fields)
+            b = str(v or "").strip()
+            if b and b.lower() not in ("all", "*"):
+                found.setdefault(b.lower(), b[:200])
+            if len(found) >= 50:
+                break
+    if found:
+        return sorted(found.values())
+    return [] if spec.personal else None
+
+
+def record(db: Db, kind: str, scope_key: str, issues: list[dict], rows_in: int, latest: dt.date | None,
+           business_areas: list[str] | None = None) -> dict:
     result = {"kind": kind, "scope_key": scope_key, "status": status_of(issues), "issues": issues, "rows_in": rows_in,
               "latest_period": latest.isoformat() if latest else None, "source": source_of(db)}
-    db.run("INSERT INTO app.dq_results (kind, scope_key, source, status, rows_in, issues, latest_period)"
-           " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-           (kind, scope_key[:600] or "global", result["source"], result["status"], rows_in, jsonb(issues), latest))
+    db.run("INSERT INTO app.dq_results (kind, scope_key, source, status, rows_in, issues, latest_period, business_areas)"
+           " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+           (kind, scope_key[:600] or "global", result["source"], result["status"], rows_in, jsonb(issues), latest,
+            business_areas))
     db.dq_last = result  # surfaced in API responses and feed run history
     return result
 
@@ -490,15 +566,16 @@ class Gate:
         self.spec = spec_for(kind)
         self.cfg = thresholds(db, scope_key)
         self.issues = check_raw(self.spec, raw, self.cfg, today)
+        self.bas = row_business_areas(self.spec, scope_key, raw)
         if status_of(self.issues) == "blocked":
-            raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None))
+            raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None, self.bas))
 
     def finish(self, new: list[dict], combined: list[dict] | None = None) -> dict:
         combined = new if combined is None else combined
         self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today, self.raw)
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
-        return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None)
+        return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
 
 
 def start(db: Db, kind: str, scope_key: str, raw: list[dict]) -> Gate:

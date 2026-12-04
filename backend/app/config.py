@@ -61,6 +61,7 @@ class Settings:
     feeds_timeout: float = 30.0
     worker_poll_seconds: int = 30
     notify_alerts_every_minutes: int = 360
+    notify_max_idle_days: int = 30            # NOTIFY_MAX_IDLE_DAYS: no messages to people not signed in for this long
 
     @property
     def is_dev(self) -> bool:
@@ -129,4 +130,5 @@ def integration_settings(env: str) -> dict:
         feeds_timeout=float(os.environ.get("FEEDS_TIMEOUT_SECONDS", 30)),
         worker_poll_seconds=int(os.environ.get("WORKER_POLL_SECONDS", 30)),
         notify_alerts_every_minutes=int(os.environ.get("NOTIFY_ALERTS_EVERY_MINUTES", 360)),
+        notify_max_idle_days=min(max(int(os.environ.get("NOTIFY_MAX_IDLE_DAYS", 30)), 1), 3650),
     )

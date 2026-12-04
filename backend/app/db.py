@@ -30,12 +30,21 @@ from .security import ROLE_VIEWER, Principal, require_role
 log = logging.getLogger("capacity.db")
 
 
-def create_pool(dsn: str, max_size: int) -> ConnectionPool:
+def create_pool(dsn: str, max_size: int, notify_max_idle_days: int = 30) -> ConnectionPool:
+    days = str(min(max(int(notify_max_idle_days), 1), 3650))
+
+    def configure(conn: Connection) -> None:
+        # Session setting read by app.notify_idle_days() (migration 011): who may
+        # still receive notifications. Set by the deployment, never by a request.
+        conn.execute("SELECT set_config('app.notify_max_idle_days', %s, false)", (days,))
+        conn.commit()
+
     pool = ConnectionPool(
         dsn,
         min_size=1,
         max_size=max_size,
         kwargs={"row_factory": dict_row, "autocommit": False},
+        configure=configure,
         open=False,
         name="capacity",
     )

@@ -66,7 +66,54 @@ def test_weekly_duplicates_use_the_monday_and_keys():
     rows = [{"week": "2026-11-30", "program": "Retail", "leavers_fte": 1},
             {"week": "2026-12-02", "program": "retail", "leavers_fte": 2},    # same ISO week, same program (case-insensitive)
             {"week": "2026-12-02", "program": "Cards", "leavers_fte": 2}]     # other program: fine
-    assert errors(dq.check_raw(spec, rows, CFG, TODAY), "duplicates")[0]["details"] == ["row 2 repeats row 1 (2026-11-30 / retail)"]
+    # Attrition repeats are a warning, not a block (review R2-11): append keeps the last row.
+    iss = dq.check_raw(spec, rows, CFG, TODAY)
+    assert not errors(iss, "duplicates") and dq.status_of(iss) == "warning"
+    assert warnings(iss, "duplicates")[0]["details"] == ["row 2 repeats row 1 (2026-11-30 / retail)"]
+
+
+def test_multi_site_shrinkage_is_not_a_duplicate():
+    """Review R2-11: one row per week/BA/SBA/channel AND site is the file's real grain."""
+    spec = dq.spec_for("shrinkage_weekly")
+    base = {"week": "2026-11-30", "program": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
+    rows = [{**base, "site": "Leeds", "ooo_hours": 40, "ino_hours": 20, "base_hours": 400},
+            {**base, "site": "Glasgow", "ooo_hours": 30, "ino_hours": 10, "base_hours": 300}]
+    assert dq.check_raw(spec, rows, CFG, TODAY) == []
+    # Without a site column the two rows share the key: a warning (hours are added), never a block.
+    no_site = [{k: v for k, v in r.items() if k != "site"} for r in rows]
+    iss = dq.check_raw(spec, no_site, CFG, TODAY)
+    assert dq.status_of(iss) == "warning"
+    assert "hours are added together" in warnings(iss, "duplicates")[0]["message"]
+    # Team-level rows (any extra text column) are distinct too.
+    teams = [{**base, "team": "A", "ooo_hours": 1, "base_hours": 10}, {**base, "team": "B", "ooo_hours": 2, "base_hours": 10}]
+    assert dq.check_raw(spec, teams, CFG, TODAY) == []
+
+
+def test_personal_files_never_quote_cell_values():
+    """Review R2-1: headcount / shift-schedule messages carry row numbers and columns only."""
+    spec = dq.spec_for("headcount")
+    rows = [{"brid": "E1001", "first_name": "Alice", "business area": "Mortgages", "start date": "not-a-date"},
+            {"brid": "E2002", "first_name": "Carol", "business area": "Mortgages"},
+            {"brid": "e1001 ", "first_name": "Alice", "business area": "Mortgages"}]
+    spec_dated = dq.Spec(**{**spec.__dict__, "dates": ("start date",)})
+    iss = dq.check_raw(spec, rows, CFG, TODAY) + dq.check_raw(spec_dated, rows[:1], CFG, TODAY)
+    text = repr(iss).lower()
+    assert errors(iss, "duplicates")[0]["details"] == ["row 3 repeats row 1"]
+    assert "e1001" not in text and "alice" not in text and "not-a-date" not in text
+    assert "row 1: start date is not a date" in text
+    # Business areas of the rows scope the stored result; none named -> tenant admins only.
+    assert dq.row_business_areas(spec, "global", rows) == ["Mortgages"]
+    assert dq.row_business_areas(spec, "global", [{"brid": "x"}]) == []
+    assert dq.row_business_areas(dq.spec_for("budget"), "Retail|Cards|Voice|", rows) is None
+
+
+def test_other_kinds_quote_only_a_short_sanitised_snippet():
+    """Review R2-5: fetched content is not echoed back beyond a short, safe snippet."""
+    spec = dq.spec_for("fte_demand")
+    rows = [{"week": "2026-12-07", "total_fte": "INTERNAL_SECRET_<script>alert(1)</script>_LONG"}]
+    msg = errors(dq.check_raw(spec, rows, CFG, TODAY), "types")[0]["details"][0]
+    assert msg == "row 1: total_fte 'INTERNAL_SEC…' is not a number"
+    assert "<" not in repr(dq.check_raw(spec, [{"<b>week</b>": "x", "fte": 1}], CFG, TODAY))
 
 
 def test_clean_file_passes():

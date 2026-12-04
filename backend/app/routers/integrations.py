@@ -82,10 +82,10 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if not name:
         raise HTTPException(422, "name is required")
     kinds = payload.get("kinds")
-    if not isinstance(kinds, list) or not kinds or any(k not in ingest.KINDS for k in kinds) or len(kinds) > 20:
+    if not isinstance(kinds, list) or not kinds or len(kinds) > 20 or any(not isinstance(k, str) or k not in ingest.KINDS for k in kinds):
         raise HTTPException(422, f"kinds must be a non-empty list of: {', '.join(ingest.KINDS)}")
     bas = payload.get("business_areas")
-    if not isinstance(bas, list) or not bas or len(bas) > 50 or any(not text(b) for b in bas):
+    if not isinstance(bas, list) or not bas or len(bas) > 50 or any(not isinstance(b, str) or not text(b) for b in bas):
         raise HTTPException(422, "business_areas must be a non-empty list of business areas, or ['*'] for all")
     bas = ["*"] if "*" in [text(b) for b in bas] else sorted({text(b) for b in bas})
     org = sorted(k for k in kinds if ingest.KINDS[k].scope == "org")
@@ -206,28 +206,103 @@ def _clean_mapping(m: Any) -> dict[str, str]:
 def _feed_out(r: dict) -> dict:
     return {"id": r["id"], "name": r["name"], "url": _redact_url(r["url"]), "format": r["format"], "kind": r["kind"],
             "scope": r["scope"], "options": r["options"], "mapping": r["mapping"], "auth_type": r["auth_type"],
-            "credentials_set": bool(r["credentials_enc"]), "schedule_cron": r["schedule_cron"], "every_hours": r["every_hours"],
+            "credentials_set": bool(r["credentials_enc"]), "query_set": bool(r.get("url_query_enc")),
+            "schedule_cron": r["schedule_cron"], "every_hours": r["every_hours"],
             "enabled": r["enabled"], "next_run_at": _iso(r["next_run_at"]), "last_run_at": _iso(r["last_run_at"]),
             "last_status": r["last_status"], "last_error": r["last_error"], "updated_at": _iso(r["updated_at"])}
 
 
+PLACEHOLDER = "…"
+_PLACEHOLDERS = (PLACEHOLDER, urllib.parse.quote(PLACEHOLDER), urllib.parse.quote(PLACEHOLDER).lower())
+
+
+def _redact_query(query: str) -> str:
+    """Parameter names kept, every value replaced by "…" (raw segments, order kept)."""
+    return "&".join(f"{seg.split('=', 1)[0]}={PLACEHOLDER}" for seg in query.split("&") if seg)
+
+
 def _redact_url(url: str) -> str:
-    """Query strings often carry tokens: show the URL without query values."""
+    """Query strings often carry tokens (pre-signed / SAS URLs): never show their values."""
     u = urllib.parse.urlsplit(url)
     if not u.query:
         return url
-    q = "&".join(f"{k}=…" for k, _ in urllib.parse.parse_qsl(u.query, keep_blank_values=True))
-    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, q, ""))
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, _redact_query(u.query), ""))
 
 
-FEED_COLS = ("id, name, url, format, kind, scope, options, mapping, auth_type, credentials_enc, schedule_cron, every_hours, enabled,"
-             " next_run_at, last_run_at, last_status, last_error, updated_at")
+def _merge_query(submitted: str, existing: str) -> str:
+    """Put the stored value back wherever the form sent a "…" placeholder (matched by
+    parameter name and occurrence), so editing one parameter or the path keeps the
+    secret ones. A placeholder with nothing stored to restore is refused."""
+    old: dict[str, list[str]] = {}
+    for seg in (existing or "").split("&"):
+        if seg:
+            k, _, v = seg.partition("=")
+            old.setdefault(k, []).append(v)
+    seen: dict[str, int] = {}
+    out = []
+    for seg in (submitted or "").split("&"):
+        if not seg:
+            continue
+        k, eq, v = seg.partition("=")
+        i = seen.get(k, 0)
+        seen[k] = i + 1
+        if eq and v in _PLACEHOLDERS:
+            prev = old.get(k, [])
+            if i >= len(prev) or prev[i] in _PLACEHOLDERS:
+                raise HTTPException(422, f"Re-enter the value of the URL parameter '{urllib.parse.unquote(k)[:60]}'"
+                                         " (only its placeholder was sent).")
+            v = prev[i]
+        out.append(f"{k}{eq}{v}")
+    return "&".join(out)
+
+
+def _stored_query(settings, db: Db, row: dict | None) -> str:
+    """The real query string of a saved feed (decrypted), or a legacy plain one."""
+    if not row:
+        return ""
+    if row.get("url_query_enc"):
+        try:
+            return vault_from(settings).decrypt(row["url_query_enc"], feeds.URL_QUERY_PURPOSE, db.tenant_id)
+        except SecretsUnavailable as exc:
+            raise HTTPException(422, f"The stored URL parameters cannot be read: {exc}") from None
+    return urllib.parse.urlsplit(row["url"]).query
+
+
+def _store_url(settings, db: Db, base: urllib.parse.SplitResult, query: str) -> tuple[str, str | None]:
+    """(url column: address with "…" placeholders, encrypted query string or None)."""
+    if not query:
+        return urllib.parse.urlunsplit((base.scheme, base.netloc, base.path, "", "")), None
+    try:
+        enc = vault_from(settings).encrypt(query, feeds.URL_QUERY_PURPOSE, db.tenant_id)
+    except SecretsUnavailable as exc:
+        raise HTTPException(422, f"URL parameters are stored encrypted: {exc}") from None
+    return urllib.parse.urlunsplit((base.scheme, base.netloc, base.path, _redact_query(query), "")), enc
+
+
+def _upgrade_plain_queries(settings, db: Db, rows: list[dict]) -> None:
+    """Feeds saved before query strings were encrypted: move them now (best effort)."""
+    for r in rows:
+        u = urllib.parse.urlsplit(r["url"])
+        if r.get("url_query_enc") or not u.query or u.query == _redact_query(u.query):
+            continue
+        try:
+            url, enc = _store_url(settings, db, u, u.query)
+        except HTTPException:
+            return  # no secrets key configured: leave as is
+        db.run("UPDATE app.data_feeds SET url = %s, url_query_enc = %s WHERE id = %s", (url, enc, r["id"]))
+        r["url"], r["url_query_enc"] = url, enc
+
+
+FEED_COLS = ("id, name, url, url_query_enc, format, kind, scope, options, mapping, auth_type, credentials_enc, schedule_cron,"
+             " every_hours, enabled, next_run_at, last_run_at, last_status, last_error, updated_at")
 
 
 @router.get("/api/integrations/feeds")
-def list_feeds(db: Db = Depends(get_db)) -> dict:
+def list_feeds(request: Request, db: Db = Depends(get_db)) -> dict:
     _require_tenant_admin(db)
-    return {"feeds": [_feed_out(r) for r in db.all(f"SELECT {FEED_COLS} FROM app.data_feeds ORDER BY name")]}  # nosec B608
+    rows = db.all(f"SELECT {FEED_COLS} FROM app.data_feeds ORDER BY name")  # nosec B608
+    _upgrade_plain_queries(request.app.state.settings, db, rows)
+    return {"feeds": [_feed_out(r) for r in rows]}
 
 
 @router.post("/api/integrations/feeds")
@@ -237,20 +312,28 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     fid = payload.get("id")
     existing = None
     if fid not in (None, ""):
+        if isinstance(fid, bool) or not isinstance(fid, (int, str)) or not str(fid).strip().isdigit():
+            raise HTTPException(422, "id must be a feed id")
         existing = db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (int(fid),))  # nosec B608
         if not existing:
             raise HTTPException(404, "Feed not found")
     name = text(payload.get("name"), 120)
     if not name:
         raise HTTPException(422, "name is required")
-    url = str(payload.get("url") or "").strip()
-    if existing and (not url or url == _redact_url(existing["url"])):
-        url = existing["url"]  # unchanged (the API never shows the full query string)
+    url = payload.get("url")
+    if url is not None and not isinstance(url, str):
+        raise HTTPException(422, "url must be text")
+    url = (url or "").strip()
+    old_query = _stored_query(settings, db, existing)
+    if existing and not url:
+        url = _redact_url(existing["url"])  # unchanged: placeholders are filled in below
     try:
         u = urllib.parse.urlsplit(url)
+        _port = u.port
     except ValueError:
         raise HTTPException(422, "url is not valid") from None
-    if len(url) > 2000 or u.scheme not in ("https", "http") or not u.hostname or u.username or u.password \
+    query = _merge_query(u.query, old_query)
+    if len(url) > 2000 or len(query) > 4000 or u.scheme not in ("https", "http") or not u.hostname or u.username or u.password \
             or (u.scheme == "http" and not settings.feeds_allow_http):
         raise HTTPException(422, "url must be an https:// address with a host name and no user name or password "
                                  "(SFTP is not supported; put credentials in the credentials fields)")
@@ -299,15 +382,18 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     if enabled and not (sched_cron or every):
         raise HTTPException(422, "an enabled feed needs a schedule (cron expression or every N hours)")
     nxt = cron.next_run(sched_cron, every) if enabled else None
-    vals = (name, url, fmt, kind, jsonb(scope), jsonb(options), jsonb(mapping), auth_type, creds_enc, sched_cron, every, enabled, nxt)
+    url, query_enc = _store_url(settings, db, u, query)
+    vals = (name, url, query_enc, fmt, kind, jsonb(scope), jsonb(options), jsonb(mapping), auth_type, creds_enc, sched_cron, every,
+            enabled, nxt)
     if existing:
-        db.run("UPDATE app.data_feeds SET name=%s, url=%s, format=%s, kind=%s, scope=%s, options=%s, mapping=%s, auth_type=%s,"
-               " credentials_enc=%s, schedule_cron=%s, every_hours=%s, enabled=%s, next_run_at=%s WHERE id=%s", (*vals, existing["id"]))
+        db.run("UPDATE app.data_feeds SET name=%s, url=%s, url_query_enc=%s, format=%s, kind=%s, scope=%s, options=%s, mapping=%s,"
+               " auth_type=%s, credentials_enc=%s, schedule_cron=%s, every_hours=%s, enabled=%s, next_run_at=%s WHERE id=%s",
+               (*vals, existing["id"]))
         new_id = existing["id"]
     else:
-        new_id = db.one("INSERT INTO app.data_feeds (name, url, format, kind, scope, options, mapping, auth_type, credentials_enc,"
-                        " schedule_cron, every_hours, enabled, next_run_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id",
-                        vals)["id"]
+        new_id = db.one("INSERT INTO app.data_feeds (name, url, url_query_enc, format, kind, scope, options, mapping, auth_type,"
+                        " credentials_enc, schedule_cron, every_hours, enabled, next_run_at)"
+                        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", vals)["id"]
     db.activity(f"{'updated' if existing else 'created'} data feed {name}", "integration", payload={"feed": new_id, "kind": kind})
     return {"feed": _feed_out(db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (new_id,)))}  # nosec B608
 
@@ -444,7 +530,8 @@ def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get
     for k in ("start", "end"):
         if q.get(k) not in (None, "") and not notify._hhmm(q.get(k)):
             raise HTTPException(422, f"quiet_hours.{k} must be HH:MM")
-    if raw.get("digest_hour") not in (None, "") and not (isinstance(raw.get("digest_hour"), int) and 0 <= raw["digest_hour"] <= 23):
+    if raw.get("digest_hour") not in (None, "") and not (isinstance(raw.get("digest_hour"), int)
+                                                       and not isinstance(raw["digest_hour"], bool) and 0 <= raw["digest_hour"] <= 23):
         raise HTTPException(422, "digest_hour must be a whole hour from 0 to 23")
     prefs = notify.merged_prefs(raw)
     if not (db.one("SELECT app.is_tenant_admin() AS ok") or {}).get("ok"):

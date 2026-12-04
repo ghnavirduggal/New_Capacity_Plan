@@ -61,7 +61,7 @@ def merged_prefs(stored: Any) -> dict:
                 p["events"][e][c] = v
     if s.get("mode") in ("immediate", "digest"):
         p["mode"] = s["mode"]
-    if isinstance(s.get("digest_hour"), int) and 0 <= s["digest_hour"] <= 23:
+    if isinstance(s.get("digest_hour"), int) and not isinstance(s["digest_hour"], bool) and 0 <= s["digest_hour"] <= 23:
         p["digest_hour"] = s["digest_hour"]
     q = s.get("quiet_hours") if isinstance(s.get("quiet_hours"), dict) else {}
     p["quiet_hours"] = {"enabled": bool(q.get("enabled", False)), "start": _hhmm(q.get("start")) or "20:00", "end": _hhmm(q.get("end")) or "07:00"}
