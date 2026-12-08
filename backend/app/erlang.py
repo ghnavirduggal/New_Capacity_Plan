@@ -115,3 +115,340 @@ def required_agents(
             )
         n += 1
     raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+
+
+# ---------------------------------------------------------------------------
+# Erlang A (M/M/N+M): Erlang C plus customer abandonment
+# ---------------------------------------------------------------------------
+#
+# Callers arrive at rate lambda, are handled at rate mu = 1/AHT by N agents, and each
+# waiting caller hangs up after an exponentially distributed patience with mean
+# 1/theta seconds. Unlike Erlang C the queue is always stable (callers leave), so
+# fewer agents than the offered load still give a finite queue.
+#
+# With x = N*mu/theta and y = lambda/theta (dimensionless), the stationary
+# probabilities of the queue states relative to "all N agents busy, nobody waiting"
+# are t_k = prod_{i=1..k} y/(x+i), and
+#
+#   S  = sum_k t_k        = x e^y y^-x  gamma(x, y)        (lower incomplete gamma)
+#   M  = sum_k k t_k      = (y - x) S + x                  (mean queue, scaled)
+#   E  = Erlang B(N, a)   (a = lambda/mu, the offered load in Erlangs)
+#   D  = (1 - E) + E S    (normaliser)
+#
+#   P(wait)     = E S / D
+#   P(abandon)  = E (M / y) / D                    (= theta E[queue] / lambda)
+#
+# A caller who finds k waiting reaches an agent after V = sum of exponential phases
+# with rates N mu + j theta (j = k..0); e^{-theta V} ~ Beta(x, k+1). Mixing over k gives
+# the density of theta V among waiting callers: x e^{-x s} e^{y (1 - e^{-s})}, so the
+# share answered within T (they must still be there: e^{-theta V}) is, with tau = theta T,
+#
+#   J(tau) = x [H(x+1, y) - e^{y (1 - e^{-tau}) - tau (x+1)} H(x+1, y e^{-tau})]
+#   H(a, w) = e^w w^-a gamma(a, w) = sum_k w^k / (a (a+1) ... (a+k))
+#
+#   SL(T)   = answered within T / offered = ((1 - E) + E J(theta T)) / D
+#   ASA     = mean wait of answered callers
+#           = (1/theta) E I / ((1 - E) + E J(inf)),  I = int_0^inf s x e^{-(x+1)s + y(1-e^{-s})} ds
+#   occupancy = a (1 - P(abandon)) / N            (only answered calls occupy agents)
+#
+# Everything is evaluated in log space (series when y < x + 1, otherwise the
+# continued fraction for the upper incomplete gamma), so 10,000 agents or very long
+# patience neither overflow nor lose precision. As patience grows (theta -> 0) the
+# results tend to Erlang C. References: Palm (1943); Garnett, Mandelbaum & Reiman,
+# "Designing a call center with impatient customers" (2002); Mandelbaum & Zeltyn,
+# "The M/M/n+G queue: summary of performance measures".
+
+_TINY = 1e-300
+_EPS = 1e-16
+
+
+def _logaddexp(p: float, q: float) -> float:
+    if p == -math.inf:
+        return q
+    if q == -math.inf:
+        return p
+    hi, lo = (p, q) if p >= q else (q, p)
+    return hi + math.log1p(math.exp(lo - hi))
+
+
+def _log_h(a: float, w: float) -> float:
+    """log H(a, w) = log(e^w w^-a gamma(a, w)) for a > 0, w >= 0."""
+    if w <= 0:
+        return -math.log(a)
+    if w < a + 1.0:
+        # Series sum_k w^k / (a)_(k+1): every ratio w/(a+k) < 1, so terms only shrink.
+        term = 1.0 / a
+        total = term
+        k = 0
+        while True:
+            k += 1
+            term *= w / (a + k)
+            total += term
+            if term <= total * _EPS:
+                return math.log(total)
+    # Continued fraction (modified Lentz) for the upper incomplete gamma Gamma(a, w).
+    b = w + 1.0 - a
+    c = 1.0 / _TINY
+    d = 1.0 / b
+    h = d
+    i = 0
+    while i < 1_000_000:
+        i += 1
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < _TINY:
+            d = _TINY
+        c = b + an / c
+        if abs(c) < _TINY:
+            c = _TINY
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < _EPS:
+            break
+    log_q = -w + a * math.log(w) - math.lgamma(a) + math.log(h)   # regularised Q(a, w)
+    q = math.exp(log_q)
+    return w - a * math.log(w) + math.lgamma(a) + (math.log1p(-q) if q < 1.0 else -math.inf)
+
+
+def _log_sm(x: float, y: float) -> tuple[float, float]:
+    """(log S, log M): S = sum_k t_k, M = sum_k k t_k with t_k = prod_{i<=k} y/(x+i)."""
+    if y < x + 1.0:
+        # Direct series, both sums from the same terms (no cancellation in M).
+        term, s, m, k = 1.0, 1.0, 0.0, 0
+        while True:
+            k += 1
+            term *= y / (x + k)
+            s += term
+            m += k * term
+            if term * (k + 1) <= _EPS * max(m, s):
+                return math.log(s), (math.log(m) if m > 0 else -math.inf)
+    log_s = math.log(x) + _log_h(x, y)
+    # M = (y - x) S + x, both terms positive here (y > x).
+    return log_s, _logaddexp(math.log(y - x) + log_s, math.log(x))
+
+
+def _log_j(x: float, y: float, tau: float) -> float:
+    """log J(tau): scaled share of waiting callers answered within theta*T = tau."""
+    if tau <= 0:
+        return -math.inf
+    l_inf = math.log(x) + _log_h(x + 1.0, y)
+    if math.isinf(tau):
+        return l_inf
+    z = y * math.exp(-tau)
+    l_rest = math.log(x) + y * (-math.expm1(-tau)) - tau * (x + 1.0) + _log_h(x + 1.0, z)
+    diff = l_rest - l_inf
+    if diff >= 0:
+        return -math.inf
+    return l_inf + math.log1p(-math.exp(diff))
+
+
+def _gauss_legendre(n: int) -> list[tuple[float, float]]:
+    """Nodes and weights on [-1, 1] (Newton iteration on the Legendre polynomial)."""
+    out = []
+    for i in range(1, n + 1):
+        z = math.cos(math.pi * (i - 0.25) / (n + 0.5))
+        pp = 1.0
+        for _ in range(100):
+            p1, p2 = 1.0, 0.0
+            for j in range(1, n + 1):
+                p1, p2 = ((2 * j - 1) * z * p1 - (j - 1) * p2) / j, p1
+            pp = n * (z * p1 - p2) / (z * z - 1.0)
+            z_new = z - p1 / pp
+            done = abs(z_new - z) < 1e-15
+            z = z_new
+            if done:
+                break
+        out.append((z, 2.0 / ((1.0 - z * z) * pp * pp)))
+    return out
+
+
+_GL = _gauss_legendre(12)
+
+
+def _log_i(x: float, y: float) -> float:
+    """log I, I = int_0^inf s x exp(-(x+1)s + y(1 - e^-s)) ds (scaled waiting time of
+    answered callers). The log-integrand is concave, so it is integrated numerically
+    around its single peak (Gauss-Legendre panels, scaled to avoid overflow)."""
+    lx = math.log(x)
+
+    def f(s: float) -> float:  # log integrand
+        return lx + math.log(s) - (x + 1.0) * s - y * math.expm1(-s)
+
+    def slope(s: float) -> float:
+        return 1.0 / s - (x + 1.0) + y * math.exp(-s)
+
+    hi = 1.0
+    while slope(hi) > 0:
+        hi *= 2.0
+    lo = hi / 2.0
+    while slope(lo) <= 0:
+        lo /= 2.0
+    for _ in range(200):                     # bisection for the peak
+        mid = 0.5 * (lo + hi)
+        if slope(mid) > 0:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo <= 1e-13 * hi:
+            break
+    peak = 0.5 * (lo + hi)
+    top = f(peak)
+    width = 1.0 / math.sqrt(1.0 / peak ** 2 + y * math.exp(-peak))
+    left, step = peak, width
+    while True:
+        cand = left - step
+        if cand <= 0:
+            left = 0.0
+            break
+        left = cand
+        if f(left) < top - 50:
+            break
+        step *= 2.0
+    right, step = peak, width
+    while True:
+        right += step
+        if f(right) < top - 50:
+            break
+        step *= 2.0
+    panels = 32
+    h = (right - left) / panels
+    total = 0.0
+    for p in range(panels):
+        mid = left + (p + 0.5) * h
+        for node, weight in _GL:
+            s = mid + 0.5 * h * node
+            if s > 0:
+                total += weight * math.exp(f(s) - top)
+    total *= 0.5 * h
+    return top + math.log(total) if total > 0 else -math.inf
+
+
+@dataclass(frozen=True)
+class ErlangAResult:
+    agents: int
+    traffic: float
+    service_level: float     # answered within T / offered
+    asa_seconds: float       # mean wait of answered callers (inf if nobody is answered)
+    occupancy: float         # answered workload / agents
+    prob_wait: float
+    prob_abandon: float
+
+
+def _erlang_b_list(traffic: float, upto: int, start: list[float] | None = None) -> list[float]:
+    """Erlang B for 0..upto agents (B(0) = 1), extending ``start`` if given."""
+    b = start if start is not None else [1.0]
+    while len(b) <= upto:
+        n = len(b)
+        prev = b[-1]
+        b.append(traffic * prev / (n + traffic * prev))
+    return b
+
+
+def _erlang_a_core(n: int, a: float, aht: float, patience: float, target_seconds: float, e_b: float,
+                   with_asa: bool = True) -> ErlangAResult:
+    if a <= 0:
+        return ErlangAResult(n, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    if n <= 0:
+        return ErlangAResult(0, a, 0.0, math.inf, 0.0, 1.0, 1.0)
+    if e_b <= 0.0:
+        # Erlang B underflowed: so many agents that nobody waits.
+        return ErlangAResult(n, a, 1.0, 0.0, a / n, 0.0, 0.0)
+    x = n * patience / aht            # N mu / theta
+    y = a * patience / aht            # lambda / theta
+    l_e = math.log(e_b)
+    l_1me = math.log1p(-e_b) if e_b < 1.0 else -math.inf
+    l_s, l_m = _log_sm(x, y)
+    l_d = _logaddexp(l_1me, l_e + l_s)
+    p_wait = min(math.exp(l_e + l_s - l_d), 1.0)
+    p_ab = min(math.exp(l_e + l_m - math.log(y) - l_d), 1.0)
+    tau = target_seconds / patience
+    sl_num = _logaddexp(l_1me, l_e + _log_j(x, y, tau)) if tau > 0 else l_1me
+    sl = min(max(math.exp(sl_num - l_d) if sl_num > -math.inf else 0.0, 0.0), 1.0)
+    asa = math.nan
+    if with_asa:
+        l_ans = _logaddexp(l_1me, l_e + _log_j(x, y, math.inf))
+        asa = math.exp(math.log(patience) + l_e + _log_i(x, y) - l_ans) if l_ans > -math.inf else math.inf
+    return ErlangAResult(n, a, sl, asa, min(a * (1.0 - p_ab) / n, 1.0), p_wait, p_ab)
+
+
+def erlang_a(agents: int, traffic: float, aht_seconds: float, patience_seconds: float,
+             target_seconds: float) -> ErlangAResult:
+    """Erlang A measures for ``agents`` agents facing ``traffic`` Erlangs whose callers
+    hang up after ``patience_seconds`` on average (exponential patience)."""
+    if patience_seconds <= 0:
+        raise ValueError("patience_seconds must be positive")
+    if aht_seconds <= 0:
+        raise ValueError("aht_seconds must be positive")
+    n = max(int(agents), 0)
+    if n > MAX_AGENTS:
+        raise ValueError(f"agents exceeds {MAX_AGENTS}")
+    e_b = _erlang_b_list(traffic, n)[n] if traffic > 0 else 0.0
+    return _erlang_a_core(n, traffic, aht_seconds, patience_seconds, max(target_seconds, 0.0), e_b)
+
+
+def required_agents_a(
+    calls: float,
+    aht_seconds: float,
+    interval_seconds: float,
+    sl_target: float,
+    sl_seconds: float,
+    patience_seconds: float,
+    max_abandon: float | None = None,
+    max_occupancy: float = 1.0,
+    min_agents: int = 0,
+) -> ErlangAResult:
+    """Smallest number of agents meeting the service-level target, the abandon target
+    (``max_abandon``, a fraction; None = no target) and the occupancy cap, under Erlang A.
+
+    Each test passes from some number of agents upwards (service level rises, abandon
+    and occupancy fall as agents are added), so the answer is found by galloping up
+    from a lower bound and bisecting. Lower bound: answered calls >= SL target x offered
+    and answered workload <= cap x agents, so N >= offered load x SL target / cap.
+    """
+    if not 0 < sl_target < 1:
+        raise ValueError("sl_target must be between 0 and 1 (exclusive)")
+    if not 0 < max_occupancy <= 1:
+        raise ValueError("max_occupancy must be in (0, 1]")
+    if sl_seconds < 0:
+        raise ValueError("sl_seconds must be non-negative")
+    if patience_seconds <= 0:
+        raise ValueError("patience_seconds must be positive")
+    if max_abandon is not None and not 0 < max_abandon < 1:
+        raise ValueError("max_abandon must be between 0 and 1 (exclusive)")
+
+    a = traffic_intensity(calls, aht_seconds, interval_seconds)
+    if a == 0:
+        return ErlangAResult(max(0, min_agents), 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+
+    b: list[float] = [1.0]
+
+    def ok(n: int) -> bool:
+        _erlang_b_list(a, n, b)
+        r = _erlang_a_core(n, a, aht_seconds, patience_seconds, sl_seconds, b[n], with_asa=False)
+        return (r.service_level >= sl_target and r.occupancy <= max_occupancy + 1e-12
+                and (max_abandon is None or r.prob_abandon <= max_abandon))
+
+    lo = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
+    if lo > MAX_AGENTS:
+        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+    if ok(lo):
+        hi = lo
+    else:
+        step = 1
+        while True:                            # lo fails
+            hi = min(lo + step, MAX_AGENTS)
+            if ok(hi):
+                break
+            if hi == MAX_AGENTS:
+                raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+            lo, step = hi, step * 2
+        while hi - lo > 1:                     # lo fails, hi passes
+            mid = (lo + hi) // 2
+            if ok(mid):
+                hi = mid
+            else:
+                lo = mid
+    _erlang_b_list(a, hi, b)
+    return _erlang_a_core(hi, a, aht_seconds, patience_seconds, sl_seconds, b[hi])
