@@ -1137,10 +1137,15 @@ def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                         "first_uncoverable_week": too_soon[0] if too_soon else None}}
 
 
-def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
-    """The limit-aware hiring solve shared by the hiring solver and close-the-gap:
-    week-grain requirement and supply, attrition eroding new hires (typed, tenure
-    bands or the plan's own), and the site's hiring limits."""
+def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
+    """Everything the hiring solves need for one plan (shared by the hiring solver,
+    close-the-gap and the business-area optimiser): week-grain requirement and supply,
+    training / nesting weeks, attrition eroding new hires (typed, tenure bands or the
+    plan's own), the site's hiring limits and the classes already planned.
+
+    ``keep(start, prod, week)`` is the share of a class's starters in production in
+    ``week``; ``coefs(start)`` gives the same figures for every week at once (fast path
+    for the optimiser, equal to ``keep`` by test)."""
     if p is not None and not isinstance(p, dict):
         raise HTTPException(422, "params must be an object")
     p = p or {}
@@ -1236,6 +1241,52 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         if tr_e < tr_s + dt.timedelta(days=1) and to_float(c.get("training_weeks")) in (None, 0):
             tws = []  # no training phase
         existing.append(ExistingClass(tr_s, tws, size))
+
+    def coefs(start: dt.date) -> dict[str, float]:
+        """keep(start, start + lead, week) for every plan week, in one pass."""
+        prod = start + dt.timedelta(weeks=lead)
+        tp = throughput(start)
+        out_c: dict[str, float] = {}
+        if attr_source == "tenure":
+            curve = model.survival(start)
+            base = max(curve.get(prod, 1.0), 1e-12)
+        f, ramped = 1.0, False
+        for wj in wk_dates:
+            if wj < prod - dt.timedelta(weeks=1):
+                continue
+            if attr_source == "tenure":
+                surv = curve.get(wj, 1.0) / base
+            else:
+                if prod < wj:
+                    f *= 1 - attr_by_week[wj.isoformat()]
+                surv = f
+            # The ramp-up share only rises after production starts; once a week counts
+            # in full, every later week does too.
+            sh = 1.0 if ramped else share(start, wj)
+            ramped = ramped or (wj > prod and sh >= 1 - 1e-12)
+            v = tp * surv * sh
+            if v > 0:
+                out_c[wj.isoformat()] = v
+        return out_c
+
+    return {"today": today, "today_w": today_w, "tw": tw, "nw": nw, "buffer": buffer, "res": res, "req": req,
+            "sup": sup, "ot_hours": ot_hours, "weeks": weeks, "lead": lead, "attr_source": attr_source,
+            "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs,
+            "throughput": throughput, "ramp_weeks": ramp_weeks, "existing": existing, "wk_dates": wk_dates,
+            "settings_now": s_now}
+
+
+def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
+    """The limit-aware hiring solve shared by the hiring solver and close-the-gap:
+    week-grain requirement and supply, attrition eroding new hires (typed, tenure
+    bands or the plan's own), and the site's hiring limits."""
+    hc = _hiring_context(inputs, p, no_buffer)
+    if not hc["weeks"]:
+        return {"weeks": []}
+    today, today_w, tw, nw, buffer = hc["today"], hc["today_w"], hc["tw"], hc["nw"], hc["buffer"]
+    req, sup, ot_hours, weeks, lead = hc["req"], hc["sup"], hc["ot_hours"], hc["weeks"], hc["lead"]
+    attr_source, attr_by_week, model, limits = hc["attr_source"], hc["attr_by_week"], hc["model"], hc["limits"]
+    keep, ramp_weeks, existing, wk_dates = hc["keep"], hc["ramp_weeks"], hc["existing"], hc["wk_dates"]
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]

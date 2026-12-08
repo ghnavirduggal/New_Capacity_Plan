@@ -1,0 +1,281 @@
+"""Business-area cost optimiser (app/calc/optimiser.py): hand-solved cases, feasibility
+checks of every constraint, and optimality against brute force on tiny portfolios.
+
+All money below is in the reporting currency. Weeks are the Mondays W0..W5 of 2027.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import itertools
+import random
+
+import pytest
+
+from app.calc.optimiser import ClassOption, Levers, PlanModel, Pool, check_feasible, optimise
+
+W = [(dt.date(2027, 1, 4) + dt.timedelta(weeks=k)).isoformat() for k in range(6)]
+
+
+def plan(pid, gap, spare=None, weeks=W, **kw) -> PlanModel:
+    base = dict(plan_id=pid, name=f"P{pid}", weeks=list(weeks), gap={w: g for w, g in zip(weeks, gap)},
+                spare={w: s for w, s in zip(weeks, spare or [0.0] * len(weeks))}, ft_hours=40.0, group="voice")
+    base.update(kw)
+    return PlanModel(**base)
+
+
+def option(week_idx, prod_idx, per_hire=0.0, weekly=0.0, trainee_pay=0.0, weeks=W, train=None, keep=1.0):
+    coef = {w: keep for w in weeks[prod_idx:]}
+    return ClassOption(week=weeks[week_idx], start_date=weeks[week_idx], production_week=weeks[min(prod_idx, len(weeks) - 1)],
+                       coef=coef, train_weeks=train if train is not None else weeks[week_idx:prod_idx],
+                       per_hire=per_hire, trainee_pay=trainee_pay, production_pay=weekly * keep * len(coef))
+
+
+def flat(v, weeks=W):
+    return {w: v for w in weeks}
+
+
+def solve(plans, pools=None, levers=None, **kw):
+    pools = pools or {}
+    res = optimise(plans, pools, levers or Levers(), **kw)
+    assert res["status"] == "ok", res
+    assert check_feasible(plans, pools, res) == []
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Hand-solved cases
+# ---------------------------------------------------------------------------
+
+def test_lending_is_cheaper_than_overtime():
+    # A is 2 FTE short every week; B has 5 spare. Max Lend 60% -> B may lend 3; at 80%
+    # efficiency A needs 2 / 0.8 = 2.5 lent FTE a week. Lending costs nothing extra (B's
+    # people are paid anyway), overtime 100 per FTE-week, so all 6 weeks are lent:
+    # 2.5 x 6 = 15 FTE-weeks lent, 12 effective, cost 0.
+    a = plan(1, [2] * 6, ot_cost_fte=flat(100.0), ot_cap_fte=flat(10.0), efficiency=0.8)
+    b = plan(2, [0] * 6, spare=[5] * 6, max_lend=0.6)
+    res = solve([a, b])
+    s = res["summary"]
+    assert s["total_cost"] == 0 and s["unmet_fte_weeks"] == 0
+    assert s["fte_weeks_by_lever"]["lending"] == pytest.approx(12.0)
+    assert res["loans"][0]["fte_weeks_lent"] == pytest.approx(15.0)
+    assert res["loans"][0]["from"] == "P2" and res["loans"][0]["to"] == "P1"
+    # Max Lend 30%: B lends 1.5 -> 1.2 effective; overtime fills 0.8 x 100 = 80 a week -> 480.
+    b.max_lend = 0.3
+    res = solve([a, b])
+    assert res["summary"]["total_cost"] == pytest.approx(480.0)
+    assert res["summary"]["cost_by_lever"]["overtime"] == pytest.approx(480.0)
+    assert res["plans"][0]["overtime_hours"] == pytest.approx(0.8 * 40 * 6)
+    # A locked critical team never lends: 2 x 100 x 6 = 1,200 of overtime.
+    b.max_lend, b.locked = 0.6, True
+    assert solve([a, b])["summary"]["total_cost"] == pytest.approx(1200.0)
+    # Nor do teams in different cross-skill groups.
+    b.locked, b.group = False, "back office"
+    assert solve([a, b])["summary"]["total_cost"] == pytest.approx(1200.0)
+    # Lending switched off.
+    b.group = "voice"
+    assert solve([a, b], levers=Levers(lending=False))["summary"]["total_cost"] == pytest.approx(1200.0)
+
+
+def test_hiring_pays_off_only_over_a_long_horizon():
+    # 1 FTE short every week; agency 1,000 per FTE-week; a hire costs 2,000 up front and
+    # 500 a week from the first week (no lead time in this toy case).
+    #   3-week horizon: hire 2,000 + 3 x 500 = 3,500  > agency 3 x 1,000 = 3,000 -> agency
+    #   6-week horizon: hire 2,000 + 6 x 500 = 5,000  < agency 6 x 1,000 = 6,000 -> hire
+    for n_weeks, expect_cost, expect_starters in ((3, 3000.0, 0), (6, 5000.0, 1)):
+        weeks = W[:n_weeks]
+        p = plan(1, [1] * n_weeks, weeks=weeks, agency_cost_fte=flat(1000.0, weeks),
+                 options=[option(0, 0, per_hire=2000, weekly=500, weeks=weeks)])
+        res = solve([p])
+        assert res["summary"]["total_cost"] == pytest.approx(expect_cost)
+        assert res["summary"]["starters"] == expect_starters
+        assert res["summary"]["unmet_fte_weeks"] == 0
+
+
+def test_lead_time_forces_agency_first():
+    # The earliest class reaches production in W3 (training + nesting lead time). Gap 1 FTE
+    # every week. Agency 1,000 per FTE-week; a hire 500 + 3 x 500 = 2,000 for W3-W5.
+    #   W0-W2 agency 3 x 1,000 = 3,000; W3-W5 one hire 2,000; total 5,000.
+    p = plan(1, [1] * 6, agency_cost_fte=flat(1000.0), options=[option(0, 3, per_hire=500, weekly=500)],
+             hire_from_week=W[3])
+    res = solve([p])
+    s = res["summary"]
+    assert s["total_cost"] == pytest.approx(5000.0)
+    assert s["cost_by_lever"] == {"hiring": 2000.0, "overtime": 0.0, "agency": 3000.0, "lending": 0.0}
+    weeks = {w["week"]: w for w in res["plans"][0]["weeks"]}
+    assert [weeks[w]["agency_fte"] for w in W] == [1, 1, 1, 0, 0, 0]
+    assert [weeks[w]["hires_fte"] for w in W] == [0, 0, 0, 1, 1, 1]
+    # Agency lead time of 2 weeks and an overtime cap of 0.5 FTE: W0-W1 get 0.5 overtime
+    # and stay 0.5 short; the report names every binding constraint.
+    p.agency_cost_fte = {w: (1000.0 if i >= 2 else None) for i, w in enumerate(W)}
+    p.agency_why = {w: "agency lead time" for w in W[:2]}
+    p.ot_cost_fte, p.ot_cap_fte = flat(600.0), flat(0.5)
+    res = solve([p], levers=Levers(lending=False))
+    # W0-W1: 0.5 x 600 x 2 = 600 overtime; W2: 0.5 overtime (300) + 0.5 agency (500); W3-W5
+    # the hire (2,000 < half overtime, half agency: 3 x (300 + 500) = 2,400).
+    assert res["summary"]["total_cost"] == pytest.approx(600 + 300 + 500 + 2000)
+    assert res["summary"]["unmet_fte_weeks"] == pytest.approx(1.0)
+    (grp,) = res["unmet"]
+    assert grp["weeks"] == W[:2] and grp["peak_fte"] == pytest.approx(0.5)
+    assert "training and nesting lead time" in grp["binding"]
+    assert "overtime cap (max overtime %)" in grp["binding"] and "agency lead time" in grp["binding"]
+
+
+def test_site_trainer_capacity_binds_across_plans():
+    # Two plans at one site, each 2 FTE short from W2 on. Classes start in W0 and train in
+    # W0-W1; the site has trainers for 3 trainees at once (1 already in a planned class), so
+    # only 2 new starters fit in total. The rest (2 FTE x 4 weeks) is agency at 1,000.
+    opt = lambda: [option(0, 2, per_hire=100, weekly=100)]  # noqa: E731
+    a = plan(1, [0, 0, 2, 2, 2, 2], options=opt(), pool="Leeds", agency_cost_fte=flat(1000.0), hire_from_week=W[2])
+    b = plan(2, [0, 0, 2, 2, 2, 2], options=opt(), pool="Leeds", agency_cost_fte=flat(1000.0), hire_from_week=W[2])
+    pools = {"Leeds": Pool("Leeds", max_trainees=3, existing_trainees={W[0]: 1, W[1]: 1})}
+    res = solve([a, b], pools)
+    s = res["summary"]
+    assert s["starters"] == 2
+    # 2 starters x (100 + 4 x 100) = 1,000; agency 2 x 4 x 1,000 = 8,000.
+    assert s["total_cost"] == pytest.approx(9000.0)
+    # Without the limit every gap is hired: 4 x 500 = 2,000.
+    assert solve([a, b], {"Leeds": Pool("Leeds")})["summary"]["total_cost"] == pytest.approx(2000.0)
+    # Cover-all mode with no agency: the unmet weeks name the trainer capacity.
+    res = solve([a, b], pools, Levers(agency=False, lending=False))
+    assert res["summary"]["unmet_fte_weeks"] == pytest.approx(8.0)
+    assert all("trainer capacity" in g["binding"] for g in res["unmet"])
+
+
+def test_class_size_and_gap_limits():
+    # Gap 3 FTE from W2; min class size 5, max 6: one class of 5 (5 x 1,000 = 5,000)
+    # beats agency for 3 x 4 x 2,000 = 24,000 even though 2 starters are surplus.
+    p = plan(1, [0, 0, 3, 3, 3, 3], options=[option(0, 2, per_hire=1000), option(1, 3, per_hire=1000)],
+             min_size=5, max_size=6, agency_cost_fte=flat(2000.0))
+    res = solve([p])
+    assert res["plans"][0]["classes"][0]["starters"] == 5 and res["summary"]["total_cost"] == pytest.approx(5000.0)
+    # Need 8 from W2 and classes at most 6 with 2 weeks between starts: W0 and W1 are
+    # too close, so only one class of 6 can start; the other 2 FTE x 4 weeks go to agency.
+    p.gap = {w: g for w, g in zip(W, [0, 0, 8, 8, 8, 8])}
+    p.min_gap_weeks = 2
+    res = solve([p])
+    assert res["summary"]["classes"] == 1 and res["summary"]["starters"] == 6
+    assert res["summary"]["total_cost"] == pytest.approx(6000 + 2 * 4 * 2000)
+    # An existing class starting in W0 blocks W0 too (and W1 is within 2 weeks of it).
+    p.existing_starts = [W[0]]
+    res = solve([p])
+    assert res["summary"]["starters"] == 0
+    # Without the gap rule two classes may start in one week (6 + 2... rounded up to 5).
+    p.existing_starts, p.min_gap_weeks = [], 0
+    res = solve([p])
+    assert res["summary"]["starters"] >= 8 and all(5 <= s <= 6 for c in res["plans"][0]["classes"] for s in c["class_sizes"])
+
+
+def test_priced_unmet_penalty_leaves_dear_weeks_short():
+    # Overtime costs 300 per FTE-week. With unmet FTE-weeks priced at 200 it is cheaper to
+    # stay short; at 400 overtime is used.
+    p = plan(1, [1] * 6, ot_cost_fte=flat(300.0), ot_cap_fte=flat(5.0))
+    res = solve([p], unmet_penalty=200)
+    assert res["summary"]["total_cost"] == 0 and res["summary"]["unmet_fte_weeks"] == pytest.approx(6)
+    assert "overtime costs more than the unmet penalty" in res["unmet"][0]["binding"]
+    assert solve([p], unmet_penalty=400)["summary"]["total_cost"] == pytest.approx(1800)
+
+
+def test_coverage_never_double_counts_and_hires_persist():
+    # One hire covers every later week (it persists, eroding 10% a week from W3): coefs
+    # 1, 0.9, 0.81. Gap 1 in W2 only... the class must still be priced for all its weeks.
+    weeks = W[:4]
+    o = ClassOption(week=W[0], start_date=W[0], production_week=W[1], coef={W[1]: 1.0, W[2]: 0.9, W[3]: 0.81},
+                    train_weeks=[W[0]], per_hire=100, trainee_pay=50, production_pay=(1 + 0.9 + 0.81) * 100)
+    p = plan(1, [0, 0, 1.8, 0], weeks=weeks, options=[o], agency_cost_fte=flat(10000.0, weeks))
+    res = solve([p])
+    # 1.8 / 0.9 = 2 starters: 2 x (100 + 50 + 271) = 842.
+    assert res["summary"]["starters"] == 2 and res["summary"]["total_cost"] == pytest.approx(842.0)
+    assert res["summary"]["hiring_cost_parts"] == {"one_off": 200.0, "trainee_pay": 100.0, "production_pay": 542.0}
+
+
+# ---------------------------------------------------------------------------
+# Optimality against brute force on tiny portfolios
+# ---------------------------------------------------------------------------
+
+def _brute(plans: list[PlanModel], pools: dict[str, Pool], penalty: float, max_starters: int = 6) -> float:
+    """Enumerate integer starters per class option; given the hires, each week's
+    remainder is covered greedily by the cheapest of overtime (capped), agency and the
+    unmet penalty (exact for one week with box bounds). No lending here."""
+    opts = [(p, o) for p in plans for o in p.options]
+    best = float("inf")
+    for sizes in itertools.product(range(max_starters + 1), repeat=len(opts)):
+        ok = True
+        trainees: dict[tuple[str, str], float] = {}
+        for (p, o), x in zip(opts, sizes):
+            if x and ((p.min_size and x < p.min_size) or (p.max_size and x > p.max_size)):
+                ok = False
+            for t in o.train_weeks:
+                trainees[(p.pool, t)] = trainees.get((p.pool, t), 0) + x
+        for (key, t), v in trainees.items():
+            cap = pools.get(key).max_trainees if pools.get(key) else None
+            if cap is not None and v > cap:
+                ok = False
+        if not ok:
+            continue
+        total = sum(x * o.cost for (p, o), x in zip(opts, sizes))
+        for p in plans:
+            for w in p.weeks:
+                left = p.gap.get(w, 0.0) - sum(x * o.coef.get(w, 0.0) for (pp, o), x in zip(opts, sizes) if pp is p)
+                if left <= 1e-9:
+                    continue
+                levers = [(penalty, float("inf"))]
+                if p.ot_cost_fte.get(w) is not None:
+                    levers.append((p.ot_cost_fte[w], p.ot_cap_fte.get(w, 0.0)))
+                if p.agency_cost_fte.get(w) is not None:
+                    levers.append((p.agency_cost_fte[w], float("inf")))
+                for unit, cap in sorted(levers):
+                    take = min(left, cap)
+                    total += take * unit
+                    left -= take
+                    if left <= 1e-9:
+                        break
+        best = min(best, total)
+    return best
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_matches_brute_force(seed):
+    rnd = random.Random(seed)
+    weeks = W[:5]
+    plans = []
+    for pid in (1, 2):
+        opts = []
+        for s in rnd.sample(range(3), 2):
+            prod = s + rnd.randint(1, 2)
+            keep = rnd.choice([1.0, 0.9])
+            opts.append(option(s, prod, per_hire=rnd.choice([100, 400, 900]), weekly=rnd.choice([50, 150]),
+                               weeks=weeks, keep=keep))
+        plans.append(plan(pid, [round(rnd.uniform(0, 3), 1) for _ in weeks], weeks=weeks, options=opts, pool="S",
+                          ot_cost_fte=flat(rnd.choice([120.0, 250.0]), weeks), ot_cap_fte=flat(rnd.choice([0.3, 1.0]), weeks),
+                          agency_cost_fte={w: (rnd.choice([300.0, 600.0]) if i >= 1 else None) for i, w in enumerate(weeks)},
+                          min_size=rnd.choice([None, 2]), max_size=rnd.choice([None, 4])))
+    pools = {"S": Pool("S", max_trainees=rnd.choice([None, 3, 5]))}
+    penalty = 2000.0
+    res = solve(plans, pools, Levers(lending=False), unmet_penalty=penalty)
+    got = res["summary"]["total_cost"] + penalty * res["summary"]["unmet_fte_weeks"]
+    assert got == pytest.approx(_brute(plans, pools, penalty), rel=1e-4, abs=0.5)
+
+
+def test_solves_a_business_area_of_ten_plans_quickly():
+    # 10 plans x 52 weeks with every lever and limit on: well inside the 5 s budget.
+    rnd = random.Random(7)
+    weeks = [(dt.date(2027, 1, 4) + dt.timedelta(weeks=k)).isoformat() for k in range(52)]
+    plans = []
+    for pid in range(10):
+        opts = []
+        for s in range(0, 46):
+            coef = {w: 0.9 * (0.99 ** (k - s - 6)) for k, w in enumerate(weeks) if k >= s + 6}
+            opts.append(ClassOption(week=weeks[s], start_date=weeks[s], production_week=weeks[s + 6], coef=coef,
+                                    train_weeks=weeks[s:s + 4], per_hire=1500, trainee_pay=3000,
+                                    production_pay=sum(coef.values()) * 600))
+        gap = [max(rnd.gauss(3, 3), 0) for _ in weeks]
+        spare = [max(rnd.gauss(1, 2), 0) if g == 0 else 0 for g in gap]
+        plans.append(plan(pid, gap, spare=spare, weeks=weeks, options=opts, pool=f"site{pid % 3}", group=f"g{pid % 2}",
+                          ot_cost_fte=flat(900.0, weeks), ot_cap_fte=flat(0.8, weeks), min_size=4, max_size=15,
+                          min_gap_weeks=3, agency_cost_fte={w: (1100.0 if k >= 2 else None) for k, w in enumerate(weeks)}))
+    pools = {f"site{k}": Pool(f"site{k}", max_trainees=40, max_classes=3) for k in range(3)}
+    res = optimise(plans, pools, Levers(), time_limit=5.0)
+    assert res["status"] == "ok" and res["solver"]["time_s"] < 8
+    assert check_feasible(plans, pools, res) == []
+    assert res["solver"]["mip_gap"] is None or res["solver"]["mip_gap"] < 0.05
