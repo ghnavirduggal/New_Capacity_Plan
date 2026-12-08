@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from ..erlang import average_speed_of_answer, required_agents, service_level
+from . import deflection as dfl
 from .cost import CostSeries, plan_cost
 from .supply_model import (
     LEAVE_KEYS,
@@ -199,6 +200,11 @@ class PlanInputs:
     # Identity of settings_for when it is built from stored versions (loader, baselines):
     # lets calc.cache key results on content. None = not cacheable.
     settings_fp: str | None = None
+    # Automation / self-service deflection initiatives in this plan's scope (calc.deflection
+    # calc_view; every channel), and the forecast rows of channels whose deflected contacts
+    # partly shift into one of this plan's channels (source channel -> rows). Empty = no change.
+    deflection: list[dict] = field(default_factory=list)
+    shift_rows: dict[str, list[dict]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +262,7 @@ def period_of(d: dt.date, grain: str) -> str:
 # ---------------------------------------------------------------------------
 
 class Ctx:
-    def __init__(self, inputs: PlanInputs, whatif: dict | None):
+    def __init__(self, inputs: PlanInputs, whatif: dict | None, deflect: bool = True):
         self.inputs = inputs
         self.plan = inputs.plan
         self.ptype = self.plan.get("plan_type") or "Volume Based"
@@ -273,6 +279,39 @@ class Ctx:
         # What-if dials apply to the active (current) week and the future only,
         # never to past periods.
         self.whatif_from = monday(self.today)
+        # Deflection initiatives (calc.deflection). ``deflect=False`` gives the gross demand
+        # (no initiative, no channel shift) that "FTE Saved by Deflection" is measured from.
+        self.inits = [i for i in (inputs.deflection or []) if isinstance(i, dict)] if deflect else []
+        self._defl_cache: dict[tuple, list[float]] = {}
+        self.defl_channels = {i.get("channel") for i in self.inits} & set(self.channels)
+        self.shift_targets = ({i.get("shift_channel") for i in self.inits
+                               if (to_float(i.get("shift_pct"), 0.0) or 0.0) > 0 and i.get("channel") in (inputs.shift_rows or {})}
+                              & set(self.channels)) if self.ptype == "Volume Based" else set()
+        self.defl_active = bool(self.defl_channels or self.shift_targets)
+
+    def _defl_rates(self, d: dt.date, channel: str) -> list[float]:
+        """Rate of each initiative on ``channel`` (in self.inits order, 0 for other channels)
+        on day ``d``. Never before the current week (actuals and past periods are untouched)."""
+        key = (d, channel)
+        hit = self._defl_cache.get(key)
+        if hit is None:
+            if not self.whatif_on(d):
+                hit = [0.0] * len(self.inits)
+            else:
+                delta = self.wf("deflection_delta", d)
+                hit = [dfl.rate_on(i, d, delta) if i.get("channel") == channel else 0.0 for i in self.inits]
+            self._defl_cache[key] = hit
+        return hit
+
+    def deflection(self, d: dt.date, channel: str) -> float:
+        """Combined deflection rate (0-1) of ``channel`` on day ``d``: 1 − Π(1 − rate_i)."""
+        if channel not in self.defl_channels:
+            return 0.0
+        return dfl.combine(self._defl_rates(d, channel))
+
+    def deflection_share(self, d: dt.date, channel: str) -> list[float]:
+        """Each initiative's attributed share of ``channel``'s combined rate on day ``d``."""
+        return dfl.attribute(self._defl_rates(d, channel))
 
     def whatif_on(self, d: dt.date) -> bool:
         return d >= self.whatif_from
@@ -448,6 +487,12 @@ class Demand:
     bo_model: str = "linear"
     actual_days: set = field(default_factory=set)                         # days covered by actual uploads
     measured_backlog: dict[dt.date, float] = field(default_factory=dict)  # closing backlog from actual uploads
+    # Deflection (only filled when an initiative applies): the forecast before deflection and
+    # the part removed, per day (contacts / transactions, or hours for hours- and FTE-based
+    # plans), and contacts shifted in from another channel's deflection (part of the gross).
+    defl_gross: dict[dt.date, float] = field(default_factory=dict)
+    defl_cut: dict[dt.date, float] = field(default_factory=dict)
+    shift_in: dict[dt.date, float] = field(default_factory=dict)
 
     def add(self, bucket: dict[dt.date, float], d: dt.date, v: float) -> None:
         bucket[d] = bucket.get(d, 0.0) + v
@@ -677,6 +722,123 @@ def _period_end(start: dt.date, grain: str) -> dt.date:
     return start
 
 
+VOLUME_KEYS = ("volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials")
+AHT_KEYS = ("aht_sec", "sut_sec", "aht", "sut", "avg_aht")
+
+
+def _shift_in_volumes(ctx: Ctx, target: str) -> dict[tuple[dt.date, str | None], list[float]]:
+    """Contacts moving into ``target`` from other channels' deflection, per (day, interval):
+    [contacts, contacts with a given handling time, their contacts x seconds].
+
+    Source volume is the source channel's uploaded forecast for this plan's scope (spread to
+    days like any forecast); each initiative shifting into ``target`` contributes its
+    attributed share of the source's combined deflection x its shift %. Nothing before the
+    current week (the rates are 0 there)."""
+    out: dict[tuple[dt.date, str | None], list[float]] = {}
+    span = set(ctx.span.days)
+    for idx, init in enumerate(ctx.inits):
+        share_pct = to_float(init.get("shift_pct"), 0.0) or 0.0
+        src = init.get("channel")
+        if init.get("shift_channel") != target or share_pct <= 0 or src not in ctx.inputs.shift_rows:
+            continue
+        aht_s = to_float(init.get("shift_aht_sec"))
+        _g, rows = _rows_by_grain(ctx.inputs.shift_rows.get(src) or [])
+        workdays = ctx.workdays(src)
+        for d, ivl, row, grain in rows:
+            vol = to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0
+            if not vol:
+                continue
+            start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+            days = {start: vol} if grain in ("day", "interval") else spread(ctx, start, grain, vol, workdays)
+            for day, v in days.items():
+                if day not in span:
+                    continue
+                part = ctx.deflection_share(day, src)[idx]
+                if part <= 0:
+                    continue
+                moved = v * part * share_pct / 100.0
+                slot = out.setdefault((day, ivl if grain == "interval" else None), [0.0, 0.0, 0.0])
+                slot[0] += moved
+                if aht_s:
+                    slot[1] += moved
+                    slot[2] += moved * aht_s
+    return out
+
+
+def _merge_shift_rows(ctx: Ctx, rows: list[dict], shift: dict[tuple[dt.date, str | None], list[float]],
+                      channel: str) -> list[dict]:
+    """The target channel's forecast rows with shifted-in contacts added (rows are copied,
+    never changed in place). Each shifted contact goes to the row covering its day: the same
+    interval, else the day's intervals (in proportion to their volume), else the day, week or
+    month row; days with no row get a new day row. Shifted contacts take the row's own AHT
+    unless the initiative gives a handling time, which is then volume-weighted in. The added
+    contacts are kept in ``_shift_in`` so they can be shown separately."""
+    if not shift:
+        return rows
+    _g, parsed = _rows_by_grain(rows)
+    out = [dict(r) for r in rows]
+    pos = {id(r): i for i, r in enumerate(rows)}
+    by_ivl: dict[tuple[dt.date, str], int] = {}
+    day_ivls: dict[dt.date, list[int]] = {}
+    by_day: dict[dt.date, int] = {}
+    by_week: dict[dt.date, int] = {}
+    by_month: dict[dt.date, int] = {}
+    for d, ivl, row, grain in parsed:
+        i = pos[id(row)]
+        if grain == "interval" and ivl:
+            by_ivl.setdefault((d, ivl), i)
+            day_ivls.setdefault(d, []).append(i)
+        elif grain == "day":
+            by_day.setdefault(d, i)
+        elif grain == "week":
+            by_week.setdefault(monday(d), i)
+        else:
+            by_month.setdefault(month_start(d), i)
+
+    def add(i: int, v: float, v_given: float, sec_given: float) -> None:
+        r = out[i]
+        k = next((x for x in VOLUME_KEYS if x in r), "volume")
+        cur = to_float(r.get(k), 0.0) or 0.0
+        if v_given > 0:
+            ak = next((a for a in AHT_KEYS if a in r), "aht_sec")
+            own = to_float(r.get(ak))
+            if own is None:
+                d = to_date(pick(r, "date", "week", "month", "day", "start_date")) or ctx.span.days[0]
+                own = default_aht(ctx.settings(d), channel)
+            r[ak] = ((cur + v - v_given) * own + sec_given) / (cur + v)
+        r[k] = cur + v
+        r["_shift_in"] = (to_float(r.get("_shift_in"), 0.0) or 0.0) + v
+
+    extra: dict[dt.date, list[float]] = {}
+    for (day, ivl), (v, vg, sg) in sorted(shift.items(), key=lambda kv: (kv[0][0], kv[0][1] or "")):
+        if ivl and (day, ivl) in by_ivl:
+            add(by_ivl[(day, ivl)], v, vg, sg)
+        elif day in day_ivls:
+            idxs = day_ivls[day]
+            vols = [to_float(pick(out[i], *VOLUME_KEYS), 0.0) or 0.0 for i in idxs]
+            tot = sum(vols)
+            for i, w in zip(idxs, vols):
+                f = (w / tot) if tot > 0 else 1.0 / len(idxs)
+                add(i, v * f, vg * f, sg * f)
+        elif day in by_day:
+            add(by_day[day], v, vg, sg)
+        elif monday(day) in by_week:
+            add(by_week[monday(day)], v, vg, sg)
+        elif month_start(day) in by_month:
+            add(by_month[month_start(day)], v, vg, sg)
+        else:
+            e = extra.setdefault(day, [0.0, 0.0, 0.0])
+            e[0] += v
+            e[1] += vg
+            e[2] += sg
+    for day, (v, vg, sg) in sorted(extra.items()):
+        row: dict[str, Any] = {"date": day.isoformat(), "volume": v, "_grain": "day", "_shift_in": v}
+        if vg > 0:
+            row["aht_sec"] = ((v - vg) * default_aht(ctx.settings(day), channel) + sg) / v
+        out.append(row)
+    return out
+
+
 def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     span_days = set(ctx.span.days)
     s_plan = ctx.settings(ctx.span.days[0])
@@ -692,10 +854,18 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
         held: dict[str, dict[dt.date, float]] = {"forecast": {}, "actual": {}, "tactical": {}}
         if kind == "bo":
             dem.bo_model = bo_mode
+        # Deflection: the forecast (never actuals or tactical) loses the channel's combined
+        # deflection rate from the current week on; contacts shifted in from another channel's
+        # deflection are added to the forecast rows first (they are part of the gross).
+        deflected = channel in ctx.defl_channels
         for which in ("forecast", "actual", "tactical"):
-            ds_grain, rows = _rows_by_grain(_ts_rows(ctx, channel, which))
+            raw_rows = _ts_rows(ctx, channel, which)
+            ds_grain, rows = _rows_by_grain(raw_rows)
             if which == "forecast" and rows:
                 dem.grain_in = dem.grain_in or ds_grain
+            if which == "forecast" and channel in ctx.shift_targets:
+                _g, rows = _rows_by_grain(_merge_shift_rows(ctx, raw_rows, _shift_in_volumes(ctx, channel), channel))
+            track = which == "forecast" and ctx.defl_active
             for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
                 vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
@@ -705,10 +875,22 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     aht = default_aht(s, channel)
                 # What-if multipliers per day (past days keep the uploaded figures).
                 vm = (lambda _d: 1.0) if which == "actual" else ctx.vol_mult  # noqa: E731
+                if which == "forecast" and deflected:
+                    vm = lambda _d: ctx.vol_mult(_d) * (1.0 - ctx.deflection(_d, channel))  # noqa: E731
                 am = (lambda _d: 1.0) if which == "actual" else ctx.aht_mult  # noqa: E731
                 shr = ctx.shrink(start, channel)
                 g = "day" if grain == "interval" else grain
                 vol_days = {d_: v * vm(d_) for d_, v in spread(ctx, start, g, vol, workdays).items()}
+                if track:
+                    # Gross (what-if volume dial included) vs net, and the shifted-in part.
+                    sh = to_float(row.get("_shift_in"), 0.0) or 0.0
+                    for d_, v in spread(ctx, start, g, vol, workdays).items():
+                        if d_ in span_days:
+                            gross = v * ctx.vol_mult(d_)
+                            dem.add(dem.defl_gross, d_, gross)
+                            dem.add(dem.defl_cut, d_, gross - vol_days[d_])
+                            if sh:
+                                dem.add(dem.shift_in, d_, gross * sh / vol if vol else 0.0)
                 if kind == "bo" and which == "actual":
                     measured = to_float(pick(row, "backlog", "backlog_items", "closing_backlog"))
                     if measured is not None:
@@ -719,6 +901,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 ob_erlang = kind == "ob" and ob_model(s) == "erlang"
                 occ_day: dict[dt.date, float] = {}
                 if grain == "interval" and ivl and (kind in ("voice", "chat") or ob_erlang):
+                    gross_ivl = vol * ctx.vol_mult(start)
                     vol, aht = vol * vm(start), aht * am(start)
                     if start not in span_days:
                         continue
@@ -739,6 +922,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     if which == "forecast":
                         slot = dem.interval.setdefault(start, {}).setdefault(ivl, {})
                         slot["Forecast"] = slot.get("Forecast", 0.0) + vol
+                        if track:
+                            slot["Gross Forecast Volume"] = slot.get("Gross Forecast Volume", 0.0) + gross_ivl
+                            slot["Deflected Volume (#)"] = slot.get("Deflected Volume (#)", 0.0) + gross_ivl - vol
                         slot["Forecast AHT/SUT"] = aht
                         slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + res.agents
                         slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + res.agents / (1 - shr)
@@ -921,6 +1107,21 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
         mult = ctx.vol_mult(w) * ctx.aht_mult(w)
         extra = training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
         per_day = {d: h * mult for d, h in per_day.items()}
+        if ctx.defl_active:
+            # Deflection removes its share of the billable work (typed training is kept).
+            ch0 = ctx.channels[0]
+            gross_pd = per_day
+            per_day = {d: h * (1.0 - ctx.deflection(d, ch0)) for d, h in gross_pd.items()}
+            for d, h in gross_pd.items():
+                if ctx.ptype == "FTE Based Billable Transaction":
+                    g_ = per_txn.get(d, 0.0) * ctx.vol_mult(w)
+                    dem.add(dem.defl_gross, d, g_)
+                    dem.add(dem.defl_cut, d, g_ * ctx.deflection(d, ch0))
+                else:
+                    # Billable hours as typed; FTE Based as total FTE (incl. shrinkage) hours.
+                    gross_f = 1.0 / (1 - shr) if ctx.ptype == "FTE Based" else 1.0
+                    dem.add(dem.defl_gross, d, h * gross_f)
+                    dem.add(dem.defl_cut, d, (h - per_day[d]) * gross_f)
         for d, h in spread(ctx, w, "week", extra, workdays).items():
             per_day[d] = per_day.get(d, 0.0) + h
         dem.fw_day.setdefault("Shrinkage", {})[w] = shr * 100
@@ -1002,8 +1203,13 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
             prod = total * (1 - shr)
         if total is None:
             total = prod / (1 - shr)
+        # Deflection removes its share of the FTE demand (productive and total alike).
+        keep = (lambda _d: 1.0 - ctx.deflection(_d, channel)) if channel in ctx.defl_channels else None  # noqa: E731
+        gross_total = total
         if grain == "interval":
-            prod, total = prod * mult(start), total * mult(start)
+            k0 = keep(start) if keep else 1.0
+            gross_total = total * mult(start)
+            prod, total = prod * mult(start) * k0, total * mult(start) * k0
             ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
             factor = ivl_min / 60.0
             if ivl and start in span_days:
@@ -1012,6 +1218,8 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
                 slot["Total FTE Demand (#)"] = slot.get("Total FTE Demand (#)", 0.0) + total
                 slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + total
                 slot["Planned Shrinkage %"] = shr * 100
+                if ctx.defl_active:
+                    slot["Deflected FTE Demand (#)"] = slot.get("Deflected FTE Demand (#)", 0.0) + gross_total - total
             g = "day"
         elif grain == "day":
             factor = ctx.day_hours(start)
@@ -1025,12 +1233,23 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
             g = "month"
         workdays = ctx.workdays(channel)
         m = (lambda _d: 1.0) if grain == "interval" else mult  # noqa: E731  (interval: applied above)
+        if keep is not None and grain != "interval":
+            m = lambda _d: mult(_d) * keep(_d)  # noqa: E731
         for day, h in spread(ctx, start, g, prod * factor, workdays).items():
             if day in span_days:
                 dem.add(dem.prod_hours, day, h * m(day))
         for day, h in spread(ctx, start, g, total * factor, workdays).items():
             if day in span_days:
                 dem.add(dem.total_hours, day, h * m(day))
+        if ctx.defl_active:
+            # Gross total FTE demand as hours (what-if dials included) and the part removed.
+            gm = (lambda _d: 1.0) if grain == "interval" else mult  # noqa: E731
+            net = spread(ctx, start, g, total * factor, workdays)
+            for day, h in spread(ctx, start, g, gross_total * factor, workdays).items():
+                if day in span_days:
+                    gross = h * gm(day)
+                    dem.add(dem.defl_gross, day, gross)
+                    dem.add(dem.defl_cut, day, gross - net[day] * m(day))
     _apply_fte_delta(ctx, dem)
     # Budget requirement from the budget dataset (headcount) is handled in supply/bva.
 
@@ -1914,8 +2133,11 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     ctx = Ctx(inputs, whatif)
     dem = build_demand(ctx)
     sup = build_supply(ctx)
+    # With deflection, the same demand without any initiative (or channel shift) is the gross
+    # that "FTE Saved by Deflection" is measured from (Erlang is not linear, so recomputed).
+    gross_dem = build_demand(Ctx(inputs, whatif, deflect=False)) if ctx.defl_active else None
     if grain == "interval":
-        return _interval_view(ctx, dem, sup, interval_date)
+        return _interval_view(ctx, dem, sup, interval_date, gross_dem)
 
     ids = period_ids(ctx.span, grain)
     ptype = ctx.ptype
@@ -2012,6 +2234,12 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                 "Queue (Items)", "Projected Items Worked (#)"]
     if ptype == "Volume Based" and "Outbound" in ctx.channels:
         fw_spec[fw_spec.index("Forecast") + 1:fw_spec.index("Forecast") + 1] = ["Connect Rate %", "Connected Contacts (#)"]
+    fte_saved: dict[str, float] | None = None
+    if gross_dem is not None:
+        defl_rows, fte_saved = _deflection_fw(ctx, dem, gross_dem, ids, grain)
+        fw.update(defl_rows)
+        at = fw_spec.index("Forecast") + 1 if "Forecast" in fw_spec else 1
+        fw_spec[at:at] = list(defl_rows)
     fw_rows = _grid(fw_spec, fw, ids)
 
     # ---- upper ---------------------------------------------------------------
@@ -2070,6 +2298,10 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         up["FTE Over/Under vs Budgeted"] = {p: (supply[p] - budget_fte[p]) if p in budget_fte else None for p in ids}
         up["Hiring Need (#)"] = {p: max(-over[p], 0.0) for p in ids}
     upper_spec = list(UPPER_SPEC[ptype])
+    if fte_saved is not None:
+        up[FTE_SAVED_ROW] = fte_saved
+        req_row = next(m for m in DEFL_REQ_ROWS if m in upper_spec)
+        upper_spec.insert(upper_spec.index(req_row) + 1, FTE_SAVED_ROW)
     if SL_SUPPLY_ROWS[0] in up:
         at = upper_spec.index("Projected Service Level") + 1
         upper_spec[at:at] = SL_SUPPLY_ROWS
@@ -2199,13 +2431,68 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         req_w = req_total if grain == "week" else _fte(_sum(total_hours, wids, "week"), ctx, "week")
         sup_w = supply if grain == "week" else _week_supply(ctx, sup, ot_day, wids)
         gap_week = {dt.date.fromisoformat(w): max(req_w.get(w, 0.0) - sup_w.get(w, 0.0), 0.0) for w in wids}
+        saved_week = None
+        if gross_dem is not None:
+            # Like the gap: the week's FTE saved, costed on every day of that week.
+            saved_h = _sum(_saved_hours(dem, gross_dem), wids, "week")
+            saved_week = {dt.date.fromisoformat(w): saved_h[w] / ctx.avail_hours(w, "week") for w in wids}
         out["cost"] = plan_cost(inputs.cost, CostSeries(
             days=ctx.span.days, period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
             production=sup.production,
             trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
             hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day, required=req_total, supply=supply,
-            budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week))
+            budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week, saved_week=saved_week))
     return out
+
+
+DEFL_FW_ROWS = {
+    "volume": ("Gross Forecast Volume", "Deflected Volume (#)", "Net Forecast Volume"),
+    "hours": ("Gross Billable Hours", "Deflected Billable Hours (#)", "Net Billable Hours"),
+    "fte": ("Gross FTE Demand (#)", "Deflected FTE Demand (#)", "Net FTE Demand (#)"),
+}
+DEFL_PCT_ROW = "Deflection %"
+SHIFT_IN_ROW = "Channel Shift In (#)"
+FTE_SAVED_ROW = "FTE Saved by Deflection"
+DEFL_REQ_ROWS = ("FTE Required @ Forecast Volume", "Headcount Required With Shrinkage (#)", "FTE Required (#)")
+
+
+def _defl_unit(ptype: str) -> str:
+    if ptype in ("Volume Based", "FTE Based Billable Transaction"):
+        return "volume"
+    return "hours" if ptype == "Billable Hours Based" else "fte"
+
+
+def _saved_hours(dem: Demand, gross_dem: Demand) -> dict[dt.date, float]:
+    """Requirement hours (incl. shrinkage) the deflection removes per day: gross - net."""
+    return {d: gross_dem.total_hours.get(d, 0.0) - dem.total_hours.get(d, 0.0)
+            for d in set(gross_dem.total_hours) | set(dem.total_hours)}
+
+
+def _deflection_fw(ctx: Ctx, dem: Demand, gross_dem: Demand, ids: list[str], grain: str) -> tuple[dict, dict[str, float]]:
+    """Deflection rows of the Forecast & Workload grid and the FTE saved per period.
+
+    Gross = forecast before deflection (with the what-if volume dial and any contacts shifted
+    in from another channel), Deflected = the part the initiatives remove, Net = Gross -
+    Deflected (what the requirement uses). FTE Saved = requirement at the gross demand -
+    requirement now; negative where shifted-in work adds more than this plan deflects."""
+    unit = _defl_unit(ctx.ptype)
+    labels = DEFL_FW_ROWS[unit]
+    if unit == "fte":
+        gross = _fte(_sum(dem.defl_gross, ids, grain), ctx, grain)
+        cut = _fte(_sum(dem.defl_cut, ids, grain), ctx, grain)
+    else:
+        gross = _sum(dem.defl_gross, ids, grain)
+        cut = _sum(dem.defl_cut, ids, grain)
+    rows: dict[str, dict[str, Any]] = {
+        labels[0]: gross,
+        labels[1]: cut,
+        labels[2]: {p: gross[p] - cut[p] for p in ids},
+        DEFL_PCT_ROW: {p: (cut[p] / gross[p] * 100.0) if gross[p] > 1e-9 else None for p in ids},
+    }
+    if dem.shift_in:
+        rows[SHIFT_IN_ROW] = _sum(dem.shift_in, ids, grain)
+    saved = _fte(_sum(_saved_hours(dem, gross_dem), ids, grain), ctx, grain)
+    return rows, saved
 
 
 def _week_supply(ctx: Ctx, sup: Supply, ot_day: dict[dt.date, float], wids: list[str]) -> dict[str, float]:
@@ -2483,7 +2770,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     }
 
 
-def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None) -> dict:
+def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     s = ctx.settings(day)
     ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
@@ -2519,6 +2806,14 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
             up["Projected Service Level"] = {
                 i: service_level(int(math.floor(scheduled.get(i, 0.0) * (1 - shr) + 1e-9)), v["_traffic"], v["_aht"], v["_sl_seconds"]) * 100
                 for i, v in slots.items() if "_traffic" in v}
+    if gross_dem is not None:
+        # Deflection: what the initiatives remove in each interval, and the FTE that saves.
+        cut_row = "Deflected FTE Demand (#)" if ctx.ptype == "FTE Demand Based" else "Deflected Volume (#)"
+        fw_spec.insert(1, cut_row)
+        g_slots = gross_dem.interval.get(day, {})
+        up[FTE_SAVED_ROW] = {i: (g_slots.get(i, {}).get("FTE Required (#)", 0.0) - slots.get(i, {}).get("FTE Required (#)", 0.0))
+                             for i in set(g_slots) | set(slots)}
+        upper_spec.insert(1, FTE_SAVED_ROW)
     if scheduled is not None:
         up["Scheduled Agents (#)"] = scheduled
         up["Scheduled Productive Agents (#)"] = {i: v * (1 - shr) for i, v in scheduled.items()}
