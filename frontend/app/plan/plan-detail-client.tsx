@@ -4404,7 +4404,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             <tr>
                               <th scope="col">Week</th>
                               <th scope="col">Required</th>
-                              <th scope="col">Required P90</th>
+                              <th scope="col"><abbr title="Required FTE at the 90th percentile of demand">P90</abbr></th>
                               <th scope="col">Supply</th>
                               <th scope="col">P(covered)</th>
                             </tr>
@@ -4416,12 +4416,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                 <td>{w.required}</td>
                                 <td>{w.required_p90}</td>
                                 <td>{w.supply}</td>
-                                <td>
-                                  <span className="plan-mc-weeks__bar" aria-hidden="true">
-                                    <span style={{ width: `${Math.round(w.coverage_prob * 100)}%` }} />
-                                  </span>
-                                  {Math.round(w.coverage_prob * 100)}%
-                                </td>
+                                <td>{Math.round(w.coverage_prob * 100)}%</td>
                               </tr>
                             ))}
                           </tbody>
