@@ -25,7 +25,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
-from ..calc import engine
+from ..calc import engine, grain_edit
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
@@ -518,40 +518,124 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     return {"rows": rows}
 
 
-def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> list[dict]:
-    """Store planner-typed values for editable metrics as week-level overrides.
+def _plan_calendar(db: Db, plan: dict) -> tuple[grain_edit.Calendar, Any]:
+    inputs = load_inputs(db, plan)
+    ctx = engine.Ctx(inputs, None)
+    return grain_edit.Calendar(weeks=list(ctx.span.weeks), workdays=ctx.workdays(), closed=set(ctx.closed)), inputs
 
-    Only cells that differ from the last computed value become overrides, so
-    'Save' after a recompute doesn't freeze defaults; blanking a cell clears it.
-    Returns the cells that changed (metric, week, old shown value, new value or
-    None when cleared back to the calculated value) for the change history.
-    """
-    allowed = INPUT_METRICS.get(key)
-    changes: list[dict] = []
-    if not allowed:
-        return changes
-    computed = {r.get("metric"): r for r in (load_table(db, pid, key) or []) if isinstance(r, dict)}
-    current = load_table(db, pid, f"input_{key}")
-    ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
+
+def _check_week_rows(plan: dict, rows: list[dict]) -> None:
+    """A whole-grid save (``rows``) is only accepted at week grain: every date column
+    must be one of the plan's weeks (RC-5: a month or day snapshot posted under the
+    weekly name used to become week overrides)."""
+    weeks = {w.isoformat() for w in engine.Span.of(plan).weeks}
+    for row in rows:
+        for col in row:
+            if col == "metric" or str(col).startswith("__"):
+                continue
+            if to_date(col) is None or col not in weeks:
+                raise HTTPException(422, f"Column '{str(col)[:40]}' is not a week of this plan. Grid rows can only be "
+                                         "saved at week grain; send the changed cells with their grain instead.")
+
+
+def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tuple[str, str], float | None]:
+    """Week overrides implied by the cells a planner changed at ``grain`` (RC-5):
+    {(metric, week): value, or None to clear}."""
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(422, "cells must be a non-empty list of {metric, period, value}")
+    if len(raw) > 20000:
+        raise HTTPException(422, "Too many cells in one save (at most 20,000)")
+    allowed = INPUT_METRICS.get(base) or set()
+    cal, inputs = _plan_calendar(db, plan)
+    typed: dict[str, dict[dt.date, float | None]] = {}
+    try:
+        for cell in raw:
+            if not isinstance(cell, dict):
+                raise grain_edit.GrainEditError("each cell must be an object")
+            metric = str(cell.get("metric") or "")
+            if metric not in allowed:
+                raise grain_edit.GrainEditError(f"'{metric[:80]}' is not an input of this grid")
+            period = grain_edit.parse_period(grain, cell.get("period"), cal)
+            val = cell.get("value")
+            num = to_float(val)
+            if num is None or not math.isfinite(num):
+                if str(val if val is not None else "").strip() != "":
+                    raise grain_edit.GrainEditError(f"'{str(val)[:40]}' is not a number ({metric}, {period.isoformat()})")
+                if grain != "week":
+                    raise grain_edit.GrainEditError("A value can only be cleared at week grain")
+                num = None
+            typed.setdefault(metric, {})[period] = num
+        if grain == "week":
+            return {(m, w.isoformat()): v for m, cells in typed.items() for w, v in cells.items()}
+        # Current plan-of-record values (never the caller's what-if).
+        week = compute(inputs, grain="week")
+        day = compute(inputs, grain="day") if grain == "day" else None
+        out: dict[tuple[str, str], float | None] = {}
+        for metric, cells in typed.items():
+            kind = grain_edit.kind_of(base, metric)
+            row_w = next((r for r in week["tables"].get(base, []) if r.get("metric") == metric), {})
+            cur_w = {w: to_float(row_w.get(w.isoformat())) for w in cal.weeks}
+            vals = {k: v for k, v in cells.items() if v is not None}
+            if grain == "month":
+                res = grain_edit.month_to_weeks(kind, cal, vals, cur_w)
+            else:
+                row_d = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
+                cur_d = {d: to_float(row_d.get(d.isoformat())) for d in cal.days}
+                res = grain_edit.days_to_weeks(kind, cal, vals, cur_d, cur_w)
+            for w, v in res.items():
+                out[(metric, w.isoformat())] = v
+        return out
+    except grain_edit.GrainEditError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str, str], float | None]:
+    """Week-grain whole-grid save (API clients): the input cells that differ from the
+    last calculated value or already had an override, and blanked overrides (cleared)."""
+    allowed = INPUT_METRICS.get(base) or set()
+    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    current = load_table(db, pid, f"input_{base}")
+    ov = current if isinstance(current, dict) else {}
+    out: dict[tuple[str, str], float | None] = {}
     for row in rows:
         metric = row.get("metric")
         if metric not in allowed:
             continue
         for col, val in row.items():
-            d = to_date(col) if col != "metric" else None
-            if d is None or d.weekday() != 0:
+            if col == "metric" or to_date(col) is None:
                 continue
             new = to_float(val)
-            old = to_float((computed.get(metric) or {}).get(col))
-            prev = to_float((ov.get(metric) or {}).get(col))
             if new is None and str(val or "").strip() == "":
-                if (ov.get(metric) or {}).pop(col, None) is not None:
-                    changes.append({"metric": metric, "week": col, "old": prev, "new": None})
-            elif new is not None and (old is None or abs(new - old) > 1e-9):
-                if prev is None or abs(prev - new) > 1e-9:
-                    changes.append({"metric": metric, "week": col, "old": prev if prev is not None else old, "new": new})
-                ov.setdefault(metric, {})[col] = new
-    save_table(db, pid, f"input_{key}", {m: v for m, v in ov.items() if v})
+                if (ov.get(metric) or {}).get(col) is not None:
+                    out[(metric, col)] = None
+            elif new is not None:
+                old = to_float((computed.get(metric) or {}).get(col))
+                if old is None or abs(new - old) > 1e-9 or (ov.get(metric) or {}).get(col) is not None:
+                    out[(metric, col)] = new
+    return out
+
+
+def _apply_overrides(db: Db, pid: int, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
+    """Store week overrides; returns the cells that changed for the change history. A
+    value equal to the calculated one is not stored unless the week already had an
+    override (so Save does not freeze defaults)."""
+    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    current = load_table(db, pid, f"input_{base}")
+    ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
+    changes: list[dict] = []
+    for (metric, col), new in cells.items():
+        old = to_float((computed.get(metric) or {}).get(col))
+        prev = to_float((ov.get(metric) or {}).get(col))
+        if new is None:
+            if (ov.get(metric) or {}).pop(col, None) is not None:
+                changes.append({"metric": metric, "week": col, "old": prev, "new": None})
+            continue
+        if prev is None and old is not None and abs(new - old) <= 1e-9:
+            continue
+        if prev is None or abs(prev - new) > 1e-9:
+            changes.append({"metric": metric, "week": col, "old": prev if prev is not None else old, "new": new})
+        ov.setdefault(metric, {})[col] = new
+    save_table(db, pid, f"input_{base}", {m: v for m, v in ov.items() if v})
     return changes
 
 
@@ -562,18 +646,34 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     if plan["status"] == "history":
         raise HTTPException(409, "Plan is locked (history).")
     name = str(payload.get("name") or "")[:90]
-    rows = as_rows(payload.get("rows"), 50000)
     base = name.split("_")[0]
+    grain = str(payload.get("grain") or "week").lower()
+    if grain not in ("week", "month", "day"):
+        raise HTTPException(422, "grain must be week, month or day")
     if base in GRID_KEYS and name == base:
+        if "cells" in payload:
+            if not INPUT_METRICS.get(base):
+                raise HTTPException(422, "This grid has no inputs to save")
+            cells = _grain_cells(db, plan, base, grain, payload.get("cells"))
+        else:
+            if grain != "week":
+                raise HTTPException(422, "Grid values can only be saved as rows at week grain; "
+                                         "send the changed cells with their grain instead.")
+            rows = as_rows(payload.get("rows"), 50000)
+            _check_week_rows(plan, rows)
+            cells = _row_cells(db, pid, base, rows)
         before = load_table(db, pid, f"input_{base}")
-        changes = _capture_inputs(db, pid, base, rows)
-        save_table(db, pid, name, rows)
+        changes = _apply_overrides(db, pid, base, cells)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
             _reopen_if_signed_off(db, pid, f"{base} grid values")
         if changes:
-            db.activity(f"edited {GRID_LABELS.get(base, base)} grid ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
-                        "grid", pid, {"table": base, "count": len(changes), "changes": changes[:200]})
-    elif name in NON_GRAIN:
+            at = f" at {grain} level" if grain != "week" else ""
+            db.activity(f"edited {GRID_LABELS.get(base, base)} grid{at} ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
+                        "grid", pid, {"table": base, "count": len(changes), "grain": grain, "changes": changes[:200]})
+        return {"status": "saved", "grain": grain, "changed": len(changes),
+                "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
+    rows = as_rows(payload.get("rows"), 50000)
+    if name in NON_GRAIN:
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
@@ -583,7 +683,9 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
         if name in ("emp", "nh_classes"):
             _log_rows(db, pid, name, before, rows)
     elif base in GRID_KEYS or base == "upper":
-        pass  # computed snapshots at other grains are produced by /detail/compute only
+        # Calculated snapshots (other grains, calculation-only grids) are written by
+        # /detail/compute only; a posted snapshot is never stored (RC-5).
+        pass
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}

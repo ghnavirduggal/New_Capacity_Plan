@@ -1,0 +1,161 @@
+"""RC-5 end to end: grid saves at Week, Month and Day grain (cells only, validated
+against the plan's periods), the old month/day snapshot overwrite refused, and the
+personal what-if never stored."""
+
+from __future__ import annotations
+
+import pytest
+
+from tests.test_review3_ux import ALICE, DAVE, env, make_plan, su  # noqa: F401  (env is a fixture)
+
+
+def _overrides(env, pid, table):
+    rows = su(env, "SELECT rows FROM app.plan_tables WHERE plan_id = %s AND name = %s", (pid, f"input_{table}"))
+    return rows[0]["rows"] if rows else {}
+
+
+def _row(c, pid, grain, table, metric, headers=ALICE):
+    res = c.post("/api/planning/plan/detail/compute", headers=headers, json={"plan_id": pid, "grain": grain}).json()
+    return next(r for r in res["data"]["tables"][table] if r["metric"] == metric)
+
+
+def _cells(c, pid, table, grain, *cells):
+    body = {"plan_id": pid, "name": table, "cells": [{"metric": m, "period": p, "value": v} for m, p, v in cells]}
+    if grain:
+        body["grain"] = grain
+    return c.post("/api/planning/plan/table", headers=ALICE, json=body)
+
+
+def test_month_snapshot_posted_as_weekly_rows_is_refused(env):
+    """Red's repro: Save at Month posted the month grid under the weekly name and the
+    month total became an override on the week of 2027-03-01 (a Monday)."""
+    c = env.c
+    pid = make_plan(c, name="rc5 refuse", start="2027-03-01", weeks=6)
+    month_attr = _row(c, pid, "month", "attr", "Planned Attrition %")
+    assert "2027-03-01" in month_attr and "2027-04-01" in month_attr
+    before = _overrides(env, pid, "attr")
+    pa = "Planned Attrition %"
+    bodies = [
+        {"name": "attr", "rows": [{**month_attr, "2027-03-01": 1.5}]},                       # month columns
+        {"name": "attr", "grain": "month", "rows": [{"metric": pa, "2027-03-01": 1.5}]},
+        {"name": "attr", "rows": [{"metric": pa, "2027-03-02": 1.5}]},                      # a day
+        {"name": "attr", "rows": [{"metric": pa, "2027-05-03": 1.5}]},                      # outside the plan
+        {"name": "attr", "grain": "month", "cells": [{"metric": pa, "period": "2027-03-08", "value": 1}]},
+        {"name": "attr", "grain": "day", "cells": [{"metric": pa, "period": "2027-06-01", "value": 1}]},
+        {"name": "attr", "grain": "month", "cells": [{"metric": "Actual Attrition %", "period": "2027-03-01", "value": 1}]},
+        {"name": "attr", "grain": "month", "cells": [{"metric": pa, "period": "2027-03-01", "value": ""}]},
+        {"name": "attr", "grain": "month", "cells": [{"metric": pa, "period": "2027-03-01", "value": "abc"}]},
+        {"name": "attr", "grain": "year", "cells": [{"metric": pa, "period": "2027-03-01", "value": 1}]},
+        {"name": "attr", "grain": "month", "cells": []},
+        {"name": "train", "grain": "week", "cells": [{"metric": "In Training (#)", "period": "2027-03-01", "value": 1}]},
+    ]
+    for body in bodies:
+        r = c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, **body})
+        assert r.status_code == 422, (body, r.text)
+    assert _overrides(env, pid, "attr") == before
+    # Day/month snapshots posted under their own names are ignored, never stored.
+    r = c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "attr_month", "rows": [{"metric": "x"}]})
+    assert r.status_code == 200
+    assert su(env, "SELECT rows FROM app.plan_tables WHERE plan_id = %s AND name = 'attr_month'", (pid,))[0]["rows"] != [{"metric": "x"}]
+
+
+def test_week_rows_still_work_for_api_clients(env):
+    c = env.c
+    pid = make_plan(c, name="rc5 rows", start="2027-03-01", weeks=4)
+    r = c.post("/api/planning/plan/table", headers=ALICE, json={
+        "plan_id": pid, "name": "seat", "rows": [{"metric": "Seats Available (#)", "2027-03-08": 40, "2027-03-15": ""}]})
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "seat") == {"Seats Available (#)": {"2027-03-08": 40.0}}
+    # Blanking clears the override.
+    c.post("/api/planning/plan/table", headers=ALICE, json={
+        "plan_id": pid, "name": "seat", "rows": [{"metric": "Seats Available (#)", "2027-03-08": ""}]})
+    assert _overrides(env, pid, "seat") == {}
+
+
+def test_month_edit_round_trip_for_a_count_and_a_level(env):
+    c = env.c
+    pid = make_plan(c, name="rc5 month", start="2027-03-01", weeks=6)   # 1 Mar .. 5 Apr 2027 (+ 6 days)
+    # Count: 46 leavers in March. Working days in March inside the plan: 4 full weeks (20) +
+    # Mon 29 - Wed 31 (3) = 23 -> 2 per working day: 1, 8, 15, 22 March get 10 each and the
+    # 29 March week gets 6 (+ its April part of the current 0).
+    r = _cells(c, pid, "attr", "month", ("Planned Attrition HC (#)", "2027-03-01", 46))
+    assert r.status_code == 200, r.text
+    ov = _overrides(env, pid, "attr")["Planned Attrition HC (#)"]
+    assert ov == {"2027-03-01": 10.0, "2027-03-08": 10.0, "2027-03-15": 10.0, "2027-03-22": 10.0, "2027-03-29": 6.0}
+    assert sum(ov.values()) == 46                                    # the weeks add back to the typed total
+    # Level: 30 seats in April. 5 April week -> 30; the 29 March week has no seats yet, so
+    # only its April days count: 30.
+    r = _cells(c, pid, "seat", "month", ("Seats Available (#)", "2027-04-01", 30))
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "seat")["Seats Available (#)"] == {"2027-03-29": 30.0, "2027-04-05": 30.0}
+    month = _row(c, pid, "month", "seat", "Seats Available (#)")
+    assert month["2027-04-01"] == 30                                 # re-viewing April shows what was typed
+    # 25 seats in March: weeks 1-22 March = 25; 29 March = (3 x 25 + 2 x 30) / 5 = 27.
+    _cells(c, pid, "seat", "month", ("Seats Available (#)", "2027-03-01", 25))
+    ov = _overrides(env, pid, "seat")["Seats Available (#)"]
+    assert ov == {"2027-03-01": 25.0, "2027-03-08": 25.0, "2027-03-15": 25.0, "2027-03-22": 25.0,
+                  "2027-03-29": 27.0, "2027-04-05": 30.0}
+    hist = c.get(f"/api/planning/plan/history?plan_id={pid}", headers=ALICE).json()
+    assert "at month level" in str(hist)
+
+
+def test_day_edit_rolls_into_the_week(env):
+    c = env.c
+    pid = make_plan(c, name="rc5 day", start="2027-03-01", weeks=4)
+    _cells(c, pid, "seat", None, ("Seats Available (#)", "2027-03-08", 20))
+    assert _overrides(env, pid, "seat")["Seats Available (#)"] == {"2027-03-08": 20.0}
+    # Level: Wednesday 10 March typed 25 (was 20): week = 20 + 5 / 5 working days = 21.
+    r = _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-10", 25))
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-08"] == 21.0
+    # A level typed on a Saturday is refused (rates are set for working days).
+    assert _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-13", 25)).status_code == 422
+    # Count: overtime. Week of 15 March set to 50 h (10 h a working day); Tuesday 16 typed
+    # 30 -> the week total grows by 20 to 70.
+    _cells(c, pid, "fw", None, ("Overtime Hours (#)", "2027-03-15", 50))
+    assert _row(c, pid, "day", "fw", "Overtime Hours (#)")["2027-03-16"] == 10
+    r = _cells(c, pid, "fw", "day", ("Overtime Hours (#)", "2027-03-16", 30))
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "fw")["Overtime Hours (#)"]["2027-03-15"] == 70.0
+    assert _row(c, pid, "week", "fw", "Overtime Hours (#)")["2027-03-15"] == 70
+
+
+def test_saving_cells_never_stores_the_personal_what_if(env):
+    """Only the cells sent are stored; the caller's what-if (a personal view) never becomes
+    a shared override, even though the grid on screen shows what-if numbers."""
+    c = env.c
+    pid = make_plan(c, name="rc5 whatif", start="2027-03-01", weeks=4)
+    assert c.post("/api/planning/plan/whatif", headers=ALICE, json={
+        "plan_id": pid, "action": "apply", "overrides": {"shrink_delta": 10, "attr_delta": 5}}).status_code == 200
+    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    r = _cells(c, pid, "shr", "week", ("Planned Shrinkage %", "2027-03-08", 33))
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "shr") == {"Planned Shrinkage %": {"2027-03-08": 33.0}}
+    assert _overrides(env, pid, "fw") == {} and _overrides(env, pid, "attr") == {}
+    # A month edit uses the plan of record as "current", not the what-if view.
+    r = _cells(c, pid, "shr", "month", ("Planned Shrinkage %", "2027-03-01", 20))
+    assert r.status_code == 200, r.text
+    assert set(_overrides(env, pid, "shr")["Planned Shrinkage %"].values()) == {20.0}
+
+
+def test_rejected_grid_save_does_not_reopen_an_approved_plan(env):
+    c = env.c
+    pid = make_plan(c, name="rc5 approved", start="2027-03-01", weeks=6)
+    assert c.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"}).status_code == 200
+    r = c.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"})
+    assert r.json()["status"] == "approved", r.text
+    month = _row(c, pid, "month", "attr", "Planned Attrition %")
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "attr", "rows": [month]}).status_code == 422
+    assert c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "approved"
+    # A real month edit is an edit: back to draft.
+    assert _cells(c, pid, "seat", "month", ("Seats Available (#)", "2027-03-01", 12)).status_code == 200
+    assert c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "draft"
+
+
+@pytest.mark.parametrize("who", ["viewer"])
+def test_viewers_cannot_save_cells(env, who):
+    from tests.test_review3_ux import BOB
+    pid = make_plan(env.c, name="rc5 viewer", start="2027-03-01", weeks=4)
+    r = env.c.post("/api/planning/plan/table", headers=BOB, json={
+        "plan_id": pid, "name": "seat", "grain": "month", "cells": [{"metric": "Seats Available (#)", "period": "2027-03-01", "value": 1}]})
+    assert r.status_code == 403
