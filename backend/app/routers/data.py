@@ -107,6 +107,7 @@ ALLOWED_SETTINGS = {
     "bo_tat_days", "bo_workdays_per_week", "bo_hours_per_day", "bo_shrinkage_pct", "nesting_weeks", "sda_weeks",
     "nesting_productivity_pct", "nesting_aht_uplift_pct", "sda_productivity_pct", "sda_aht_uplift_pct",
     "throughput_train_pct", "throughput_nest_pct", "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams",
+    "cross_skill_group",
     "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec", "bo_default_sut_sec",
     # Back Office queue and Outbound dialler models
     "bo_opening_backlog", "ob_capacity_model", "ob_connect_rate", "ob_attempt_sec", "ob_abandon_rate", "ob_hours_per_day",
@@ -130,6 +131,9 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
     problems = validate_supply_settings(settings)
+    grp = settings.get("cross_skill_group")
+    if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
+        problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
     if problems:
         raise HTTPException(422, "; ".join(problems[:10])[:1000])
     # Settings apply per week (the engine reads them on Mondays), so an effective date is

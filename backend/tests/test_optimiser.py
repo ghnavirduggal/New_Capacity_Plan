@@ -279,3 +279,33 @@ def test_solves_a_business_area_of_ten_plans_quickly():
     assert res["status"] == "ok" and res["solver"]["time_s"] < 8
     assert check_feasible(plans, pools, res) == []
     assert res["solver"]["mip_gap"] is None or res["solver"]["mip_gap"] < 0.05
+
+
+# ---------------------------------------------------------------------------
+# The optimiser's fast coefficients equal the hiring solver's keep()
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("extra", [
+    {},
+    {"planned_attrition_annual_pct": 26, "throughput_train_pct": 80, "throughput_nest_pct": 90},
+    {"tenure_attrition_bands": [{"from_months": 0, "to_months": 3, "rate_pct": 2},
+                                {"from_months": 3, "to_months": None, "rate_pct": 0.5}]},
+    {"hiring_start_weekdays": [2], "sda_weeks": 2, "sda_productivity_pct": [50, 75]},
+])
+def test_coefficients_match_the_hiring_solver(extra):
+    from app.calc.engine import PlanInputs
+    from app.routers.planning import _hiring_context
+
+    weeks = [dt.date(2030, 1, 7) + dt.timedelta(weeks=i) for i in range(20)]
+    p = {"id": 1, "plan_type": "FTE Demand Based", "start_week": weeks[0].isoformat(), "end_week": weeks[-1].isoformat(),
+         "channel": "Back Office", "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+    s = {"bo_shrinkage_pct": 0.3, "nesting_weeks": 2, **extra}
+    inp = PlanInputs(plan=p, settings_for=lambda d: s,
+                     demand_rows=[{"week": w.isoformat(), "productive_fte": 14} for w in weeks],
+                     roster=[{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(5)])
+    hc = _hiring_context(inp, {"training_weeks": 4, "nesting_weeks": 2})
+    for start in weeks[:8]:
+        prod = start + dt.timedelta(weeks=hc["lead"])
+        fast = hc["coefs"](start)
+        for w in weeks:
+            assert fast.get(w.isoformat(), 0.0) == pytest.approx(hc["keep"](start, prod, w), abs=1e-12), (start, w)
