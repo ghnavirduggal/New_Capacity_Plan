@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
+import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanCostCard from "./PlanCostCard";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
@@ -3816,7 +3817,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <button type="button" className="plan-options-toggle" onClick={() => setOptionsOpen((prev) => !prev)}>
             <Icon name="settings" size={14} /> Options
           </button>
-          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}>
+          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}
+            inert={!optionsOpen} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) setOptionsOpen(false); }}>
             <div className="plan-options-header">
               <h4>Options</h4>
               <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
@@ -4771,8 +4773,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
 
           {viewModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setViewModalOpen(false)}>
                 <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
                   <h3>View Plan Between Weeks</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setViewModalOpen(false)}>
@@ -4821,13 +4822,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {scenarioCompare && scenarioCompare.length ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="scn-cmp-title">
+            <Modal className="ws-modal ws-modal-xl" labelledBy="scn-cmp-title" onClose={() => setScenarioCompare(null)}>
                 <div className="ws-modal-header">
                   <h3 id="scn-cmp-title">Compare scenarios</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
@@ -4927,13 +4926,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {deleteConfirmOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="del-plan-title">
+            <Modal className="ws-modal ws-modal-sm" role="alertdialog" labelledBy="del-plan-title" onClose={() => setDeleteConfirmOpen(false)}>
                 <div className="ws-modal-header">
                   <h3 id="del-plan-title">Delete this plan?</h3>
                 </div>
@@ -4951,13 +4948,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {saveAsOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setSaveAsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Save Plan As</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveAsOpen(false)}>
@@ -4986,13 +4981,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {extendOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setExtendOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Extend Plan</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setExtendOpen(false)}>
@@ -5023,14 +5016,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
 
           {switchOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setSwitchOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Switch Plan</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSwitchOpen(false)}>
@@ -5069,13 +5060,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {compareOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setCompareOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Compare Plans</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareOpen(false)}>
@@ -5143,13 +5132,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {compareResultOpen && compareResult ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-label="Comparison result">
+            <Modal className="ws-modal ws-modal-xl" label="Comparison result" onClose={() => setCompareResultOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Comparison Result</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareResultOpen(false)}>
@@ -5180,13 +5167,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {nhModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setNhModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add New Hire Class</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhModalOpen(false)}>
@@ -5365,13 +5350,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {nhDetailsOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setNhDetailsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Training Details</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhDetailsOpen(false)}>
@@ -5434,13 +5417,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterAction === "tp" ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setRosterAction("")}>
                 <div className="ws-modal-header">
                   <h3>Transfer & Promotion</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
@@ -5780,13 +5761,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterAction && rosterAction !== "tp" ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setRosterAction("")}>
                 <div className="ws-modal-header">
                   <h3>
                     {rosterAction === "class" && "Change Class"}
@@ -5891,13 +5870,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setRosterModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add Employee</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterModalOpen(false)}>
@@ -6046,8 +6023,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
         </>
       ) : null}

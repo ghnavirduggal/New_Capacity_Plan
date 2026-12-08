@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
+import Modal from "../_components/Modal";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -902,11 +903,10 @@ export default function PlanningClient() {
         </div>
 
         {newPlanOpen ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal">
+          <Modal className="ws-modal" onClose={closeNewPlan}>
               <div className="ws-modal-header">
                 <h3>Add New Plan</h3>
-                <button type="button" className="btn-close" onClick={closeNewPlan}>
+                <button type="button" className="btn-close" aria-label="Close" onClick={closeNewPlan}>
                   <Icon name="close" size={14} />
                 </button>
               </div>
@@ -1109,13 +1109,11 @@ export default function PlanningClient() {
                   Cancel
                 </button>
               </div>
-            </div>
-          </div>
+          </Modal>
         ) : null}
 
         {demoteConfirm ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal ws-modal-sm" role="dialog" aria-modal="true" aria-labelledby="demote-confirm-title">
+          <Modal className="ws-modal ws-modal-sm" labelledBy="demote-confirm-title" onClose={() => setDemoteConfirm(null)}>
               <div className="ws-modal-header">
                 <h3 id="demote-confirm-title">Replace the current plan?</h3>
               </div>
@@ -1137,13 +1135,11 @@ export default function PlanningClient() {
                   Cancel
                 </button>
               </div>
-            </div>
-          </div>
+          </Modal>
         ) : null}
 
         {deletePlanId ? (
-          <div className="ws-modal-backdrop">
-            <div className="ws-modal ws-modal-sm">
+          <Modal className="ws-modal ws-modal-sm" onClose={() => setDeletePlanId(null)}>
               <div className="ws-modal-header">
                 <h3>Delete capacity plan?</h3>
               </div>
@@ -1159,8 +1155,7 @@ export default function PlanningClient() {
                   Cancel
                 </button>
               </div>
-            </div>
-          </div>
+          </Modal>
         ) : null}
 
 

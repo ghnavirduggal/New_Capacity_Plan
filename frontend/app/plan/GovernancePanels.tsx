@@ -5,6 +5,7 @@ import { apiGet, apiPost } from "../../lib/api";
 import DataTable from "../_components/DataTable";
 import PersonName from "../_components/PersonName";
 import { useToast } from "../_components/ToastProvider";
+import Modal from "../_components/Modal";
 
 /* Plan governance: baselines + drift (what changed since a frozen copy of the plan)
  * and the readable change history. Both are read-only views except "Take baseline"
@@ -387,16 +388,14 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
       </section>
 
       {confirmDelete ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal" role="dialog" aria-modal="true" aria-labelledby="gov-del-h">
+        <Modal className="ws-modal" labelledBy="gov-del-h" onClose={() => setConfirmDelete(null)}>
             <div className="ws-modal-header"><h3 id="gov-del-h">Delete baseline</h3></div>
             <div className="ws-modal-body"><p>Delete the manual baseline <strong>{confirmDelete.name}</strong>? Approval baselines are always kept.</p></div>
             <div className="ws-modal-footer">
               <button type="button" className="btn btn-danger" onClick={() => void remove(confirmDelete)}>Delete</button>
               <button type="button" className="btn btn-light" onClick={() => setConfirmDelete(null)} autoFocus>Cancel</button>
             </div>
-          </div>
-        </div>
+        </Modal>
       ) : null}
     </div>
   );

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import DataTable from "../_components/DataTable";
+import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
 import { currencySymbol, fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 
@@ -179,9 +180,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
   ];
 
   return (
-    <div className="ws-modal-backdrop">
-      <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="gap-title"
-        onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
           <h3 id="gap-title">Close the gap: hiring vs overtime vs agency</h3>
           <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
@@ -248,8 +247,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
         <div className="ws-modal-footer">
           <button type="button" className="btn btn-primary" onClick={onClose}>Close</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 
