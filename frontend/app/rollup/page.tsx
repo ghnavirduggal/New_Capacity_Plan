@@ -129,6 +129,11 @@ function RollupView() {
                 <button type="button" className={dimension === "location" ? "active" : ""} aria-pressed={dimension === "location"}
                   onClick={() => go({ dim: "location", path: {} })}>Location</button>
               </div>
+              {dimension === "business" && path.ba ? (
+                <Link className="btn btn-primary" href={`/rollup/optimise?${new URLSearchParams(
+                  Object.fromEntries(["ba", "sba", "channel", "site"].filter((k) => path[k]).map((k) => [k, path[k]]))
+                ).toString()}`}>Optimise cost</Link>
+              ) : null}
               <div className="seg" role="group" aria-label="Grain">
                 <button type="button" className={grain === "week" ? "active" : ""} aria-pressed={grain === "week"} onClick={() => go({ grain: "week" })}>Week</button>
                 <button type="button" className={grain === "month" ? "active" : ""} aria-pressed={grain === "month"} onClick={() => go({ grain: "month" })}>Month</button>

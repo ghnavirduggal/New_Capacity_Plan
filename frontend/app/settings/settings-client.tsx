@@ -120,6 +120,7 @@ type SettingsState = {
   crossSkillEfficiencyPct: number;
   maxLendPct: number;
   lockCriticalTeams: string[];
+  crossSkillGroup: string;
 };
 
 const EMPTY_UPLOADS: Record<UploadKey, UploadState> = {
@@ -199,7 +200,8 @@ const DEFAULT_SETTINGS: SettingsState = {
   throughputNestPct: 100,
   crossSkillEfficiencyPct: 85,
   maxLendPct: 60,
-  lockCriticalTeams: []
+  lockCriticalTeams: [],
+  crossSkillGroup: ""
 };
 
 const FORECAST_TABS = [
@@ -688,7 +690,8 @@ export default function SettingsClient({
         DEFAULT_SETTINGS.crossSkillEfficiencyPct
       ),
       maxLendPct: toPctInput(data.max_lend_pct, DEFAULT_SETTINGS.maxLendPct),
-      lockCriticalTeams: toStringList(data.lock_critical_teams ?? DEFAULT_SETTINGS.lockCriticalTeams)
+      lockCriticalTeams: toStringList(data.lock_critical_teams ?? DEFAULT_SETTINGS.lockCriticalTeams),
+      crossSkillGroup: typeof data.cross_skill_group === "string" ? data.cross_skill_group : ""
     });
   };
 
@@ -749,6 +752,7 @@ export default function SettingsClient({
       cross_skill_efficiency_pct: settings.crossSkillEfficiencyPct / 100,
       max_lend_pct: settings.maxLendPct / 100,
       lock_critical_teams: settings.lockCriticalTeams,
+      cross_skill_group: settings.crossSkillGroup.trim() || null,
       ...supplyPayload(supply)
     };
 
@@ -1463,6 +1467,22 @@ export default function SettingsClient({
             }
             placeholder="Select critical teams"
           />
+        </div>
+        <div style={{ marginTop: 12, maxWidth: 360 }}>
+          <label className="label" htmlFor="cross-skill-group">Cross-skill group</label>
+          <input
+            id="cross-skill-group"
+            className="input"
+            type="text"
+            maxLength={60}
+            placeholder="Blank = same LOB / channel"
+            aria-describedby="cross-skill-group-hint"
+            value={settings.crossSkillGroup}
+            onChange={(event) => setSettings({ ...settings, crossSkillGroup: event.target.value })}
+          />
+          <div id="cross-skill-group-hint" className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
+            Teams with the same group can lend people to each other in the business-area optimiser.
+          </div>
         </div>
 
         <div className="settings-savebar">
