@@ -53,7 +53,7 @@ flowchart LR
 | Frontend | Next.js 16 (App Router), React 19, TypeScript; UI ported 1:1 from CAP-CONNECT `web/` |
 | Auth (browser) | `oidc-client-ts`, Authorization Code + PKCE, tokens in memory |
 | API | Python 3.13, FastAPI, Pydantic, PyJWT, psycopg 3 (pooled) |
-| Calculation engine | Pure Python (`backend/app/calc/engine.py`), unit-tested |
+| Calculation engine | Pure Python (`backend/app/calc/engine.py`), unit-tested; the business-area cost optimiser solves a mixed-integer programme with HiGHS (`scipy.optimize.milp`, offline, hash-locked) |
 | Database | PostgreSQL 15+ with forced Row-Level Security |
 
 The browser only talks to the Next.js origin; `/api/*` is forwarded by a server-side proxy route (which reads `BACKEND_URL` at runtime) to the API on
@@ -310,6 +310,29 @@ Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conv
 overtime (total overtime, planned + extra, capped at a max % of contracted non-overtime supply hours), agency and a
 blend for the shortfall from this week on. Read-only:
 no writes, no approval change.
+
+**Business-area cost optimiser** (`backend/app/calc/optimiser.py`, `routers/optimiser.py`; Capacity Roll-up › Optimise cost).
+One mixed-integer programme over every current plan of a business area (optionally one sub business area, LOB or site),
+from this week to each plan's end, in the reporting currency. Decisions per plan and week: starters in new-hire classes
+(integer, with a class count for min/max size and the minimum weeks between starts; no start before today + recruiting
+lead time or in blackout weeks), overtime FTE (≤ (max overtime % × contracted hours − planned overtime) ÷ FT hours, as
+close-the-gap), agency FTE (from the agency lead time on), FTE lent from a team with spare (supply − required) to a team
+in the same cross-skill group (setting `cross_skill_group`; blank = same channel), at most Max Lend % of the spare, never
+from Locked Critical Teams, delivering Cross-Skill Efficiency %, and unmet FTE-weeks. Coverage per plan and week:
+Σ starters × keep(start, week) + overtime + agency + efficiency × borrowed + unmet ≥ coverage target × required − supply,
+where keep is the hiring solver's own figure (throughput, attrition from production, ramp-up; `_hiring_context.coefs`,
+equal to `keep` by test), so hires persist and erode. A starter costs cost per hire + trainee pay (training weeks +
+training pass rate × nesting weeks) + salary × keep to the plan end, as close-the-gap prices a class. Trainer capacity /
+classroom seats (the lower) and concurrent classes are shared by the plans at one site, counting existing classes.
+Objective: lever costs + penalty × unmet (default far above any lever, so infeasible weeks are reported with their
+binding constraints; or a priced penalty per FTE-week). HiGHS runs with a time limit (default 5 s) and a 0.1% relative
+gap and returns the best solution found with its gap. The comparison is the sum over plans of close-the-gap's blend
+with the same target and levers. Run is read-only (no writes, approval unchanged) and limited to planners/admins of
+the business area (403; viewers and recruiters never see it). Apply (planner rights in every plan, else 403) appends
+tentative classes (`source_system_id = ba-optimiser`) and, if asked, adds the overtime hours to the plan's
+`Overtime Hours (#)` input; that is an edit, so submitted / approved plans return to Draft. Agency and loans have no
+input row and stay recommendations. No new table or migration; `cross_skill_group` is an ordinary effective-dated
+setting under the existing `datasets` RLS. Engine results are unchanged (the optimiser only reads them).
 
 **Projected Service Level** (one row; Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per
 week from projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents)
