@@ -1040,19 +1040,38 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         tp_train, tp_nest = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, nw > 0)
         return tp_train * tp_nest
 
+    limits = HiringLimits.of(s_now)
+
+    def share(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
+        exactly as the engine counts it (review RB-8): production starts on the class's
+        start weekday (so a mid-week start gives part of its first production week) and
+        the SDA ramp-up loss applies in the first production weeks."""
+        prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
+        tot = 0.0
+        for i in range(7):
+            d = week + dt.timedelta(days=i)
+            if d >= prod_s:
+                tot += 1.0 - engine._sda_loss(ctx, d, prod_s)
+        return tot / 7.0
+
     if attr_source == "tenure":
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             curve = model.survival(start)
-            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12)
+            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
     else:
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             k = throughput(start)
             for wj in wk_dates:
                 if prod < wj <= week:
                     k *= 1 - attr_by_week[wj.isoformat()]
-            return k
+            return k * share(start, week)
 
-    limits = HiringLimits.of(s_now)
+    # Weeks after the production week before a graduate counts in full (mid-week start,
+    # SDA ramp-up): the solver starts classes that much earlier when it can.
+    ramp_weeks = 0
+    while ramp_weeks < 26 and share(today_w, today_w + dt.timedelta(weeks=lead + ramp_weeks)) < 1 - 1e-9:
+        ramp_weeks += 1
     existing = []
     for c in inputs.classes:
         if str(c.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
@@ -1070,7 +1089,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             tws = []  # no training phase
         existing.append(ExistingClass(tr_s, tws, size))
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
-    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing)
+    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.

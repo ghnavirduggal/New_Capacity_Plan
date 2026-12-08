@@ -301,6 +301,12 @@ def _solver_plan(extra):
     ({"throughput_train_pct": 80, "throughput_nest_pct": 90}, [28]),       # 20 / (0.8 x 0.9) = 27.8 -> 28 starters
     ({"throughput_train_pct": 80, "tenure_attrition_bands": [{"from_months": 0, "to_months": 3, "rate_pct": 2},
                                                              {"from_months": 3, "to_months": None, "rate_pct": 0}]}, None),
+    # Review RB-8: Wednesday starts put production mid-week (before: W2 of production 1.43 short = 10 x 2/7);
+    # the class starts a week earlier, so the week it was sized for is a full production week -> 20 starters.
+    ({"hiring_start_weekdays": [2]}, [20]),
+    # Review RB-8: an SDA ramp of 2 weeks at 50 % (before: 5 FTE short in both SDA weeks). The class starts
+    # 2 weeks earlier so it is at full output by week 11 -> still 20 starters, no residual gap.
+    ({"sda_weeks": 2, "sda_productivity_pct": [50, 50]}, [20]),
 ])
 def test_solver_classes_close_the_gap_once_applied(extra, starters):
     """Requirement steps from 20 to 40 FTE in week 11 with 20 on the roster. The solver's

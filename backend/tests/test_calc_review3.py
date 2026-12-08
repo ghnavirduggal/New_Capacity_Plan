@@ -329,3 +329,21 @@ def test_rb15_shrinkage_dial_applies_to_typed_shrinkage():
     for w in W[:2]:
         assert row(res, "upper", "FTE Required (#)")[iso(w)] == pytest.approx(16.67, abs=0.01)
         assert row(res, "fw", "Shrinkage")[iso(w)] == pytest.approx(40)
+
+
+# ---- RB-8: the hiring solver never starts a class in the past --------------------------------------
+
+def test_rb8_no_class_start_before_today():
+    # Today is Tuesday 1 Jan 2030; its week starts Monday 31 Dec 2029. 10 FTE short from week 4 (28 Jan) with
+    # 2 training + 2 nesting weeks: the ideal start is Monday 31 Dec, already past, so week 4 cannot be covered
+    # in time and the first class starts Monday 7 Jan for week 5 (before: a class on 31 Dec 2029).
+    from app.calc.supply_model import HiringLimits, solve_hiring
+
+    today_w = dt.date(2029, 12, 31)
+    weeks = [iso(today_w + dt.timedelta(weeks=i)) for i in range(10)]
+    short = [10.0 if i >= 4 else 0.0 for i in range(10)]
+    out = solve_hiring(weeks, short, today_w, 2, 2, HiringLimits.of({}), lambda _s, _p, _w: 1.0, today=dt.date(2030, 1, 1))
+    assert all(c["start_date"] >= "2030-01-01" for c in out["classes"])
+    assert out["classes"][0]["start_date"] == "2030-01-07" and out["classes"][0]["grads_needed"] == 10
+    assert out["too_soon"] == [weeks[4]]
+    assert out["residual"][4] == pytest.approx(10.0) and max(out["residual"][5:]) < 0.01

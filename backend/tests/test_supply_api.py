@@ -106,7 +106,10 @@ def test_hiring_solver_respects_site_limits(client, supply_plan):  # noqa: F811
         "plan_id": supply_plan, "params": {"training_weeks": 2, "nesting_weeks": 1, "attrition_weekly_pct": 0}})
     assert hp.status_code == 200, hp.text
     hp = hp.json()
-    assert hp["limits"]["max_trainees"] == 15 and hp["earliest_start_week"] == (MON + dt.timedelta(weeks=2)).isoformat()
+    # Recruiting lead time of 2 weeks counts from the first Monday start not in the past (review RB-8):
+    # this week's Monday is already past unless today is Monday.
+    first = MON if TODAY == MON else MON + dt.timedelta(weeks=1)
+    assert hp["limits"]["max_trainees"] == 15 and hp["earliest_start_week"] == (first + dt.timedelta(weeks=2)).isoformat()
     assert all(c["grads_needed"] <= 10 for c in hp["classes"])
     # Never more than 15 trainees in any week (each class trains 2 weeks).
     load: dict[str, float] = {}
