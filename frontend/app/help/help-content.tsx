@@ -27,6 +27,7 @@ const tocItems = [
   { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
   { id: "notifications", label: "E-mail and Teams Notifications" },
   { id: "rollup", label: "Capacity Roll-up and Charts" },
+  { id: "ba-optimiser", label: "Business-Area Cost Optimiser (New)" },
   { id: "governance", label: "Baselines, Drift, History and the PDF Pack" },
   { id: "ops-hub", label: "Operational Dashboard (Hub)" },
   { id: "hiring", label: "Hiring Cadence (HR)" },
@@ -208,6 +209,20 @@ const sections: Section[] = [
       "Compare (Options › Compare) can also put a baseline of this plan on the comparison side, at week or month grain.",
       "History tab: who changed what and when, in plain language — plan details (old → new), grid cells typed into (old → new value, or back to the calculated value), roster and new-hire class changes (added, removed, changed fields), approvals with their notes, baselines, hiring results and shared scenarios. Filter by type, person and dates; pick Reference data to include settings and uploads that feed the plan. Personal what-ifs are never recorded. Viewers and recruiters see roster changes as \"Employee 1, 2 …\" and only the fields the calculation uses (role, FT/PT, status, dates, business area, site) plus any columns a tenant administrator made visible; every other field shows as (hidden). Colleagues who made a change are named (with a \"renamed\" marker if their chosen name differs from their sign-in name).",
       "PDF pack (button in the plan header, and on a business-area roll-up): a leadership pack built on the server with the plan of record — cover with scope, status and approval, key figures, required vs supply chart, over/under by month, hiring plan, the largest shortfall weeks, drift vs the last approved baseline (or the latest baseline if never approved) with the driver table, and notes. The roll-up version adds a line per plan. Anyone who can read the plan can download it; it is not an edit. It contains no employee personal details (no employee ids, roster names or contact details such as e-mail); the names of colleagues who own, approved or wrote notes on the plan are shown."
+    ]
+  },
+  {
+    id: "ba-optimiser",
+    title: "Business-Area Cost Optimiser (New)",
+    body: "Capacity Roll-up › pick a business area › Optimise cost. Close-the-gap prices one plan at a time; the optimiser looks at every current plan of the business area together (optionally one sub business area, LOB or site) and finds the cheapest mix of hiring, overtime, agency and lending people between teams that covers each week up to the coverage target you choose (100% of the requirement by default, or e.g. 95%). It is analysis only: running it changes nothing and an approved plan stays approved. Costs are shown only to planners and admins of the business area.",
+    bullets: [
+      "Hiring: classes of whole people, started no earlier than today + the recruiting lead time, never in blackout weeks, within class size min/max and the minimum weeks between starts. Trainer capacity, classroom seats and concurrent classes are shared by all plans at the same site (classes already planned count). A class costs the cost per hire for every starter (drop-outs included), trainee pay through training and nesting, and salary from production to the end of the plan; its graduates stay and erode with the plan's attrition, so one hire covers many weeks.",
+      "Overtime: up to the max overtime % of contracted hours less the overtime already planned, at the overtime rate. Agency: at the agency rate, from the agency lead time on.",
+      "Lending: a team with spare people (supply above 100% of its requirement) lends up to Max Lend % of them to a team in the same cross-skill group (Settings › Default Settings › Cross-skill group; blank = same LOB/channel). Each lent FTE gives Cross-Skill Efficiency % of an FTE. Locked Critical Teams never lend. Lending has no extra cost: those people are paid anyway.",
+      "Weeks that cannot be covered are reported, never dropped, with the constraint that stopped them (e.g. training and nesting lead time, overtime cap, agency lead time, trainer capacity). 'Must cover where possible' treats an unmet FTE-week as far dearer than any lever; 'Price unmet FTE-weeks' lets you give it a value (e.g. the cost of lost service), so a week is left short when every lever costs more than that.",
+      "The result shows total cost and cost by lever, what to do per plan and week (classes to start, overtime hours, agency FTE, loans), the unmet weeks, and the saving against the sum of each plan's own close-the-gap blend with the same levers and target. The solver stops after a few seconds and then reports the best plan found with its optimality gap.",
+      "Apply (planners of every plan touched, after you confirm): writes the recommended classes as tentative new-hire classes (source 'ba-optimiser') and, if ticked, adds the recommended overtime hours to each week's Overtime Hours (#) input. This is an edit, so submitted or approved plans go back to Draft. Agency and loans have no input row: they stay recommendations to arrange yourself.",
+      "Worked example: Team A is 10 FTE short for 12 weeks; Team B, same LOB, has 10 spare. Overtime costs £1,500 per FTE-week (capped at 1 FTE), agency £1,200. Plan by plan, A would use agency: 10 × £1,200 × 12 = £144,000. The optimiser lends 60% of B's spare = 6 FTE, worth 6 × 85% = 5.1 FTE, and buys agency for the other 4.9: 4.9 × £1,200 × 12 = £70,560, so it saves £73,440. At a 95% target A needs 0.95 × 20 − 10 = 9 FTE, so agency drops to 3.9 FTE (£56,160)."
     ]
   },
   {
