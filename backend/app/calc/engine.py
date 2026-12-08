@@ -1146,8 +1146,11 @@ class AttritionModel:
     attrition dial adds its points to every band.
     """
 
-    def __init__(self, ctx: "Ctx"):
+    def __init__(self, ctx: "Ctx", typed_rates: dict[dt.date, float] | None = None):
         self.ctx = ctx
+        # Weekly % derived from a typed "Planned Attrition HC (#)" (leavers ÷ headcount
+        # before that week's attrition), filled in by build_supply (review RB-1).
+        self.typed_rates = dict(typed_rates or {})
         hist = [to_float(pick(a, "attrition_pct", "attr_pct")) for a in ctx.inputs.attrition_weekly]
         hist = [h for h in hist if h is not None]
         self.hist_default = (sum(hist[-8:]) / len(hist[-8:]) / 52.0) if hist else None
@@ -1166,15 +1169,21 @@ class AttritionModel:
         annual = to_float(self.ctx.settings(w).get("planned_attrition_annual_pct"))
         return (annual / 52.0) if annual else (self.hist_default or 0.0)
 
+    def typed(self, w: dt.date) -> bool:
+        """The planner typed this week's attrition (a % or a number of leavers)."""
+        return self.ctx.override("attr", "Planned Attrition %", w) is not None or monday(w) in self.typed_rates
+
     def flat_rate(self, w: dt.date) -> float:
         ov = self.ctx.override("attr", "Planned Attrition %", w)
+        if ov is None and monday(w) in self.typed_rates:
+            ov = self.typed_rates[monday(w)]
         pct = ov if ov is not None else self._base_flat(w)
         return max(pct + self.ctx.wf("attr_delta", w), 0.0)
 
     def rate(self, w: dt.date, hire: dt.date | None) -> float:
         """Weekly % leaving in week ``w`` for a cohort hired in the week of ``hire``
         (None = tenure unknown, treated as the longest-serving band)."""
-        if self.ctx.override("attr", "Planned Attrition %", w) is not None or not self.bands(w):
+        if self.typed(w) or not self.bands(w):
             return self.flat_rate(w)
         b = band_for(self.bands(w), self.tenure_week(w, hire))
         return max((b.weekly_pct if b else 0.0) + self.ctx.wf("attr_delta", w), 0.0)
@@ -1184,7 +1193,7 @@ class AttritionModel:
         return 10.0 ** 6 if hire is None else (monday(w) - monday(hire)).days / 7.0
 
     def label_for(self, w: dt.date, hire: dt.date | None) -> str:
-        if self.ctx.override("attr", "Planned Attrition %", w) is not None or not self.bands(w):
+        if self.typed(w) or not self.bands(w):
             return "Flat rate"
         b = band_for(self.bands(w), self.tenure_week(w, hire))
         return b.label if b else "Flat rate"
@@ -1215,6 +1224,30 @@ class AttritionModel:
 
 
 def build_supply(ctx: Ctx) -> Supply:
+    """Supply, with typed "Planned Attrition HC (#)" leavers driving it (review RB-1).
+
+    A typed number of leavers for a future week (with no typed %) becomes that week's
+    rate = leavers ÷ headcount in production just before the week's attrition. Weeks are
+    resolved in date order, each with the headcount that the earlier weeks' leavers left.
+    """
+    typed = {}
+    for w in ctx.span.weeks:
+        v = ctx.override("attr", "Planned Attrition HC (#)", w)
+        if v is not None and w > ctx.today and ctx.override("attr", "Planned Attrition %", w) is None:
+            typed[w] = max(v, 0.0)
+    rates: dict[dt.date, float] = {}
+    sup = _build_supply(ctx, rates)
+    for w in sorted(typed):
+        before = sup.production.get(w - dt.timedelta(days=1))
+        if before is None:   # the plan's first day: undo this Monday's attrition
+            r0 = sup.planned_attr_pct.get(w, 0.0) / 100.0
+            before = sup.production.get(w, 0.0) / (1 - r0) if r0 < 1 else 0.0
+        rates[w] = min(typed[w] / before * 100.0, 100.0) if before > 1e-9 else 0.0
+        sup = _build_supply(ctx, rates)
+    return sup
+
+
+def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     sup = Supply()
     days = ctx.span.days
     today = ctx.today
@@ -1224,7 +1257,7 @@ def build_supply(ctx: Ctx) -> Supply:
     class_by_ref.pop("", None)
 
     # Weekly attrition % applied to future weeks (see AttritionModel).
-    model = AttritionModel(ctx)
+    model = AttritionModel(ctx, typed_rates)
     sup.tenure_on = model.tenure_on
     for w in ctx.span.weeks:
         sup.planned_attr_pct[w] = model.flat_rate(w)
@@ -1313,7 +1346,14 @@ def build_supply(ctx: Ctx) -> Supply:
             if prod_s and (tr_s or ne_s):
                 base_k = max(surv(prod_s), 1e-12)
         else:
-            surv, leave = (lambda d: survival[d]), None
+            # Flat: an agent who joins during the plan (production start inside it) erodes
+            # from that production start, like a class (review RB-7), not from the plan start.
+            flat_base = survival.get(prod_s) if prod_s else None
+            if flat_base:
+                surv = (lambda d, b=flat_base: survival[d] / b if d >= prod_s else 1.0)  # type: ignore[misc]
+            else:
+                surv = (lambda d: survival[d])
+            leave = None
         for d in days:
             if inactive_status or (term and d >= term):
                 continue
@@ -1433,18 +1473,12 @@ def build_supply(ctx: Ctx) -> Supply:
                     sup.planned_attr_pct[d] = model.rate(d, None)
                 f *= max(1.0 - sup.planned_attr_pct[d] / 100.0, 0.0)
             survival[d] = f
-    else:
-        for d in days:
-            if d > today and d.weekday() == 0:
-                w = monday(d)
-                prev = sup.production.get(d - dt.timedelta(days=1), sup.production.get(d, 0.0))
-                sup.planned_leavers[d] = prev * sup.planned_attr_pct.get(w, 0.0) / 100.0
-
     sup.production_natural = dict(sup.production)
 
     # --- tactical HC overrides: re-base the projection from that week on -----
     # The uplift (or cut) attrites from the override week on, like the rest of the roster.
     carry, anchor = 0.0, 1.0
+    carry_add: dict[dt.date, float] = {}
     for w in ctx.span.weeks:
         ov = ctx.override("hc", "Planned/Tactical HC (#)", w)
         natural = sum(sup.production.get(w + dt.timedelta(days=i), 0.0) + sup.nesting.get(w + dt.timedelta(days=i), 0.0) for i in range(7)) / 7
@@ -1454,7 +1488,30 @@ def build_supply(ctx: Ctx) -> Supply:
             for i in range(7):
                 d = w + dt.timedelta(days=i)
                 if d in survival:
-                    sup.production[d] = max(sup.production.get(d, 0.0) + carry * survival[d] / max(anchor, 1e-9), 0.0)
+                    add_c = carry * survival[d] / max(anchor, 1e-9)
+                    carry_add[d] = add_c
+                    sup.production[d] = max(sup.production.get(d, 0.0) + add_c, 0.0)
+
+    # --- planned leavers (future), after the tactical HC re-base (review RB-12) -----------
+    # Leavers explain the headcount movement: HC(w-1) - HC(w) = leavers(w) when nobody
+    # joins. Flat: leavers = production on the Sunday before x the week's rate (on the plan's
+    # first Monday, the headcount before that Monday's attrition). Tenure: each cohort's
+    # leavers (above) plus the tactical uplift's share.
+    for d in days:
+        if not (d > today and d.weekday() == 0):
+            continue
+        prev = d - dt.timedelta(days=1)
+        rate = sup.planned_attr_pct.get(d, 0.0) / 100.0
+        if tenure:
+            if prev in survival and survival[prev] > 1e-12 and carry_add.get(prev):
+                sup.planned_leavers[d] = sup.planned_leavers.get(d, 0.0) + \
+                    carry_add[prev] * max(1.0 - survival[d] / survival[prev], 0.0)
+            continue
+        if prev in sup.production:
+            before = sup.production[prev]
+        else:
+            before = sup.production_natural.get(d, 0.0) / (1 - rate) if rate < 1 else 0.0
+        sup.planned_leavers[d] = before * rate
     return sup
 
 
@@ -1846,8 +1903,14 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     }, ids)
 
     # ---- attrition ---------------------------------------------------------------
-    planned_leavers = _sum(sup.planned_leavers, ids, grain)
-    planned_leavers.update(_week_override_series(ctx, "attr", "Planned Attrition HC (#)", ids, grain))
+    # Leavers are a flow: summed at every grain (a typed number drives supply in future weeks,
+    # see build_supply, so the computed figure equals it there).
+    typed_past = {w: v for w in ctx.span.weeks if w <= ctx.today
+                  and (v := ctx.override("attr", "Planned Attrition HC (#)", w)) is not None}
+    leaver_days = dict(sup.planned_leavers)
+    for w, v in typed_past.items():
+        leaver_days[w] = v
+    planned_leavers = _sum(leaver_days, ids, grain)
     actual_leavers = _sum(sup.leavers, ids, grain)
     planned_pct = {p: 0.0 for p in ids}
     cnt = {p: 0 for p in ids}

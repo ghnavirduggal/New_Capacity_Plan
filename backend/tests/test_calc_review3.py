@@ -235,3 +235,51 @@ def test_rb11_holiday_flag_parsing_and_scope_precedence():
     every, opened = holiday_sets([[{"date": "2030-12-25"}, {"date": "2030-12-26"}],
                                   [{"date": "2030-12-26", "closed": False}]])
     assert every == {dt.date(2030, 12, 25), dt.date(2030, 12, 26)} and opened == {dt.date(2030, 12, 26)}
+
+
+# ---- RB-7 / RB-12 / RB-1: attrition --------------------------------------------------------
+
+ATTR10 = {"planned_attrition_annual_pct": 520, "nesting_weeks": 0}   # 520 / 52 = 10 % a week (flat)
+
+
+def test_rb7_roster_joiners_erode_from_their_production_start():
+    # Class C1: 10 starters on W0, 4 training weeks, no nesting -> production from W4.
+    # Flat 10 %/week from production: W4..W7 = 10, 9, 8.1, 7.29. The same 10 people on the roster linked
+    # with class_ref C1 must give the same supply (before: 5.9, 5.31, 4.78, 4.3 = 10 x 0.9^5 at W4).
+    cls = [{"class_reference": "C1", "grads_needed": 10, "training_start": iso(W[0]), "training_weeks": 4, "nesting_weeks": 0}]
+    roster = [{"employee_id": f"n{i}", "role": "Agent", "class_ref": "C1"} for i in range(10)]
+    p = plan(weeks=8)
+    only_class = compute(inputs(p, ATTR10, classes=cls))
+    linked = compute(inputs(p, ATTR10, classes=cls, roster=roster))
+    for res in (only_class, linked):
+        sup = row(res, "upper", "Projected Supply HC")
+        assert [sup[iso(w)] for w in W[4:8]] == pytest.approx([10.0, 9.0, 8.1, 7.29], abs=0.01)
+        assert row(res, "train", "In Training (#)")[iso(W[0])] == pytest.approx(10.0)
+
+
+def test_rb12_planned_leavers_explain_the_headcount_drop_with_tactical_hc():
+    # 20 agents, 10 %/week, Planned/Tactical HC typed 40 for W0. HC: 40, 36, 32.4, 29.16.
+    # Leavers: W0 = 20 x 10 % = 2.0 (the natural headcount before W0's attrition), W1 = 40 x 10 % = 4.0,
+    # W2 = 36 x 10 % = 3.6, W3 = 32.4 x 10 % = 3.24 (before: 1.8, 1.8, 1.62, 1.46).
+    res = compute(inputs(plan(), ATTR10, roster=agents(20), overrides={"hc": {"Planned/Tactical HC (#)": {iso(W[0]): 40}}}))
+    hc = row(res, "hc", "Planned/Tactical HC (#)")
+    assert [hc[iso(w)] for w in W[:4]] == pytest.approx([40, 36, 32.4, 29.16], abs=0.01)
+    lv = row(res, "attr", "Planned Attrition HC (#)")
+    assert [lv[iso(w)] for w in W[:4]] == pytest.approx([2.0, 4.0, 3.6, 3.24], abs=0.01)
+    assert hc[iso(W[1])] - hc[iso(W[2])] == pytest.approx(lv[iso(W[2])], abs=0.01)
+
+
+def test_rb1_typed_leavers_drive_supply_and_sum_at_every_grain():
+    # 20 agents, no default attrition; 2 leavers typed for each of W0-W3.
+    # W0: 2 / 20 = 10 % -> 18; W1: 2 / 18 = 11.11 % -> 16; W2: 2 / 16 = 12.5 % -> 14; W3: 2 / 14 = 14.29 % -> 12.
+    ov = {"attr": {"Planned Attrition HC (#)": {iso(w): 2 for w in W[:4]}}}
+    inp = inputs(plan(), roster=agents(20), overrides=ov)
+    res = compute(inp)
+    sup = row(res, "upper", "Projected Supply HC")
+    assert [sup[iso(w)] for w in W[:4]] == pytest.approx([18, 16, 14, 12], abs=0.01)   # before: 20 every week
+    assert row(res, "attr", "Planned Attrition %")[iso(W[1])] == pytest.approx(11.11, abs=0.01)
+    assert [row(res, "attr", "Planned Attrition HC (#)")[iso(w)] for w in W[:4]] == pytest.approx([2, 2, 2, 2], abs=0.01)
+    # A flow is summed: the plan's 4 Mondays (7-28 Jan) are in January -> 8 leavers (before: the average, 2).
+    assert row(compute(inp, grain="month"), "attr", "Planned Attrition HC (#)")["2030-01-01"] == pytest.approx(8.0)
+    day = row(compute(inp, grain="day"), "attr", "Planned Attrition HC (#)")
+    assert sum(day[iso(MON + i * DAY)] for i in range(7)) == pytest.approx(2.0)          # before: 14
