@@ -24,6 +24,7 @@ from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_table
 from ..store import as_rows, text
+from ..security import check_identity_rate
 
 router = APIRouter()
 
@@ -161,6 +162,7 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
     from fastapi.responses import JSONResponse
 
     key_id, key = await run_in_threadpool(_key_auth, request)
+    check_identity_rate(request, f"apikey:{key_id}")
     request.state.principal = feeds.key_principal(str(key_id), key["name"], key["kinds"], key["business_areas"], key["tenant_key"])
     body = await request.body()
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()

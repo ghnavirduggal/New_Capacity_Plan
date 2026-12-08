@@ -252,3 +252,25 @@ def test_cell_and_column_caps():
         fileparse.parse_table(buf.getvalue(), "xlsx")
     assert e.value.status_code == 413
     assert fileparse.parse_table(b"a,b\n1,2\n", "csv") == [{"a": "1", "b": "2"}]
+
+
+# ---------------------------------------------------------------------------- RA-4: a second limit per signed-in user
+
+def test_identity_rate_limit_ignores_client_address():
+    c = _secured(rate_limit_per_minute=1000, rate_limit_per_user_per_minute=20)
+    h = auth(make_token(roles=("capacity.viewer@Retail",)))
+    codes = [c.get("/api/me", headers={**h, "X-Forwarded-For": f"203.0.113.{i}"}).status_code for i in range(25)]
+    assert codes[:20] == [200] * 20 and set(codes[20:]) == {429}
+    # Another user is not affected.
+    other = auth(make_token(roles=("capacity.viewer@Retail",), sub="user-2"))
+    assert c.get("/api/me", headers=other).status_code == 200
+
+
+def test_address_limit_uses_the_address_uvicorn_derived():
+    # Behind the web proxy uvicorn sets request.client from the single X-Forwarded-For entry
+    # the proxy forwards (frontend/lib/proxy-guard.ts); the limiter keys on that address.
+    from app.security import FixedWindowLimiter
+
+    lim = FixedWindowLimiter(2)
+    assert [lim.hit("a"), lim.hit("a"), lim.hit("a"), lim.hit("b")] == [True, True, False, True]
+    assert FixedWindowLimiter(0).hit("x")

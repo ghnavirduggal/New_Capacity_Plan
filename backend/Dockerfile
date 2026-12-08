@@ -7,7 +7,8 @@ RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-    # Only trust X-Forwarded-For from these proxy addresses (set to your gateway's).
+    # Only trust X-Forwarded-For from these proxy addresses: the web tier's address on
+    # the private network. The web proxy sends a single entry chosen with TRUSTED_PROXY_HOPS.
     FORWARDED_ALLOW_IPS=127.0.0.1
 # Patch OS packages; remove pip/setuptools (and the packages pip vendors) from
 # the runtime image, since nothing installs packages at runtime; add an

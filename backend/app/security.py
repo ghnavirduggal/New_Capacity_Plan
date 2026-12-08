@@ -151,6 +151,7 @@ def require_role(role: str) -> Callable[..., Principal]:
                     "Invalid or expired token",
                     headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
                 ) from None
+        check_identity_rate(request, f"user:{principal.tenant_key}|{principal.issuer}|{principal.subject}")
         if not principal.has_at_least(role):
             audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, request.url.path, role)
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
@@ -268,23 +269,18 @@ class BodySizeLimitMiddleware:
                 await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Fixed-window per-client limiter.
+class FixedWindowLimiter:
+    """Fixed one-minute windows per key, in process (thread safe)."""
 
-    In-process only: a defence-in-depth backstop. Production should also rate
-    limit at the API gateway / WAF, which sees all replicas.
-    """
-
-    def __init__(self, app, per_minute: int):
-        super().__init__(app)
+    def __init__(self, per_minute: int):
         self.per_minute = per_minute
         self._hits: dict[str, tuple[int, int]] = defaultdict(lambda: (0, 0))
         self._lock = threading.Lock()
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if self.per_minute <= 0 or request.url.path == "/api/health":
-            return await call_next(request)
-        key = request.client.host if request.client else "unknown"
+    def hit(self, key: str) -> bool:
+        """Count one request for ``key``; False when it is over the limit."""
+        if self.per_minute <= 0:
+            return True
         window = int(time.time() // 60)
         with self._lock:
             w, count = self._hits[key]
@@ -292,7 +288,42 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._hits[key] = (window, count)
             if len(self._hits) > 50_000:  # bound memory
                 self._hits = defaultdict(lambda: (0, 0), {k: v for k, v in self._hits.items() if v[0] == window})
-        if count > self.per_minute:
+        return count <= self.per_minute
+
+
+def too_many_requests() -> HTTPException:
+    return HTTPException(429, "Too many requests", headers={"Retry-After": "60"})
+
+
+def check_identity_rate(request: Request, key: str) -> None:
+    """Second limit, per signed-in user or API key (RA-4): changing the client address
+    (or the X-Forwarded-For header) does not raise an authenticated caller's budget."""
+    limiter: FixedWindowLimiter | None = getattr(request.app.state, "identity_limiter", None)
+    if limiter is not None and not limiter.hit(key):
+        audit.warning("rate limited identity=%s path=%s", key[:120], request.url.path)
+        raise too_many_requests()
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Fixed-window per-client-address limiter.
+
+    In-process only: a defence-in-depth backstop. Production should also rate
+    limit at the API gateway / WAF, which sees all replicas. The client address is
+    what uvicorn derived from X-Forwarded-For sent by the web proxy (one entry,
+    chosen with TRUSTED_PROXY_HOPS); signed-in users and API keys also have their
+    own limit (check_identity_rate).
+    """
+
+    def __init__(self, app, per_minute: int):
+        super().__init__(app)
+        self.per_minute = per_minute
+        self.limiter = FixedWindowLimiter(per_minute)
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        if self.per_minute <= 0 or request.url.path == "/api/health":
+            return await call_next(request)
+        key = request.client.host if request.client else "unknown"
+        if not self.limiter.hit(key):
             return JSONResponse(
                 {"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "60"}
             )

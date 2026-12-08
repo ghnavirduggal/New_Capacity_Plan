@@ -42,7 +42,8 @@ class Settings:
     allowed_hosts: list[str] = field(default_factory=lambda: ["*"])
     max_upload_bytes: int = 10 * 1024 * 1024
     max_body_bytes: int = 25 * 1024 * 1024
-    rate_limit_per_minute: int = 600
+    rate_limit_per_minute: int = 600          # per client address (behind the web proxy: see TRUSTED_PROXY_HOPS)
+    rate_limit_per_user_per_minute: int = 600 # per signed-in user / API key, whatever address they use
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -107,6 +108,7 @@ def load_settings() -> Settings:
         max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
+        rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
         **integration_settings(env),
     )
 
