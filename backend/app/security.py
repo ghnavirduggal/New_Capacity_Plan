@@ -69,6 +69,8 @@ _bearer = HTTPBearer(auto_error=False)
 
 class TokenVerifier:
     def __init__(self, settings: Settings):
+        if not settings.oidc_audience:
+            raise RuntimeError("OIDC_AUDIENCE must be set: tokens are always checked for this API's audience")
         self.settings = settings
         self._jwks = jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True) if settings.oidc_jwks_url else None
 
@@ -83,8 +85,8 @@ class TokenVerifier:
             issuer=self.settings.oidc_issuer,
             audience=self.settings.oidc_audience,
             options={
-                "require": ["exp", "iat", "sub", "iss"],
-                "verify_aud": self.settings.oidc_audience is not None,
+                "require": ["exp", "iat", "sub", "iss", "aud"],
+                "verify_aud": True,   # always (RA-5): tokens for other applications are refused
             },
             leeway=30,
         )
