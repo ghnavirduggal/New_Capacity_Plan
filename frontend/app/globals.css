@@ -6236,7 +6236,7 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 .person-renamed { position: relative; display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.4; padding: 0 6px;
   border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); color: var(--muted); cursor: help; }
 .person-renamed:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.person-renamed[data-tip]:hover::after, .person-renamed[data-tip]:focus-visible::after {
+.person-renamed[data-tip]:hover::after, .person-renamed[data-tip]:focus::after {
   content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); z-index: 50; white-space: nowrap;
   padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg, #fff); font-weight: 500; font-size: 12px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }
