@@ -215,3 +215,55 @@ def test_invalid_inputs(kwargs):
     base.update(kwargs)
     with pytest.raises(ValueError):
         required_agents_a(**base)
+
+
+# ---------------------------------------------------------------------------
+# Round 4
+# ---------------------------------------------------------------------------
+
+def test_erlang_a_can_need_more_agents_than_erlang_c_when_patience_is_short():
+    # R4-8: service level = answered within T / ALL offered, so callers who hang up before the
+    # threshold count as misses. With patience shorter than the threshold Erlang A can need MORE
+    # agents than Erlang C (Help and ARCHITECTURE say so).
+    # 100 calls / 30 min, AHT 120 s (6.67 Erlangs), 95% in 60 s, patience 5 s: C 10, A 11
+    # (Erlang A's service level at 10 agents is 94.22% < 95%).
+    c = required_agents(100, 120, 1800, 0.95, 60)
+    a_ = required_agents_a(100, 120, 1800, 0.95, 60, 5)
+    assert (c.agents, a_.agents) == (10, 11)
+    assert erlang_a(10, a_.traffic, 120, 5, 60).service_level == pytest.approx(0.9422, abs=5e-5)
+    # 2,000 calls / 30 min, AHT 30 s, 95% in 20 s, patience 0.5 s: C 37, A 39.
+    assert required_agents(2000, 30, 1800, 0.95, 20).agents == 37
+    assert required_agents_a(2000, 30, 1800, 0.95, 20, 0.5).agents == 39
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_requirement_search_matches_a_linear_scan(seed):
+    # R4-7 changed the search (first guess = Erlang C's answer, gallop either way, memoised):
+    # it must still return the smallest number of agents meeting every target.
+    import random
+
+    rnd = random.Random(seed)
+    for _ in range(60):
+        calls, aht = rnd.uniform(1, 800), rnd.uniform(20, 900)
+        sl, t = rnd.uniform(0.5, 0.95), rnd.choice([0.0, 10.0, 20.0, 60.0])
+        patience = rnd.choice([0.5, 5.0, 30.0, 120.0, 600.0, 1e6])
+        occ = rnd.choice([0.7, 0.85, 1.0])
+        ab = rnd.choice([None, 0.01, 0.05, 0.2])
+        got = required_agents_a(calls, aht, 1800, sl, t, patience, ab, occ).agents
+        a = calls * aht / 1800
+        n = 1
+        while True:
+            r = erlang_a(n, a, aht, patience, t, with_asa=False)
+            if r.service_level >= sl and r.occupancy <= occ + 1e-12 and (ab is None or r.prob_abandon <= ab):
+                break
+            n += 1
+        assert got == n, (calls, aht, sl, t, patience, occ, ab)
+
+
+def test_asa_can_be_skipped_without_changing_anything_else():
+    full = erlang_a(21, 18.0, 300, 120, 20)
+    lite = erlang_a(21, 18.0, 300, 120, 20, with_asa=False)
+    assert math.isnan(lite.asa_seconds) and math.isfinite(full.asa_seconds)
+    assert (lite.service_level, lite.prob_abandon, lite.occupancy) == (full.service_level, full.prob_abandon, full.occupancy)
+    r = required_agents_a(1200, 300, 3600, 0.8, 20, 120, with_asa=False)
+    assert math.isnan(r.asa_seconds) and r.agents == required_agents_a(1200, 300, 3600, 0.8, 20, 120).agents

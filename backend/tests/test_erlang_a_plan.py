@@ -191,3 +191,33 @@ def test_large_interval_plan_is_fast():
     assert time.perf_counter() - t < 20
     assert all(v is None or 0 <= v <= 100 for k, v in row(res, AB_ROWS[0]).items() if k != "metric")
     assert erlang_mod.MAX_AGENTS == 10_000
+
+
+def test_erlang_a_costs_at_most_about_twice_erlang_c():
+    # R4-7 perf budget: 26 weeks of 24 half-hours a day with no two intervals alike (cold
+    # caches). Erlang A used to take ~10x Erlang C (ASA integrals computed and thrown away);
+    # measured 2.2-2.4x after the fix (two queue evaluations per interval are the floor of an
+    # exact search). The budget allows 3x for noisy machines.
+    import time
+
+    ts = {"voice_forecast": [{"date": iso(MON + dt.timedelta(days=k)), "interval": f"{8 + j // 2:02d}:{30 * (j % 2):02d}",
+                              "volume": 300 + (k * 24 + j) % 200 + 0.137 * k, "aht_sec": 300}
+                             for k in range(26 * 7) for j in range(24)]}
+    c_set = {"shrinkage_pct": 0.3, "occupancy_cap_voice": 0.85, "interval_minutes": 30}
+    a_set = {**c_set, "queue_model_voice": "erlang_a", "patience_sec_voice": 120, "max_abandon_rate_voice": 0.05}
+
+    def timed(s):
+        best = float("inf")
+        for _ in range(2):
+            cache.clear()
+            erlang_mod._erlang_a_cached.cache_clear()
+            erlang_mod._required_agents_a.cache_clear()
+            erlang_mod._B_LISTS.clear()
+            erlang_mod._LAST_ANSWER.clear()
+            t = time.perf_counter()
+            compute(PlanInputs(plan=plan(weeks=26), settings_for=lambda d: s, timeseries=ts), "week")
+            best = min(best, time.perf_counter() - t)
+        return best
+
+    tc, ta = timed(c_set), timed(a_set)
+    assert ta <= 3.0 * tc, (ta, tc)

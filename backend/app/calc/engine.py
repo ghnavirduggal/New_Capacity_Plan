@@ -966,7 +966,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     qa = erlang_a_params(s, kind)
                     if qa is not None:
                         res = required_agents_a(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1],
-                                                max(occ, 0.05))
+                                                max(occ, 0.05), with_asa=False)   # ASA at Required is not shown
                     else:
                         res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
                     hours = res.agents * ivl_min / 60.0
@@ -2758,11 +2758,13 @@ def _queue_model_meta(ctx: Ctx) -> list[dict] | None:
     return out or None
 
 
-def _erlang_a_at(agents: float, traffic: float, aht: float, sl_sec: float, patience: float) -> tuple[float, float, float]:
+def _erlang_a_at(agents: float, traffic: float, aht: float, sl_sec: float, patience: float,
+                 with_asa: bool = True) -> tuple[float, float, float]:
     """Erlang A (service level, ASA seconds of answered callers, abandon rate) for a
-    fractional number of agents (the fraction is dropped, as for Erlang C)."""
+    fractional number of agents (the fraction is dropped, as for Erlang C). ASA is NaN
+    with ``with_asa=False`` (skips its integral where the caller does not use it)."""
     n = min(int(math.floor(max(agents, 0.0) + 1e-9)), MAX_AGENTS)
-    r = erlang_a(n, traffic, aht, patience, sl_sec)
+    r = erlang_a(n, traffic, aht, patience, sl_sec, with_asa=with_asa)
     return r.service_level, r.asa_seconds, r.prob_abandon
 
 
@@ -2860,7 +2862,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
                 any_a = True
                 sl_v, asa_v, ab_v = _erlang_a_at(agents, traffic, aht, sl_sec, qa[0])
                 num_ab[p] += contacts * ab_v
-                num_ab_req[p] += contacts * _erlang_a_at(agents_req, traffic, aht, sl_sec, qa[0])[2]
+                num_ab_req[p] += contacts * _erlang_a_at(agents_req, traffic, aht, sl_sec, qa[0], with_asa=False)[2]
                 ab_w[p] += contacts
             else:
                 sl_v, asa_v = _erlang_at(agents, traffic, aht, sl_sec)
@@ -2930,7 +2932,7 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
                 for i, v in slots.items():
                     if "_patience" in v:
                         sl_v, _asa, ab_v = _erlang_a_at(scheduled.get(i, 0.0) * (1 - shr), v["_traffic"], v["_aht"],
-                                                        v["_sl_seconds"], v["_patience"])
+                                                        v["_sl_seconds"], v["_patience"], with_asa=False)
                         up["Projected Service Level"][i] = sl_v * 100
                         up[ABANDON_ROW][i] = ab_v * 100
                 upper_spec.append(ABANDON_ROW)

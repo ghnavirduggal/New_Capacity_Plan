@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 # Hard ceiling to protect the API from absurd inputs.
 MAX_AGENTS = 10_000
@@ -222,7 +223,7 @@ def _log_sm(x: float, y: float) -> tuple[float, float]:
             term *= y / (x + k)
             s += term
             m += k * term
-            if term * (k + 1) <= _EPS * max(m, s):
+            if term * (k + 1) <= _EPS * (m if m > s else s):
                 return math.log(s), (math.log(m) if m > 0 else -math.inf)
     log_s = math.log(x) + _log_h(x, y)
     # M = (y - x) S + x, both terms positive here (y > x).
@@ -339,10 +340,10 @@ class ErlangAResult:
 def _erlang_b_list(traffic: float, upto: int, start: list[float] | None = None) -> list[float]:
     """Erlang B for 0..upto agents (B(0) = 1), extending ``start`` if given."""
     b = start if start is not None else [1.0]
-    while len(b) <= upto:
-        n = len(b)
-        prev = b[-1]
-        b.append(traffic * prev / (n + traffic * prev))
+    prev, append = b[-1], b.append
+    for n in range(len(b), upto + 1):
+        prev = traffic * prev / (n + traffic * prev)
+        append(prev)
     return b
 
 
@@ -374,9 +375,13 @@ def _erlang_a_core(n: int, a: float, aht: float, patience: float, target_seconds
 
 
 def erlang_a(agents: int, traffic: float, aht_seconds: float, patience_seconds: float,
-             target_seconds: float) -> ErlangAResult:
+             target_seconds: float, with_asa: bool = True) -> ErlangAResult:
     """Erlang A measures for ``agents`` agents facing ``traffic`` Erlangs whose callers
-    hang up after ``patience_seconds`` on average (exponential patience)."""
+    hang up after ``patience_seconds`` on average (exponential patience).
+
+    ``with_asa=False`` skips the ASA integral (the costliest part; ``asa_seconds`` is
+    then NaN) for callers that do not show it. Results are memoised: a plan's intervals
+    repeat the same figures often (the supply and required staffing points, roll-ups)."""
     if patience_seconds <= 0:
         raise ValueError("patience_seconds must be positive")
     if aht_seconds <= 0:
@@ -384,8 +389,33 @@ def erlang_a(agents: int, traffic: float, aht_seconds: float, patience_seconds: 
     n = max(int(agents), 0)
     if n > MAX_AGENTS:
         raise ValueError(f"agents exceeds {MAX_AGENTS}")
-    e_b = _erlang_b_list(traffic, n)[n] if traffic > 0 else 0.0
-    return _erlang_a_core(n, traffic, aht_seconds, patience_seconds, max(target_seconds, 0.0), e_b)
+    return _erlang_a_cached(n, float(traffic), float(aht_seconds), float(patience_seconds),
+                            max(float(target_seconds), 0.0), bool(with_asa))
+
+
+_B_LISTS: dict[float, tuple[float, ...]] = {}
+# Last answer per set of targets: (traffic, agents), the next search's first guess only.
+_LAST_ANSWER: dict[tuple, tuple[float, int]] = {}
+
+
+def _erlang_b(traffic: float, n: int) -> float:
+    """Erlang B(n) for ``traffic``, from a per-traffic table that only grows (tables are
+    replaced, never changed in place, so concurrent calculations cannot see half-built
+    ones)."""
+    t = _B_LISTS.get(traffic)
+    if t is None or len(t) <= n:
+        t = tuple(_erlang_b_list(traffic, max(n + 4, (len(t) * 3) // 2 if t else 0), list(t) if t else None))
+        if len(_B_LISTS) > 8192:
+            _B_LISTS.clear()
+        _B_LISTS[traffic] = t
+    return t[n]
+
+
+@lru_cache(maxsize=65536)
+def _erlang_a_cached(n: int, traffic: float, aht: float, patience: float, target: float,
+                     with_asa: bool) -> ErlangAResult:
+    e_b = _erlang_b(traffic, n) if traffic > 0 else 0.0
+    return _erlang_a_core(n, traffic, aht, patience, target, e_b, with_asa=with_asa)
 
 
 def required_agents_a(
@@ -398,15 +428,28 @@ def required_agents_a(
     max_abandon: float | None = None,
     max_occupancy: float = 1.0,
     min_agents: int = 0,
+    with_asa: bool = True,
 ) -> ErlangAResult:
     """Smallest number of agents meeting the service-level target, the abandon target
     (``max_abandon``, a fraction; None = no target) and the occupancy cap, under Erlang A.
 
     Each test passes from some number of agents upwards (service level rises, abandon
-    and occupancy fall as agents are added), so the answer is found by galloping up
-    from a lower bound and bisecting. Lower bound: answered calls >= SL target x offered
-    and answered workload <= cap x agents, so N >= offered load x SL target / cap.
+    and occupancy fall as agents are added), so the answer is found by galloping from a
+    first guess (the Erlang C answer, usually within a few agents) and bisecting. Lower
+    bound: answered calls >= SL target x offered and answered workload <= cap x agents,
+    so N >= offered load x SL target / cap. ``with_asa=False`` leaves the ASA of the
+    answer out (NaN): the plan engine never shows it. Memoised on the arguments.
     """
+    return _required_agents_a(float(calls), float(aht_seconds), float(interval_seconds), float(sl_target),
+                              float(sl_seconds), float(patience_seconds),
+                              None if max_abandon is None else float(max_abandon), float(max_occupancy),
+                              int(min_agents), bool(with_asa))
+
+
+@lru_cache(maxsize=65536)
+def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float, sl_target: float, sl_seconds: float,
+                       patience_seconds: float, max_abandon: float | None, max_occupancy: float, min_agents: int,
+                       with_asa: bool) -> ErlangAResult:
     if not 0 < sl_target < 1:
         raise ValueError("sl_target must be between 0 and 1 (exclusive)")
     if not 0 < max_occupancy <= 1:
@@ -422,33 +465,55 @@ def required_agents_a(
     if a == 0:
         return ErlangAResult(max(0, min_agents), 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
 
-    b: list[float] = [1.0]
-
     def ok(n: int) -> bool:
-        _erlang_b_list(a, n, b)
-        r = _erlang_a_core(n, a, aht_seconds, patience_seconds, sl_seconds, b[n], with_asa=False)
+        r = _erlang_a_cached(n, a, aht_seconds, patience_seconds, sl_seconds, False)
         return (r.service_level >= sl_target and r.occupancy <= max_occupancy + 1e-12
                 and (max_abandon is None or r.prob_abandon <= max_abandon))
 
-    lo = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
-    if lo > MAX_AGENTS:
+    floor_n = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
+    if floor_n > MAX_AGENTS:
         raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
-    if ok(lo):
-        hi = lo
+    # First guess (it only speeds the search up; the answer is the same whatever the
+    # guess): the last answer for the same targets scaled by the traffic (consecutive
+    # intervals of a plan differ a little), else Erlang C's answer (closed form).
+    key = (aht_seconds, interval_seconds, sl_target, sl_seconds, patience_seconds, max_abandon, max_occupancy)
+    last = _LAST_ANSWER.get(key)
+    if last is not None and last[0] > 0:
+        guess = int(round(last[1] * a / last[0]))
     else:
-        step = 1
-        while True:                            # lo fails
+        try:
+            guess = required_agents(calls, aht_seconds, interval_seconds, sl_target, sl_seconds, max_occupancy).agents
+        except ValueError:
+            guess = MAX_AGENTS
+    guess = min(max(guess, floor_n), MAX_AGENTS)
+    if ok(guess):
+        hi, step = guess, 1
+        while True:                            # hi passes: gallop down to a failing lo
+            lo = hi - step
+            if lo < floor_n:
+                lo = floor_n - 1               # below the bound nothing passes
+                break
+            if not ok(lo):
+                break
+            hi, step = lo, step * 2
+    else:
+        lo, step = guess, 1
+        while True:                            # lo fails: gallop up to a passing hi
             hi = min(lo + step, MAX_AGENTS)
             if ok(hi):
                 break
             if hi == MAX_AGENTS:
                 raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
             lo, step = hi, step * 2
-        while hi - lo > 1:                     # lo fails, hi passes
-            mid = (lo + hi) // 2
-            if ok(mid):
-                hi = mid
-            else:
-                lo = mid
-    _erlang_b_list(a, hi, b)
-    return _erlang_a_core(hi, a, aht_seconds, patience_seconds, sl_seconds, b[hi])
+    while hi - lo > 1:                         # lo fails (or is below the bound), hi passes
+        mid = (lo + hi) // 2
+        if ok(mid):
+            hi = mid
+        else:
+            lo = mid
+    if len(_LAST_ANSWER) > 4096:
+        _LAST_ANSWER.clear()
+    _LAST_ANSWER[key] = (a, hi)
+    # Memoised: without ASA this is the result ok(hi) computed, and the plan engine's
+    # abandon rate at the required staffing finds it again.
+    return _erlang_a_cached(hi, a, aht_seconds, patience_seconds, sl_seconds, with_asa)
