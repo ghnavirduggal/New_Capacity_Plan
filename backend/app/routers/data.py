@@ -18,7 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
 
 from .. import domain, dq
-from ..access import access, visible_rows
+from ..access import access, access_for, visible_rows
 from ..calc.loader import make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -382,7 +382,7 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db)) -> dict:
     # Tenant-wide file: other business areas' rows are left out, personal details
     # blanked for people without planner rights in the row's business area.
-    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access(db.principal), HEADCOUNT_BA_FIELDS)
+    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access_for(db), HEADCOUNT_BA_FIELDS)
     return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
 
 
@@ -452,7 +452,7 @@ ROSTER_BA_FIELDS = ("Business Area", "business_area")
 
 @router.get("/api/forecast/roster")
 def get_roster(db: Db = Depends(get_db)) -> dict:
-    acc = access(db.principal)
+    acc = access_for(db)
     wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
     long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
     return {"wide": wide, "long": long, "pii_hidden": h1 or h2}

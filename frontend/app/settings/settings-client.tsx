@@ -7,6 +7,7 @@ import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } fro
 import FeedsSettings from "./FeedsSettings";
 import NotificationPrefs from "./NotificationPrefs";
 import PeopleSettings from "./PeopleSettings";
+import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
@@ -1514,6 +1515,7 @@ export default function SettingsClient({
       <section id="settings-people" className="section gauravi settings-block">
         <h2>People &amp; access</h2>
         <PeopleSettings />
+        <ViewerColumnsSettings />
       </section>
 
       <section id="settings-notifications" className="section gauravi settings-block">

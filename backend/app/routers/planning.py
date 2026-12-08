@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import notify
-from ..access import access, mask_row
+from ..access import access, mask_row, tenant_visible_columns
 from ..calc import engine
 from ..calc.engine import INPUT_METRICS, compute
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
@@ -493,8 +493,9 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     rows = load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
     if name == "emp" and rows and not _can_write_plan(db, plan_id):
-        # Viewers see the plan roster without personal details (names, employee ids, managers).
-        masked = [mask_row(r) if isinstance(r, dict) else r for r in rows]
+        # Viewers see only allow-listed roster columns (access.is_visible_column), RA-13.
+        extra = tenant_visible_columns(db)
+        masked = [mask_row(r, extra) if isinstance(r, dict) else r for r in rows]
         return {"rows": masked, "pii_hidden": masked != rows}
     return {"rows": rows}
 
@@ -1708,7 +1709,8 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streamin
         sheets.append((f"COST ({cost['currency']})", cost["rows"]))
     extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
     if isinstance(extra["emp"], list) and not _can_write_plan(db, pid):
-        extra["emp"] = [mask_row(r) if isinstance(r, dict) else r for r in extra["emp"]]
+        visible_cols = tenant_visible_columns(db)
+        extra["emp"] = [mask_row(r, visible_cols) if isinstance(r, dict) else r for r in extra["emp"]]
     sheets += [(k.upper(), v) for k, v in extra.items() if isinstance(v, list) and v]
     for i, (title, rows) in enumerate(sheets):
         sheet = ws if i == 0 else wb.create_sheet(title[:31])

@@ -8,8 +8,9 @@ import re
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..access import BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMNS_KIND, clean_extra_columns
 from ..db import Db, get_db
-from ..store import text
+from ..store import ds_get_obj, ds_put, text
 
 router = APIRouter()
 
@@ -141,3 +142,36 @@ def deactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict
 def reactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     """Allow sign-in again; roles come back from the identity provider at the next sign-in."""
     return _set_active(db, _user_id(payload), True)
+
+
+# ---------------------------------------------------------------------------- tenant admin: columns visible to viewers
+
+@router.get("/api/settings/viewer-columns")
+def get_viewer_columns(db: Db = Depends(get_db)) -> dict:
+    """Roster / headcount columns shown to viewers and recruiters: the built-in allow-list
+    (fields the calculation uses) plus the extra columns a tenant administrator added.
+    Every other column is hidden from them."""
+    cols = clean_extra_columns(ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns"))[0]
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": bool(row and row["ok"])}
+
+
+@router.post("/api/settings/viewer-columns")
+def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+    """Tenant administrators only. Column names that hold personal details (names, employee
+    ids, managers, contact details, dates of birth, ...) cannot be made visible."""
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    if not row or not row["ok"]:
+        raise HTTPException(403, "Only a tenant administrator can change which columns viewers see.")
+    raw = payload.get("columns")
+    if not isinstance(raw, list):
+        raise HTTPException(422, "columns must be a list of column names")
+    ok, refused = clean_extra_columns(raw)
+    if refused:
+        raise HTTPException(422, "These columns hold personal details and stay hidden from viewers and recruiters: "
+                                 + ", ".join(refused[:20]))
+    if len(ok) > MAX_EXTRA_COLUMNS:
+        raise HTTPException(422, f"At most {MAX_EXTRA_COLUMNS} extra columns")
+    ds_put(db, VIEWER_COLUMNS_KIND, "global", {"columns": ok})
+    db.activity("changed the columns visible to viewers", "settings", payload={"scope": "global", "columns": ok})
+    return {"columns": ok, "built_in": BUILT_IN_VISIBLE, "can_edit": True}

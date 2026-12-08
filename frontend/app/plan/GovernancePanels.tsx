@@ -462,7 +462,7 @@ export function HistoryPanel({ planId }: { planId: number }) {
       <p className="forecast-muted gov-note">
         Who changed what and when. Grid edits show the old and new value; personal what-ifs are not recorded. Pick
         &quot;Reference data&quot; to also see settings and uploads that feed this plan.
-        {data?.pii_hidden ? " Employee names and ids are hidden: you have view-only access to this business area." : ""}
+        {data?.pii_hidden ? " You have view-only access to this business area: employees are numbered and only the roster fields the calculation uses (and any your tenant administrator made visible) are shown." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
       {data ? <HistoryList entries={data.entries} empty="No changes match these filters." /> : <p className="plan-message" role="status">Loading history…</p>}

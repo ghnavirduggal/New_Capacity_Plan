@@ -8,8 +8,8 @@ payloads and turns activity rows back into plain-language entries.
 Personal details: roster entries name the employee (employee id or name) and
 may include personal fields. They are shown only to callers with planner rights
 in the plan's business area; everyone else sees "Employee 1, 2 ..." and only the
-fields the calculation uses (role, FT/PT, status, dates, business area ...;
-access.ROSTER_SAFE_FIELDS), with "(hidden)" for every other field (names,
+fields on the allow-list (role, FT/PT, status, dates, business area ...;
+access.ROSTER_SAFE_FIELDS plus the tenant's extra visible columns), with "(hidden)" for every other field (names,
 managers, supervisors, team leads, contact details, ...).
 """
 
@@ -151,7 +151,7 @@ def _week(p: str) -> str:
     return f"w/c {p}" if p else ""
 
 
-def render(row: dict, can_see_pii: bool) -> dict:
+def render(row: dict, can_see_pii: bool, visible_columns: frozenset[str] = frozenset()) -> dict:
     """One activity row -> {type, summary, details[]} in plain language."""
     payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
     action = str(row.get("action") or "")
@@ -186,7 +186,7 @@ def render(row: dict, can_see_pii: bool) -> dict:
             label = f"{noun} {who}".strip()
             fields = []
             for f in it.get("fields") or []:
-                hide = typ == "roster" and not can_see_pii and not is_safe_roster_field(f.get("field"))
+                hide = typ == "roster" and not can_see_pii and not is_safe_roster_field(f.get("field"), visible_columns)
                 old, new = ("(hidden)", "(hidden)") if hide else (_fmt(f.get("old")), _fmt(f.get("new")))
                 fields.append(f"{f.get('field')} {new}" if it.get("op") == "added" else f"{f.get('field')}: {old} → {new}")
             details.append(f"{label} {it.get('op')}" + (f" ({'; '.join(fields)})" if fields else ""))

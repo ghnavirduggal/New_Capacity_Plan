@@ -98,3 +98,80 @@ def test_raw_previews_only_return_readable_business_areas(env):
     # No scope: only readable roster rows are counted.
     r = c.post("/api/forecast/attrition/raw", headers=BOB, json={"rows": leaver})
     assert r.status_code == 200 and all((w.get("avg_active_fte") or 0) <= 5 for w in r.json()["weekly"])
+
+
+# ---------------------------------------------------------------------------- RA-13: allow-list masking for viewers/recruiters
+
+HR_COLUMNS = ["Employee Number", "Emp No", "Staff Number", "Payroll ID", "Personnel Number", "Worker ID", "HR ID", "Login ID",
+              "Agent Login", "Avaya ID", "Employee Code", "National ID", "Gender", "Salary", "Mail", "Age", "Team"]
+SAFE = {"Language": "French", "Site": "Glasgow", "Hire Date": "2026-01-05", "FTE": 1, "Role": "Agent"}
+
+
+def _hr_row(i=0):
+    row = {"Business Area": "Retail", "BRID": f"B10{i}", "Name": "Jo Doe", **{c: f"secret-{c}-{i}" for c in HR_COLUMNS}, **SAFE,
+           MON: "09:00-17:00"}
+    return row
+
+
+def _hidden_ok(row: dict, extra=()):
+    for c in HR_COLUMNS + ["BRID", "Name"]:
+        assert row.get(c) in ("", None) or c in extra, (c, row.get(c))
+    for k, v in SAFE.items():
+        assert row[k] == v
+    assert row[MON] == "09:00-17:00"
+
+
+def test_viewers_and_recruiters_only_see_allow_listed_columns(env):
+    c = env.c
+    assert c.post("/api/forecast/roster", headers=DAVE, json={"wide": [_hr_row()]}).status_code == 200
+    pid = new_plan(c, ALICE, name="RA-13 plan").json()["id"]
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": [_hr_row()]}).status_code == 200
+    for who in (BOB, RON):
+        body = c.get("/api/forecast/roster", headers=who).json()
+        assert body["pii_hidden"] is True
+        _hidden_ok(body["wide"][0])
+        t = c.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=who).json()
+        assert t["pii_hidden"] is True
+        _hidden_ok(t["rows"][0])
+        assert "secret-" not in json.dumps(t) and "secret-" not in json.dumps(body)
+    # Planners and admins see everything.
+    assert c.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=ALICE).json()["rows"][0]["Payroll ID"] == "secret-Payroll ID-0"
+    assert c.get("/api/forecast/roster", headers=DAVE).json()["wide"][0]["National ID"] == "secret-National ID-0"
+
+    # Excel export as a viewer has the same blanks.
+    from openpyxl import load_workbook
+
+    r = c.post("/api/planning/plan/export", headers=BOB, json={"plan_id": pid})
+    assert r.status_code == 200, r.text
+    wb = load_workbook(io.BytesIO(r.content))
+    emp = wb["EMP"] if "EMP" in wb.sheetnames else next(ws for ws in wb.worksheets if "emp" in ws.title.lower())
+    cells = [str(c_.value) for row in emp.iter_rows() for c_ in row if c_.value is not None]
+    assert not [v for v in cells if "secret-" in v]
+    assert "Glasgow" in cells
+
+    # Change history: a roster edit shows only allow-listed fields to the viewer.
+    edited = dict(_hr_row(), **{"Payroll ID": "secret-new", "Site": "Leeds"})
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": [edited]}).status_code == 200
+    h = c.get(f"/api/planning/plan/history?plan_id={pid}", headers=BOB).json()
+    assert "secret-" not in json.dumps(h) and "Leeds" in json.dumps(h) and h["pii_hidden"] is True
+
+
+def test_tenant_admin_can_add_visible_columns(env):
+    c = env.c
+    assert c.get("/api/settings/viewer-columns", headers=BOB).json()["can_edit"] is False
+    assert c.post("/api/settings/viewer-columns", headers=BOB, json={"columns": ["Team"]}).status_code == 403
+    assert c.post("/api/settings/viewer-columns", headers=ALICE, json={"columns": ["Team"]}).status_code == 403
+    # Personal-detail columns cannot be made visible.
+    r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", "Team Manager", "Employee Name"]})
+    assert r.status_code == 422 and "Team Manager" in r.text
+    r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", " team ", "Gender"]})
+    assert r.status_code == 200 and r.json()["columns"] == ["Team", "Gender"]
+    got = c.get("/api/settings/viewer-columns", headers=DAVE).json()
+    assert got["columns"] == ["Team", "Gender"] and got["can_edit"] is True and got["built_in"]
+    try:
+        row = c.get("/api/forecast/roster", headers=BOB).json()["wide"][0]
+        assert row["Team"] == "secret-Team-0" and row["Gender"] == "secret-Gender-0"
+        _hidden_ok(row, extra=("Team", "Gender"))
+    finally:
+        assert c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": []}).status_code == 200
+    assert c.get("/api/forecast/roster", headers=BOB).json()["wide"][0]["Team"] == ""

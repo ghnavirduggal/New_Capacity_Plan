@@ -353,7 +353,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
             </div>
             {current.piiHidden ? (
               <p className="forecast-muted settings-readonly-note" role="note">
-                Only your business areas are shown. Names, employee IDs and managers are hidden where you have view-only access.
+                Only your business areas are shown. Where you have view-only access, only the columns the calculation uses (and any your tenant administrator made visible) are shown; names, employee IDs, managers and every other column are hidden.
               </p>
             ) : null}
             {demandChart ? (
