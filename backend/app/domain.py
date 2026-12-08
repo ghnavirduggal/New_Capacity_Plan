@@ -41,8 +41,14 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
         if d is None:
             continue
-        weekly = (pick(row, "date", "day") is None and pick(row, "week") is not None) or \
-            str(pick(row, "grain", "_grain") or "").strip().lower() == "week"
+        explicit = str(pick(row, "grain", "_grain") or "").strip().lower()
+        weekly = (pick(row, "date", "day") is None and pick(row, "week") is not None) or explicit == "week"
+        # A row from a month column (or grain = month) is a month total; the engine spreads
+        # it over the month's working days (review RB-6: it used to land on the 1st).
+        monthly = not weekly and ((pick(row, "date", "day", "week") is None and pick(row, "month") is not None)
+                                  or explicit == "month")
+        if monthly:
+            d = d.replace(day=1)
         if weekly:
             # A week is booked on its Monday: a row dated on any other day belongs to the
             # ISO week (Monday to Sunday) containing that date, so Sunday maps to the
@@ -61,6 +67,8 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         ivl = to_hhmm(pick(row, "interval", "time", "interval start", "interval_start"))
         if ivl and not is_bo:
             rec["interval"] = ivl
+        # Each row keeps its own grain, so a dataset can mix daily and monthly rows.
+        rec["_grain"] = "week" if weekly else "month" if monthly else "interval" if rec.get("interval") else "day"
         billable = {k: to_float(pick(row, k, k.replace("_", " "))) for k in ("billable_hours", "billable_fte", "billable_txns")}
         billable = {k: v for k, v in billable.items() if v is not None}
         # A billable-only file must not write volume = 0 over uploaded volume.
@@ -85,7 +93,35 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
                                  "Keep one row per week or add them up in the file. Nothing was saved.")
     if not out:
         raise HTTPException(422, "No rows with a recognisable date were found")
+    # Rows dated in a date column whose dates are all month starts a month or more apart
+    # are monthly totals (Help: "month column or month-start dates").
+    dated = [r for r in out if r["_grain"] == "day"]
+    if len(dated) >= 2 and detect_grain([dt.date.fromisoformat(r["date"]) for r in dated], False) == "month":
+        for r in dated:
+            r["_grain"] = "month"
     return out
+
+
+def _ts_grain_class(r: dict) -> str:
+    g = str(r.get("_grain") or "")
+    return g if g in ("week", "month") else ""
+
+
+def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
+    """Merge volume rows field by field (like :func:`merge_fields`), keyed by date,
+    interval and grain class, so a monthly row dated the 1st and a daily row for the
+    1st are different rows. Stored rows from before rows carried a grain (no
+    ``_grain``) are replaced by any new row for the same date and interval, as before."""
+    new_keys = {(str(r.get("date", "")), str(r.get("interval", ""))) for r in new}
+    kept = [r for r in existing
+            if r.get("_grain") or (str(r.get("date", "")), str(r.get("interval", ""))) not in new_keys]
+    index: dict[tuple, dict] = {}
+    for r in kept:
+        index[(str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r))] = dict(r)
+    for r in new:
+        k = (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r))
+        index[k] = {**index.get(k, {}), **r}
+    return sorted(index.values(), key=lambda r: (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r)))
 
 
 def merge_fields(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:

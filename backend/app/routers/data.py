@@ -326,9 +326,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     gate = dq.start(db, f"ts_{kind}", key, raw)
     rows = domain.normalize_timeseries(kind, raw)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
-    merged = domain.merge_fields(existing, rows, ("date", "interval"))
+    merged = domain.merge_timeseries(existing, rows)
     # Outliers are judged against everything already saved for this scope, even on replace.
-    history = domain.merge_fields(ds_get(db, f"ts_{kind}", key), rows, ("date", "interval")) if mode != "append" else merged
+    history = domain.merge_timeseries(ds_get(db, f"ts_{kind}", key), rows) if mode != "append" else merged
     quality = gate.finish(rows, history)
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})

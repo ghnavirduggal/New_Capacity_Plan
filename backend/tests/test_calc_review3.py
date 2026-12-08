@@ -84,3 +84,91 @@ def test_rb10_blank_cv_is_ten_percent_and_fraction_convention():
     assert planning._cv(None, {}) == (0.10, "default (10%)")
     assert planning._cv(None, {"cv": 0.12})[0] == pytest.approx(0.12)
     assert planning._cv(None, {"cv": 12})[0] == pytest.approx(0.12)   # > 1 read as a percentage
+
+
+# ---- RB-6: monthly volume rows keep their grain ---------------------------------------------
+
+def test_rb6_month_column_row_keeps_month_grain_on_ingest():
+    from app import domain
+
+    out = domain.normalize_timeseries("bo_forecast", [{"month": "2030-02-01", "items": 20000, "sut_sec": 360}])
+    assert out == [{"date": "2030-02-01", "_grain": "month", "items": 20000.0, "sut_sec": 360.0}]
+    days = domain.normalize_timeseries("voice_forecast", [{"date": "2030-02-01", "volume": 5}])
+    assert days[0]["_grain"] == "day"
+    # Month-start dates a month apart in a date column are monthly totals (Help: "month-start dates").
+    months = domain.normalize_timeseries("voice_forecast", [{"date": "2030-02-01", "volume": 5}, {"date": "2030-03-01", "volume": 6}])
+    assert [r["_grain"] for r in months] == ["month", "month"]
+
+
+def test_rb6_merge_keeps_a_monthly_row_and_a_daily_row_on_the_same_date():
+    from app import domain
+
+    day = {"date": "2030-02-01", "_grain": "day", "items": 100.0}
+    month = {"date": "2030-02-01", "_grain": "month", "items": 20000.0}
+    assert len(domain.merge_timeseries([day], [month])) == 2
+    # A stored row from before rows carried a grain is replaced by the new row for that date, as before.
+    legacy = {"date": "2030-02-01", "items": 100.0}
+    assert domain.merge_timeseries([legacy], [month]) == [month]
+    # Same grain, same date: fields are updated in place.
+    assert domain.merge_timeseries([day], [{**day, "items": 7.0}]) == [{**day, "items": 7.0}]
+
+
+BO_S = {"util_bo": 0.85}
+
+
+def test_rb6_single_month_row_spreads_over_the_months_working_days():
+    # 20,000 items x 360 s / 3600 = 2,000 h / 0.85 = 2,352.94 productive h / 0.7 = 3,361.34 h.
+    # February 2030 has 20 working weekdays (Fri 1st .. Thu 28th): 168.07 h a day.
+    # Full February week: 5 x 168.07 / 40 = 21.01 FTE; week of Mon 28 Jan holds Fri 1 Feb only: 168.07 / 40 = 4.20.
+    # (Before: 84.03 FTE in the week of 28 Jan and 0 in every February week.)
+    ts = {"bo_forecast": [{"date": "2030-02-01", "_grain": "month", "items": 20000, "sut_sec": 360}]}
+    res = compute(inputs(plan("Volume Based", weeks=9), BO_S, timeseries=ts))
+    req = row(res, "upper", "FTE Required @ Forecast Volume")
+    assert req["2030-01-28"] == pytest.approx(3361.34 / 20 / 40, abs=0.01)
+    for wk in ("2030-02-04", "2030-02-11", "2030-02-18"):
+        assert req[wk] == pytest.approx(3361.34 / 20 * 5 / 40, abs=0.01)
+    assert req["2030-01-21"] == 0
+    assert row(res, "fw", "Forecast")["2030-02-04"] == pytest.approx(5000)   # 20,000 / 20 days x 5
+
+
+def test_rb6_daily_rows_mixed_with_monthly_rows():
+    # W0 (7-11 Jan): 1,000 items a day -> 5,000 x 0.1 h / 0.85 / 0.7 / 40 = 21.01 FTE.
+    # March 2030 has 21 weekdays: 20,000 items -> 3,361.34 h / 21 = 160.06 h a day; week of 4 Mar = 5 days
+    # -> 800.32 / 40 = 20.01 FTE. February rows as above (21.01 a full week).
+    rows = [{"date": iso(MON + i * DAY), "_grain": "day", "items": 1000, "sut_sec": 360} for i in range(5)]
+    rows += [{"date": "2030-02-01", "_grain": "month", "items": 20000, "sut_sec": 360},
+             {"date": "2030-03-01", "_grain": "month", "items": 20000, "sut_sec": 360}]
+    res = compute(inputs(plan("Volume Based", weeks=9), BO_S, timeseries={"bo_forecast": rows}))
+    req = row(res, "upper", "FTE Required @ Forecast Volume")
+    assert req[iso(MON)] == pytest.approx(21.01, abs=0.01)
+    assert req["2030-01-14"] == 0
+    assert req["2030-02-11"] == pytest.approx(21.01, abs=0.01)
+    assert req["2030-03-04"] == pytest.approx(3361.34 / 21 * 5 / 40, abs=0.01)
+    assert res["meta"]["demand_grain"] == "day"
+
+
+# ---- RB-5: billable columns read at their own grain -------------------------------------------
+
+def test_rb5_daily_fte_rows_are_a_level_not_summed():
+    # Five daily rows of 10 billable FTE (Mon-Fri W0): 10 FTE x 8 h a day = 80 h x 5 = 400 h = 10 FTE for the
+    # week; with 30 % shrinkage FTE Required = 10 / 0.7 = 14.29 (before: 50 and 71.43).
+    rows = [{"date": iso(MON + i * DAY), "_grain": "day", "billable_fte": 10} for i in range(5)]
+    res = compute(inputs(plan("FTE Based", weeks=2), timeseries={"bo_forecast": rows}))
+    assert row(res, "fw", "Billable FTE Required")[iso(MON)] == pytest.approx(10)
+    assert row(res, "upper", "FTE Required (#)")[iso(MON)] == pytest.approx(14.29, abs=0.01)
+    assert row(res, "upper", "FTE Required (#)")[iso(W[1])] == 0
+
+
+def test_rb5_monthly_billable_hours_spread_over_the_month():
+    # 1,600 billable hours for February 2030 (20 working days): 80 h a day.
+    # Full Feb week: 400 h / 40 = 10 FTE; week of 28 Jan (Fri 1 Feb only) = 80 / 40 = 2 FTE.
+    # Month view: January 0, February 1,600 / (20 days x 8 h) = 10 FTE (before: Jan 8.42, Feb 2.0).
+    rows = [{"date": "2030-02-01", "_grain": "month", "billable_hours": 1600}]
+    inp = inputs(plan("Billable Hours Based", weeks=9), timeseries={"bo_forecast": rows})
+    wk = compute(inp)
+    assert row(wk, "upper", "Billable FTE Required (#)")["2030-01-28"] == pytest.approx(2.0)
+    assert row(wk, "upper", "Billable FTE Required (#)")["2030-02-11"] == pytest.approx(10.0)
+    mo = compute(inp, grain="month")
+    assert row(mo, "upper", "Billable FTE Required (#)")["2030-01-01"] == 0
+    assert row(mo, "upper", "Billable FTE Required (#)")["2030-02-01"] == pytest.approx(10.0)
+    assert row(mo, "fw", "Billable Hours")["2030-02-01"] == pytest.approx(1600)

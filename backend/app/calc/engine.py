@@ -450,15 +450,37 @@ def _ts_rows(ctx: Ctx, channel: str, which: str) -> list[dict]:
     return ctx.inputs.timeseries.get(f"{channel_kind(channel)}_{which}") or []
 
 
-def _rows_by_grain(rows: list[dict]) -> tuple[str, list[tuple[dt.date, str | None, dict]]]:
+GRAIN_ORDER = ("interval", "day", "week", "month")
+
+
+def _rows_by_grain(rows: list[dict]) -> tuple[str, list[tuple[dt.date, str | None, dict, str]]]:
+    """Rows with their date, interval and OWN grain (review RB-6).
+
+    Uploads store ``_grain`` per row (month column -> month, week -> week, interval,
+    else day), so one dataset can mix daily and monthly rows. Rows stored before that
+    (no ``_grain``) fall back to one grain guessed for the whole dataset. Returns the
+    finest grain present (for the page's demand-grain note) and the rows.
+    """
     parsed = []
     for row in rows:
         d = to_date(pick(row, "date", "week", "month", "day", "start_date"))
         if d is None:
             continue
         parsed.append((d, to_hhmm(pick(row, "interval", "time", "interval_start", "start_time")), row))
-    grain = _grain_hint(rows) or detect_grain([p[0] for p in parsed], any(p[1] for p in parsed))
-    return grain, parsed
+    legacy = [p for p in parsed if str(p[2].get("_grain") or "") not in GRAIN_ORDER]
+    fallback = (_grain_hint([p[2] for p in legacy]) or detect_grain([p[0] for p in legacy], any(p[1] for p in legacy))) \
+        if legacy else "day"
+    out = []
+    for d, ivl, row in parsed:
+        g = str(row.get("_grain") or "")
+        if g not in GRAIN_ORDER:
+            g = fallback
+        if g == "interval" and not ivl:
+            g = "day"
+        out.append((d, ivl, row, g))
+    grains = {p[3] for p in out}
+    grain = next((g for g in GRAIN_ORDER if g in grains), fallback)
+    return grain, out
 
 
 # ---------------------------------------------------------------------------
@@ -637,10 +659,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
         if kind == "bo":
             dem.bo_model = bo_mode
         for which in ("forecast", "actual", "tactical"):
-            grain, rows = _rows_by_grain(_ts_rows(ctx, channel, which))
+            ds_grain, rows = _rows_by_grain(_ts_rows(ctx, channel, which))
             if which == "forecast" and rows:
-                dem.grain_in = dem.grain_in or grain
-            for d, ivl, row in rows:
+                dem.grain_in = dem.grain_in or ds_grain
+            for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
                 vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
                 aht = to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None)
@@ -773,58 +795,94 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
 
 
 def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
-    """Billable Hours / FTE Based / FTE Billable Transaction: weekly planner inputs."""
+    """Billable Hours / FTE Based / FTE Billable Transaction: weekly planner inputs, or
+    the billable columns of the volume upload read at each row's own grain (RB-5).
+
+    Uploaded hours and transactions are flows: a week or month row is spread over its
+    working days and days are summed. FTE is a level: a row is converted to hours with
+    the paid hours of its own period (day: FT hours / working days; week: FT hours;
+    month: paid hours of the month; interval: the interval's length), then spread, so
+    five daily rows of 10 FTE are 10 FTE for the week, not 50. A typed weekly value
+    replaces the upload for that week and is spread evenly over its working days.
+    """
+    workdays = ctx.workdays()
+    if ctx.ptype == "Billable Hours Based":
+        daily = _billable_daily(ctx, ("billable_hours", "hours", "volume"), "flow")
+    elif ctx.ptype == "FTE Based":
+        daily = _billable_daily(ctx, ("billable_fte", "fte", "fte_required"), "fte")
+    else:
+        daily = _billable_daily(ctx, ("billable_txns", "txns", "transactions", "items", "volume"), "flow")
     for w in ctx.span.weeks:
         s = ctx.settings(w)
+        wk = [w + dt.timedelta(days=i) for i in range(7)]
         shr_ov = ctx.override("fw", "Shrinkage", w)
-        # Typed as a percentage, like every other % row in the grid (1 means 1%).
-        shr = min(max(shr_ov / 100.0, 0.0), 0.95) if shr_ov is not None else ctx.shrink(w)
+        # Typed as a percentage, like every other % row in the grid (1 means 1%); the
+        # what-if shrinkage dial moves a typed week too (review RB-15).
+        if shr_ov is not None:
+            shr = min(max(shr_ov / 100.0 + ctx.wf("shrink_delta", w) / 100.0, 0.0), 0.95)
+        else:
+            shr = ctx.shrink(w)
         training = to_float(ctx.override("fw", "Training", w), 0.0) or 0.0
-        weekly_prod_hours = 0.0
+        data = {d: daily[d] for d in wk if d in daily}
         if ctx.ptype == "Billable Hours Based":
             hours = to_float(ctx.override("fw", "Billable Hours", w), None)
-            if hours is None:
-                hours = _weekly_ts_sum(ctx, w, ("billable_hours", "hours", "volume"))
-            weekly_prod_hours = hours or 0.0
-            dem.fw_day.setdefault("Billable Hours", {})[w] = weekly_prod_hours
+            per_day = spread(ctx, w, "week", hours, workdays) if hours is not None else data
+            for d, h in per_day.items():   # a flow: kept per day, summed at any grain
+                dem.fw_sum("Billable Hours", d, h)
         elif ctx.ptype == "FTE Based":
             fte = to_float(ctx.override("fw", "Billable FTE Required", w), None)
-            if fte is None:
-                fte = _weekly_ts_sum(ctx, w, ("billable_fte", "fte", "fte_required"))
-            weekly_prod_hours = (fte or 0.0) * ctx.ft_hours
-            dem.fw_day.setdefault("Billable FTE Required", {})[w] = fte or 0.0
+            per_day = spread(ctx, w, "week", fte * ctx.ft_hours, workdays) if fte is not None else data
+            dem.fw_day.setdefault("Billable FTE Required", {})[w] = sum(per_day.values()) / ctx.ft_hours
         else:  # FTE Based Billable Transaction
             txns = to_float(ctx.override("fw", "Billable Txns", w), None)
-            if txns is None:
-                txns = _weekly_ts_sum(ctx, w, ("billable_txns", "txns", "transactions", "items", "volume"))
+            per_txn = spread(ctx, w, "week", txns, workdays) if txns is not None else data
             sut = to_float(ctx.override("fw", "AHT/SUT", w), None) or default_aht(s, ctx.channels[0] if ctx.channels else "")
             eff_raw = to_float(ctx.override("fw", "Efficiency", w), 85.0) or 85.0
             eff = min(max(eff_raw / 100.0 if eff_raw > 1.5 else eff_raw, 0.05), 1.5)
-            weekly_prod_hours = (txns or 0.0) * sut / 3600.0 / max(eff, 0.05)
-            dem.fw_day.setdefault("Billable Txns", {})[w] = txns or 0.0
+            per_day = {d: v * sut / 3600.0 / max(eff, 0.05) for d, v in per_txn.items()}
+            for d, v in per_txn.items():
+                dem.fw_sum("Billable Txns", d, v)
             dem.fw_day.setdefault("AHT/SUT", {})[w] = sut
             dem.fw_day.setdefault("Efficiency", {})[w] = eff * 100
-        weekly_prod_hours *= ctx.vol_mult(w) * ctx.aht_mult(w)
-        weekly_prod_hours += training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
+        mult = ctx.vol_mult(w) * ctx.aht_mult(w)
+        extra = training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
+        per_day = {d: h * mult for d, h in per_day.items()}
+        for d, h in spread(ctx, w, "week", extra, workdays).items():
+            per_day[d] = per_day.get(d, 0.0) + h
         dem.fw_day.setdefault("Shrinkage", {})[w] = shr * 100
         dem.fw_day.setdefault("Training", {})[w] = training
-        for d, h in spread(ctx, w, "week", weekly_prod_hours, ctx.workdays()).items():
+        for d, h in per_day.items():
+            if not h:
+                continue
             dem.add(dem.prod_hours, d, h)
             dem.add(dem.total_hours, d, h / (1 - shr))
 
 
-def _weekly_ts_sum(ctx: Ctx, w: dt.date, names: tuple[str, ...]) -> float | None:
-    total, found = 0.0, False
+def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str) -> dict[dt.date, float]:
+    """Billable column of the forecast upload as a per-day series at each row's grain.
+    ``kind`` "flow" (hours, transactions: spread and summed) or "fte" (a level: FTE x
+    paid hours of the row's period, returned as hours)."""
+    out: dict[dt.date, float] = {}
     for channel in ctx.channels:
-        grain, rows = _rows_by_grain(_ts_rows(ctx, channel, "forecast"))
-        for d, _ivl, row in rows:
-            if monday(d) != w:
-                continue
+        workdays = ctx.workdays(channel)
+        _g, rows = _rows_by_grain(_ts_rows(ctx, channel, "forecast"))
+        for d, _ivl, row, grain in rows:
             v = to_float(pick(row, *names))
-            if v is not None:
-                total += v
-                found = True
-    return total if found else None
+            if v is None:
+                continue
+            start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+            if kind == "fte":
+                if grain == "interval":
+                    v *= int(to_float(ctx.settings(start).get("interval_minutes"), 30) or 30) / 60.0
+                elif grain == "day":
+                    v *= ctx.day_hours(start)
+                elif grain == "week":
+                    v *= ctx.ft_hours
+                else:
+                    v *= ctx.month_paid_hours([start.replace(day=i + 1) for i in range(days_in_month(start))])
+            for day, x in spread(ctx, start, "day" if grain == "interval" else grain, v, workdays).items():
+                out[day] = out.get(day, 0.0) + x
+    return out
 
 
 def _fte_demand(ctx: Ctx, dem: Demand) -> None:
@@ -1648,7 +1706,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     fw: dict[str, dict[str, Any]] = {}
     for metric, bucket in dem.fw_day.items():
         if ptype == "Volume Based" or metric in ("Billable Hours", "Billable Txns"):
-            fw[metric] = _sum(bucket, ids, grain) if ptype == "Volume Based" else _from_weekly(bucket, ids, grain, how="sum")
+            fw[metric] = _sum(bucket, ids, grain)   # day-keyed flows
         else:
             fw[metric] = _from_weekly(bucket, ids, grain, how="mean")
     for metric, bucket in dem.fw_avg.items():
