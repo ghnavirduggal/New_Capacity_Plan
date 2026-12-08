@@ -15,7 +15,8 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
@@ -33,8 +34,8 @@ from ..calc.supply_model import (
     validate_supply_settings,
 )
 from ..calc.util import canon_channel, monday, pick, to_date, to_float
-from ..db import Db, get_db
-from ..security import ROLE_PLANNER, require_role
+from ..db import Db, active_viewer, get_db
+from ..security import ROLE_PLANNER, Principal, require_role
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter()
@@ -744,11 +745,16 @@ def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depen
 # ---------------------------------------------------------------------------
 
 @router.post("/api/forecast/ingest/original")
-async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
+async def ingest_original(request: Request, file: UploadFile, _principal: Principal = Depends(active_viewer)) -> dict:
+    """Parse an uploaded spreadsheet into rows. The body is capped by the ASGI middleware
+    (MAX_UPLOAD_BYTES) before anything is spooled, the caller is checked with a short
+    database transaction that is released before parsing (no pooled connection is held
+    while a large file is parsed), and the CPU-bound parse runs in a worker thread so
+    other requests are not blocked (round-3 review RA-6/RA-7)."""
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".csv")):
         raise HTTPException(415, "Only .xlsx and .csv files are accepted")
-    limit = 10 * 1024 * 1024
+    limit = request.app.state.settings.max_upload_bytes
     data = bytearray()
     while chunk := await file.read(64 * 1024):
         data += chunk
@@ -756,4 +762,5 @@ async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
             raise HTTPException(413, "File too large")
     from ..fileparse import parse_table
 
-    return {"rows": parse_table(bytes(data), "csv" if name.endswith(".csv") else "xlsx")}
+    rows = await run_in_threadpool(parse_table, bytes(data), "csv" if name.endswith(".csv") else "xlsx")
+    return {"rows": rows}

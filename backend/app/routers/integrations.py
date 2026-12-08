@@ -168,16 +168,17 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
     options: dict = {"mode": mode}
     scope_in: dict = {"business_area": business_area, "sub_business_area": sub_business_area, "channel": channel, "site": site}
     mapping: dict = {}
+    # Parsing is CPU-bound: keep it off the event loop (RA-7).
     if fmt:
-        rows = parse_table(body, fmt)
+        rows = await run_in_threadpool(parse_table, body, fmt)
     else:
         try:
-            doc = json.loads(body or b"{}")
+            doc = await run_in_threadpool(json.loads, body or b"{}")
         except ValueError:
             raise HTTPException(422, "Body must be JSON (or send a file with ?format=csv|json|xlsx)") from None
         if not isinstance(doc, dict):
             raise HTTPException(422, "JSON body must be an object with 'rows'")
-        rows = as_rows(doc.get("rows"))
+        rows = await run_in_threadpool(as_rows, doc.get("rows"))
         if isinstance(doc.get("scope"), dict):
             scope_in = doc["scope"]
         options = {"mode": doc.get("mode") or mode, "default_shrinkage_pct": doc.get("default_shrinkage_pct")}

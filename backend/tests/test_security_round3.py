@@ -158,3 +158,97 @@ def test_send_email_never_logs_in_over_plain_smtp(monkeypatch):
     s.smtp_username = None
     notify.send_email(s, "x@y.test", "s", "b", "")
     assert calls == ["send"]
+
+
+# ---------------------------------------------------------------------------- RA-7 / RA-10: slow work stays off the event loop
+
+def _health_while(app, slow_request) -> tuple[float, int]:
+    """Start ``slow_request`` and, while it runs, time GET /api/health. Returns (health seconds, slow status)."""
+    import asyncio
+    import time as _t
+
+    import httpx
+
+    async def run():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            slow = asyncio.create_task(slow_request(client))
+            await asyncio.sleep(0.3)                          # the slow request is in progress
+            t0 = _t.perf_counter()
+            h = await client.get("/api/health")
+            took = _t.perf_counter() - t0
+            assert h.status_code == 200
+            return took, (await slow).status_code
+
+    return asyncio.run(run())
+
+
+def test_spreadsheet_parsing_does_not_block_other_requests(monkeypatch):
+    import time as _t
+
+    from app import fileparse
+    from app.db import active_viewer
+    from app.security import Principal
+
+    def slow_parse(data, fmt):
+        _t.sleep(1.5)                                          # stands in for a 20 s openpyxl parse
+        return [{"a": 1}]
+
+    monkeypatch.setattr(fileparse, "parse_table", slow_parse)
+    app = _secured().app
+    app.dependency_overrides[active_viewer] = lambda: Principal(subject="v", roles=frozenset({"capacity.viewer@Retail"}))
+    took, code = _health_while(app, lambda cl: cl.post("/api/forecast/ingest/original",
+                                                        files={"file": ("a.csv", b"a,b\n1,2\n", "text/csv")}))
+    assert code == 200
+    assert took < 0.5, f"health waited {took:.2f}s behind the parse"
+
+
+def test_jwks_fetch_does_not_block_other_requests():
+    import time as _t
+
+    app = _secured().app
+
+    def slow_key(_token):
+        _t.sleep(1.5)                                          # a slow identity provider
+        return SimpleNamespace(key=KEY.public_key())
+
+    app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=slow_key)
+    took, code = _health_while(app, lambda cl: cl.get("/api/me", headers=auth(make_token())))
+    assert code == 200
+    assert took < 0.5, f"health waited {took:.2f}s behind the JWKS fetch"
+
+
+def test_jwks_client_has_short_timeout_and_long_cache():
+    v = _secured().app.state.verifier
+    c = TestClient(create_app(Settings(env="production", oidc_issuer=ISSUER, oidc_audience=AUDIENCE,
+                                       oidc_jwks_url="https://idp.example.test/jwks"))).app.state.verifier._jwks
+    assert c.timeout <= 5 and c.jwk_set_cache.lifespan >= 3600
+    assert v is not None
+
+
+def test_cell_and_column_caps():
+    from fastapi import HTTPException
+
+    from app import fileparse
+
+    wide = ",".join(f"c{i}" for i in range(fileparse.MAX_COLUMNS + 1)) + "\n" + ",".join("1" for _ in range(fileparse.MAX_COLUMNS + 1))
+    with pytest.raises(HTTPException) as e:
+        fileparse.parse_table(wide.encode(), "csv")
+    assert e.value.status_code == 413
+    many = "a,b,c,d\n" + "1,2,3,4\n" * (fileparse.MAX_CELLS // 4 + 2)
+    with pytest.raises(HTTPException) as e:
+        fileparse.parse_table(many.encode(), "csv")
+    assert e.value.status_code == 413
+    import io as _io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append([f"c{i}" for i in range(fileparse.MAX_COLUMNS + 5)])
+    buf = _io.BytesIO()
+    wb.save(buf)
+    with pytest.raises(HTTPException) as e:
+        fileparse.parse_table(buf.getvalue(), "xlsx")
+    assert e.value.status_code == 413
+    assert fileparse.parse_table(b"a,b\n1,2\n", "csv") == [{"a": "1", "b": "2"}]

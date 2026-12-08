@@ -34,6 +34,8 @@ ROLE_ADMIN = "capacity.admin"
 # Same order as app.role_rank() in the database (migration 003).
 _ROLE_RANK = {ROLE_VIEWER: 1, ROLE_RECRUITER: 2, ROLE_PLANNER: 3, ROLE_ADMIN: 4}
 
+JWKS_TIMEOUT_SECONDS = 5
+
 _ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 
 
@@ -72,7 +74,11 @@ class TokenVerifier:
         if not settings.oidc_audience:
             raise RuntimeError("OIDC_AUDIENCE must be set: tokens are always checked for this API's audience")
         self.settings = settings
-        self._jwks = jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True) if settings.oidc_jwks_url else None
+        # Short network timeout and a long key cache: a slow or unreachable IdP must not
+        # hold requests for long (RA-10). Verification runs in a worker thread (see
+        # require_role), never on the event loop.
+        self._jwks = (jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True, lifespan=3600, timeout=JWKS_TIMEOUT_SECONDS)
+                      if settings.oidc_jwks_url else None)
 
     def verify(self, token: str) -> Principal:
         if self._jwks is None:
@@ -112,7 +118,10 @@ class TokenVerifier:
 def require_role(role: str) -> Callable[..., Principal]:
     """FastAPI dependency: authenticated principal holding ``role`` or higher."""
 
-    async def dependency(
+    # A plain function: FastAPI runs it in its worker thread pool, so a JWKS fetch
+    # (network I/O when the key cache is cold or an unknown key id arrives) never
+    # blocks the event loop (round-3 review RA-10).
+    def dependency(
         request: Request,
         creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     ) -> Principal:
