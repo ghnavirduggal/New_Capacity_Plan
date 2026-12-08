@@ -170,3 +170,48 @@ def test_preview_curve(client):  # noqa: F811
     assert pts["2030-04-01"]["deflected"] == pytest.approx(300 * 10 / 56, abs=0.01)
     assert pts["2030-05-27"]["pct"] == pytest.approx(15)
     assert client.post("/api/deflection/preview", headers=VIEWER, json={"initiative": {"channel": "Voice"}}).status_code == 422
+
+
+
+@pytest.mark.parametrize("start", ["9999-12-27", "0001-01-01"])
+def test_preview_far_dates_are_a_422_not_a_500(client, start):  # noqa: F811
+    # R4-10
+    r = client.post("/api/deflection/preview", headers=VIEWER, json={"initiative": {
+        "channel": "Voice", "start_date": start, "target_pct": 10, "ramp_weeks": 4}})
+    assert r.status_code == 422 and "Start date must be between" in r.json()["detail"]
+    r = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**BOT, "start_date": start}})
+    assert r.status_code == 422
+
+
+def test_concurrent_saves_keep_both_and_stale_edits_get_409(client, plans):  # noqa: F811
+    # R4-13: two planners save different initiatives at the same moment: both are kept
+    # (the list is read and written under a lock), and an edit made on an out-of-date copy
+    # is refused with 409.
+    import threading
+
+    names = [f"Parallel {k}" for k in range(4)]
+    codes = []
+
+    def save(n):
+        r = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**BOT, "name": n}})
+        codes.append(r.status_code)
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in names]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert codes == [200] * 4
+    listed = client.get("/api/deflection/initiatives", headers=PLANNER, params={"business_area": "DeflBA"}).json()["initiatives"]
+    mine = {i["name"]: i for i in listed if i["name"] in names}
+    assert set(mine) == set(names)
+    first = mine[names[0]]
+    assert first["version"]
+    ok = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**first, "target_pct": 25}})
+    assert ok.status_code == 200
+    stale = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**first, "target_pct": 30}})
+    assert stale.status_code == 409 and "changed by someone else" in stale.json()["detail"]
+    r = client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": first["id"], "version": first["version"]})
+    assert r.status_code == 409
+    for i in mine.values():
+        client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": i["id"]})

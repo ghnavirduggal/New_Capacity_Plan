@@ -33,6 +33,8 @@ type Initiative = {
   shift_pct: number | string;
   shift_aht_sec: number | string | null;
   can_edit?: boolean;
+  /** Changes on every save: sent back so a stale edit is refused (409) instead of lost. */
+  version?: string;
 };
 
 type Point = { week: string; pct: number; deflected?: number; shifted?: number };
@@ -161,7 +163,7 @@ export default function DeflectionSettings() {
   const remove = async (i: Initiative) => {
     if (!i.id || !window.confirm(`Delete '${i.name}'? Plans in ${i.business_area} will stop using it.`)) return;
     try {
-      await apiPost("/api/deflection/initiatives/delete", { id: i.id });
+      await apiPost("/api/deflection/initiatives/delete", { id: i.id, version: i.version });
       notify("success", `Deleted '${i.name}'.`);
       await load();
     } catch (e) {

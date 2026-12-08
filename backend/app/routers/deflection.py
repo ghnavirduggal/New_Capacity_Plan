@@ -13,6 +13,8 @@ edits of a plan). The plan's summary card and the ramp preview are read-only.
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -38,6 +40,24 @@ def _rows_by_ba(db: Db) -> dict[str, tuple[str, list[dict]]]:
         rows = row["rows"] if isinstance(row["rows"], list) else []
         out[norm_key(row["scope_key"])] = (row["scope_key"], [r for r in rows if isinstance(r, dict)])
     return out
+
+
+def _lock(db: Db) -> None:
+    """Serialise initiative changes in this tenant (R4-13): a save or delete reads the
+    business area's list and writes it back whole, so two at once would lose one. The
+    transaction-scoped advisory lock makes the second wait and then read the first's
+    list (READ COMMITTED: each statement sees what committed before it)."""
+    key = int.from_bytes(hashlib.sha256(f"{dfl.KIND}|{db.tenant_id}".encode()).digest()[:8], "big", signed=True)
+    db.one("SELECT pg_advisory_xact_lock(%s)", (key,))
+
+
+def _check_version(hit: dict, sent: Any) -> None:
+    """Optimistic check: the version the client last read must still be the stored one."""
+    if sent in (None, "") or not hit.get("version"):
+        return
+    if str(sent) != str(hit.get("version")):
+        raise HTTPException(409, f"'{text(hit.get('name'), 120)}' was changed by someone else since you opened it. "
+                                 "Reload the list and make your change again.")
 
 
 def _can_write(db: Db, ba: str) -> bool:
@@ -74,6 +94,8 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     init, errors = dfl.validate(raw)
     if errors:
         raise HTTPException(422, "; ".join(errors)[:800])
+    sent_version = raw.get("version") if isinstance(raw, dict) else None
+    _lock(db)
     by_ba = _rows_by_ba(db)
     nk = norm_key(init["business_area"])
     key, rows = by_ba.get(nk, (init["business_area"], []))
@@ -86,6 +108,7 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
         if hit is None:
             continue
         before = hit
+        _check_version(hit, sent_version)
         if other_nk != nk:
             check_dataset_write(db, dfl.KIND, other_key)
             _store(db, other_key, [r for r in other_rows if r.get("id") != init["id"]])
@@ -96,6 +119,7 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     init["created_by_id"] = (before or {}).get("created_by_id") or db.user_id
     init["updated_by_id"] = db.user_id
     init["updated_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    init["version"] = uuid.uuid4().hex[:12]
     _store(db, key, kept + [init])
     calc_before = dfl.calc_view(before) if before else None
     db.activity(f"{'changed' if before else 'added'} deflection initiative '{init['name']}'", "deflection", None,
@@ -108,11 +132,13 @@ def delete_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     iid = text(payload.get("id"), 40)
     if not iid:
         raise HTTPException(422, "id is required")
+    _lock(db)
     for _nk, (key, rows) in _rows_by_ba(db).items():
         hit = next((r for r in rows if r.get("id") == iid), None)
         if hit is None:
             continue
         check_dataset_write(db, dfl.KIND, key)
+        _check_version(hit, payload.get("version"))
         _store(db, key, [r for r in rows if r.get("id") != iid])
         db.activity(f"deleted deflection initiative '{text(hit.get('name'), 120)}'", "deflection", None,
                     {"scope": key, "id": iid, "before": dfl.calc_view(hit)})
@@ -131,7 +157,10 @@ def preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         raise HTTPException(422, "; ".join(errors)[:800])
     start = monday(to_date(init["start_date"]))
     weeks = int(min(max(to_float(payload.get("weeks"), 0) or (init["ramp_weeks"] + 6), 4), 156))
-    curve = dfl.weekly_curve([init], start - dt.timedelta(weeks=1), weeks + 1)
+    try:
+        curve = dfl.weekly_curve([init], start - dt.timedelta(weeks=1), weeks + 1)
+    except OverflowError as e:   # dates are bounded by validate(); never a 500
+        raise HTTPException(422, "Dates out of range.") from e
     vol = max(to_float(payload.get("volume"), 0.0) or 0.0, 0.0)
     pts = []
     for c in curve:

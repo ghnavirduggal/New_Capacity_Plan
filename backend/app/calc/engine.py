@@ -1121,14 +1121,20 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
     month: paid hours of the month; interval: the interval's length), then spread, so
     five daily rows of 10 FTE are 10 FTE for the week, not 50. A typed weekly value
     replaces the upload for that week and is spread evenly over its working days.
+
+    Deflection (multi-channel plans, R4-12): each channel's initiatives remove their
+    share of that channel's part of the work. A channel's part in a week is its share of
+    the uploaded billable hours / FTE / transactions that week; with no upload for the
+    week (typed values only) the channels share the work equally. One channel: all of it.
     """
     workdays = ctx.workdays()
+    by_channel: dict[str, dict[dt.date, float]] = {}
     if ctx.ptype == "Billable Hours Based":
-        daily = _billable_daily(ctx, ("billable_hours", "hours", "volume"), "flow")
+        daily = _billable_daily(ctx, ("billable_hours", "hours", "volume"), "flow", by_channel)
     elif ctx.ptype == "FTE Based":
-        daily = _billable_daily(ctx, ("billable_fte", "fte", "fte_required"), "fte")
+        daily = _billable_daily(ctx, ("billable_fte", "fte", "fte_required"), "fte", by_channel)
     else:
-        daily = _billable_daily(ctx, ("billable_txns", "txns", "transactions", "items", "volume"), "flow")
+        daily = _billable_daily(ctx, ("billable_txns", "txns", "transactions", "items", "volume"), "flow", by_channel)
     for w in ctx.span.weeks:
         s = ctx.settings(w)
         wk = [w + dt.timedelta(days=i) for i in range(7)]
@@ -1165,15 +1171,17 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
         extra = training * ctx.ft_hours if ctx.ptype != "Billable Hours Based" else training
         per_day = {d: h * mult for d, h in per_day.items()}
         if ctx.defl_active:
-            # Deflection removes its share of the billable work (typed training is kept).
-            ch0 = ctx.channels[0]
+            # Deflection removes its share of the billable work (typed training is kept):
+            # each channel's rate applied to that channel's part of the week's work.
+            shares = _channel_shares(ctx.channels, by_channel, wk)
+            rate = lambda d_: sum(sh * ctx.deflection(d_, c) for c, sh in shares.items())  # noqa: E731
             gross_pd = per_day
-            per_day = {d: h * (1.0 - ctx.deflection(d, ch0)) for d, h in gross_pd.items()}
+            per_day = {d: h * (1.0 - rate(d)) for d, h in gross_pd.items()}
             for d, h in gross_pd.items():
                 if ctx.ptype == "FTE Based Billable Transaction":
                     g_ = per_txn.get(d, 0.0) * ctx.vol_mult(w)
                     dem.add(dem.defl_gross, d, g_)
-                    dem.add(dem.defl_cut, d, g_ * ctx.deflection(d, ch0))
+                    dem.add(dem.defl_cut, d, g_ * rate(d))
                 else:
                     # Billable hours as typed; FTE Based as total FTE (incl. shrinkage) hours.
                     gross_f = 1.0 / (1 - shr) if ctx.ptype == "FTE Based" else 1.0
@@ -1190,10 +1198,25 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
             dem.add(dem.total_hours, d, h / (1 - shr))
 
 
-def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str) -> dict[dt.date, float]:
+def _channel_shares(channels: list[str], by_channel: dict[str, dict[dt.date, float]],
+                    days: list[dt.date]) -> dict[str, float]:
+    """Each channel's share of a week's billable work: its share of the uploaded work in
+    ``days``, else an equal split (also when nothing was uploaded for the week)."""
+    if len(channels) == 1:
+        return {channels[0]: 1.0}
+    tot = {c: sum(max(by_channel.get(c, {}).get(d, 0.0), 0.0) for d in days) for c in channels}
+    total = sum(tot.values())
+    if total <= 0:
+        return {c: 1.0 / len(channels) for c in channels}
+    return {c: v / total for c, v in tot.items()}
+
+
+def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str,
+                    by_channel: dict[str, dict[dt.date, float]] | None = None) -> dict[dt.date, float]:
     """Billable column of the forecast upload as a per-day series at each row's grain.
     ``kind`` "flow" (hours, transactions: spread and summed) or "fte" (a level: FTE x
-    paid hours of the row's period, returned as hours)."""
+    paid hours of the row's period, returned as hours). ``by_channel`` (optional)
+    receives the same series per channel."""
     out: dict[dt.date, float] = {}
     for channel in ctx.channels:
         workdays = ctx.workdays(channel)
@@ -1214,6 +1237,9 @@ def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str) -> dict[dt.date
                     v *= ctx.month_paid_hours([start.replace(day=i + 1) for i in range(days_in_month(start))])
             for day, x in spread(ctx, start, "day" if grain == "interval" else grain, v, workdays).items():
                 out[day] = out.get(day, 0.0) + x
+                if by_channel is not None:
+                    mine = by_channel.setdefault(channel, {})
+                    mine[day] = mine.get(day, 0.0) + x
     return out
 
 

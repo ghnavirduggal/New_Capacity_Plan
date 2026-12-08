@@ -55,6 +55,8 @@ CHANNELS = ("Voice", "Chat", "Back Office", "Outbound")
 RAMP_SHAPES = ("linear", "s_curve")
 MAX_RAMP_WEEKS = 156
 MAX_INITIATIVES_PER_BA = 200
+# Start and end dates must fall in this range (R4-10: far dates overflowed the ramp maths).
+MIN_DATE, MAX_DATE = dt.date(2000, 1, 1), dt.date(2100, 12, 31)
 # Fields the calculation reads (everything else is description only).
 CALC_FIELDS = ("id", "name", "sub_business_area", "site", "channel", "start_date", "end_date", "target_pct",
                "ramp_weeks", "ramp_shape", "shift_channel", "shift_pct", "shift_aht_sec")
@@ -182,10 +184,16 @@ def validate(raw: Any) -> tuple[dict, list[str]]:
     start = to_date(raw.get("start_date"))
     if start is None:
         errors.append("Start date is required (YYYY-MM-DD).")
+    elif not MIN_DATE <= start <= MAX_DATE:
+        errors.append(f"Start date must be between {MIN_DATE.isoformat()} and {MAX_DATE.isoformat()}.")
+        start = None
     out["start_date"] = start.isoformat() if start else None
     end = to_date(raw.get("end_date")) if _text(raw.get("end_date"), 40) else None
     if _text(raw.get("end_date"), 40) and end is None:
         errors.append("End date must be a date (YYYY-MM-DD) or empty.")
+    elif end is not None and not MIN_DATE <= end <= MAX_DATE:
+        errors.append(f"End date must be between {MIN_DATE.isoformat()} and {MAX_DATE.isoformat()}.")
+        end = None
     if start and end and end < start:
         errors.append("End date must be on or after the start date.")
     out["end_date"] = end.isoformat() if end else None

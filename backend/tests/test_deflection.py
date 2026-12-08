@@ -295,3 +295,51 @@ def test_no_applicable_initiative_is_byte_identical(ptype, channel):
             assert json.dumps(compute(inputs(p, cost=cost, deflection=[other], **kw), grain, whatif=wf)) == ref
             dial = {**(wf or {}), "deflection_delta": -7}
             assert json.dumps(compute(inputs(p, cost=cost, **kw), grain, whatif=dial)) == ref
+
+
+
+# ---- round 4 -------------------------------------------------------------------------
+
+def _bh(channel, init_channel, ts=None):
+    bot = {"id": "b", "name": "b", "channel": init_channel, "start_date": iso(START), "target_pct": 50, "ramp_weeks": 0}
+    ov = None if ts else {"fw": {"Billable Hours": {iso(w): 1000 for w in W[:4]}}}
+    p = plan("Billable Hours Based", channel=channel, weeks=4)
+    res = compute(PlanInputs(plan=p, settings_for=lambda d: SETTINGS, overrides=ov or {}, timeseries=ts or {},
+                             deflection=[bot]), "week")
+    g = lambda m: row(res, "fw", m)[iso(W[1])]  # noqa: E731
+    return g("Gross Billable Hours"), g("Deflected Billable Hours (#)")
+
+
+@pytest.mark.parametrize("channel", ["Voice, Chat", "Chat, Voice"])
+@pytest.mark.parametrize("init_channel", ["Voice", "Chat"])
+def test_multi_channel_input_plan_deflects_each_channels_share(channel, init_channel):
+    # R4-12. Billable Hours Based plan on Voice and Chat, 1,000 typed hours a week, one 50%
+    # initiative. Typed hours carry no channel split, so the channels share the work equally:
+    # 50% x 500 = 250 hours deflected, whichever channel the initiative is on and in whatever
+    # order the plan lists its channels (it used to be 500 or 0 depending on the order).
+    assert _bh(channel, init_channel) == (pytest.approx(1000), pytest.approx(250))
+
+
+@pytest.mark.parametrize("channel", ["Voice, Chat", "Chat, Voice"])
+def test_multi_channel_input_plan_uses_the_uploaded_channel_mix(channel):
+    # Uploaded billable hours: Voice 600, Chat 400 a week. A 50% Voice bot removes 50% of
+    # Voice's 600 = 300 hours; a 50% Chat bot 50% of 400 = 200.
+    ts = {"voice_forecast": [{"week": iso(w), "billable_hours": 600} for w in W[:4]],
+          "chat_forecast": [{"week": iso(w), "billable_hours": 400} for w in W[:4]]}
+    assert _bh(channel, "Voice", ts) == (pytest.approx(1000), pytest.approx(300))
+    assert _bh(channel, "Chat", ts) == (pytest.approx(1000), pytest.approx(200))
+
+
+def test_single_channel_input_plan_unchanged():
+    # One channel: all of its work, as before (500 of 1,000 typed hours).
+    assert _bh("Voice", "Voice") == (pytest.approx(1000), pytest.approx(500))
+
+
+@pytest.mark.parametrize("field,value", [("start_date", "0001-01-01"), ("start_date", "9999-12-27"),
+                                         ("end_date", "9999-12-31"), ("start_date", "1999-12-31")])
+def test_dates_are_bounded(field, value):
+    # R4-10: far dates overflowed the ramp maths (500 in the preview).
+    raw = {"name": "Bot", "business_area": "Retail", "channel": "Voice", "start_date": "2030-04-01", "target_pct": 10,
+           field: value}
+    _, errors = dfl.validate(raw)
+    assert any("between 2000-01-01 and 2100-12-31" in e for e in errors), errors

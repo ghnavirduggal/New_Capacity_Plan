@@ -49,17 +49,23 @@ export default function PlanDeflectionCard({ planId, refreshKey }: { planId: num
   if (!data?.active) return null;
   const saved = data.avg_fte_saved ?? 0;
   const adds = saved < 0;
+  const weeks = data.weeks ?? 0;
+  // B4-2: the horizon is the plan's remaining weeks (at most 52), and the deflected total of
+  // an FTE-based plan is a sum of weekly FTE, i.e. FTE-weeks.
+  const deflLabel = (data.deflected_label ?? "").includes("FTE")
+    ? "FTE-weeks deflected"
+    : (data.deflected_label?.replace(" (#)", "") ?? "Deflected");
   return (
     <section className="plan-upper-card plan-deflection-card" aria-labelledby="plan-deflection-title">
       <div className="plan-deflection-head">
         <h3 id="plan-deflection-title">Automation &amp; deflection</h3>
         <p className="plan-deflection-headline">
           {adds ? "Channel shift adds " : "Deflection saves "}
-          <strong>{num(Math.abs(saved))} FTE</strong>
+          <strong>{num(Math.abs(saved))} FTE</strong> a week on average
           {data.cost_visible && data.cost_saved !== undefined ? (
-            <> / <strong>{fmtMoney(Math.abs(data.cost_saved), data.currency)}</strong></>
+            <>, <strong>{fmtMoney(Math.abs(data.cost_saved), data.currency)}</strong> in total,</>
           ) : null}{" "}
-          over the next 12 months of this plan
+          over the next {weeks} week{weeks === 1 ? "" : "s"} of this plan (to its end, at most 12 months)
         </p>
       </div>
       <div className="hub-chips">
@@ -69,8 +75,8 @@ export default function PlanDeflectionCard({ planId, refreshKey }: { planId: num
         <span className="hub-chip" title="Largest weekly saving">
           Peak <strong>{num(data.peak_fte_saved)} FTE</strong>
         </span>
-        <span className="hub-chip" title={data.deflected_label}>
-          {data.deflected_label?.replace(" (#)", "") ?? "Deflected"} <strong>{num(data.deflected, 0)}</strong>
+        <span className="hub-chip" title={`${data.deflected_label ?? "Deflected"}: total over the ${weeks} weeks`}>
+          {deflLabel} <strong>{num(data.deflected, 0)}</strong>
         </span>
         {data.shifted_in ? (
           <span className="hub-chip" title="Contacts moved into this plan by another channel's deflection">
