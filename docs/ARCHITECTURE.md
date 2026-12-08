@@ -191,10 +191,17 @@ hours per FTE in that period:
 |---|---|
 | Interval | interval length (demand = concurrent agents) |
 | Day | plan FT weekly hours ÷ working days (the Settings "hours per FTE" value is not used, so day and week agree) |
-| Week | plan FT weekly hours |
-| Month | FT weekly hours ÷ working days per week × working weekdays covered (holidays are paid, so they still count) |
+| Week | plan FT weekly hours (available: × open working days ÷ working days, see holidays) |
+| Month | FT weekly hours ÷ working days per week × working weekdays covered (available: closed holidays excluded) |
 
-Coarser inputs are spread evenly over the period's working days (holidays excluded), so totals are
+**Holidays** (`datasets` kind `holidays`, rows `{date, name, closed}`; a row without `closed` is closed). A *closed*
+holiday is paid but unavailable (100% shrinkage that day): FTE inputs still convert to hours with the paid hours above,
+but requirement and overtime FTE divide by the *available* hours (`Ctx.avail_hours`: paid hours less closed holidays),
+and the SL-at-supply hours shrink the same way, so a week equals the sum of its days. An *open* holiday only blocks
+leave placement (`leave_year`, `training_hours`); demand and staffing are unchanged. Scopes merge least to most
+specific and the more specific flag wins for a date (`loader.holiday_sets`). Baselines freeze `open_holidays` too.
+
+Coarser inputs are spread evenly over the period's working days (closed holidays excluded), so totals are
 preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
 at that grain or any coarser one.
 

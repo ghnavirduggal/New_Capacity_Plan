@@ -172,3 +172,66 @@ def test_rb5_monthly_billable_hours_spread_over_the_month():
     assert row(mo, "upper", "Billable FTE Required (#)")["2030-01-01"] == 0
     assert row(mo, "upper", "Billable FTE Required (#)")["2030-02-01"] == pytest.approx(10.0)
     assert row(mo, "fw", "Billable Hours")["2030-02-01"] == pytest.approx(1600)
+
+
+# ---- RB-11 / RB-3: closed and open holidays -------------------------------------------------
+
+HOL = MON + 2 * DAY   # Wednesday 9 Jan 2030
+
+
+def _holiday_plan(**kw):
+    # Weekly productive demand 10 FTE = 400 h every week; 30 % shrinkage; 15 agents.
+    rows = [{"week": iso(w), "productive_fte": 10} for w in W[:4]]
+    return inputs(plan(), demand_rows=rows, roster=agents(15), holidays={HOL}, **kw)
+
+
+def test_rb11_closed_holiday_week_agrees_with_its_days():
+    # Closed Wednesday: 400 h / 0.7 = 571.43 h worked on 4 days -> 142.86 h a day / 8 h = 17.86 FTE a day.
+    # Week: 571.43 h / (40 h x 4 / 5 = 32 available h) = 17.86 FTE, Over/Under 15 - 17.86 = -2.86, the same
+    # as every working day (before: 14.29 and +0.71). A week without a holiday is unchanged (14.29).
+    inp = _holiday_plan()
+    wk, day = compute(inp), compute(inp, grain="day")
+    assert row(wk, "upper", "FTE Required (#)")[iso(MON)] == pytest.approx(17.86, abs=0.01)
+    assert row(wk, "upper", "FTE Over/Under (#)")[iso(MON)] == pytest.approx(-2.86, abs=0.01)
+    for i in (0, 1, 3, 4):
+        assert row(day, "upper", "FTE Over/Under (#)")[iso(MON + i * DAY)] == pytest.approx(-2.86, abs=0.01)
+    assert row(day, "upper", "FTE Required (#)")[iso(HOL)] == 0          # no demand on the closed day
+    assert row(wk, "upper", "FTE Required (#)")[iso(W[1])] == pytest.approx(14.29, abs=0.01)
+    # Month (plan days 7-31 Jan = 19 weekdays, one closed -> 18 x 8 = 144 available h): W0-W2 571.43 h each
+    # + 4 of W3's 5 days (28-31 Jan) = 457.14 h -> 2,171.43 h / 144 h = 15.08 FTE.
+    mo = compute(inp, grain="month")
+    assert row(mo, "upper", "FTE Required (#)")["2030-01-01"] == pytest.approx(2171.43 / 144, abs=0.01)
+
+
+def test_rb11_open_holiday_keeps_demand_and_staffing():
+    # Open: the holiday only blocks leave placement; demand stays on Wednesday and the week is a normal week.
+    inp = _holiday_plan(open_holidays={HOL})
+    assert row(compute(inp), "upper", "FTE Required (#)")[iso(MON)] == pytest.approx(14.29, abs=0.01)
+    assert row(compute(inp, grain="day"), "upper", "FTE Required (#)")[iso(HOL)] == pytest.approx(14.29, abs=0.01)
+
+
+def test_rb3_fte_delta_adds_the_stated_fte_in_a_holiday_week():
+    # +5 FTE what-if = 5 x 8 h on each of the 4 open days = 160 h / 32 available h = +5.00 FTE
+    # (before: +4 because the week was divided by 40 h). Month: 5 x 8 h x 18 open days / 144 h = +5.00.
+    base, plus = _holiday_plan(), _holiday_plan()
+    for grain, p in (("week", iso(MON)), ("month", "2030-01-01")):
+        b = row(compute(base, grain=grain), "upper", "FTE Required (#)")[p]
+        w = row(compute(plus, grain=grain, whatif={"fte_delta": 5}), "upper", "FTE Required (#)")[p]
+        assert w - b == pytest.approx(5.0, abs=0.01)
+
+
+def test_rb11_holiday_flag_parsing_and_scope_precedence():
+    from app.calc.loader import holiday_closed, holiday_sets
+    from app.routers.data import _holiday_closed_flag
+
+    assert _holiday_closed_flag({"date": "2030-01-01"}) is True                  # default: closed
+    assert _holiday_closed_flag({"date": "2030-01-01", "status": "Open"}) is False
+    assert _holiday_closed_flag({"date": "2030-01-01", "closed": "no"}) is False
+    assert _holiday_closed_flag({"date": "2030-01-01", "closed": True}) is True
+    assert _holiday_closed_flag({"date": "2030-01-01", "open": "yes"}) is False
+    assert holiday_closed({"date": "2030-01-01"}) is True                         # stored before the flag
+    assert holiday_closed({"date": "2030-01-01", "closed": False}) is False
+    # Global says closed; the team's own list says open: the more specific scope wins.
+    every, opened = holiday_sets([[{"date": "2030-12-25"}, {"date": "2030-12-26"}],
+                                  [{"date": "2030-12-26", "closed": False}]])
+    assert every == {dt.date(2030, 12, 25), dt.date(2030, 12, 26)} and opened == {dt.date(2030, 12, 26)}

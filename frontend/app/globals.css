@@ -6278,3 +6278,9 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 .feeds-check { display: inline-flex; gap: 8px; align-items: center; margin-top: 22px; }
 .feeds .hub-actions, .feeds td.hub-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .dq-name { text-align: left; min-width: 180px; }
+
+/* Settings › Data uploads › Holidays: closed / open flag per saved holiday */
+.holiday-flags { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.holiday-flags__table { border-collapse: collapse; font-size: 13px; }
+.holiday-flags__table th, .holiday-flags__table td { padding: 4px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+.holiday-flags__table .select { min-width: 220px; }

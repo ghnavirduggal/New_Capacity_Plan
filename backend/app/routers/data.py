@@ -19,7 +19,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
 
 from .. import domain, dq
 from ..access import access, visible_rows
-from ..calc.loader import make_settings_resolver, settings_scope_keys
+from ..calc.loader import holiday_closed, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
@@ -289,7 +289,27 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
 def get_holidays(scope_type: str = "global", location: str | None = None, ba: str | None = None, sba: str | None = None,
                  channel: str | None = None, site: str | None = None, db: Db = Depends(get_db)) -> dict:
     keys = _query_scope_key(scope_type, location, ba, sba, channel, site)
-    return {"status": "ok", "rows": ds_get(db, "holidays", keys[-1])}
+    # Rows saved before the closed/open flag existed are closed (review RB-11).
+    rows = [{**h, "closed": holiday_closed(h)} for h in ds_get(db, "holidays", keys[-1]) if isinstance(h, dict)]
+    return {"status": "ok", "rows": rows}
+
+
+def _holiday_closed_flag(r: dict) -> bool:
+    """Closed (the default) or open, from a 'closed' / 'open' / 'status' column:
+    closed = true/yes/1/closed; open = 'open' status or closed = false/no/0. Anything else
+    (or no column) is closed: staff are paid but unavailable and demand moves off the day."""
+    status = str(pick(r, "status", "centre", "center", "centre_status") or "").strip().lower()
+    if status in ("open", "opened", "working", "worked"):
+        return False
+    if status in ("closed", "close", "shut"):
+        return True
+    c = pick(r, "closed", "is_closed")
+    if c is not None:
+        return not (c is False or str(c).strip().lower() in ("false", "no", "n", "0", "open"))
+    o = pick(r, "open", "is_open")
+    if o is not None:
+        return not (o is True or str(o).strip().lower() in ("true", "yes", "y", "1", "open"))
+    return True
 
 
 @router.post("/api/forecast/holidays")
@@ -299,7 +319,8 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     for r in as_rows(payload.get("rows"), 5000):
         d = to_date(pick(r, "date", "holiday_date"))
         if d:
-            rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200)})
+            rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200),
+                         "closed": _holiday_closed_flag(r)})
     _refuse_empty_replace(db, "holidays", key, rows, payload)
     ds_put(db, "holidays", key, rows)
     return {"status": "saved", "rows": rows}

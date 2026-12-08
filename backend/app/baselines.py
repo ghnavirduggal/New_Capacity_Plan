@@ -176,6 +176,7 @@ def freeze_inputs(inputs: PlanInputs) -> dict:
         "schedule": [mask_row(r) for r in inputs.schedule if isinstance(r, dict)],
         "classes": inputs.classes,
         "holidays": sorted(d.isoformat() for d in inputs.holidays),
+        "open_holidays": sorted(d.isoformat() for d in inputs.open_holidays),
         "overrides": inputs.overrides,
     }
 
@@ -195,6 +196,7 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
         schedule=list(frozen.get("schedule") or []),
         classes=list(frozen.get("classes") or []),
         holidays={d for d in (to_date(x) for x in frozen.get("holidays") or []) if d},
+        open_holidays={d for d in (to_date(x) for x in frozen.get("open_holidays") or []) if d},
         overrides=dict(frozen.get("overrides") or {}),
         settings_keys=keys,
         settings_versions=versions,
@@ -288,6 +290,7 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
         schedule=now.schedule if on("roster") else base.schedule,
         classes=now.classes if on("classes") else base.classes,
         holidays=now.holidays if on("model") else base.holidays,
+        open_holidays=now.open_holidays if on("model") else base.open_holidays,
         overrides=_mix_overrides(base.overrides, now.overrides, switched),
     )
 

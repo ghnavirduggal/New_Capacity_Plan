@@ -186,6 +186,10 @@ class PlanInputs:
     schedule: list[dict] = field(default_factory=list)               # long roster (shifts)
     classes: list[dict] = field(default_factory=list)                # new-hire classes
     holidays: set[dt.date] = field(default_factory=set)
+    # Holidays flagged "open" (the centre works): they only block leave placement. Every
+    # other holiday is CLOSED: staff are paid but unavailable, and demand is not spread onto
+    # it (review RB-11). Stored holidays without a flag are closed.
+    open_holidays: set[dt.date] = field(default_factory=set)
     overrides: dict[str, dict[str, dict[str, float]]] = field(default_factory=dict)  # table -> metric -> week -> value
     # Cost settings (calc.cost.CostConfig); only set for callers allowed to see costs.
     cost: Any = None
@@ -258,6 +262,7 @@ class Ctx:
         self.ft_hours = float(to_float(self.plan.get("ft_weekly_hours"), 40.0) or 40.0)
         self.pt_hours = float(to_float(self.plan.get("pt_weekly_hours"), 20.0) or 20.0)
         self.channels = plan_channels(self.plan.get("channel"))
+        self.closed = set(inputs.holidays) - set(inputs.open_holidays or ())
         self._settings_cache: dict[dt.date, dict] = {}
         self._cal_cache: dict[dt.date, tuple[float, float] | None] = {}
         self._leave_cache: dict[tuple, LeaveYear] = {}
@@ -360,10 +365,34 @@ class Ctx:
         return self.ft_hours / self.workdays()
 
     def is_workday(self, d: dt.date, workdays: int) -> bool:
-        return d.weekday() < workdays and d not in self.inputs.holidays
+        """A working weekday that is not a CLOSED holiday (an open holiday is worked)."""
+        return d.weekday() < workdays and d not in self.closed
+
+    def avail_hours(self, period: str, grain: str) -> float:
+        """Hours one FTE is available to work in the period: paid hours less closed
+        holidays (paid but unavailable, like 100% shrinkage that day). Requirement and
+        overtime FTE are hours / available hours, so a week with a closed holiday needs
+        what its working days need (week = days, review RB-11). A day keeps its paid hours
+        (a closed holiday has no demand unless uploaded for that date); a period whose
+        working days are all closed falls back to paid hours."""
+        if grain == "day":
+            return self.paid_hours(period, grain)
+        wd = self.workdays()
+        if grain == "month":
+            m = dt.date.fromisoformat(period)
+            days = [d for d in self.span.days if month_start(d) == m]
+        else:
+            w = dt.date.fromisoformat(period)
+            days = [w + dt.timedelta(days=i) for i in range(7)]
+        work = [d for d in days if d.weekday() < wd]
+        open_days = [d for d in work if d not in self.closed]
+        if not open_days or len(open_days) == len(work):
+            return self.paid_hours(period, grain)
+        return self.ft_hours / wd * len(open_days)
 
     def paid_hours(self, period: str, grain: str) -> float:
-        """Paid hours one FTE provides in the period (within the plan span)."""
+        """Paid hours one FTE provides in the period (within the plan span). Used to turn
+        FTE inputs into hours; holidays are paid, so they count here (see avail_hours)."""
         if grain == "day":
             return self.day_hours(dt.date.fromisoformat(period))
         if grain == "month":
@@ -1608,7 +1637,7 @@ def _wavg(bucket: dict[dt.date, tuple[float, float]], ids: list[str], grain: str
 
 
 def _fte(hours: dict[str, float], ctx: Ctx, grain: str) -> dict[str, float]:
-    return {p: h / ctx.paid_hours(p, grain) for p, h in hours.items()}
+    return {p: h / ctx.avail_hours(p, grain) for p, h in hours.items()}
 
 
 def _row(metric: str, values: dict[str, Any], ids: list[str], digits: int = 2) -> dict:
@@ -1659,7 +1688,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             for d, v in spread(ctx, w, "week", h, ctx.workdays()).items():
                 ot_day[d] = ot_day.get(d, 0.0) + v
     ot_hours = _sum(ot_day, ids, grain)
-    ot_fte = {p: ot_hours[p] / ctx.paid_hours(p, grain) for p in ids}
+    ot_fte = {p: ot_hours[p] / ctx.avail_hours(p, grain) for p in ids}
 
     # Back Office backlog projection; "Apply backlog to next week" adds the carried
     # backlog to the requirement from the active week on.
@@ -1934,7 +1963,7 @@ def _week_supply(ctx: Ctx, sup: Supply, ot_day: dict[dt.date, float], wids: list
     production = _mean(sup.production, ctx, wids, "week")
     nesting_eff = _mean(sup.nesting_eff, ctx, wids, "week")
     sda_loss = _mean(sup.sda_loss, ctx, wids, "week")
-    return {p: max(production[p] - sda_loss[p], 0.0) + nesting_eff[p] + ot_hours[p] / ctx.paid_hours(p, "week") for p in wids}
+    return {p: max(production[p] - sda_loss[p], 0.0) + nesting_eff[p] + ot_hours[p] / ctx.avail_hours(p, "week") for p in wids}
 
 
 def _pdate(p: str) -> dt.date:
@@ -2068,7 +2097,7 @@ def _handling_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: lis
         a = aht.get(p)
         if not a:
             continue
-        avail_hours = supply[p] * ctx.paid_hours(p, grain) * (1 - ctx.shrink(d0, channel))
+        avail_hours = supply[p] * ctx.avail_hours(p, grain) * (1 - ctx.shrink(d0, channel))
         if kind == "chat":
             util = frac(s.get("util_chat"), 0.85)
             work = a / float(to_float(s.get("chat_concurrency"), 1.5) or 1.5)
@@ -2133,9 +2162,11 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     for w in ctx.span.weeks:
         wk = [w + dt.timedelta(days=i) for i in range(7)]
         hours = 0.0
+        # Closed holidays are paid but not worked: the week's hours shrink with them.
+        avail = ctx.avail_hours(w.isoformat(), "week")
         for d in wk:
             base = max(sup.production.get(d, 0.0) - sup.sda_loss.get(d, 0.0), 0.0) + sup.nesting_eff.get(d, 0.0)
-            hours += (base * ctx.ft_hours / 7.0 + ot_day.get(d, 0.0)) * (1 - ctx.shrink(d))
+            hours += (base * avail / 7.0 + ot_day.get(d, 0.0)) * (1 - ctx.shrink(d))
         need = {d: dem.prod_hours.get(d, 0.0) for d in wk}
         tot = sum(need.values())
         for d in wk:

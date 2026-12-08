@@ -70,6 +70,27 @@ def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
     return resolve
 
 
+def holiday_closed(h: dict) -> bool:
+    """A stored holiday's closed flag: closed unless explicitly marked open (rows saved
+    before the flag existed are closed)."""
+    v = h.get("closed")
+    return not (v is False or str(v).strip().lower() in ("false", "no", "0", "open"))
+
+
+def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
+    """(all holiday dates, dates the centre is open) from holiday lists ordered least to
+    most specific scope; a more specific scope's flag wins for the same date."""
+    closed: dict[dt.date, bool] = {}
+    for rows in scoped:
+        for h in rows or []:
+            if not isinstance(h, dict):
+                continue
+            d = to_date(h.get("date"))
+            if d:
+                closed[d] = holiday_closed(h)
+    return set(closed), {d for d, c in closed.items() if not c}
+
+
 def make_settings_resolver(db: Db, keys: list[str]):
     """Return f(date) -> merged settings effective on that date."""
     return resolver_from_versions(keys, settings_versions(db, keys))
@@ -182,12 +203,7 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
                 budget.extend(rows)
                 break
     attrition = scoped_rows(db, "attrition_weekly", plan) or ds_get(db, "attrition_weekly", "global")
-    holidays = set()
-    for k in keys:
-        for h in ds_get(db, "holidays", k):
-            d = to_date(h.get("date"))
-            if d:
-                holidays.add(d)
+    holidays, open_holidays = holiday_sets([ds_get(db, "holidays", k) for k in keys])
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
     if isinstance(classes, list) and classes:
@@ -213,6 +229,7 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         schedule=schedule,
         classes=classes if isinstance(classes, list) else [],
         holidays=holidays,
+        open_holidays=open_holidays,
         overrides=overrides_for(db, pid),
         cost=cost_config_for(db, plan) if with_cost else None,
         settings_keys=keys,

@@ -51,7 +51,7 @@ const sections: Section[] = [
     title: "End-to-End Flow",
     body: "CAP-CONNECT takes demand (from the forecasting team or volume uploads) and manages supply to meet it.",
     bullets: [
-      "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays, Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
+      "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays (each closed or open), Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
       "2. Load demand in Settings › Data uploads: pick FTE demand (FTE shared by the forecasting team) or Volume & AHT/SUT (volume-based plans).",
       "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
       "A scope (business area, sub business area, channel, location, site) has one current plan. Making a plan current when the scope already has one asks first, naming that plan and its owner: confirming moves it to History, where it is locked.",
@@ -86,6 +86,7 @@ const sections: Section[] = [
       "Tactical HC: typing a Planned/Tactical HC value for a week re-bases the projection from that week onward. Overtime hours add supply (hours / paid hours per FTE).",
       "Actual Agent HC (and BvA Actual FTE) count roster agents in production on each day up to today. For the week or month in progress the figure is the average over the days elapsed so far, not over the whole period; future periods are blank.",
       "Paid hours per FTE per day always come from the plan: FT weekly hours ÷ working days per week (e.g. 37.5 h ÷ 5 = 7.5 h). The day, week and month views therefore agree.",
+      "Holidays (Settings › Data uploads › Holidays) are closed or open. Closed (the default, also for holidays saved before the flag existed): staff are paid but not available that day, as if shrinkage were 100%, and weekly or monthly demand moves to the other working days (demand uploaded for that exact date stays). A week or month is then measured against the hours people can actually work: requirement FTE = hours ÷ (FT weekly hours × open working days ÷ working days). Example: 10 productive FTE of weekly work (400 h) with 30% shrinkage = 571 h; with a closed Wednesday the week has 32 available hours per FTE, so it needs 571 ÷ 32 = 17.9 FTE, the same as each of its four working days (571 ÷ 4 ÷ 8 h). 15 agents are 2.9 FTE short that week. Pay and cost still include the holiday. Open: the centre works as normal; the holiday only stops leave being placed on it.",
       "Typed grid values are stored as overrides only where they differ from the computed value; clear a cell to remove its override."
     ]
   },

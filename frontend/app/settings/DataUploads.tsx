@@ -28,7 +28,7 @@ const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boole
   { key: "fte_demand", label: "FTE demand", help: "Productive and/or total FTE from the forecasting team at interval (voice/chat), day, week or month. Feeds FTE Demand Based plans.", needsHier: true },
   { key: "billable", label: "Billable hours / transactions", help: "Billable hours, transactions or FTE by day or week. Feeds Billable Hours and Billable Transaction plans.", needsHier: true },
   { key: "budget", label: "Budget", help: "Weekly budgeted headcount and AHT/SUT. Feeds Budget vs Actual and the budget variance alert.", needsHier: true },
-  { key: "holidays", label: "Holidays", help: "Non-working dates for the chosen scope (global, location or team). Demand is not spread onto holidays.", needsHier: false },
+  { key: "holidays", label: "Holidays", help: "Public holidays for the chosen scope (global, location or team), each closed (default: staff paid but not available, demand moves to the other working days) or open (the centre works; only leave is not placed on it).", needsHier: false },
   { key: "shift", label: "Shift schedule (optional)", help: "Who works which hours on which day (one row per agent, one column per date: 09:00-17:30, Leave). Shows scheduled vs required agents in the interval view, and maps leavers to business areas for attrition.", needsHier: false },
   { key: "headcount", label: "Headcount hierarchy", help: "Organisation file (BRID, business area, LOB, site…). Drives the business area / LOB / site pickers everywhere.", needsHier: false }
 ];
@@ -136,7 +136,10 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       } else if (item === "budget") {
         t = [0, 1, 2, 3].map((i) => ({ week: wk(i), budget_headcount: 40, [isBo ? "budget_sut_sec" : "budget_aht_sec"]: isBo ? 600 : 300 }));
       } else if (item === "holidays") {
-        t = [{ date: `${new Date().getFullYear()}-12-25`, name: "Christmas Day" }];
+        t = [
+          { date: `${new Date().getFullYear()}-12-25`, name: "Christmas Day", status: "closed" },
+          { date: `${new Date().getFullYear()}-12-26`, name: "Boxing Day", status: "open" }
+        ];
       } else if (item === "fte_demand") {
         t = (await apiGet<{ rows: any[] }>(`/api/demand/template?grain=${grain}&channel=${encodeURIComponent(channel || "Voice")}`)).rows;
       } else if (item === "headcount") {
@@ -238,6 +241,22 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   }, [item, current]);
 
   const supportsMode = item === "volume" || item === "billable" || item === "fte_demand";
+  const setHolidayClosed = (index: number, closed: boolean) => {
+    setCurrent((cur) => (cur ? { ...cur, rows: cur.rows.map((r, i) => (i === index ? { ...r, closed } : r)) } : cur));
+  };
+  const saveHolidayFlags = async () => {
+    if (!current) return;
+    setLoading(true);
+    try {
+      await apiPost("/api/forecast/holidays", { scope: scopePayload, rows: current.rows });
+      notify("success", `Holidays saved for ${scopeLabel}.`);
+      await loadCurrent();
+    } catch (e: any) {
+      notify("error", e?.message || "Could not save holidays.");
+    } finally {
+      setLoading(false);
+    }
+  };
   return (
     <div className="uploads">
       <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
@@ -325,6 +344,13 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
             </button>
           </li>
         </ol>
+        {item === "holidays" ? (
+          <p className="forecast-muted hub-hint">
+            Add a <code>status</code> column with <em>closed</em> or <em>open</em> (blank = closed). Closed: staff are paid but not
+            available that day, so the week needs its demand from the other working days (a week with one closed holiday has 32 of 40
+            hours). Open: the centre works as normal; the holiday only stops leave being placed on it. Change a saved holiday below.
+          </p>
+        ) : null}
         {item === "fte_demand" ? (
           <p className="forecast-muted hub-hint">
             Give productive FTE, total FTE or both. If your file has a shrinkage % column it is used as given; otherwise each plan derives the
@@ -360,6 +386,34 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
               <SupplyDemandChart periods={demandChart.periods} series={{ required: demandChart.total, supply: demandChart.prod }}
                 labels={{ required: "Total FTE", supply: "Productive FTE" }} demandOnly
                 dateMode={current.grain === "month" ? "month" : current.grain === "day" ? "day" : "week"} title="Saved FTE demand" height={240} />
+            ) : item === "holidays" && current.rows.length ? (
+              <div className="holiday-flags">
+                <table className="holiday-flags__table">
+                  <caption className="visually-hidden">Saved holidays: closed or open</caption>
+                  <thead>
+                    <tr><th scope="col">Date</th><th scope="col">Name</th><th scope="col">Centre</th></tr>
+                  </thead>
+                  <tbody>
+                    {current.rows.map((h, i) => (
+                      <tr key={`${h.date}-${i}`}>
+                        <td>{String(h.date ?? "")}</td>
+                        <td>{String(h.name ?? "")}</td>
+                        <td>
+                          <select className="select" aria-label={`Centre on ${h.date}${h.name ? ` (${h.name})` : ""}`}
+                            value={h.closed === false ? "open" : "closed"} disabled={readOnly}
+                            onChange={(e) => setHolidayClosed(i, e.target.value === "closed")}>
+                            <option value="closed">Closed (paid, not available)</option>
+                            <option value="open">Open (only blocks leave)</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <button type="button" className="btn btn-primary" disabled={readOnly} onClick={() => void saveHolidayFlags()}>
+                  Save closed / open
+                </button>
+              </div>
             ) : current.rows.length ? <DataTable data={current.rows} maxRows={8} /> : <p className="forecast-muted">Nothing saved for this scope yet.</p>}
           </div>
         ) : null}
