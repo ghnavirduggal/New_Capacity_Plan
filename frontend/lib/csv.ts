@@ -6,7 +6,7 @@
  * CR) is prefixed with a single quote, unless it is a plain number.
  */
 export function neutralizeCsv(value: string): string {
-  if (/^[=+\-@\t\r]/.test(value) && !/^-?\d+(\.\d+)?(e-?\d+)?$/i.test(value)) return `'${value}`;
+  if (/^(?:[\t\r\n]|\s*[=+\-@])/.test(value) && !/^-?\d+(\.\d+)?(e-?\d+)?$/i.test(value)) return `'${value}`;
   return value;
 }
 

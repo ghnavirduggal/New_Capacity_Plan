@@ -1684,9 +1684,12 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 # Export
 # ---------------------------------------------------------------------------
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
 def _safe_cell(v: Any) -> Any:
-    """Neutralise spreadsheet formula injection (CWE-1236)."""
-    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    """Neutralise spreadsheet formula injection (CWE-1236), also after leading spaces."""
+    if isinstance(v, str) and (v[:1] in _FORMULA_START or v.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")):
         return "'" + v
     return v
 
@@ -1716,10 +1719,13 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streamin
         sheet = ws if i == 0 else wb.create_sheet(title[:31])
         if not rows:
             continue
-        headers = list(rows[0].keys())
-        sheet.append(headers)
+        # Every row's columns (not only the first row's); header cells are user text
+        # too (roster / notes column names), so they are neutralised like values (RA-1).
+        headers = list(dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r))
+        sheet.append([_safe_cell(str(h)) for h in headers])
         for r in rows:
-            sheet.append([_safe_cell(r.get(h)) for h in headers])
+            if isinstance(r, dict):
+                sheet.append([_safe_cell(r.get(h)) for h in headers])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)
