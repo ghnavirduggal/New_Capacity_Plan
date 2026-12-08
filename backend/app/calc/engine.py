@@ -1704,7 +1704,11 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                                    for d in set(dem.total_hours) | set(bq.carry_total_hours)}, ids, grain), ctx, grain)
             up["FTE Required @ Queue"] = queue_req
         else:
-            cap, sl = _voice_capacity(ctx, dem, supply, ids, grain)
+            cap = _handling_capacity(ctx, dem, supply, ids, grain)
+            # One service level per supply (review RB-14): Erlang per interval (or per day
+            # for daily volume) at the projected supply, shaped by the forecast. Outbound on
+            # the linear dialler model and multi-channel plans have no inbound service level.
+            sl = {p: None for p in ids}
         up["Projected Handling Capacity (#)"] = cap
         up["Projected Service Level"] = sl
         sl_supply = _sl_at_supply(ctx, dem, sup, ot_day, ids, grain)
@@ -1976,45 +1980,55 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
 CALENDAR_SHR_ROWS = ["Planned Leave %", "Training %", "Other Shrinkage %"]
 
 
-def _voice_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: list[str], grain: str):
-    """Calls the projected supply can handle, and the service level it would give.
+def _handling_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: list[str], grain: str):
+    """Contacts the projected supply can handle (Volume Based, every channel but a
+    Back Office-only plan, whose capacity comes from the backlog queue).
 
-    Productive agent-hours available = supply × paid hours × (1 − shrinkage).
-    Capacity = available hours × occupancy cap × 3600 / AHT.
-    Service level is evaluated with Erlang C at the period's average load per
-    open interval, using the average number of productive agents per interval.
+    Productive agent-hours available = supply × paid hours × (1 − shrinkage); capacity =
+    available hours × utilisation × 3600 ÷ work seconds per contact, with the SAME work
+    content and utilisation the requirement uses, so a plan staffed exactly to its
+    linear requirement shows capacity = forecast:
+
+    * Voice: AHT, occupancy cap;
+    * Chat: AHT ÷ chat concurrency, chat utilisation;
+    * Outbound: per dial attempt, connect rate × AHT + (1 − connect rate) × seconds per
+      unconnected attempt, outbound utilisation (capacity is in attempts, like the forecast).
+
+    A multi-channel (Blended) plan mixes units (calls and items), so it has no single
+    capacity figure (blank).
     """
-    vol = _sum(dem.fw_day.get("Forecast", {}), ids, grain)
+    cap: dict[str, float | None] = {p: None for p in ids}
+    if len(ctx.channels) != 1:
+        return cap
+    channel = ctx.channels[0]
+    kind = channel_kind(channel)
     aht = _wavg(dem.fw_avg.get("Forecast AHT/SUT", {}), ids, grain)
-    cap: dict[str, float | None] = {}
-    sl: dict[str, float | None] = {}
+    connect = _wavg(dem.fw_avg.get("Connect Rate %", {}), ids, grain)
     for p in ids:
         d0 = _pdate(p)
         s = ctx.settings(d0)
-        shr = ctx.shrink(d0)
-        avail_hours = supply[p] * ctx.paid_hours(p, grain) * (1 - shr)
         a = aht.get(p)
         if not a:
-            cap[p] = None
-            sl[p] = None
             continue
-        occ = frac(s.get("occupancy_cap_voice"), 0.85)
-        cap[p] = avail_hours * occ * 3600.0 / a
-        ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
-        open_days = sum(1 for d in ctx.span.days if period_of(d, grain) == p and dem.prod_hours.get(d, 0.0) > 0)
-        open_hours = max(open_days * float(to_float(s.get("open_hours_per_day"), 10.0) or 10.0), 1.0)
-        ivls = open_hours * 60.0 / ivl_min
-        calls_per_ivl = (vol.get(p) or 0.0) / ivls
-        agents = avail_hours / open_hours
-        traffic = calls_per_ivl * a / (ivl_min * 60.0)
-        if calls_per_ivl <= 0:
-            sl[p] = None
+        avail_hours = supply[p] * ctx.paid_hours(p, grain) * (1 - ctx.shrink(d0, channel))
+        if kind == "chat":
+            util = frac(s.get("util_chat"), 0.85)
+            work = a / float(to_float(s.get("chat_concurrency"), 1.5) or 1.5)
+        elif kind == "ob":
+            util = frac(s.get("util_ob"), 0.85)
+            cr = (connect.get(p) if connect.get(p) is not None else 100.0) / 100.0
+            work = cr * a + (1 - cr) * max(to_float(s.get("ob_attempt_sec"), 0.0) or 0.0, 0.0)
         else:
-            sl[p] = service_level(int(math.floor(agents)), traffic, a, float(to_float(s.get("sl_seconds"), 20) or 20)) * 100.0
-    return cap, sl
+            util = frac(s.get("occupancy_cap_voice"), 0.85)
+            work = a
+        cap[p] = avail_hours * max(util, 0.05) * 3600.0 / max(work, 1e-9)
+    return cap
 
 
-SL_SUPPLY_ROWS = ["SL @ Projected Supply %", "ASA @ Projected Supply (s)", "SL Gap vs Target (pts)"]
+# Rows that go with "Projected Service Level" (review RB-14: one service-level row; the
+# former "SL @ Projected Supply %" row became "Projected Service Level" itself).
+SL_ROW = "Projected Service Level"
+SL_SUPPLY_ROWS = ["Projected ASA (s)", "Projected SL Gap vs Target (pts)"]
 
 
 def _sl_channel(ctx: Ctx) -> str | None:
@@ -2123,9 +2137,9 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
                 num_asa[p] += contacts * asa_v
     sl = {p: (num_sl[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids}
     return {
-        SL_SUPPLY_ROWS[0]: sl,
-        SL_SUPPLY_ROWS[1]: {p: (num_asa[p] / wsum[p]) if wsum[p] and not unstable[p] else None for p in ids},
-        SL_SUPPLY_ROWS[2]: {p: (sl[p] - num_tgt[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids},
+        SL_ROW: sl,
+        SL_SUPPLY_ROWS[0]: {p: (num_asa[p] / wsum[p]) if wsum[p] and not unstable[p] else None for p in ids},
+        SL_SUPPLY_ROWS[1]: {p: (sl[p] - num_tgt[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids},
     }
 
 

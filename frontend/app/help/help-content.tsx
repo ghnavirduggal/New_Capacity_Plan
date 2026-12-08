@@ -20,7 +20,7 @@ const tocItems = [
   { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "cost-view", label: "Cost View: FTE in Money (New)" },
-  { id: "sl-supply", label: "Service Level at Projected Supply (New)" },
+  { id: "sl-supply", label: "Projected Service Level and Capacity" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "data-quality", label: "Data-Quality Checks" },
   { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
@@ -304,17 +304,18 @@ const sections: Section[] = [
   },
   {
     id: "sl-supply",
-    title: "Service Level at Projected Supply (New)",
+    title: "Projected Service Level and Capacity",
     body:
       "Staffing to target in reverse: instead of 'how many people do we need for 80/20?', 'what service level and speed of answer " +
       "does the supply we have give?'. Shown on Volume Based Voice and Chat plans, and Outbound plans on the Erlang dialler model, " +
       "at day, week and month grain.",
     bullets: [
-      "Rows: SL @ Projected Supply %, ASA @ Projected Supply (s) and SL Gap vs Target (pts) = SL − target, under Projected Service Level. They also appear in the summary chart's hover read-out.",
-      "Method: productive agent-hours per week = (projected supply FTE × FT weekly hours + overtime hours) × (1 − shrinkage), the same hours as the Projected Supply HC row. They are scheduled to the forecast's shape: each day gets a share in proportion to its required hours and, with interval demand, each interval in proportion to its required agents. Erlang C then gives each interval's (or, for daily/weekly/monthly volume, each day's) SL and ASA; periods are contact-weighted averages.",
+      "Rows: Projected Service Level (%), Projected ASA (s) and Projected SL Gap vs Target (pts) = SL − target. There is one service-level row: the Home page Service Level card, roll-ups and exports read this same number. They also appear in the summary chart's hover read-out.",
+      "Method: productive agent-hours per week = (projected supply FTE × FT weekly hours + overtime hours) × (1 − shrinkage), the same hours as the Projected Supply HC row. They are scheduled to the forecast's shape: each day gets a share in proportion to its required hours and, with interval demand, each interval in proportion to its required agents. Erlang C then gives each interval's (or, for daily/weekly/monthly volume, each day's) SL and ASA; periods are contact-weighted averages. With interval data the open hours come from the intervals that have demand; Settings › open hours per day is only used for daily, weekly or monthly volume.",
       "Worked example: 384 calls on a Monday, AHT 300 s, 8 open hours of 60-minute intervals → 48 calls an hour = 4 Erlangs. Supply 1.25 FTE × 40 h × (1 − 20% shrinkage) = 40 productive hours → 5 agents an hour. Erlang C: P(wait) = 0.554, SL(20 s) = 1 − 0.554 × e^(−(5 − 4) × 20 / 300) = 48.2%, ASA = 0.554 × 300 ÷ (5 − 4) = 166 s; gap to an 80% target = −31.8 points.",
-      "Chat uses AHT ÷ concurrency; Outbound uses connected calls and its abandon target (answered within 2 seconds). Agents are whole people, so a fraction of an agent is dropped. ASA is blank when the supply is below the workload in some interval (the queue would never clear).",
-      "Projected Service Level (the older row) spreads supply evenly over the open hours and is kept unchanged. Back Office already reports its service level as % of items worked within the TAT at projected supply (Projected Service Level), so no extra rows are added there."
+      "Chat uses AHT ÷ concurrency; Outbound on the Erlang dialler model uses connected calls and its abandon target (answered within 2 seconds). Outbound on the linear model has no inbound service level (blank), and neither does a multi-channel (Blended) plan. Agents are whole people, so a fraction of an agent is dropped. ASA is blank when the supply is below the workload in some interval (the queue would never clear).",
+      "Projected Handling Capacity uses the same work content and utilisation as the requirement: Voice = available productive hours × occupancy cap × 3600 ÷ AHT; Chat = … × chat utilisation × 3600 ÷ (AHT ÷ concurrency); Outbound = … × outbound utilisation × 3600 ÷ (connect rate × AHT + (1 − connect rate) × seconds per unconnected attempt), in dial attempts. Example (chat): 16.28 FTE × 40 h × (1 − 20%) × 0.8 × 3600 ÷ (600 s ÷ 2) = 5,000 chats, exactly the forecast the 16.28 FTE were sized for. Blended plans mix calls and items, so their capacity is blank.",
+      "Back Office reports its service level as % of items worked within the TAT at projected supply (Projected Service Level), and its capacity from the backlog queue, so no ASA rows are added there."
     ]
   },
   {

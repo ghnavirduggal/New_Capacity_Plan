@@ -1262,8 +1262,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         hiringNeed: needRow ? periods.map((k) => num(needRow, k)) : undefined,
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
       },
-      // Staff-to-target: the service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang).
-      extras: [["SL @ Projected Supply %", "SL at projected supply", "%", 1], ["ASA @ Projected Supply (s)", "ASA at projected supply", " s", 0]]
+      // The service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang; Back Office: % within TAT).
+      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0]]
         .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
         .filter((e) => e.row)
         .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))

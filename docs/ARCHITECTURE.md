@@ -290,10 +290,15 @@ overtime (total overtime, planned + extra, capped at a max % of contracted non-o
 blend for the shortfall from this week on. Read-only:
 no writes, no approval change.
 
-**SL @ Projected Supply** (Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per week from
-projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents) and
-Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
-Back Office keeps its % within TAT.
+**Projected Service Level** (one row; Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per
+week from projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents)
+and Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
+Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pts). Outbound linear and multi-channel
+plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
+requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
+utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to its
+linear requirement shows capacity = forecast. The Home Service Level / Handling Capacity cards, roll-ups and
+`/api/planning/calc/consolidated` read these rows.
 
 ### 6.3 Hiring results and alerts
 
