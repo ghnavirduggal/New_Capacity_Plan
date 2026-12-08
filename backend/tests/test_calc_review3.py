@@ -13,6 +13,7 @@ import pytest
 from app.calc import engine
 from app.calc.engine import PlanInputs, compute
 from app.routers import planning
+from tests.test_api_db import ALICE, BOB, MON as API_MON, client, new_plan, upper  # noqa: F401  (client: DB fixture)
 
 MON = dt.date(2030, 1, 7)   # a Monday, safely in the future
 DAY = dt.timedelta(days=1)
@@ -384,3 +385,40 @@ def test_rb13_scope_balance_and_moves_are_weekly():
     locked = planning.workforce_preview(_mirror_rows(), {"lock_critical_teams": ["Retail|B|Voice"]})
     assert locked["org_hiring"]["potential_hiring_saved_fte"] == pytest.approx(2.55)
     assert [(m["from"], m["to"]) for m in locked["rebalancing"]] == [("A", "B")]
+
+
+# ---- API: settings effective date snapped to Monday (RB-17), holiday closed/open flag (RB-11) ----------
+
+HIER = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}
+
+
+def test_rb17_settings_effective_date_snapped_to_monday(client):  # noqa: F811
+    # Saved on Wednesday 9 Jan 2030 (or by a browser east/west of UTC on a Tuesday/Sunday): the version applies
+    # from Monday 7 Jan, so the engine (which reads settings on Mondays) uses it for that whole week.
+    r = client.post("/api/forecast/settings", headers=ALICE,
+                    json={"scope": HIER, "settings": {"target_sl": 0.8}, "effective_date": "2030-01-09"})
+    assert r.status_code == 200, r.text
+    assert r.json()["effective_date"] == "2030-01-07"
+
+
+def test_rb11_holiday_flag_saved_read_and_used_by_the_plan(client):  # noqa: F811
+    mon = dt.date.fromisoformat(API_MON)
+    wed, thu_next = mon + 2 * DAY, mon + dt.timedelta(days=10)
+    rows = [{"date": iso(wed), "name": "Closed day"}, {"date": iso(thu_next), "name": "Open day", "status": "open"}]
+    assert client.post("/api/forecast/holidays", headers=BOB, json={"scope": HIER, "rows": rows}).status_code == 403  # viewer
+    saved = client.post("/api/forecast/holidays", headers=ALICE, json={"scope": HIER, "rows": rows})
+    assert saved.status_code == 200, saved.text
+    assert [h["closed"] for h in saved.json()["rows"]] == [True, False]
+    q = "scope_type=hier&ba=Retail&sba=Cards&channel=Back%20Office&site=Glasgow"
+    got = client.get(f"/api/forecast/holidays?{q}", headers=BOB).json()["rows"]          # viewers can read
+    assert {h["date"]: h["closed"] for h in got} == {iso(wed): True, iso(thu_next): False}
+    pid = new_plan(client, ALICE, name="holiday plan").json()["id"]
+    d = client.post("/api/demand", headers=ALICE, json={
+        "scope": {k: v for k, v in HIER.items() if k != "scope_type"},
+        "rows": [{"week": iso(mon + dt.timedelta(weeks=i)), "total_fte": 50} for i in range(2)]})
+    assert d.status_code == 200, d.text
+    res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json()
+    req = upper(res, "FTE Required (#)")
+    # Closed Wednesday: 50 FTE x 40 h = 2,000 h over 32 available hours = 62.5 FTE. Open Thursday: a normal week, 50.
+    assert req[iso(mon)] == pytest.approx(62.5)
+    assert req[iso(mon + dt.timedelta(weeks=1))] == pytest.approx(50)

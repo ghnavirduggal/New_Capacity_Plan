@@ -1,0 +1,79 @@
+/**
+ * Calendar-date helpers that give the same answer in every browser time zone.
+ *
+ * A plan date ("2030-01-07") is a calendar day, not an instant. Mixing a LOCAL midnight
+ * (`new Date("2030-01-07T00:00:00")`) with UTC formatting (`toISOString()`) shifts the day by
+ * one for anyone east of UTC (India, Europe in summer, APAC) and, at some clock times, west
+ * of it. These helpers do calendar arithmetic in UTC only, and read "today" from the
+ * user's local calendar.
+ */
+
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})/;
+
+/** "YYYY-MM-DD…" -> a Date at UTC midnight of that day (null when not a date). */
+export function parseIsoDate(value?: string | null): Date | null {
+  const m = ISO_RE.exec(String(value ?? "").trim());
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** A UTC-midnight Date -> "YYYY-MM-DD". */
+export function formatIsoDate(d: Date): string {
+  return d.toISOString().slice(0, 10);
+}
+
+/** "YYYY-MM-DD" plus n days (n may be negative); the input is returned when it is not a date. */
+export function addDaysIso(value: string, days: number): string {
+  const d = parseIsoDate(value);
+  if (!d) return value;
+  d.setUTCDate(d.getUTCDate() + days);
+  return formatIsoDate(d);
+}
+
+/** Monday of the week containing an ISO date. */
+export function mondayOfIso(value: string): string {
+  const d = parseIsoDate(value);
+  if (!d) return value;
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return formatIsoDate(d);
+}
+
+/** Every day from the Monday of ``startWeek`` to the Sunday of the week of ``endWeek``. */
+export function planDays(startWeek?: string | null, endWeek?: string | null): string[] {
+  const start = parseIsoDate(startWeek ? mondayOfIso(startWeek) : null);
+  const endMon = parseIsoDate(endWeek ? mondayOfIso(endWeek) : null);
+  if (!start || !endMon || endMon < start) return [];
+  const out: string[] = [];
+  const cursor = new Date(start);
+  const last = new Date(endMon);
+  last.setUTCDate(last.getUTCDate() + 6);
+  while (cursor <= last && out.length < 3700) {
+    out.push(formatIsoDate(cursor));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return out;
+}
+
+/** The user's local calendar day of ``d`` (default now) as "YYYY-MM-DD". */
+export function localIsoDate(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** Monday of the user's current local week (or of ``d``'s week) as "YYYY-MM-DD". */
+export function localMondayIso(d: Date = new Date(), offsetWeeks = 0): string {
+  return addDaysIso(mondayOfIso(localIsoDate(d)), offsetWeeks * 7);
+}
+
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Mon Jan 07 2030" (the Date.toDateString format) for an ISO date, the same in every time zone. */
+export function isoDateLabel(value: string): string {
+  const d = parseIsoDate(value);
+  if (!d) return value;
+  return `${DAYS[d.getUTCDay()]} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCDate()).padStart(2, "0")} ${d.getUTCFullYear()}`;
+}

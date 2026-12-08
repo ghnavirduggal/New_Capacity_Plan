@@ -7,6 +7,7 @@ import SupplyDemandChart from "../_components/SupplyDemandChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { addDaysIso, localMondayIso } from "../../lib/dates";
 import { downloadCsv } from "../../lib/csv";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseFile } from "../../lib/parse";
@@ -36,15 +37,11 @@ const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", C
 type DqResult = { status: string; issues: DqIssue[] };
 
 function dayIso(offsetDays: number) {
-  const d = new Date();
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + 7 + offsetDays);
-  return d.toISOString().slice(0, 10);
+  return addDaysIso(localMondayIso(new Date(), 1), offsetDays);
 }
 
 function mondayIso(offsetWeeks = 0) {
-  const d = new Date();
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + offsetWeeks * 7);
-  return d.toISOString().slice(0, 10);
+  return localMondayIso(new Date(), offsetWeeks);
 }
 
 export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeMode: ScopeMode; scope: Scope; scopePayload: Record<string, unknown> }) {

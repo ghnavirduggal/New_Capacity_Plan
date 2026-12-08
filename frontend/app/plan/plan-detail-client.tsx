@@ -17,6 +17,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
+import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
 import { parseExcelFile } from "../../lib/excel";
 
 type PlanRecord = {
@@ -589,11 +590,8 @@ function toDate(value?: string) {
 }
 
 function addWeeksToDate(value: string, weeks: number) {
-  const base = toDate(value);
-  if (!base) return value;
-  const next = new Date(base);
-  next.setDate(next.getDate() + Math.max(0, Number(weeks || 0)) * 7);
-  return next.toISOString().slice(0, 10);
+  // Calendar arithmetic in UTC (lib/dates): a local midnight formatted as UTC shifts the day east of UTC.
+  return addDaysIso(value, Math.max(0, Number(weeks || 0)) * 7);
 }
 
 function tableSuffix(grain: string, intervalDate?: string) {
@@ -606,9 +604,9 @@ function tableSuffix(grain: string, intervalDate?: string) {
 }
 
 function toIsoDate(value?: Date | null) {
+  // Dates here are local midnights (toDate, getYesterdayDate): read them with local getters.
   if (!value) return "";
-  const iso = value.toISOString();
-  return iso.slice(0, 10);
+  return localIsoDate(value);
 }
 
 function getYesterdayDate() {
@@ -805,30 +803,8 @@ function normalizeRosterUploadRows(rows: Array<Record<string, any>>) {
 }
 
 function buildIntervalOptions(startWeek?: string, endWeek?: string) {
-  const start = toDate(startWeek);
-  const end = toDate(endWeek);
-  if (!start || !end) return [];
-  const dates: string[] = [];
-  const cursor = new Date(start);
-  while (cursor <= end) {
-    for (let i = 0; i < 7; i += 1) {
-      const day = new Date(cursor);
-      day.setDate(day.getDate() + i);
-      dates.push(day.toISOString().slice(0, 10));
-    }
-    cursor.setDate(cursor.getDate() + 7);
-  }
-  const seen = new Set<string>();
-  return dates
-    .filter((value) => {
-      if (seen.has(value)) return false;
-      seen.add(value);
-      return true;
-    })
-    .map((value) => ({
-      value,
-      label: new Date(`${value}T00:00:00`).toDateString()
-    }));
+  // One option per plan day, Monday of the first week to Sunday of the last, in every time zone.
+  return planDays(startWeek, endWeek).map((value) => ({ value, label: isoDateLabel(value) }));
 }
 
 async function parseCsv(text: string): Promise<Record<string, any>[]> {

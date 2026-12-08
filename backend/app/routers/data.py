@@ -131,13 +131,16 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     problems = validate_supply_settings(settings)
     if problems:
         raise HTTPException(422, "; ".join(problems[:10])[:1000])
-    eff = to_date(payload.get("effective_date")) or monday(dt.date.today())
+    # Settings apply per week (the engine reads them on Mondays), so an effective date is
+    # snapped to the Monday of its week: a Tuesday date would otherwise leave the current
+    # week on the old settings (review RB-17).
+    eff = monday(to_date(payload.get("effective_date")) or dt.date.today())
     versions = [v for v in ds_get(db, "settings", key) if str(v.get("effective_date")) != eff.isoformat()]
     versions.append({"effective_date": eff.isoformat(), "settings": settings})
     versions.sort(key=lambda v: str(v.get("effective_date")))
     ds_put(db, "settings", key, versions[-200:])
     db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat()})
-    return {"status": "saved", "settings": settings}
+    return {"status": "saved", "settings": settings, "effective_date": eff.isoformat()}
 
 
 @router.post("/api/forecast/settings/supply-preview")
