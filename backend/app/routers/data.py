@@ -20,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
+from ..calc.engine import QUEUE_SETTING_KEYS, validate_queue_settings
 from ..calc.loader import holiday_closed, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -110,6 +111,8 @@ ALLOWED_SETTINGS = {
     "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec", "bo_default_sut_sec",
     # Back Office queue and Outbound dialler models
     "bo_opening_backlog", "ob_capacity_model", "ob_connect_rate", "ob_attempt_sec", "ob_abandon_rate", "ob_hours_per_day",
+    # Voice / Chat queue model: Erlang C (default) or Erlang A (patience, max abandon rate)
+    *QUEUE_SETTING_KEYS,
     # Dashboard alerts (Operational Dashboard / Hiring Cadence)
     "alert_achievement_pct", "alert_shortfall_fte", "alert_stale_days", "alert_budget_variance_pct",
     # Supply model: tenure attrition bands, hiring limits, leave and training calendar
@@ -129,7 +132,7 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     unknown = set(settings) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
-    problems = validate_supply_settings(settings)
+    problems = validate_supply_settings(settings) + validate_queue_settings(settings)
     if problems:
         raise HTTPException(422, "; ".join(problems[:10])[:1000])
     # Settings apply per week (the engine reads them on Mondays), so an effective date is
@@ -155,7 +158,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     unknown = set(settings) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
-    errors = validate_supply_settings(settings)
+    errors = validate_supply_settings(settings) + validate_queue_settings(settings)
     ft = to_float(payload.get("ft_weekly_hours"), 40.0) or 40.0
     if not 1 <= ft <= 80:
         raise HTTPException(422, "ft_weekly_hours must be between 1 and 80")

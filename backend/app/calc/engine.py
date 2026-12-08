@@ -559,6 +559,29 @@ ABANDON_ROW = "Projected Abandon %"
 ABANDON_REQ_ROW = "Abandon % at Required"
 
 
+QUEUE_SETTING_KEYS = (*QUEUE_MODEL_KEY.values(), *PATIENCE_KEY.values(), *MAX_ABANDON_KEY.values())
+
+
+def validate_queue_settings(s: dict) -> list[str]:
+    """Reasons a Settings save of the queue-model fields is refused (empty = valid)."""
+    problems: list[str] = []
+    for kind, label in (("voice", "Voice"), ("chat", "Chat")):
+        model = s.get(QUEUE_MODEL_KEY[kind])
+        if model not in (None, "") and str(model).strip().lower() not in ("erlang_c", "erlang_a"):
+            problems.append(f"{label} queue model must be 'erlang_c' or 'erlang_a'")
+        raw = s.get(PATIENCE_KEY[kind])
+        patience = to_float(raw)
+        if raw not in (None, "") and (patience is None or not 0 < patience <= 86_400):
+            problems.append(f"{label} mean customer patience must be more than 0 and at most 86400 seconds")
+        elif str(model or "").strip().lower() == "erlang_a" and patience is None:
+            problems.append(f"{label} uses Erlang A: set the mean customer patience (seconds, more than 0)")
+        raw = s.get(MAX_ABANDON_KEY[kind])
+        ab = to_float(raw)
+        if raw not in (None, "") and (ab is None or not 0 < ab < 1):
+            problems.append(f"{label} max abandon rate must be a fraction between 0 and 1 (e.g. 0.05 for 5%), or empty")
+    return problems
+
+
 def erlang_a_params(s: dict, kind: str) -> tuple[float, float | None] | None:
     """(mean patience seconds, max abandon rate or None) when the channel uses Erlang A,
     else None (Erlang C). Erlang A without a positive patience falls back to Erlang C
