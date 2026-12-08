@@ -229,6 +229,21 @@ def _redact_url(url: str) -> str:
     return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path, _redact_query(u.query), ""))
 
 
+def _origin(url: str) -> tuple[str, str, int | None]:
+    """(scheme, host, port) of a feed address; the default port is made explicit."""
+    try:
+        u = urllib.parse.urlsplit(url or "")
+        port = u.port
+    except ValueError:
+        return ("", "", None)
+    scheme = (u.scheme or "").lower()
+    return (scheme, (u.hostname or "").lower().rstrip("."), port or {"https": 443, "http": 80}.get(scheme))
+
+
+ORIGIN_CHANGED_MSG = ("The feed's address now points to a different server (scheme, host or port), so its stored "
+                      "secrets were cleared and are never sent there: re-enter {what}.")
+
+
 def _merge_query(submitted: str, existing: str) -> str:
     """Put the stored value back wherever the form sent a "…" placeholder (matched by
     parameter name and occurrence), so editing one parameter or the path keeps the
@@ -332,7 +347,18 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
         _port = u.port
     except ValueError:
         raise HTTPException(422, "url is not valid") from None
-    query = _merge_query(u.query, old_query)
+    # Stored secrets (credentials, URL query values such as SAS signatures) belong to the
+    # server they were entered for: when the origin changes they are dropped and must be
+    # entered again, so they cannot be replayed to another host (round-3 review RA-2).
+    origin_changed = bool(existing) and _origin(existing["url"]) != _origin(url)
+    if origin_changed:
+        old_query = ""
+    try:
+        query = _merge_query(u.query, old_query)
+    except HTTPException as exc:
+        if origin_changed:
+            raise HTTPException(422, ORIGIN_CHANGED_MSG.format(what="the URL parameter values")) from None
+        raise exc
     if len(url) > 2000 or len(query) > 4000 or u.scheme not in ("https", "http") or not u.hostname or u.username or u.password \
             or (u.scheme == "http" and not settings.feeds_allow_http):
         raise HTTPException(422, "url must be an https:// address with a host name and no user name or password "
@@ -353,7 +379,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     auth_type = str(payload.get("auth_type") or "none")
     if auth_type not in AUTH_TYPES:
         raise HTTPException(422, f"auth_type must be one of {', '.join(AUTH_TYPES)}")
-    creds_enc = existing["credentials_enc"] if existing else None
+    creds_enc = existing["credentials_enc"] if existing and not origin_changed else None
     creds = payload.get("credentials")
     if auth_type == "none":
         creds_enc = None
@@ -368,6 +394,8 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
             creds_enc = vault_from(settings).encrypt(json.dumps(clean), feeds.CRED_PURPOSE, db.tenant_id)
         except SecretsUnavailable as exc:
             raise HTTPException(422, str(exc)) from None
+    elif origin_changed:
+        raise HTTPException(422, ORIGIN_CHANGED_MSG.format(what="the credentials"))
     elif not creds_enc or (existing and existing["auth_type"] != auth_type):
         raise HTTPException(422, "credentials are required for this authentication type")
     sched_cron = text(payload.get("schedule_cron"), 120) or None

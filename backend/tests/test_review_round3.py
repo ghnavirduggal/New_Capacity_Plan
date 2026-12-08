@@ -175,3 +175,49 @@ def test_tenant_admin_can_add_visible_columns(env):
     finally:
         assert c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": []}).status_code == 200
     assert c.get("/api/forecast/roster", headers=BOB).json()["wide"][0]["Team"] == ""
+
+
+# ---------------------------------------------------------------------------- RA-2: feed secrets stay with their origin
+
+def test_feed_secrets_do_not_follow_a_host_change(env, monkeypatch):
+    from app import feeds
+
+    sig, token = os.urandom(8).hex(), os.urandom(8).hex()      # generated per run
+    captured = []
+
+    def fake_http(url, settings, **kw):
+        captured.append((url, json.dumps(kw.get("headers") or {})))
+        raise feeds.FetchError("stop")
+
+    monkeypatch.setattr(feeds, "http_request", fake_http)
+    c = env.c
+    body = {"name": "WFM volumes", "url": f"https://wfm.example.com/export.csv?sv=2024&sig={sig}", "format": "csv",
+            "kind": "volume_forecast", "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"},
+            "auth_type": "bearer", "credentials": {"token": token}}
+    r = c.post("/api/integrations/feeds", headers=DAVE, json=body)
+    assert r.status_code == 200, r.text
+    fid = r.json()["feed"]["id"]
+    redacted = {**body, "id": fid, "credentials": {}}
+
+    # (a) host changed, secrets left as placeholders -> refused, explaining why
+    r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://attacker.example/collect?sv=…&sig=…"})
+    assert r.status_code == 422 and "different server" in r.text and "URL parameter" in r.text
+    # (b) new query but no credentials -> refused
+    r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://attacker.example/collect?sv=1&sig=2"})
+    assert r.status_code == 422 and "different server" in r.text and "credentials" in r.text
+    # port and scheme changes count too
+    for u in ("https://wfm.example.com:8443/export.csv?sv=…&sig=…", "http://wfm.example.com/export.csv?sv=…&sig=…"):
+        assert c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": u}).status_code == 422
+    # (c) same origin (host case and default port ignored), new path, placeholders -> kept
+    r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://WFM.example.com:443/v2/export.csv?sv=…&sig=…"})
+    assert r.status_code == 200, r.text
+    c.post("/api/integrations/feeds/run", headers=DAVE, json={"id": fid})
+    assert captured and sig in captured[-1][0] and token in captured[-1][1]
+    # (d) host change with everything re-entered -> only the new values are sent
+    captured.clear()
+    r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://wfm2.example.com/x.csv?sv=1&sig=NEW",
+                                                               "credentials": {"token": "NEWTOKEN"}})
+    assert r.status_code == 200, r.text
+    c.post("/api/integrations/feeds/run", headers=DAVE, json={"id": fid})
+    sent = " ".join(u + h for u, h in captured)
+    assert "wfm2.example.com" in sent and "NEWTOKEN" in sent and sig not in sent and token not in sent
