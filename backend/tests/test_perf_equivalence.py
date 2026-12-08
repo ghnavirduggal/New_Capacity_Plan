@@ -151,6 +151,16 @@ def test_cached_compute_returns_the_same_result_and_never_a_stale_one():
     inputs.settings_fp = "test-settings-v2"
     cache.cached_compute(inputs, "week")
     assert cache.stats["hits"] == 1 and cache.stats["misses"] == 6
+    # Cost settings: cached only with an identity, keyed on it.
+    from app.calc.cost import CostConfig, make_resolver
+
+    inputs.cost = CostConfig(make_resolver({}, ["global"]), as_of=TODAY)
+    assert cache.fingerprint(inputs) is None
+    inputs.cost = CostConfig(make_resolver({}, ["global"]), as_of=TODAY, fp="cost-v1")
+    fp1 = cache.fingerprint(inputs)
+    inputs.cost = CostConfig(make_resolver({}, ["global"]), as_of=TODAY, fp="cost-v2")
+    assert fp1 and cache.fingerprint(inputs) != fp1
+    inputs.cost = None
     # Without a settings identity (a hand-built resolver) nothing is cached.
     inputs.settings_fp = None
     cache.cached_compute(inputs, "week")

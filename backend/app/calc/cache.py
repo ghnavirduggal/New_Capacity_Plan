@@ -47,9 +47,13 @@ def _default(o: Any) -> Any:
 def fingerprint(inputs: engine.PlanInputs) -> str | None:
     if not inputs.settings_fp:
         return None
+    cost = inputs.cost
+    if cost is not None and not getattr(cost, "fp", None):
+        return None
     h = hashlib.sha256()
+    h.update(json.dumps(None if cost is None else [cost.fp, cost.as_of.isoformat()]).encode())
     for name in ("plan", "timeseries", "demand_rows", "budget_rows", "shrinkage_weekly", "attrition_weekly", "roster",
-                 "schedule", "classes", "overrides", "cost"):
+                 "schedule", "classes", "overrides"):
         h.update(name.encode())
         h.update(json.dumps(getattr(inputs, name), sort_keys=True, default=_default, separators=(",", ":")).encode())
     h.update(json.dumps([sorted(d.isoformat() for d in inputs.holidays), sorted(d.isoformat() for d in inputs.open_holidays)],

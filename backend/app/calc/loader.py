@@ -172,7 +172,7 @@ def cost_config_for(db: Db, plan: dict) -> CostConfig:
         k = wanted.get(norm_key(row["scope_key"]))
         if k and isinstance(row["versions"], list):
             versions[k] = row["versions"]
-    return CostConfig(make_resolver(versions, keys))
+    return CostConfig(make_resolver(versions, keys), fp=settings_fingerprint(keys, versions))
 
 
 def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
