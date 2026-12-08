@@ -347,3 +347,40 @@ def test_rb8_no_class_start_before_today():
     assert out["classes"][0]["start_date"] == "2030-01-07" and out["classes"][0]["grads_needed"] == 10
     assert out["too_soon"] == [weeks[4]]
     assert out["residual"][4] == pytest.approx(10.0) and max(out["residual"][5:]) < 0.01
+
+
+# ---- RB-13: rebalancing week by week ----------------------------------------------------------------
+
+def _mirror_rows():
+    # Two Voice teams in one business area, 12 weeks, both need 50 FTE. A has 40 in weeks 0-5 and 60 in
+    # weeks 6-11; B is the mirror image (60 then 40). Each is 10 short for 6 weeks while the other has 10 spare.
+    rows = []
+    for i, w in enumerate(W[:12]):
+        for pid, name, sup in ((1, "A", 40 if i < 6 else 60), (2, "B", 60 if i < 6 else 40)):
+            rows.append({"plan_id": pid, "plan_name": name, "ba": "Retail", "sba": name, "ch": "Voice", "site": "",
+                         "date": iso(w), "required_fte": 50.0, "supply_fte": float(sup)})
+    return rows
+
+
+def test_rb13_scope_balance_and_moves_are_weekly():
+    # Per scope: shortfall = 10 x 6 / 12 = 5.0 a week on average, surplus 5.0, gap 0, peak shortfall 10.
+    # Each week one team is 10 short and the other lends 60 % (Max Lend) of its 10 spare = 6 FTE, worth
+    # 6 x 85 % = 5.1 effective: pre-rebalance shortfall 10.0, hiring saved 5.1, post-rebalance 4.9.
+    # Moves: A -> B in weeks 0-5 and B -> A in weeks 6-11: 6 FTE peak, 6 x 6 / 12 = 3.0 on average.
+    # (Before: averages netted to 0 shortfall and no moves.)
+    wf = planning.workforce_preview(_mirror_rows(), {})
+    for b in wf["scope_balance"]:
+        assert (b["shortfall_fte"], b["surplus_fte"], b["gap_fte"], b["peak_shortfall_fte"]) == (5.0, 5.0, 0.0, 10.0)
+    org = wf["org_hiring"]
+    assert org["estimated_shortfall_fte"] == pytest.approx(10.0)
+    assert org["potential_hiring_saved_fte"] == pytest.approx(5.1)
+    assert org["post_rebalance_shortfall_fte"] == pytest.approx(4.9)
+    assert org["peak_shortfall_fte"] == pytest.approx(10.0)
+    moves = {(m["from"], m["to"]): m for m in wf["rebalancing"]}
+    assert set(moves) == {("A", "B"), ("B", "A")}
+    for m in moves.values():
+        assert (m["lend_fte"], m["peak_lend_fte"], m["weeks"], m["effective_fte"]) == (3.0, 6.0, 6, 2.55)
+    # Locking team B (it may not lend): only weeks 6-11 are helped -> saved 6 x 5.1 / 12 = 2.55.
+    locked = planning.workforce_preview(_mirror_rows(), {"lock_critical_teams": ["Retail|B|Voice"]})
+    assert locked["org_hiring"]["potential_hiring_saved_fte"] == pytest.approx(2.55)
+    assert [(m["from"], m["to"]) for m in locked["rebalancing"]] == [("A", "B")]

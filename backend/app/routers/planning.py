@@ -1594,68 +1594,118 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
-    """Average required/supply per plan. With n_periods, a plan that does not
-    cover every period counts as zero there, so the per-plan figures add up to
-    the portfolio averages."""
+    """Per plan: average required and supply, and the shortfall / surplus measured WEEK BY
+    WEEK (review RB-13): shortfall = mean over periods of max(required - supply, 0), so a
+    team short in half its weeks is short even when its surplus weeks average it away
+    (staff cannot be banked across weeks). Also the peak weekly shortfall. With n_periods,
+    a plan that does not cover every period counts as zero there, so the per-plan figures
+    add up to the portfolio averages."""
     agg: dict[int, dict] = {}
     for r in rows:
         a = agg.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "ba": r["ba"], "sba": r["sba"],
-                                          "ch": r["ch"], "site": r["site"], "required_fte": 0.0, "supply_fte": 0.0, "n": 0})
+                                          "ch": r["ch"], "site": r["site"], "required_fte": 0.0, "supply_fte": 0.0,
+                                          "short": 0.0, "surplus": 0.0, "peak": 0.0, "n": 0})
         a["required_fte"] += r["required_fte"]
         a["supply_fte"] += r["supply_fte"]
+        gap = r["supply_fte"] - r["required_fte"]
+        a["short"] += max(-gap, 0.0)
+        a["surplus"] += max(gap, 0.0)
+        a["peak"] = max(a["peak"], -gap)
         a["n"] += 1
     out = []
     for a in agg.values():
-        n = max(n_periods or a.pop("n"), 1)
-        a.pop("n", None)
+        n = max(n_periods or a["n"], 1)
         req, sup = a["required_fte"] / n, a["supply_fte"] / n
+        short, surplus, peak = a.pop("short") / n, a.pop("surplus") / n, max(a.pop("peak"), 0.0)
+        a.pop("n", None)
         out.append({**a, "required_fte": round(req, 2), "supply_fte": round(sup, 2), "gap_fte": round(sup - req, 2),
-                    "shortfall_fte": round(max(req - sup, 0), 2), "surplus_fte": round(max(sup - req, 0), 2)})
+                    "shortfall_fte": round(short, 2), "surplus_fte": round(surplus, 2), "peak_shortfall_fte": round(peak, 2)})
     return out
 
 
+def _scope_of(r: dict) -> str:
+    return f"{r['ba']}|{r['sba']}|{r['ch']}"
+
+
 def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None) -> dict:
-    """Greedy cross-skill rebalancing: surplus scopes lend to shortfall scopes."""
+    """Cross-skill rebalancing, week by week (review RB-13).
+
+    In every period, teams with spare FTE lend to teams that are short IN THAT PERIOD: a
+    donor lends at most Max Lend % of its spare FTE that week, and a borrowed FTE delivers
+    Cross-Skill Efficiency % of an FTE. Matching is greedy: the largest shortfall first,
+    donors in the same business area, then the same channel, then the largest spare first.
+    Moves are then summarised per donor -> receiver pair: average lend over all periods
+    (lend_fte), the peak weekly lend and the number of weeks. Shortfall, hiring saved and the
+    post-rebalance shortfall are averages over the periods of the weekly figures (peaks too).
+    """
     balance = _scope_balance(rows, n_periods)
     eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
     max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
     locked = {str(x).strip().lower() for x in policy.get("lock_critical_teams") or []}
-    donors = sorted([b for b in balance if b["surplus_fte"] > 0 and f"{b['ba']}|{b['sba']}|{b['ch']}".lower() not in locked],
-                    key=lambda b: -b["surplus_fte"])
-    receivers = sorted([b for b in balance if b["shortfall_fte"] > 0], key=lambda b: -b["shortfall_fte"])
-    moves, saved = [], 0.0
-    capacity = {d["plan_id"]: d["surplus_fte"] * max_lend for d in donors}
-    for rcv in receivers:
-        need = rcv["shortfall_fte"]
-        for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"])):
-            if need <= 0.01:
-                break
-            give = min(capacity[d["plan_id"]], need / eff if eff else 0)
-            if give <= 0.01:
-                continue
-            capacity[d["plan_id"]] -= give
-            need -= give * eff
-            saved += give * eff
-            moves.append({"from": d["plan_name"], "from_scope": f"{d['ba']}|{d['sba']}|{d['ch']}", "to": rcv["plan_name"],
-                          "to_scope": f"{rcv['ba']}|{rcv['sba']}|{rcv['ch']}", "lend_fte": round(give, 2),
-                          "effective_fte": round(give * eff, 2), "same_ba": d["ba"] == rcv["ba"]})
+    by_period: dict[str, list[dict]] = {}
+    for r in rows:
+        by_period.setdefault(str(r["date"]), []).append(r)
+    n = max(n_periods or len(by_period), 1)
+    pairs: dict[tuple[int, int], dict] = {}
+    short_w, saved_w, surplus_w = [], [], []
+    for period in sorted(by_period):
+        prs = by_period[period]
+        gap = {r["plan_id"]: r["supply_fte"] - r["required_fte"] for r in prs}
+        donors = [r for r in prs if gap[r["plan_id"]] > 0 and _scope_of(r).lower() not in locked]
+        receivers = sorted([r for r in prs if gap[r["plan_id"]] < 0], key=lambda r: gap[r["plan_id"]])
+        capacity = {d["plan_id"]: gap[d["plan_id"]] * max_lend for d in donors}
+        short = sum(-gap[r["plan_id"]] for r in receivers)
+        saved = 0.0
+        for rcv in receivers:
+            need = -gap[rcv["plan_id"]]
+            for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"], -capacity[d["plan_id"]])):
+                if need <= 0.01:
+                    break
+                give = min(capacity[d["plan_id"]], need / eff if eff else 0)
+                if give <= 0.01:
+                    continue
+                capacity[d["plan_id"]] -= give
+                need -= give * eff
+                saved += give * eff
+                m = pairs.setdefault((d["plan_id"], rcv["plan_id"]), {"lend": 0.0, "peak": 0.0, "weeks": 0})
+                m["lend"] += give
+                m["peak"] = max(m["peak"], give)
+                m["weeks"] += 1
+        short_w.append(short)
+        saved_w.append(saved)
+        surplus_w.append(sum(gap[d["plan_id"]] for d in prs if gap[d["plan_id"]] > 0))
+    plans = {r["plan_id"]: r for r in rows}
+    moves = []
+    for (src, dst), m in sorted(pairs.items(), key=lambda kv: -kv[1]["lend"]):
+        d, rcv = plans[src], plans[dst]
+        moves.append({"from": d["plan_name"], "from_scope": _scope_of(d), "to": rcv["plan_name"], "to_scope": _scope_of(rcv),
+                      "lend_fte": round(m["lend"] / n, 2), "effective_fte": round(m["lend"] * eff / n, 2),
+                      "peak_lend_fte": round(m["peak"], 2), "weeks": m["weeks"],
+                      "same_ba": d["ba"] == rcv["ba"], "same_channel": d["ch"] == rcv["ch"]})
     req = sum(b["required_fte"] for b in balance)
     sup = sum(b["supply_fte"] for b in balance)
-    short = sum(b["shortfall_fte"] for b in balance)
-    surplus = sum(b["surplus_fte"] for b in balance)
+    short = sum(short_w) / n
+    saved = sum(saved_w) / n
+    post = [s_ - v for s_, v in zip(short_w, saved_w)]
+    post_avg = max(sum(post) / n, 0.0)
     return {
         "org_hiring": {"required_fte": round(req, 2), "supply_fte": round(sup, 2), "estimated_shortfall_fte": round(short, 2),
-                       "estimated_surplus_fte": round(surplus, 2), "potential_hiring_saved_fte": round(saved, 2),
-                       "net_hiring_fte": round(max(short - saved, 0), 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                       "estimated_surplus_fte": round(sum(surplus_w) / n, 2), "potential_hiring_saved_fte": round(saved, 2),
+                       "net_hiring_fte": round(post_avg, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
+                       "peak_shortfall_fte": round(max(short_w, default=0.0), 2),
+                       "peak_post_rebalance_shortfall_fte": round(max(post, default=0.0), 2),
+                       "periods": n, "method": "weekly",
                        "cross_skill_efficiency_pct": round(eff * 100, 1), "max_lend_pct": round(max_lend * 100, 1),
                        "locked_critical_scope_count": len(locked)},
         "scope_balance": balance,
         "rebalancing": moves,
         "rebalancing_optimized": moves,
         "optimizer_summary": {"total_lend_fte": round(sum(m["lend_fte"] for m in moves), 2),
-                              "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                              "peak_lend_fte": round(max((m["peak_lend_fte"] for m in moves), default=0.0), 2),
+                              "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
                               "within_ba_pct": round(100 * sum(1 for m in moves if m["same_ba"]) / len(moves), 1) if moves else None,
-                              "within_channel_pct": None, "donors": len({m["from"] for m in moves}), "receivers": len({m["to"] for m in moves})},
+                              "within_channel_pct": round(100 * sum(1 for m in moves if m["same_channel"]) / len(moves), 1) if moves else None,
+                              "donors": len({m["from"] for m in moves}), "receivers": len({m["to"] for m in moves})},
     }
 
 
@@ -1690,6 +1740,8 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
         val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
         g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
                                     "shortfall_fte": 0.0, "surplus_fte": 0.0})
+        # shortfall / surplus are each scope's weekly figures averaged (review RB-13), so a group's
+        # shortfall is not netted against another scope's surplus.
         g["scope_count"] += 1
         for k in ("required_fte", "supply_fte", "gap_fte", "shortfall_fte", "surplus_fte"):
             g[k] = round(g[k] + b[k], 2)

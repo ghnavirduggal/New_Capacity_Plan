@@ -110,6 +110,7 @@ type WorkforcePreview = {
     required_fte?: number;
     supply_fte?: number;
     estimated_shortfall_fte?: number;
+    peak_shortfall_fte?: number;
     estimated_surplus_fte?: number;
     potential_hiring_saved_fte?: number;
     net_hiring_fte?: number;
@@ -3764,10 +3765,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-meta" style={{ marginBottom: 12 }}>
                 {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? 0))}
                 {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? 0))}
-                {formatMetaRow("Pre-Rebalance Shortfall", String(orgHiring.estimated_shortfall_fte ?? 0))}
+                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? 0))}
+                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? 0))}
                 {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? 0))}
                 {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? 0))}
-                {formatMetaRow("Post-Rebalance Shortfall", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
+                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
                 {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? 0))}
                 {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? 0))}
                 {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? 0))}
@@ -4673,9 +4675,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-optimizer">
                 <h5>Cross-Skill Optimiser</h5>
                 <p className="plan-scenarios-hint">
-                  Recommends borrow/lend moves that close the same shortfall as the default suggestion, but prefers
-                  transfers within the same business area / channel (less disruption). Uses the Cross-Skill Efficiency
-                  and Max Lend dials above.
+                  Week-by-week borrow/lend moves (a surplus in one week never covers another week&apos;s shortfall),
+                  preferring donors in the same business area, then channel. Uses the Cross-Skill Efficiency and Max Lend
+                  dials above. Lend FTE is the average over the plan&apos;s weeks; Peak is the largest weekly lend.
                 </p>
                 <div className="plan-whatif-actions">
                   <button type="button" className="btn btn-primary" onClick={handleOptimizeRebalance} disabled={optimizeBusy}>
@@ -4696,7 +4698,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             <tr>
                               <th>From</th>
                               <th>To</th>
-                              <th className="num">Lend FTE</th>
+                              <th className="num">Lend FTE (avg)</th>
+                              <th className="num">Peak</th>
+                              <th className="num">Weeks</th>
                               <th>Within</th>
                             </tr>
                           </thead>
@@ -4706,6 +4710,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                 <td>{String(m.from_scope)}</td>
                                 <td>{String(m.to_scope)}</td>
                                 <td className="num">{m.lend_fte}</td>
+                                <td className="num">{m.peak_lend_fte ?? "—"}</td>
+                                <td className="num">{m.weeks ?? "—"}</td>
                                 <td>{m.same_ba ? "BA" : m.same_channel ? "channel" : "cross-org"}</td>
                               </tr>
                             ))}
