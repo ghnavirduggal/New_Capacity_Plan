@@ -126,7 +126,7 @@ export default function PlanCostCard({
           <DataTable data={filterRows(moneyRows(cost.rows, sym))} dateMode={dateMode} emptyLabel="No costs yet." rowTrend />
         </>
       ) : (
-        <p className="plan-message" role="note">
+        <p className="plan-message plan-message--info" role="note">
           No cost settings apply to this plan yet, so the cost rows are empty. A tenant administrator (organisation or site) or a
           planner in {businessArea || "this business area"} can add a loaded cost per FTE in{" "}
           <Link className="link-button" href="/settings#settings-cost">Settings › Cost</Link>.

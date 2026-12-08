@@ -792,6 +792,9 @@ summary:focus-visible,
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  /* Keeps absolutely positioned children (visually-hidden captions) inside the scroller,
+     so a wide table never widens the page on a phone (RC-8). */
+  position: relative;
 }
 
 .forecast-page .table-wrap {
@@ -2241,7 +2244,7 @@ fieldset {
 }
 
 .forecast-page-subtitle {
-  margin: 4px 0 0;
+  margin: 0 0 10px;
   color: #6b7280;
   font-size: 14px;
 }
@@ -3570,7 +3573,7 @@ fieldset {
 .plan-grain-hint {
   font-size: 13px;
   color: #475569;
-  margin: 4px 0 0;
+  margin: 0 0 10px;
 }
 
 .plan-toggle {
@@ -6109,7 +6112,7 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24 !important; }
 
 /* ---------- Planning Workspace (redesign) ---------- */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.wsx { --wsx-red: #b91c1c; --wsx-green: #15803d; --wsx-amber: #b45309; --wsx-violet: #6d28d9; }
+.wsx { --wsx-red: #b91c1c; --wsx-green: #15803d; --wsx-amber: #92400e; --wsx-violet: #6d28d9; }
 html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-amber: #fbbf24; --wsx-violet: #c4b5fd; }
 .wsx-sp { flex: 1; }
 .wsx-hero { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }

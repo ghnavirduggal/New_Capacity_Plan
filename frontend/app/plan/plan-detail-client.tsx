@@ -3732,9 +3732,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-tab-title">
             <h3>{activeConfig.label}</h3>
             {activeConfig.description ? <p>{activeConfig.description}</p> : null}
-            {canEdit && grain !== "week" ? (
-              <p className="plan-grain-hint" role="note">{grain === "month" ? GRAIN_EDIT_HINT : DAY_EDIT_HINT}</p>
-            ) : null}
             {activeConfig.key === "attr" && supplyMeta.tenure ? (
               <p className="forecast-muted">
                 Attrition by tenure band is on (Settings › Attrition by tenure): each cohort leaves at its own band&apos;s rate, so
@@ -3748,6 +3745,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </ul>
             ) : null}
           </div>
+          {canEdit && grain !== "week" ? (
+            <p className="plan-grain-hint" role="note">{grain === "month" ? GRAIN_EDIT_HINT : DAY_EDIT_HINT}</p>
+          ) : null}
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
               <div className="plan-meta" style={{ marginBottom: 12 }}>
