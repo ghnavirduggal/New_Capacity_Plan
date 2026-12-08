@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
-FROM node:22-alpine AS deps
+# Base images are pinned by digest (tag kept for readers; Dependabot updates both).
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS build
 WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
@@ -17,7 +18,7 @@ ARG NEXT_PUBLIC_ORG_NAME
 ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build
 
-FROM node:22-alpine AS run
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS run
 # Patch OS packages; drop npm/npx/corepack (and their bundled dependencies),
 # which the runtime does not need: it only runs `node server.js`.
 RUN apk upgrade --no-cache \

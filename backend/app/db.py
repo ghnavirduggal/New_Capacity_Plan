@@ -103,6 +103,21 @@ def get_db(
             raise
 
 
+def active_viewer(
+    request: Request,
+    principal: Principal = Depends(require_role(ROLE_VIEWER)),
+) -> Principal:
+    """Same identity checks as get_db (tenant, active account, membership sync) in a
+    short transaction whose connection is returned to the pool at once: for endpoints
+    that do slow work without the database (parsing an uploaded file)."""
+    pool: ConnectionPool | None = request.app.state.pool
+    if pool is None:
+        raise HTTPException(503, "Database is not configured")
+    with pool.connection() as conn:
+        begin(conn, principal)
+    return principal
+
+
 def _keeps_record(exc: Exception) -> bool:
     from .dq import DQBlocked
 

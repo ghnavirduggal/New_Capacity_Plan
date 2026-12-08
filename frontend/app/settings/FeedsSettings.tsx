@@ -39,7 +39,18 @@ type Draft = {
   id?: number; name: string; url: string; format: string; kind: string; ba: string; sba: string; channel: string; site: string;
   mode: string; mappingText: string; auth_type: string; token: string; username: string; password: string; header: string; value: string;
   schedType: "hours" | "cron"; every_hours: string; schedule_cron: string; enabled: boolean; credentials_set: boolean;
+  savedUrl?: string;
 };
+
+/** scheme://host:port of an address (default ports made explicit), "" when it does not parse. */
+function originOf(url: string | undefined): string {
+  try {
+    const u = new URL(url ?? "");
+    return `${u.protocol}//${u.hostname.toLowerCase()}:${u.port || (u.protocol === "https:" ? "443" : u.protocol === "http:" ? "80" : "")}`;
+  } catch {
+    return "";
+  }
+}
 
 const EMPTY: Draft = { name: "", url: "https://", format: "csv", kind: "fte_demand", ba: "", sba: "", channel: "Voice", site: "", mode: "replace",
   mappingText: "", auth_type: "none", token: "", username: "", password: "", header: "X-API-Key", value: "", schedType: "hours",
@@ -50,7 +61,7 @@ function toDraft(f: Feed): Draft {
     channel: f.scope.channel || "Voice", site: f.scope.site ?? "", mode: f.options.mode ?? "replace",
     mappingText: Object.entries(f.mapping || {}).map(([k, v]) => `${k} = ${v}`).join("\n"), auth_type: f.auth_type,
     schedType: f.schedule_cron ? "cron" : "hours", every_hours: String(f.every_hours ?? 24), schedule_cron: f.schedule_cron ?? "0 6 * * 1-5",
-    enabled: f.enabled, credentials_set: f.credentials_set };
+    enabled: f.enabled, credentials_set: f.credentials_set, savedUrl: f.url };
 }
 
 function parseMapping(text: string): Record<string, string> {
@@ -73,6 +84,8 @@ export default function FeedsSettings() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [runs, setRuns] = useState<{ title: string; rows: Run[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  // RA-2: a saved feed whose address moves to another server loses its stored secrets.
+  const originChanged = Boolean(draft?.id) && originOf(draft?.url) !== originOf(draft?.savedUrl);
 
   const load = useCallback(async () => {
     try {
@@ -310,7 +323,13 @@ export default function FeedsSettings() {
                     onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
                   <span id="feed-url-help" className="forecast-muted" style={{ fontSize: 12 }}>
                     Values after <code>?</code> (e.g. a SAS signature) are stored encrypted and shown as “…”. Leave a “…” as it is to keep the saved value.
-                  </span></label>
+                  </span>
+                  {originChanged ? (
+                    <span className="plan-message plan-message--error" role="note" style={{ fontSize: 12 }}>
+                      This address points to a different server than the saved one, so saved secrets are not sent there: re-enter every
+                      value after <code>?</code>{draft.auth_type !== "none" ? " and the credentials below" : ""}.
+                    </span>
+                  ) : null}</label>
                 <label><span className="label">File format</span>
                   <select className="select" value={draft.format} onChange={(e) => setDraft({ ...draft, format: e.target.value })}>
                     {cat.formats.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
@@ -348,12 +367,12 @@ export default function FeedsSettings() {
                     <option value="none">None</option><option value="bearer">Bearer token</option><option value="basic">User name and password</option><option value="header">API key header</option>
                   </select></label>
                 {draft.auth_type === "bearer" ? (
-                  <label><span className="label">Token {draft.credentials_set ? "(saved; type to replace)" : ""}</span>
+                  <label><span className="label">Token {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
                     <input className="input" type="password" autoComplete="off" value={draft.token} onChange={(e) => setDraft({ ...draft, token: e.target.value })} /></label>
                 ) : null}
                 {draft.auth_type === "basic" ? (
                   <>
-                    <label><span className="label">User name {draft.credentials_set ? "(saved; type to replace)" : ""}</span>
+                    <label><span className="label">User name {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
                       <input className="input" autoComplete="off" value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label>
                     <label><span className="label">Password</span>
                       <input className="input" type="password" autoComplete="off" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label>
@@ -363,7 +382,7 @@ export default function FeedsSettings() {
                   <>
                     <label><span className="label">Header name</span>
                       <input className="input" value={draft.header} onChange={(e) => setDraft({ ...draft, header: e.target.value })} /></label>
-                    <label><span className="label">Header value {draft.credentials_set ? "(saved; type to replace)" : ""}</span>
+                    <label><span className="label">Header value {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
                       <input className="input" type="password" autoComplete="off" value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} /></label>
                   </>
                 ) : null}

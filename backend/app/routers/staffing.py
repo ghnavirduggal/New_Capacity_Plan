@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from ..erlang import required_agents
 from ..schemas import (
@@ -61,7 +62,7 @@ async def staffing_upload(request: Request, file: UploadFile, _: Principal = Dep
     except UnicodeDecodeError:
         raise HTTPException(422, "File must be UTF-8 encoded CSV") from None
     try:
-        rows = parse_forecast_csv(content)
+        rows = await run_in_threadpool(parse_forecast_csv, content)   # off the event loop (RA-7)
     except ForecastParseError as exc:
         raise HTTPException(422, str(exc)) from None
     if len(rows) > 20_000:

@@ -42,7 +42,8 @@ class Settings:
     allowed_hosts: list[str] = field(default_factory=lambda: ["*"])
     max_upload_bytes: int = 10 * 1024 * 1024
     max_body_bytes: int = 25 * 1024 * 1024
-    rate_limit_per_minute: int = 600
+    rate_limit_per_minute: int = 600          # per client address (behind the web proxy: see TRUSTED_PROXY_HOPS)
+    rate_limit_per_user_per_minute: int = 600 # per signed-in user / API key, whatever address they use
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -52,7 +53,7 @@ class Settings:
     smtp_username: str | None = None
     smtp_password: str | None = None
     smtp_from: str = ""
-    smtp_tls: str = "starttls"                # starttls | ssl | none (none: local relay / tests only)
+    smtp_tls: str = "starttls"                # starttls | ssl | none (none: unauthenticated local relay; no credentials outside dev)
     smtp_timeout: float = 15.0
     teams_allowed_hosts: list[str] = field(default_factory=lambda: list(DEFAULT_TEAMS_HOSTS))
     feeds_allow_http: bool = False            # FEEDS_ALLOW_HTTP: plain http:// pulls (local testing only)
@@ -79,12 +80,20 @@ def load_settings() -> Settings:
         raise RuntimeError(
             "OIDC_ISSUER must be set (or run with APP_ENV=development AUTH_DISABLED=true locally)"
         )
+    audience = (os.environ.get("OIDC_AUDIENCE") or "").strip() or None
+    if not auth_disabled and not audience:
+        # Without an audience check a token the identity provider issued for ANY other
+        # application would be accepted here (round-3 review RA-5).
+        raise RuntimeError(
+            "OIDC_AUDIENCE must be set to this API's audience (the application ID URI / client id the "
+            "identity provider puts in the 'aud' claim of access tokens for CAP-CONNECT)"
+        )
 
     return Settings(
         env=env,
         auth_disabled=auth_disabled,
         oidc_issuer=issuer,
-        oidc_audience=os.environ.get("OIDC_AUDIENCE") or None,
+        oidc_audience=audience,
         oidc_jwks_url=os.environ.get("OIDC_JWKS_URL")
         or (f"{issuer.rstrip('/')}/.well-known/jwks.json" if issuer else None),
         roles_claim=os.environ.get("OIDC_ROLES_CLAIM", "roles"),
@@ -99,6 +108,7 @@ def load_settings() -> Settings:
         max_upload_bytes=int(os.environ.get("MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
+        rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
         **integration_settings(env),
     )
 
@@ -112,6 +122,10 @@ def integration_settings(env: str) -> dict:
     tls = os.environ.get("SMTP_TLS", "starttls").strip().lower()
     if tls not in ("starttls", "ssl", "none"):
         raise RuntimeError("SMTP_TLS must be starttls, ssl or none")
+    if tls == "none" and env != "development" and (os.environ.get("SMTP_USERNAME") or os.environ.get("SMTP_PASSWORD")):
+        # An unauthenticated local relay is fine; credentials over plain SMTP are not (RA-12).
+        raise RuntimeError("SMTP credentials need SMTP_TLS=starttls or ssl (SMTP_TLS=none is only for an "
+                           "unauthenticated local relay outside development)")
     return dict(
         secrets_key=os.environ.get("CAPACITY_SECRETS_KEY") or None,
         secrets_key_old=os.environ.get("CAPACITY_SECRETS_KEY_OLD") or None,

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { apiGet, apiPost } from "../../lib/api";
 import DataTable from "../_components/DataTable";
+import PersonName from "../_components/PersonName";
 import { useToast } from "../_components/ToastProvider";
 
 /* Plan governance: baselines + drift (what changed since a frozen copy of the plan)
@@ -28,7 +29,7 @@ type DriftRow = {
 };
 type Driver = { key: string; label: string; side: string; d_req: Record<string, number>; d_sup: Record<string, number>;
   avg_d_req: number | null; avg_d_sup: number | null };
-type HistoryEntry = { id: number; at: string; actor: string; actor_key: string; type: string; type_label: string; summary: string; details: string[] };
+type HistoryEntry = { id: number; at: string; actor: string; actor_key: string; actor_renamed?: boolean; actor_idp_name?: string; type: string; type_label: string; summary: string; details: string[] };
 type Drift = {
   grain: "week" | "month"; rows: DriftRow[]; drivers: Driver[];
   totals: { avg_d_req: number | null; avg_d_sup: number | null; avg_d_over: number | null; periods: number; periods_short_base: number; periods_short_now: number };
@@ -153,7 +154,7 @@ function HistoryList({ entries, empty }: { entries: HistoryEntry[]; empty: strin
         <li key={e.id}>
           <div className="gov-history-head">
             <span className={`hub-chip gov-type gov-type-${e.type}`}>{e.type_label}</span>
-            <strong>{e.actor}</strong> <span>{e.summary}</span>
+            <strong><PersonName name={e.actor} renamed={e.actor_renamed} idpName={e.actor_idp_name} /></strong> <span>{e.summary}</span>
             <time dateTime={e.at} className="forecast-muted">{when(e.at)}</time>
           </div>
           {e.details.length ? (
@@ -462,7 +463,7 @@ export function HistoryPanel({ planId }: { planId: number }) {
       <p className="forecast-muted gov-note">
         Who changed what and when. Grid edits show the old and new value; personal what-ifs are not recorded. Pick
         &quot;Reference data&quot; to also see settings and uploads that feed this plan.
-        {data?.pii_hidden ? " Employee names and ids are hidden: you have view-only access to this business area." : ""}
+        {data?.pii_hidden ? " You have view-only access to this business area: employees are numbered and only the roster fields the calculation uses (and any your tenant administrator made visible) are shown." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
       {data ? <HistoryList entries={data.entries} empty="No changes match these filters." /> : <p className="plan-message" role="status">Loading history…</p>}

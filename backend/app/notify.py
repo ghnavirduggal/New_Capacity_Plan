@@ -204,6 +204,9 @@ def send_email(settings, to: str, subject: str, body: str, link: str) -> None:
             if settings.smtp_tls == "starttls":
                 server.starttls(context=ctx)
             if settings.smtp_username:
+                if settings.smtp_tls == "none" and getattr(settings, "env", "production") != "development":
+                    # Never send credentials in clear text (also refused at start-up, RA-12).
+                    raise DeliveryError("SMTP credentials need SMTP_TLS=starttls or ssl")
                 server.login(settings.smtp_username, settings.smtp_password or "")
             server.send_message(msg)
     except (smtplib.SMTPException, OSError) as exc:
