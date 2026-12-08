@@ -440,7 +440,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
 def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, location: str | None = None,
                           site: str | None = None, db: Db = Depends(get_db)) -> dict:
     opts = sorted({f"{r['ba']}|{r['sba']}|{r['channel']}" for r in _hierarchy(db)
-                   if r.get("ba") and (not ba or r["ba"].lower() == ba.lower())})
+                   if r.get("ba") and (not ba or r["ba"].strip().lower() == ba.strip().lower())})
     return {"options": opts[:500]}
 
 

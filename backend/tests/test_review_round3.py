@@ -221,3 +221,72 @@ def test_feed_secrets_do_not_follow_a_host_change(env, monkeypatch):
     c.post("/api/integrations/feeds/run", headers=DAVE, json={"id": fid})
     sent = " ".join(u + h for u, h in captured)
     assert "wfm2.example.com" in sent and "NEWTOKEN" in sent and sig not in sent and token not in sent
+
+
+# ---------------------------------------------------------------------------- RA-3: one business-area rule (case, spaces)
+
+def test_business_area_matching_ignores_case_and_spaces(env):
+    c = env.c
+    carol = tok("r3-carol", ["capacity.admin@ retail "])           # IdP group with other casing and stray spaces
+    other = tok("r3-cards-admin", ["capacity.admin@Cards"])
+    for who in (carol, other):
+        assert c.get("/api/user", headers=who).status_code == 200
+        prefs = {"events": {"plan_submitted": {"email": True, "teams": False}}}
+        assert c.post("/api/notifications/prefs", headers=who, json={"prefs": prefs}).status_code == 200
+    pid = new_plan(c, ALICE, name="Retail FY27 - restructure").json()["id"]
+    assert c.get(f"/api/planning/plan?plan_id={pid}", headers=carol).status_code == 200       # red: 404
+    assert pid in [p["id"] for p in c.get("/api/planning/plan", headers=carol).json()["plans"]]
+    r = c.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit", "note": "n"})
+    assert r.status_code == 200, r.text
+    st = c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=carol).json()
+    assert "approve" in st["available_actions"]
+    assert c.post("/api/planning/plan/approval", headers=carol, json={"plan_id": pid, "action": "approve"}).status_code == 200
+    # Someone outside the business area still sees nothing and gets no message about it.
+    assert c.get(f"/api/planning/plan?plan_id={pid}", headers=other).status_code == 404
+    rows = su(env, "SELECT u.idp_subject FROM app.notification_outbox o JOIN app.users u ON u.id = o.user_id"
+                   " WHERE o.subject LIKE %s", ("%Retail FY27 - restructure%",))
+    subs = {r["idp_subject"] for r in rows}
+    assert "r3-carol" in subs and "r3-cards-admin" not in subs
+    # Stored trimmed.
+    assert su(env, "SELECT m.business_area FROM app.memberships m JOIN app.users u ON u.id = m.user_id"
+                   " WHERE u.idp_subject = 'r3-carol'")[0]["business_area"] == "retail"
+
+
+# ---------------------------------------------------------------------------- RA-14: memberships written only when they change
+
+def _membership_audit(env, sub):
+    return su(env, "SELECT a.action, a.old_data->>'role' AS old_role, a.new_data->>'role' AS new_role,"
+                   " coalesce(a.new_data, a.old_data)->>'business_area' AS ba FROM app.audit_log a"
+                   " WHERE a.table_name = 'memberships' AND coalesce(a.new_data, a.old_data)->>'user_id' ="
+                   " (SELECT id::text FROM app.users WHERE idp_subject = %s) ORDER BY a.id", (sub,))
+
+
+def test_memberships_are_only_rewritten_when_roles_change(env):
+    c = env.c
+    sub = "r3-audit"
+    v = tok(sub, ["capacity.viewer@Retail", "capacity.planner@Cards", "capacity.viewer@Mortgages"])
+    assert c.get("/api/user", headers=v).status_code == 200
+    first = _membership_audit(env, sub)
+    assert [a["action"] for a in first] == ["INSERT"] * 3
+    for _ in range(10):
+        assert c.get("/api/user", headers=v).status_code == 200
+    assert len(_membership_audit(env, sub)) == 3                       # red: +60 rows
+    # A new grant: exactly one INSERT.
+    v2 = tok(sub, ["capacity.viewer@Retail", "capacity.planner@Cards", "capacity.viewer@Mortgages", "capacity.admin@Wealth"])
+    c.get("/api/user", headers=v2)
+    new = _membership_audit(env, sub)[3:]
+    assert [(a["action"], a["ba"], a["new_role"]) for a in new] == [("INSERT", "Wealth", "capacity.admin")]
+    # A role change: exactly one UPDATE with old and new role.
+    v3 = tok(sub, ["capacity.planner@Retail", "capacity.planner@Cards", "capacity.viewer@Mortgages", "capacity.admin@Wealth"])
+    c.get("/api/user", headers=v3)
+    new = _membership_audit(env, sub)[4:]
+    assert [(a["action"], a["ba"], a["old_role"], a["new_role"]) for a in new] == [("UPDATE", "Retail", "capacity.viewer", "capacity.planner")]
+    # A revocation: exactly one DELETE.
+    v4 = tok(sub, ["capacity.planner@Retail", "capacity.planner@Cards", "capacity.admin@Wealth"])
+    c.get("/api/user", headers=v4)
+    new = _membership_audit(env, sub)[5:]
+    assert [(a["action"], a["ba"]) for a in new] == [("DELETE", "Mortgages")]
+    # The highest role per business area wins, as before; RLS sees the synced set.
+    v5 = tok(sub, ["capacity.viewer@Retail", "capacity.admin@Retail"])
+    roles = {(r["business_area"], r["role"]) for r in c.get("/api/user", headers=v5).json()["roles"]}
+    assert roles == {("Retail", "capacity.admin")}

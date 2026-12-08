@@ -32,7 +32,7 @@ from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
-from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
+from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
 from ..store import (
     PLAN_COLUMNS,
@@ -1230,8 +1230,8 @@ def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
 
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:
     acts = list(TRANSITIONS.get(state.get("status", "draft"), {}))
-    is_admin_for_ba = any(r.split("@")[0] == ROLE_ADMIN and ("@" not in r or r.split("@", 1)[1] == plan["business_area"])
-                          for r in db.principal.roles)
+    # Same business-area rule as RLS (app.has_ba_role): case and surrounding spaces ignored (RA-3).
+    is_admin_for_ba = access(db.principal).rank(plan["business_area"]) >= _ROLE_RANK[ROLE_ADMIN]
     if not is_admin_for_ba:
         acts = [a for a in acts if a not in ("approve", "reject", "reopen")]
     submitter = state.get("submitted_by")

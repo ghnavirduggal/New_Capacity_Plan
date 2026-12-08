@@ -237,5 +237,5 @@ def scope_matches(scope: Any, plan: dict, settings_keys: list[str], entity_type:
         return True
     ba = str(plan.get("business_area") or "").strip().lower()
     sba = str(plan.get("sub_business_area") or "").strip().lower()
-    parts = s.split("|")
+    parts = [p.strip() for p in s.split("|")]
     return parts[0] == ba and (len(parts) < 2 or parts[1] in ("", sba))
