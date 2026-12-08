@@ -329,8 +329,12 @@ def to_reporting(cost: dict | None) -> dict | None:
 
 def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], supply: dict[str, float],
               ft_hours: float, today: dt.date, hiring: dict, training_weeks: int, nesting_weeks: int,
-              planned_ot_hours: dict[str, float] | None = None) -> dict:
+              planned_ot_hours: dict[str, float] | None = None, unmet_penalty: float | None = None) -> dict:
     """Cost of closing the plan's shortfall from this week on, four ways.
+
+    ``unmet_penalty`` (plan currency per FTE-week; None = cover what can be covered) lets
+    the blend leave a week short when every lever costs more than the penalty, so the
+    business-area optimiser's "priced unmet" mode compares like with like.
 
     ``hiring`` is the hiring solver's output for the same weeks (classes, added FTE per
     week after attrition, too-soon weeks). Each option reports its cost, the FTE-weeks
@@ -424,6 +428,8 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     temp_unit.sort(key=lambda t: t[1])
     hire_fw = sum(hire_cov.values())
     use_hire = hire_fw > 0 and (not temp_unit or hire_cost / hire_fw < temp_unit[0][1])
+    if unmet_penalty is not None and hire_fw > 0 and hire_cost / hire_fw > unmet_penalty:
+        use_hire = False
     parts = {"hiring": {"fte_weeks": 0.0, "cost": 0.0}, "overtime": {"fte_weeks": 0.0, "cost": 0.0},
              "agency": {"fte_weeks": 0.0, "cost": 0.0}}
     blend_cov = {w: 0.0 for w in future}
@@ -435,12 +441,15 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         for kind, _unit in temp_unit:
             if left <= 1e-9:
                 break
+            rate = ft_hours * ((rt[w].overtime_hourly if kind == "overtime" else rt[w].agency_hourly) or 0.0)
+            if unmet_penalty is not None and rate > unmet_penalty:
+                continue   # leaving the week short is cheaper
             if kind == "overtime":
                 take = min(left, ot_cap_h[w] / ft_hours)
-                cost = take * ft_hours * (rt[w].overtime_hourly or 0.0)
+                cost = take * rate
             else:
                 take = left if dt.date.fromisoformat(w) >= ag_from[w] else 0.0
-                cost = take * ft_hours * (rt[w].agency_hourly or 0.0)
+                cost = take * rate
             parts[kind]["fte_weeks"] += take
             parts[kind]["cost"] += cost
             blend_cov[w] += take

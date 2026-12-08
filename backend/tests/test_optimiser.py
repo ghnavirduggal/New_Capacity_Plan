@@ -10,6 +10,7 @@ import datetime as dt
 import itertools
 import math
 import random
+import time
 
 import pytest
 
@@ -350,3 +351,63 @@ def test_single_class_option_matches_brute_force(seed):
     want = max((math.ceil(g / coef[w] - 1e-9) for w, g in zip(weeks, gaps) if g > 0), default=0)
     assert res["plans"][0]["starters"] == want
     assert res["summary"]["unmet_fte_weeks"] == 0
+
+
+# ---------------------------------------------------------------------------
+# R4-4: the build is fast and the whole call honours its deadline
+# ---------------------------------------------------------------------------
+
+def _big(n_plans, n_weeks):
+    weeks = [(dt.date(2027, 1, 4) + dt.timedelta(weeks=i)).isoformat() for i in range(n_weeks)]
+    out = []
+    for i in range(n_plans):
+        # Every plan is short and spare in alternate weeks, all in one group: the worst case
+        # for lending (each team can lend to every other).
+        out.append(PlanModel(plan_id=i + 1, name=f"p{i}", weeks=weeks, ft_hours=40, group="g",
+                             gap={w: (3.0 if (k + i) % 2 else 0.0) for k, w in enumerate(weeks)},
+                             spare={w: (0.0 if (k + i) % 2 else 5.0) for k, w in enumerate(weeks)},
+                             ot_cap_fte=flat(1, weeks), ot_cost_fte=flat(1500, weeks), agency_cost_fte=flat(1200, weeks)))
+    return out
+
+
+def test_api_maximum_portfolio_solves_within_the_time_limit():
+    # 40 plans x 156 weeks (the API's limits) used to take ~18 s for a 5 s limit.
+    t = time.perf_counter()
+    res = optimise(_big(40, 156), {}, Levers(hiring=False), time_limit=5.0)
+    wall = time.perf_counter() - t
+    assert res["status"] == "ok" and wall < 5.0, wall
+    assert res["summary"]["unmet_fte_weeks"] == 0
+
+
+def test_deadline_already_passed_still_returns_a_plan():
+    res = optimise(_big(6, 20), {}, Levers(hiring=False), time_limit=5.0, deadline=time.perf_counter() - 30)
+    assert res["status"] == "ok" and res["solver"]["solve_budget_s"] == 0.5
+
+
+def test_loan_cost_enters_the_objective_and_the_breakdown():
+    # A is 2 short for 6 weeks, B has 5 spare. Loans at 100 per FTE-week lent: 2 / 0.8 = 2.5 lent
+    # a week -> 15 FTE-weeks x 100 = 1,500, cheaper than overtime (2 x 6 x 300 = 3,600).
+    a = plan(1, [2] * 6, ot_cost_fte=flat(300.0), ot_cap_fte=flat(10.0), efficiency=0.8)
+    b = plan(2, [0] * 6, spare=[5] * 6, max_lend=0.6)
+    res = solve([a, b], loan_cost=100.0)
+    assert res["summary"]["cost_by_lever"]["lending"] == pytest.approx(1500.0)
+    assert res["summary"]["total_cost"] == pytest.approx(1500.0)
+    assert res["plans"][0]["cost"]["lending"] == pytest.approx(1500.0)
+    # At 300 per FTE-week lent a loan costs 300 / 0.8 = 375 per effective FTE-week: overtime wins.
+    res = solve([a, b], loan_cost=300.0)
+    assert res["loans"] == [] and res["summary"]["total_cost"] == pytest.approx(3600.0)
+
+
+def test_comparison_is_like_for_like():
+    from app.routers.optimiser import _comparison
+
+    q = {"penalty": None}
+    assert _comparison(q, {"total_cost": 100.0, "unmet_fte_weeks": 0.0}, 150.0, 0.0, True)["saving"] == 50.0
+    # Cover-all mode, the optimiser leaves more unmet: no saving, a note instead.
+    c = _comparison(q, {"total_cost": 0.0, "unmet_fte_weeks": 12.0}, 150.0, 0.0, True)
+    assert c["saving"] is None and "12.0 more FTE-weeks unmet" in c["saving_note"]
+    c = _comparison(q, {"total_cost": 200.0, "unmet_fte_weeks": 0.0}, 150.0, 4.0, True)
+    assert c["saving"] is None and "covers 4.0 more FTE-weeks" in c["saving_note"]
+    # Priced mode: penalty-inclusive totals on both sides.
+    c = _comparison({"penalty": 1100.0}, {"total_cost": 0.0, "unmet_fte_weeks": 58.8}, 0.0, 120.0, True)
+    assert c["saving"] == pytest.approx(67320.0) and c["like_for_like"]

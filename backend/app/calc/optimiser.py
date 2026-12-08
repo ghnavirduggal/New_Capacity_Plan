@@ -60,6 +60,9 @@ from scipy.sparse import coo_matrix
 EPS_LOAN = 0.01      # tie-break per FTE-week lent (reporting currency), so no needless loans
 EPS_CLASS = 0.01     # tie-break per class, so a class is not split for nothing
 TOL = 1e-6
+MAX_DONORS = 10      # lending teams considered per receiving team and week (those with most to lend)
+MAX_VARIABLES = 200_000
+MIN_SOLVE_S = 0.5    # the solver always gets at least this long, even past the deadline
 
 
 @dataclass
@@ -131,11 +134,20 @@ def _compatible(d: PlanModel, q: PlanModel) -> bool:
     return d.plan_id != q.plan_id and not d.locked and bool(d.group) and d.group == q.group
 
 
+class TooLarge(ValueError):
+    """The model would be too large to solve within the time budget."""
+
+
 def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unmet_penalty: float | None = None,
-             time_limit: float = 5.0, mip_rel_gap: float = 1e-3) -> dict:
+             time_limit: float = 5.0, mip_rel_gap: float = 1e-3, loan_cost: float = 0.0,
+             deadline: float | None = None) -> dict:
     """Solve the portfolio. ``unmet_penalty`` = cost per unmet FTE-week (None: cover
-    whatever can be covered, i.e. a penalty far above every lever's cost)."""
+    whatever can be covered, i.e. a penalty far above every lever's cost). ``loan_cost``
+    = cost per FTE-week lent (recharges, travel; reporting currency, default 0).
+    ``deadline`` (a ``time.perf_counter()`` value) bounds the whole call: the solver
+    gets what is left of it (at most ``time_limit``) and returns the best plan found."""
     t0 = time.perf_counter()
+    loan_cost = max(float(loan_cost or 0.0), 0.0)
     cols: list[tuple] = []        # (kind, key) per variable
     cost: list[float] = []
     lb: list[float] = []
@@ -163,6 +175,8 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
             best = max(o.coef.values(), default=0.0)
             if best > 0:
                 dearest = max(dearest, o.cost / best)
+        if loan_cost and p.efficiency > 0:
+            dearest = max(dearest, loan_cost / p.efficiency)
     penalty = float(unmet_penalty) if unmet_penalty is not None else 100.0 * dearest
 
     x_of: dict[tuple[int, str], int] = {}
@@ -171,6 +185,8 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     g_of: dict[tuple[int, str], int] = {}
     u_of: dict[tuple[int, str], int] = {}
     l_of: dict[tuple[int, int, str], int] = {}
+    loans_in: dict[tuple[int, str], list[tuple[int, int]]] = {}    # (receiver, week) -> [(donor, var)]
+    loans_out: dict[tuple[int, str], list[int]] = {}               # (donor, week) -> [var]
 
     for p in plans:
         if levers.hiring and gap_weeks[p.plan_id]:
@@ -203,12 +219,28 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
                 g_of[(p.plan_id, w)] = var("g", (p.plan_id, w), p.agency_cost_fte[w] or 0.0, 0, np.inf)
             u_of[(p.plan_id, w)] = var("u", (p.plan_id, w), penalty, 0, np.inf)
     if levers.lending:
+        by_group: dict[str, list[PlanModel]] = {}
+        for d in plans:
+            if d.group and not d.locked:
+                by_group.setdefault(d.group, []).append(d)
         for q in plans:
+            if q.efficiency <= 0:
+                continue
+            members = by_group.get(q.group) or []
             for w in gap_weeks[q.plan_id]:
-                for d in plans:
-                    if _compatible(d, q) and d.spare.get(w, 0.0) * d.max_lend > TOL and q.efficiency > 0:
-                        hi = min(d.spare[w] * d.max_lend, q.gap[w] / q.efficiency + 1.0)
-                        l_of[(d.plan_id, q.plan_id, w)] = var("l", (d.plan_id, q.plan_id, w), EPS_LOAN, 0, hi)
+                donors = [d for d in members if d.plan_id != q.plan_id and d.spare.get(w, 0.0) * d.max_lend > TOL]
+                if len(donors) > MAX_DONORS:
+                    # Keep the teams with the most to lend (a large group would otherwise make the
+                    # model grow with the square of its size).
+                    donors = sorted(donors, key=lambda d: (-d.spare[w] * d.max_lend, d.plan_id))[:MAX_DONORS]
+                for d in donors:
+                    hi = min(d.spare[w] * d.max_lend, q.gap[w] / q.efficiency + 1.0)
+                    j = var("l", (d.plan_id, q.plan_id, w), loan_cost + EPS_LOAN, 0, hi)
+                    l_of[(d.plan_id, q.plan_id, w)] = j
+                    loans_in.setdefault((q.plan_id, w), []).append((d.plan_id, j))
+                    loans_out.setdefault((d.plan_id, w), []).append(j)
+    if len(cols) > MAX_VARIABLES:
+        raise TooLarge(f"The model has {len(cols):,} decisions (limit {MAX_VARIABLES:,}): narrow the filters.")
 
     rows: list[int] = []
     cidx: list[int] = []
@@ -239,15 +271,11 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
             for key, src in (((p.plan_id, w), o_of), ((p.plan_id, w), g_of), ((p.plan_id, w), u_of)):
                 if key in src:
                     ent.append((src[key], 1.0))
-            for (d_id, q_id, ww), j in l_of.items():
-                if q_id == p.plan_id and ww == w:
-                    ent.append((j, p.efficiency))
+            for _d, j in loans_in.get((p.plan_id, w), ()):
+                ent.append((j, p.efficiency))
             row(ent, p.gap[w], np.inf, ("cover", p.plan_id, w))
     # Lending caps per donor and week.
-    lend_rows: dict[tuple[int, str], list[int]] = {}
-    for (d_id, q_id, w), j in l_of.items():
-        lend_rows.setdefault((d_id, w), []).append(j)
-    for (d_id, w), js in lend_rows.items():
+    for (d_id, w), js in loans_out.items():
         d = by_id[d_id]
         row([(j, 1.0) for j in js], 0, d.spare.get(w, 0.0) * d.max_lend, ("lend", d_id, w))
     # Class sizes.
@@ -298,49 +326,60 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     if nvar == 0:
         return _empty(plans, levers, penalty, unmet_penalty, time.perf_counter() - t0)
     c = np.array(cost, dtype=float)
-    constraints = []
-    if rlo:
-        a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr()
-        constraints.append(LinearConstraint(a, np.array(rlo), np.array(rhi)))
-    res = milp(c, integrality=np.array(integ), bounds=Bounds(np.array(lb), np.array(ub)), constraints=constraints,
-               options={"time_limit": float(time_limit), "mip_rel_gap": float(mip_rel_gap), "disp": False})
+    integ_a = np.array(integ)
+    a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr() if rlo else None
+    constraints = [LinearConstraint(a, np.array(rlo), np.array(rhi))] if a is not None else []
+    build_s = time.perf_counter() - t0
+    left = time_limit if deadline is None else min(time_limit, deadline - time.perf_counter())
+    budget = max(left, MIN_SOLVE_S)
+    res = milp(c, integrality=integ_a, bounds=Bounds(np.array(lb), np.array(ub)), constraints=constraints,
+               options={"time_limit": float(budget), "mip_rel_gap": float(mip_rel_gap), "disp": False})
+    fallback = None
+    if res.x is None and integ_a.any():
+        # No whole-number plan found in time: fall back to the plan without new classes
+        # (a linear programme, solved in a fraction of the time).
+        ub_lp = np.where(integ_a == 1, 0.0, np.array(ub, dtype=float))
+        res = milp(c, integrality=np.zeros(nvar), bounds=Bounds(np.array(lb), ub_lp), constraints=constraints,
+                   options={"time_limit": float(max(MIN_SOLVE_S, 1.0)), "disp": False})
+        fallback = ("The time limit was reached before a plan with new-hire classes was found: this plan uses "
+                    "overtime, agency and lending only. Narrow the filters or allow more time.")
     elapsed = time.perf_counter() - t0
     if res.x is None:
         return {"status": "failed", "solver": {"status": "failed", "message": str(res.message), "time_s": round(elapsed, 3)}}
-    xv = res.x.copy()
-    for j, f in enumerate(integ):
-        if f:
-            xv[j] = round(xv[j])
+    xv = np.where(integ_a == 1, np.round(res.x), res.x)
     gap_val = getattr(res, "mip_gap", None)
-    solver = {"status": "optimal" if res.status == 0 else ("time_limit" if res.status == 1 else "stopped"),
-              "optimal": res.status == 0, "mip_gap": None if gap_val is None or not math.isfinite(gap_val) else float(gap_val),
-              "time_s": round(elapsed, 3), "time_limit_s": time_limit, "variables": nvar, "constraints": len(rlo),
-              "integer_variables": int(sum(integ)), "message": str(res.message)}
-    return _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
-                   penalty, unmet_penalty, solver)
+    status = "optimal" if res.status == 0 and not fallback else ("time_limit" if res.status == 1 or fallback else "stopped")
+    mip_gap = None if gap_val is None or not math.isfinite(gap_val) else float(gap_val)
+    note = fallback
+    if status == "time_limit" and not note:
+        note = ("Time limit reached: this is the best plan found so far"
+                + (f", at most {mip_gap * 100:.1f}% dearer than the best possible." if mip_gap is not None else "."))
+    solver = {"status": status, "optimal": status == "optimal", "mip_gap": mip_gap,
+              "time_s": round(elapsed, 3), "build_s": round(build_s, 3), "time_limit_s": time_limit,
+              "solve_budget_s": round(budget, 2), "variables": nvar, "constraints": len(rlo),
+              "integer_variables": int(integ_a.sum()), "message": str(res.message), "note": note}
+    act = a.dot(xv) if a is not None else np.zeros(0)
+    return _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
+                   loans_in, loans_out, penalty, unmet_penalty, solver, loan_cost)
 
 
 def _empty(plans: list[PlanModel], levers: Levers, penalty: float, unmet_penalty: float | None, elapsed: float) -> dict:
     solver = {"status": "optimal", "optimal": True, "mip_gap": 0.0, "time_s": round(elapsed, 3), "variables": 0,
               "constraints": 0, "integer_variables": 0, "message": "nothing to solve"}
-    return _report(plans, {}, levers, [], np.zeros(0), [], [], [], [], [], [], {}, {}, {}, {}, {}, {}, penalty,
-                   unmet_penalty, solver)
+    return _report(plans, {}, levers, [], np.zeros(0), [], np.zeros(0), [], {}, {}, {}, {}, {}, {}, {}, {}, penalty,
+                   unmet_penalty, solver, 0.0)
 
 
-def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
-            penalty, unmet_penalty, solver) -> dict:
+def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of, loans_in, loans_out,
+            penalty, unmet_penalty, solver, loan_cost) -> dict:
     by_id = {p.plan_id: p for p in plans}
     val = lambda j: float(xv[j]) if j is not None else 0.0  # noqa: E731
-    # Row activity (to find which constraints are tight).
-    act = [0.0] * len(rlo)
-    for r, j, a in zip(rows, cidx, vals):
-        act[r] += a * float(xv[j])
     tight_pool_week: dict[tuple[str, str, str], bool] = {}
     tight_gap: dict[tuple[int, str], bool] = {}
     tight_lend: dict[tuple[int, str], bool] = {}
     for k, tag in enumerate(rtag):
         hi = rhi[k]
-        is_tight = math.isfinite(hi) and act[k] >= hi - 1e-6
+        is_tight = math.isfinite(hi) and float(act[k]) >= hi - 1e-6
         if tag[0] in ("trainees", "classes"):
             tight_pool_week[(tag[0], tag[1], tag[2])] = is_tight
         elif tag[0] == "min_gap":
@@ -369,7 +408,7 @@ def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_
         pid = p.plan_id
         classes = []
         added: dict[str, float] = {}
-        pc = {"hiring": 0.0, "overtime": 0.0, "agency": 0.0}
+        pc = {"hiring": 0.0, "overtime": 0.0, "agency": 0.0, "lending": 0.0}
         for o in p.options:
             j = x_of.get((pid, o.week))
             starters = int(round(val(j))) if j is not None else 0
@@ -396,7 +435,7 @@ def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_
         for w in p.weeks:
             gap = p.gap.get(w, 0.0)
             if gap <= TOL:
-                lent = sum(val(j) for (d, q, ww), j in l_of.items() if d == pid and ww == w)
+                lent = sum(val(j) for j in loans_out.get((pid, w), ()))
                 if lent > 1e-6:
                     weeks_out.append({"week": w, "gap_fte": 0.0, "hires_fte": round(added.get(w, 0.0), 2),
                                       "overtime_fte": 0.0, "overtime_hours": 0.0, "agency_fte": 0.0,
@@ -406,7 +445,8 @@ def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_
             h = added.get(w, 0.0)
             ot = val(o_of.get((pid, w)))
             ag = val(g_of.get((pid, w)))
-            borrowed = sum(val(j) * p.efficiency for (d, q, ww), j in l_of.items() if q == pid and ww == w)
+            lent_in = sum(val(j) for _d, j in loans_in.get((pid, w), ()))
+            borrowed = lent_in * p.efficiency
             unmet = max(gap - h - ot - ag - borrowed, 0.0)
             # Attribute coverage in order: hires, loans, overtime, agency (each capped by what's left).
             left = gap
@@ -416,6 +456,7 @@ def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_
                 left -= take
             pc["overtime"] += ot * (p.ot_cost_fte.get(w) or 0.0)
             pc["agency"] += ag * (p.agency_cost_fte.get(w) or 0.0)
+            pc["lending"] += lent_in * loan_cost     # the borrowing team pays for the loan
             weeks_out.append({"week": w, "gap_fte": round(gap, 2), "hires_fte": round(h, 2), "overtime_fte": round(ot, 2),
                               "overtime_hours": round(ot * p.ft_hours, 1), "agency_fte": round(ag, 2),
                               "borrowed_fte": round(borrowed, 2), "lent_fte": 0.0, "unmet_fte": round(unmet, 2)})
@@ -470,6 +511,8 @@ def _report(plans, pools, levers, cols, xv, rtag, rows, cidx, vals, rlo, rhi, x_
                         "agency_fte_weeks": round(sum(p["agency_fte_weeks"] for p in out_plans), 2),
                         "lent_fte_weeks": round(sum(m["fte_weeks_lent"] for m in loans), 2),
                         "unmet_penalty_per_fte_week": None if unmet_penalty is None else round(float(unmet_penalty), 2),
+                        "unmet_cost": None if unmet_penalty is None else round(float(unmet_penalty) * unmet_fw, 2),
+                        "loan_cost_per_fte_week": round(loan_cost, 2),
                         "unmet_mode": "cover_all" if unmet_penalty is None else "priced"},
             "plans": out_plans, "loans": loans, "unmet": unmet_groups}
 

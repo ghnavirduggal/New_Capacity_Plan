@@ -157,23 +157,33 @@ def overtime(c, pid, week):
     return next(row for row in fw if row["metric"] == "Overtime Hours (#)")[week]
 
 
+def _versions(c, **kw):
+    out = run(c, PLANNER, **kw).json()
+    return out["run_id"], {p["plan_id"]: p["version"] for p in out["plans"]}
+
+
 def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F811
     a = plans["a"]
     st = client.get("/api/planning/plan/approval", headers=PLANNER, params={"plan_id": a}).json()
     if st["status"] != "submitted":
         client.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": a, "action": "submit"})
+    run_id, ver = _versions(client)
     week = (MON + dt.timedelta(weeks=2)).isoformat()
-    body = {"business_area": "OptBA", "apply_overtime": True,
-            "plans": [{"plan_id": a, "training_weeks": 4, "nesting_weeks": 2,
+    body = {"business_area": "OptBA", "apply_overtime": True, "run_id": run_id,
+            "plans": [{"plan_id": a, "version": ver[a],
                        "classes": [{"start_date": MON.isoformat(), "starters": 7}],
                        "overtime": [{"week": week, "hours": 12.5}]}]}
     # Viewers fail the planner gate; a planner elsewhere fails the per-plan check.
     assert client.post("/api/planning/optimiser/apply", headers=VIEWER, json=body).status_code == 403
     assert client.post("/api/planning/optimiser/apply", headers=OTHER_PLANNER, json=body).status_code == 403
-    bad = {**body, "plans": [{"plan_id": a, "classes": [{"start_date": "2001-01-01", "starters": 0}]}]}
+    bad = {**body, "plans": [{"plan_id": a, "version": ver[a], "classes": [{"start_date": "2001-01-01", "starters": 0}]}]}
     assert client.post("/api/planning/optimiser/apply", headers=PLANNER, json=bad).status_code == 422
     assert client.post("/api/planning/optimiser/apply", headers=PLANNER,
                        json={**body, "business_area": "ElseBA"}).status_code == 422
+    # R4-6: no version (a request not built from a run) is refused.
+    nover = {**body, "plans": [{k: v for k, v in body["plans"][0].items() if k != "version"}]}
+    r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json=nover)
+    assert r.status_code == 422 and "version" in r.json()["detail"]
     r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body)
     assert r.status_code == 200, r.text
     (rep,) = r.json()["plans"]
@@ -182,11 +192,95 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     classes = client.get("/api/planning/plan/new-hire/classes", headers=PLANNER, params={"plan_id": a}).json()["rows"]
     added = [c for c in classes if c.get("source_system_id") == "ba-optimiser"]
     assert added and added[0]["status"] == "tentative" and added[0]["grads_needed"] == 7
+    # R4-6: training / nesting weeks come from the plan's settings (4 + 2 here), not the request.
+    assert added[0]["training_weeks"] == 4 and added[0]["nesting_weeks"] == 2
     assert overtime(client, a, week) == pytest.approx(12.5)
-    # Applying again adds on top of the planned overtime.
-    body["plans"][0]["classes"] = []
-    client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body)
+    # R4-5: the same run cannot be applied twice (the first Apply changed the plan) -> 409,
+    # and nothing more is written.
+    r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body)
+    assert r.status_code == 409 and "Run the optimiser again" in r.json()["detail"]
+    classes2 = client.get("/api/planning/plan/new-hire/classes", headers=PLANNER, params={"plan_id": a}).json()["rows"]
+    assert len(classes2) == len(classes)
+    assert overtime(client, a, week) == pytest.approx(12.5)
+    # A fresh run can be applied: applying again adds on top of the planned overtime.
+    run_id, ver = _versions(client)
+    body2 = {**body, "run_id": run_id, "plans": [{**body["plans"][0], "version": ver[a], "classes": []}]}
+    assert client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body2).status_code == 200
     assert overtime(client, a, week) == pytest.approx(25)
+    # B4-1: nothing to write (no classes, overtime not selected) -> 422, not a "success".
+    run_id, ver = _versions(client)
+    body3 = {**body2, "apply_overtime": False, "plans": [{**body2["plans"][0], "version": ver[a]}]}
+    r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body3)
+    assert r.status_code == 422 and "Nothing to apply" in r.json()["detail"]
+    # Tidy up for the other tests: remove the optimiser's classes and the overtime.
+    rest = [c for c in classes2 if c.get("source_system_id") != "ba-optimiser"]
+    client.post("/api/planning/plan/table", headers=PLANNER,
+                json={"plan_id": a, "name": "nh_classes", "rows": rest, "allow_empty": True})
+    r = client.post("/api/planning/plan/table", headers=PLANNER, json={
+        "plan_id": a, "name": "fw", "cells": [{"metric": "Overtime Hours (#)", "period": week, "value": None}]})
+    assert r.status_code == 200, r.text
+    assert overtime(client, a, week) == pytest.approx(0)
+
+
+def test_levers_must_be_booleans(client, plans):  # noqa: F811
+    # R4-6: "false" (text) used to switch every lever ON.
+    r = run(client, PLANNER, levers={"hiring": "false"})
+    assert r.status_code == 422 and "true or false" in r.json()["detail"]
+    for bad in ({"allow_cross_site_lending": "yes"}, {"loan_cost_per_fte_week": -5}, {"loan_cost_per_fte_week": True}):
+        assert run(client, PLANNER, **bad).status_code == 422
+
+
+def test_priced_saving_is_like_for_like(client, plans):  # noqa: F811
+    # R4-2. Penalty 1,100 per unmet FTE-week, hiring off. A is 10 short x 12 weeks.
+    # Optimiser: B lends 6 x 85% = 5.1 (free); agency 1,200 and overtime 1,500 cost more than
+    # 1,100, so 4.9 x 12 = 58.8 FTE-weeks are left unmet: 58.8 x 1,100 = 64,680.
+    # Plan by plan (no lending) may also leave weeks short at the same penalty: 120 x 1,100 =
+    # 132,000 (cheaper than agency's 144,000). Saving = 132,000 - 64,680 = 67,320.
+    out = run(client, PLANNER, levers={"hiring": False}, unmet={"mode": "priced", "penalty_per_fte_week": 1100}).json()
+    cmp_ = out["comparison"]
+    assert out["summary"]["unmet_fte_weeks"] == pytest.approx(58.8, abs=0.05)
+    assert out["summary"]["unmet_cost"] == pytest.approx(64680, abs=1)
+    assert cmp_["optimiser_cost_incl_unmet"] == pytest.approx(64680, abs=1)
+    assert cmp_["plan_by_plan_uncovered_fte_weeks"] == pytest.approx(120, abs=0.05)
+    assert cmp_["plan_by_plan_cost_incl_unmet"] == pytest.approx(132000, abs=1)
+    assert cmp_["saving"] == pytest.approx(67320, abs=1) and cmp_["like_for_like"] is True
+    # Penalty 0: unmet weeks are free on both sides, so neither spends anything: saving 0
+    # (it used to show the whole 144,000 plan-by-plan bill as a saving).
+    out = run(client, PLANNER, levers={"hiring": False}, unmet={"mode": "priced", "penalty_per_fte_week": 0}).json()
+    assert out["comparison"]["saving"] == pytest.approx(0, abs=1)
+    assert out["comparison"]["plan_by_plan_cost_incl_unmet"] == pytest.approx(0, abs=1)
+
+
+def test_loan_cost_is_priced(client, plans):  # noqa: F811
+    # Loan cost 100 per FTE-week lent: B still lends (100 / 85% = 117.6 per effective FTE-week,
+    # well below agency's 1,200): 6 FTE x 12 weeks = 72 FTE-weeks lent x 100 = 7,200 on top of
+    # the 70,560 of agency -> 77,760; the lending line of the cost breakdown shows 7,200.
+    out = run(client, PLANNER, levers={"hiring": False}, loan_cost_per_fte_week=100).json()
+    s = out["summary"]
+    assert s["cost_by_lever"]["lending"] == pytest.approx(7200, abs=1)
+    assert s["total_cost"] == pytest.approx(77760, abs=1) and s["loan_cost_per_fte_week"] == 100
+    a = next(p for p in out["plans"] if p["plan_id"] == plans["a"])
+    assert a["cost"]["lending"] == pytest.approx(7200, abs=1)
+    assert out["comparison"]["saving"] == pytest.approx(144000 - 77760, abs=1)
+
+
+def test_run_releases_the_connection_before_solving(client, plans, monkeypatch):  # noqa: F811
+    # R4-4: the solve holds no database connection.
+    from app.routers import optimiser as opt_router
+
+    pool = client.app.state.pool
+    seen = {}
+    real = opt_router.optimise
+
+    def spy(*a, **kw):
+        st = pool.get_stats()
+        seen["in_use"] = st.get("pool_size", 0) - st.get("pool_available", 0)
+        seen["deadline"] = kw.get("deadline")
+        return real(*a, **kw)
+
+    monkeypatch.setattr(opt_router, "optimise", spy)
+    assert run(client, PLANNER, levers={"hiring": False}).status_code == 200
+    assert seen["in_use"] == 0 and seen["deadline"] is not None
 
 
 def test_cross_skill_group_setting(client, plans):  # noqa: F811
