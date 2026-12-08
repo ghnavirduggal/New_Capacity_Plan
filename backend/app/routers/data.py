@@ -574,6 +574,9 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
+    # The merged view includes stored rows of every business area: return only the
+    # ones the caller may read (RA-8), as GET /api/forecast/shrinkage does.
+    combined = visible_rows(combined, access(db.principal), ("program",), mask=False)[0]
     return {**result, "combined": combined, "data_quality": db.dq_last}
 
 
@@ -630,8 +633,14 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 @router.post("/api/forecast/attrition/raw")
 def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     key, scope = _attr_scope(payload.get("scope"))
+    acc = access(db.principal)
+    if scope and scope.get("business_area") and not acc.can_read_ba(scope["business_area"]):
+        raise HTTPException(403, f"You have no access to business area '{scope['business_area']}'.")
     raw = as_rows(payload.get("rows"))
-    weekly = domain.attrition_from_raw(raw, ds_get(db, "roster_wide", "global"), scope)
+    # Active headcount comes from the tenant-wide roster: only rows of business
+    # areas the caller may read count (RA-8).
+    roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
+    weekly = domain.attrition_from_raw(raw, roster, scope)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
     if payload.get("save"):
