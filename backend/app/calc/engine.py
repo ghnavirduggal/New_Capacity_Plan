@@ -37,7 +37,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..erlang import average_speed_of_answer, required_agents, service_level
+from ..erlang import MAX_AGENTS, average_speed_of_answer, erlang_a, required_agents, required_agents_a, service_level
 from .cost import CostSeries, plan_cost
 from .supply_model import (
     LEAVE_KEYS,
@@ -549,6 +549,31 @@ def ob_model(s: dict) -> str:
     return "erlang" if str(s.get("ob_capacity_model") or "").strip().lower() == "erlang" else "linear"
 
 
+# Queue model for Voice and Chat (per channel; effective-dated like every setting):
+# "erlang_c" (default, callers wait for ever) or "erlang_a" (callers hang up after a mean
+# patience; staffing to the SL target and, if set, a maximum abandon rate).
+QUEUE_MODEL_KEY = {"voice": "queue_model_voice", "chat": "queue_model_chat"}
+PATIENCE_KEY = {"voice": "patience_sec_voice", "chat": "patience_sec_chat"}
+MAX_ABANDON_KEY = {"voice": "max_abandon_rate_voice", "chat": "max_abandon_rate_chat"}
+ABANDON_ROW = "Projected Abandon %"
+ABANDON_REQ_ROW = "Abandon % at Required"
+
+
+def erlang_a_params(s: dict, kind: str) -> tuple[float, float | None] | None:
+    """(mean patience seconds, max abandon rate or None) when the channel uses Erlang A,
+    else None (Erlang C). Erlang A without a positive patience falls back to Erlang C
+    (Settings refuses to save that)."""
+    if kind not in QUEUE_MODEL_KEY or str(s.get(QUEUE_MODEL_KEY[kind]) or "").strip().lower() != "erlang_a":
+        return None
+    patience = to_float(s.get(PATIENCE_KEY[kind]))
+    if patience is None or not patience > 0 or math.isinf(patience):
+        return None
+    ab = to_float(s.get(MAX_ABANDON_KEY[kind]))
+    if ab is not None and ab > 1.0:
+        ab /= 100.0          # typed as a percentage
+    return float(patience), (ab if ab is not None and 0.0 < ab < 1.0 else None)
+
+
 def tat_window(s: dict) -> int:
     """TAT in whole working days (at least 1: the same day)."""
     days = to_float(s.get("bo_tat_days"), 5.0)
@@ -732,7 +757,12 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         occ = frac(s.get("occupancy_cap_voice" if kind == "voice" else "util_chat"), 0.85)
                         sl_t = frac(s.get("target_sl"), 0.8) or 0.8
                         sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
-                    res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
+                    qa = erlang_a_params(s, kind)
+                    if qa is not None:
+                        res = required_agents_a(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1],
+                                                max(occ, 0.05))
+                    else:
+                        res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
                     hours = res.agents * ivl_min / 60.0
                     if kind == "ob":
                         hours += vol * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
@@ -748,6 +778,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         slot["_traffic"] = slot.get("_traffic", 0.0) + res.traffic
                         slot["_aht"] = max(eff_aht, 1.0)
                         slot["_sl_seconds"] = sl_sec
+                        if qa is not None:
+                            # Erlang A: callers' patience, and the abandon rate at the required staffing.
+                            slot["_patience"] = qa[0]
+                            slot[ABANDON_REQ_ROW] = res.prob_abandon * 100
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -2072,7 +2106,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     upper_spec = list(UPPER_SPEC[ptype])
     if SL_SUPPLY_ROWS[0] in up:
         at = upper_spec.index("Projected Service Level") + 1
-        upper_spec[at:at] = SL_SUPPLY_ROWS
+        upper_spec[at:at] = SL_SUPPLY_ROWS + ([ABANDON_ROW, ABANDON_REQ_ROW] if ABANDON_ROW in up else [])
     if "FTE Required @ Queue" in up and _plan_option(ctx.plan, "upper_options", "req_queue"):
         upper_spec.insert(upper_spec.index("FTE Required @ Actual Volume") + 1, "FTE Required @ Queue")
     upper_rows = _grid(upper_spec, up, ids)
@@ -2192,6 +2226,10 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
                  "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings()},
     }
+    queue = _queue_model_meta(ctx)
+    if queue:
+        # Only present when Erlang A is on, so plans on Erlang C return exactly what they did.
+        out["meta"]["queue_model"] = queue
     if inputs.cost is not None:
         # The FTE gap is netted within each week (the plan's unit) and costed on every
         # day of that week, so day, week and month totals agree (review R2-2).
@@ -2390,6 +2428,34 @@ def _erlang_at(agents: float, traffic: float, aht: float, sl_sec: float) -> tupl
     return service_level(n, traffic, aht, sl_sec), average_speed_of_answer(n, traffic, aht)
 
 
+def _queue_model_meta(ctx: Ctx) -> list[dict] | None:
+    """Erlang A settings in force for the plan's Voice/Chat channels (for the plan's note):
+    one entry per channel and distinct setting, with the first week it applies from."""
+    if ctx.ptype != "Volume Based":
+        return None
+    out: list[dict] = []
+    for channel in ctx.channels:
+        kind = channel_kind(channel)
+        if kind not in QUEUE_MODEL_KEY:
+            continue
+        last = None
+        for w in ctx.span.weeks:
+            qa = erlang_a_params(ctx.settings(w), kind)
+            if qa != last and qa is not None:
+                out.append({"channel": canon_channel(channel), "model": "erlang_a", "from_week": w.isoformat(),
+                            "patience_sec": qa[0], "max_abandon_pct": None if qa[1] is None else qa[1] * 100})
+            last = qa
+    return out or None
+
+
+def _erlang_a_at(agents: float, traffic: float, aht: float, sl_sec: float, patience: float) -> tuple[float, float, float]:
+    """Erlang A (service level, ASA seconds of answered callers, abandon rate) for a
+    fractional number of agents (the fraction is dropped, as for Erlang C)."""
+    n = min(int(math.floor(max(agents, 0.0) + 1e-9)), MAX_AGENTS)
+    r = erlang_a(n, traffic, aht, patience, sl_sec)
+    return r.service_level, r.asa_seconds, r.prob_abandon
+
+
 def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, float], ids: list[str],
                   grain: str) -> dict[str, dict[str, Any]] | None:
     """Service level and ASA the projected supply gives ("staff to target" in reverse).
@@ -2404,6 +2470,10 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
        contacts spread evenly over the open hours) gives SL and ASA; periods are
        contact-weighted averages. ASA is blank when any contacts face an unstable
        queue (fewer agents than the workload).
+    4. Where the channel's queue model is Erlang A (callers hang up after a mean
+       patience), Erlang A replaces Erlang C in step 3: SL = answered within the
+       threshold / offered, ASA = mean wait of answered callers, and two more rows give
+       the abandon rate at the projected supply and at the required staffing.
     """
     kind = _sl_channel(ctx)
     if kind is None:
@@ -2427,6 +2497,12 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     num_tgt = {p: 0.0 for p in ids}
     wsum = {p: 0.0 for p in ids}
     unstable = {p: False for p in ids}
+    # Erlang A only: abandon rate at the projected supply and at the required staffing
+    # (contact-weighted like the service level; ``ab_w`` = contacts under Erlang A).
+    num_ab = {p: 0.0 for p in ids}
+    num_ab_req = {p: 0.0 for p in ids}
+    ab_w = {p: 0.0 for p in ids}
+    any_a = False
     fc = dem.fw_day.get("Connected Contacts (#)" if kind == "ob" else "Forecast", {})
     aht_day = dem.fw_avg.get("Forecast AHT/SUT", {})
     for d in days:
@@ -2441,14 +2517,16 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         else:
             target = frac(s.get("target_sl"), 0.8) or 0.8
             sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
-        points: list[tuple[float, float, float, float]] = []  # (contacts, agents, traffic, aht)
+        qa = erlang_a_params(s, kind)
+        # (contacts, agents, traffic, aht, agents required)
+        points: list[tuple[float, float, float, float, float]] = []
         slots = {i: v for i, v in (dem.interval.get(d) or {}).items() if v.get("_traffic")}
         if slots:
             req = sum(v.get("Agents Required (#)", 0.0) for v in slots.values())
             for v in slots.values():
                 agents = agent_h.get(d, 0.0) * (v.get("Agents Required (#)", 0.0) / req if req else 0.0) / (ivl_min / 60.0)
                 contacts = v["_traffic"] * ivl_min * 60.0 / v["_aht"]
-                points.append((contacts, agents, v["_traffic"], v["_aht"]))
+                points.append((contacts, agents, v["_traffic"], v["_aht"], v.get("Agents Required (#)", 0.0)))
             sl_sec = next(iter(slots.values())).get("_sl_seconds", sl_sec)
         else:
             vol = fc.get(d, 0.0)
@@ -2463,11 +2541,19 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
                            or 10.0)
             n_ivl = max(open_h * 60.0 / ivl_min, 1.0)
             traffic = vol / n_ivl * aht / (ivl_min * 60.0)
-            points.append((vol, agent_h.get(d, 0.0) / max(open_h, 1e-9), traffic, aht))
-        for contacts, agents, traffic, aht in points:
+            points.append((vol, agent_h.get(d, 0.0) / max(open_h, 1e-9), traffic, aht,
+                           dem.prod_hours.get(d, 0.0) / max(open_h, 1e-9)))
+        for contacts, agents, traffic, aht, agents_req in points:
             if contacts <= 0:
                 continue
-            sl_v, asa_v = _erlang_at(agents, traffic, aht, sl_sec)
+            if qa is not None:
+                any_a = True
+                sl_v, asa_v, ab_v = _erlang_a_at(agents, traffic, aht, sl_sec, qa[0])
+                num_ab[p] += contacts * ab_v
+                num_ab_req[p] += contacts * _erlang_a_at(agents_req, traffic, aht, sl_sec, qa[0])[2]
+                ab_w[p] += contacts
+            else:
+                sl_v, asa_v = _erlang_at(agents, traffic, aht, sl_sec)
             wsum[p] += contacts
             num_sl[p] += contacts * sl_v
             num_tgt[p] += contacts * target
@@ -2476,11 +2562,16 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
             else:
                 num_asa[p] += contacts * asa_v
     sl = {p: (num_sl[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids}
-    return {
+    out = {
         SL_ROW: sl,
         SL_SUPPLY_ROWS[0]: {p: (num_asa[p] / wsum[p]) if wsum[p] and not unstable[p] else None for p in ids},
         SL_SUPPLY_ROWS[1]: {p: (sl[p] - num_tgt[p] / wsum[p] * 100.0) if wsum[p] else None for p in ids},
     }
+    if any_a:
+        # Periods (or the parts of them) still on Erlang C have no abandonment to report.
+        out[ABANDON_ROW] = {p: (num_ab[p] / ab_w[p] * 100.0) if ab_w[p] else None for p in ids}
+        out[ABANDON_REQ_ROW] = {p: (num_ab_req[p] / ab_w[p] * 100.0) if ab_w[p] else None for p in ids}
+    return out
 
 
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None) -> dict:
@@ -2515,10 +2606,25 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
         up = {"FTE Required (#)": req, "Agents Required (#)": metrics.get("Agents Required (#)", {}),
               "SL at Required Staffing": metrics.get("SL at Required Staffing", {})}
         prod_req = metrics.get("Agents Required (#)", {})
+        erlang_a_on = any("_patience" in v for v in slots.values())
         if scheduled is not None:
             up["Projected Service Level"] = {
                 i: service_level(int(math.floor(scheduled.get(i, 0.0) * (1 - shr) + 1e-9)), v["_traffic"], v["_aht"], v["_sl_seconds"]) * 100
-                for i, v in slots.items() if "_traffic" in v}
+                for i, v in slots.items() if "_traffic" in v and "_patience" not in v}
+        if erlang_a_on:
+            # Erlang A: the abandon rate at the required staffing, and (with a schedule) the
+            # service level and abandon rate the scheduled agents give.
+            up[ABANDON_REQ_ROW] = metrics.get(ABANDON_REQ_ROW, {})
+            if scheduled is not None:
+                up[ABANDON_ROW] = {}
+                for i, v in slots.items():
+                    if "_patience" in v:
+                        sl_v, _asa, ab_v = _erlang_a_at(scheduled.get(i, 0.0) * (1 - shr), v["_traffic"], v["_aht"],
+                                                        v["_sl_seconds"], v["_patience"])
+                        up["Projected Service Level"][i] = sl_v * 100
+                        up[ABANDON_ROW][i] = ab_v * 100
+                upper_spec.append(ABANDON_ROW)
+            upper_spec.append(ABANDON_REQ_ROW)
     if scheduled is not None:
         up["Scheduled Agents (#)"] = scheduled
         up["Scheduled Productive Agents (#)"] = {i: v * (1 - shr) for i, v in scheduled.items()}
