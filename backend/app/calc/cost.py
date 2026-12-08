@@ -177,6 +177,8 @@ class CostConfig:
     """What the engine needs to price a plan. Built only for callers allowed to see costs."""
     settings_for: Callable[[dt.date], dict]
     as_of: dt.date = field(default_factory=dt.date.today)
+    # Identity of settings_for (stored cost-setting versions), for calc.cache. None = not cacheable.
+    fp: str | None = None
 
     def currency(self, start: dt.date) -> str:
         s = self.settings_for(start)

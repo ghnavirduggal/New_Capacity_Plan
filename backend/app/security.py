@@ -34,6 +34,8 @@ ROLE_ADMIN = "capacity.admin"
 # Same order as app.role_rank() in the database (migration 003).
 _ROLE_RANK = {ROLE_VIEWER: 1, ROLE_RECRUITER: 2, ROLE_PLANNER: 3, ROLE_ADMIN: 4}
 
+JWKS_TIMEOUT_SECONDS = 5
+
 _ALGORITHMS = ["RS256", "RS384", "RS512", "ES256", "ES384", "PS256"]
 
 
@@ -69,8 +71,14 @@ _bearer = HTTPBearer(auto_error=False)
 
 class TokenVerifier:
     def __init__(self, settings: Settings):
+        if not settings.oidc_audience:
+            raise RuntimeError("OIDC_AUDIENCE must be set: tokens are always checked for this API's audience")
         self.settings = settings
-        self._jwks = jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True) if settings.oidc_jwks_url else None
+        # Short network timeout and a long key cache: a slow or unreachable IdP must not
+        # hold requests for long (RA-10). Verification runs in a worker thread (see
+        # require_role), never on the event loop.
+        self._jwks = (jwt.PyJWKClient(settings.oidc_jwks_url, cache_keys=True, lifespan=3600, timeout=JWKS_TIMEOUT_SECONDS)
+                      if settings.oidc_jwks_url else None)
 
     def verify(self, token: str) -> Principal:
         if self._jwks is None:
@@ -83,8 +91,8 @@ class TokenVerifier:
             issuer=self.settings.oidc_issuer,
             audience=self.settings.oidc_audience,
             options={
-                "require": ["exp", "iat", "sub", "iss"],
-                "verify_aud": self.settings.oidc_audience is not None,
+                "require": ["exp", "iat", "sub", "iss", "aud"],
+                "verify_aud": True,   # always (RA-5): tokens for other applications are refused
             },
             leeway=30,
         )
@@ -110,17 +118,22 @@ class TokenVerifier:
 def require_role(role: str) -> Callable[..., Principal]:
     """FastAPI dependency: authenticated principal holding ``role`` or higher."""
 
-    async def dependency(
+    # A plain function: FastAPI runs it in its worker thread pool, so a JWKS fetch
+    # (network I/O when the key cache is cold or an unknown key id arrives) never
+    # blocks the event loop (round-3 review RA-10).
+    def dependency(
         request: Request,
         creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
     ) -> Principal:
         settings: Settings = request.app.state.settings
         if settings.auth_disabled:
+            # DEV_USER picks the dev identity (development only; see README "Trying approvals").
+            who = settings.dev_user or "local-dev"
             principal = Principal(
-                subject="local-dev",
+                subject=who,
                 roles=frozenset({ROLE_ADMIN}),
                 issuer="local-dev",
-                name="Local Developer",
+                name="Local Developer" if who == "local-dev" else f"Local Developer ({who})",
                 email="dev@localhost",
                 tenant_key=settings.tenant_key,
             )
@@ -140,6 +153,7 @@ def require_role(role: str) -> Callable[..., Principal]:
                     "Invalid or expired token",
                     headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
                 ) from None
+        check_identity_rate(request, f"user:{principal.tenant_key}|{principal.issuer}|{principal.subject}")
         if not principal.has_at_least(role):
             audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, request.url.path, role)
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
@@ -182,45 +196,93 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class BodySizeLimitMiddleware(BaseHTTPMiddleware):
-    """Rejects requests whose declared Content-Length exceeds the limit.
+class BodyTooLarge(HTTPException):
+    """Raised from the wrapped ``receive`` once a body passes its limit (413)."""
 
-    The upload endpoint additionally enforces its own limit while reading, so a
-    missing or false Content-Length cannot bypass it.
+    def __init__(self) -> None:
+        super().__init__(413, "Request body too large")
+
+
+class BodySizeLimitMiddleware:
+    """Caps every request body, whatever its framing (pure ASGI).
+
+    A declared Content-Length over the limit is refused before anything is read.
+    Chunked bodies (and bodies whose Content-Length is wrong) are counted as they
+    arrive: the wrapped ``receive`` raises a 413 as soon as the running total
+    passes the limit, so neither JSON parsing nor multipart spooling ever holds
+    more than the limit, and this happens before authentication runs.
+    Multipart (file upload) requests get the tighter ``upload_bytes`` cap.
     """
 
-    def __init__(self, app, max_bytes: int):
-        super().__init__(app)
-        self.max_bytes = max_bytes
+    MULTIPART_OVERHEAD = 64 * 1024   # form boundaries and part headers around the file
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        length = request.headers.get("content-length")
+    def __init__(self, app, max_bytes: int, upload_bytes: int | None = None):
+        self.app = app
+        self.max_bytes = max_bytes
+        self.upload_bytes = upload_bytes
+
+    def limit_for(self, headers: dict[bytes, bytes]) -> int:
+        ctype = headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
+        if ctype == b"multipart/form-data" and self.upload_bytes is not None:
+            return min(self.max_bytes, self.upload_bytes + self.MULTIPART_OVERHEAD)
+        return self.max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers") or []}
+        limit = self.limit_for(headers)
+        length = headers.get(b"content-length")
         if length is not None:
             try:
-                if int(length) > self.max_bytes:
-                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
+                declared = int(length)
             except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-        return await call_next(request)
+                await JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)(scope, receive, send)
+                return
+            if declared > limit:
+                await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
+                return
+
+        received = 0
+        started = False
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > limit:
+                    raise BodyTooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except BodyTooLarge:
+            # Normally turned into a 413 by FastAPI's exception handling; this covers
+            # code paths that let it escape.
+            if not started:
+                await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
 
 
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Fixed-window per-client limiter.
+class FixedWindowLimiter:
+    """Fixed one-minute windows per key, in process (thread safe)."""
 
-    In-process only: a defence-in-depth backstop. Production should also rate
-    limit at the API gateway / WAF, which sees all replicas.
-    """
-
-    def __init__(self, app, per_minute: int):
-        super().__init__(app)
+    def __init__(self, per_minute: int):
         self.per_minute = per_minute
         self._hits: dict[str, tuple[int, int]] = defaultdict(lambda: (0, 0))
         self._lock = threading.Lock()
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if self.per_minute <= 0 or request.url.path == "/api/health":
-            return await call_next(request)
-        key = request.client.host if request.client else "unknown"
+    def hit(self, key: str) -> bool:
+        """Count one request for ``key``; False when it is over the limit."""
+        if self.per_minute <= 0:
+            return True
         window = int(time.time() // 60)
         with self._lock:
             w, count = self._hits[key]
@@ -228,7 +290,42 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self._hits[key] = (window, count)
             if len(self._hits) > 50_000:  # bound memory
                 self._hits = defaultdict(lambda: (0, 0), {k: v for k, v in self._hits.items() if v[0] == window})
-        if count > self.per_minute:
+        return count <= self.per_minute
+
+
+def too_many_requests() -> HTTPException:
+    return HTTPException(429, "Too many requests", headers={"Retry-After": "60"})
+
+
+def check_identity_rate(request: Request, key: str) -> None:
+    """Second limit, per signed-in user or API key (RA-4): changing the client address
+    (or the X-Forwarded-For header) does not raise an authenticated caller's budget."""
+    limiter: FixedWindowLimiter | None = getattr(request.app.state, "identity_limiter", None)
+    if limiter is not None and not limiter.hit(key):
+        audit.warning("rate limited identity=%s path=%s", key[:120], request.url.path)
+        raise too_many_requests()
+
+
+class RateLimitMiddleware(BaseHTTPMiddleware):
+    """Fixed-window per-client-address limiter.
+
+    In-process only: a defence-in-depth backstop. Production should also rate
+    limit at the API gateway / WAF, which sees all replicas. The client address is
+    what uvicorn derived from X-Forwarded-For sent by the web proxy (one entry,
+    chosen with TRUSTED_PROXY_HOPS); signed-in users and API keys also have their
+    own limit (check_identity_rate).
+    """
+
+    def __init__(self, app, per_minute: int):
+        super().__init__(app)
+        self.per_minute = per_minute
+        self.limiter = FixedWindowLimiter(per_minute)
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        if self.per_minute <= 0 or request.url.path == "/api/health":
+            return await call_next(request)
+        key = request.client.host if request.client else "unknown"
+        if not self.limiter.hit(key):
             return JSONResponse(
                 {"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "60"}
             )

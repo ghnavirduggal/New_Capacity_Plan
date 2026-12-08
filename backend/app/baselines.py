@@ -61,7 +61,8 @@ import datetime as dt
 from typing import Any, Callable
 
 from .access import mask_row
-from .calc.engine import PlanInputs, compute, shrinkage_rows_for
+from .calc.cache import cached_compute as compute, settings_fingerprint
+from .calc.engine import PlanInputs, shrinkage_rows_for
 from .calc.loader import resolver_from_versions
 from .calc.supply_model import HIRING_LIMIT_KEYS, LEAVE_KEYS, TENURE_KEY, TRAINING_KEY
 from .calc.util import pick, plan_channels, to_date, to_float, to_hhmm
@@ -176,6 +177,7 @@ def freeze_inputs(inputs: PlanInputs) -> dict:
         "schedule": [mask_row(r) for r in inputs.schedule if isinstance(r, dict)],
         "classes": inputs.classes,
         "holidays": sorted(d.isoformat() for d in inputs.holidays),
+        "open_holidays": sorted(d.isoformat() for d in inputs.open_holidays),
         "overrides": inputs.overrides,
     }
 
@@ -195,9 +197,11 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
         schedule=list(frozen.get("schedule") or []),
         classes=list(frozen.get("classes") or []),
         holidays={d for d in (to_date(x) for x in frozen.get("holidays") or []) if d},
+        open_holidays={d for d in (to_date(x) for x in frozen.get("open_holidays") or []) if d},
         overrides=dict(frozen.get("overrides") or {}),
         settings_keys=keys,
         settings_versions=versions,
+        settings_fp=settings_fingerprint(keys, versions),
     )
 
 
@@ -262,6 +266,21 @@ def _mix_overrides(base: dict, now: dict, switched: set[str]) -> dict:
     return out
 
 
+SETTINGS_DRIVERS = ("shrinkage", "attrition", "classes", "other", "model")
+
+
+def _hybrid_settings_fp(base: PlanInputs, now: PlanInputs, switched: set[str]) -> str | None:
+    """Identity of the mixed settings resolver: the base's when both sides have the same
+    settings (mixing then changes nothing), else both sides plus the settings drivers that
+    are switched (the only ones _mix_settings looks at)."""
+    if not base.settings_fp or not now.settings_fp:
+        return None
+    if base.settings_fp == now.settings_fp:
+        return base.settings_fp
+    return settings_fingerprint(["hybrid"], {"base": base.settings_fp, "now": now.settings_fp,
+                                             "switched": sorted(d for d in switched if d in SETTINGS_DRIVERS)})
+
+
 def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
     """Inputs with the ``switched`` drivers taken from ``now`` and the rest from ``base``."""
     on = switched.__contains__
@@ -288,7 +307,9 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
         schedule=now.schedule if on("roster") else base.schedule,
         classes=now.classes if on("classes") else base.classes,
         holidays=now.holidays if on("model") else base.holidays,
+        open_holidays=now.open_holidays if on("model") else base.open_holidays,
         overrides=_mix_overrides(base.overrides, now.overrides, switched),
+        settings_fp=_hybrid_settings_fp(base, now, switched),
     )
 
 
@@ -375,6 +396,7 @@ def decompose(base_inputs: PlanInputs | None, now_inputs: PlanInputs, base_upper
         "periods": len(rows),
         "periods_short_base": sum(1 for r in rows if r["over_base"] is not None and r["over_base"] < -0.01),
         "periods_short_now": sum(1 for r in rows if r["over_now"] is not None and r["over_now"] < -0.01),
+        "threshold": DRIVER_THRESHOLD,
     }
     return {"grain": grain, "periods": periods, "rows": rows, "drivers": drivers, "totals": totals,
             "explanation": explain(totals, drivers, grain)}
@@ -384,6 +406,11 @@ def _fmt(v: float | None) -> str:
     if v is None:
         return "n/a"
     return f"{v:+.1f}"
+
+
+# A driver "moved" a figure when its average change is at least this many FTE. One value
+# for the explanation sentences and the driver bars on screen (sent as totals.threshold).
+DRIVER_THRESHOLD = 0.05
 
 
 def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
@@ -397,12 +424,12 @@ def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
     out.append(f"{unit.title()}s short of the requirement: {totals['periods_short_base']} in the baseline, "
                f"{totals['periods_short_now']} now.")
     for side, key, what in (("requirement", "avg_d_req", "FTE Required"), ("supply", "avg_d_sup", "Projected Supply")):
-        moved = sorted((d for d in drivers if abs(d.get(key) or 0.0) >= 0.05), key=lambda d: -abs(d[key]))
+        moved = sorted((d for d in drivers if abs(d.get(key) or 0.0) >= DRIVER_THRESHOLD), key=lambda d: -abs(d[key]))
         if moved:
             parts = [f"{d['label'].lower()} {_fmt(d[key])}" for d in moved[:3]]
             out.append(f"{what} change explained by: " + "; ".join(parts) + ".")
         elif drivers:
-            out.append(f"No driver moved {what} by 0.05 FTE or more on average.")
+            out.append(f"No driver moved {what} by {DRIVER_THRESHOLD:g} FTE or more on average.")
     return out
 
 

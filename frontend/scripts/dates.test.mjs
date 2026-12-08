@@ -1,0 +1,36 @@
+// Time-zone checks for lib/dates.ts (review RB-17). Run in several zones, e.g.
+//   for tz in UTC Europe/London Europe/Berlin Asia/Kolkata America/New_York Australia/Sydney; do
+//     TZ=$tz node --test scripts/dates.test.mjs; done
+// (Node 22.18+ strips the TypeScript types itself.)
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { addDaysIso, isoDateLabel, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
+
+test("one option per plan day, Monday to Sunday", () => {
+  const days = planDays("2030-01-07", "2030-01-07");
+  assert.deepEqual(days, ["2030-01-07", "2030-01-08", "2030-01-09", "2030-01-10", "2030-01-11", "2030-01-12", "2030-01-13"]);
+  assert.equal(isoDateLabel(days[0]), "Mon Jan 07 2030");
+  assert.equal(isoDateLabel(days[6]), "Sun Jan 13 2030");
+  // Across the BST change (last Sunday of March) and a two-week plan.
+  const spring = planDays("2030-03-25", "2030-04-01");
+  assert.equal(spring.length, 14);
+  assert.equal(spring[0], "2030-03-25");
+  assert.equal(spring[13], "2030-04-07");
+});
+
+test("calendar arithmetic stays on the calendar day", () => {
+  assert.equal(addDaysIso("2030-06-03", 7), "2030-06-10");
+  assert.equal(addDaysIso("2030-03-31", 7 * 4), "2030-04-28");
+  assert.equal(mondayOfIso("2030-01-13"), "2030-01-07");
+  assert.equal(mondayOfIso("2030-01-07"), "2030-01-07");
+});
+
+test("settings effective date is the Monday of the user's local week", () => {
+  // Sunday 13 Dec 2026, 20:00 local time -> Monday 7 Dec (was stored as Tuesday 8 Dec in New York).
+  assert.equal(localMondayIso(new Date(2026, 11, 13, 20, 0)), "2026-12-07");
+  // Monday 14 Dec 2026, 01:00 local time -> Monday 14 Dec (was Sunday 13 Dec in Kolkata / Sydney).
+  assert.equal(localMondayIso(new Date(2026, 11, 14, 1, 0)), "2026-12-14");
+  assert.equal(localIsoDate(new Date(2026, 11, 14, 0, 30)), "2026-12-14");
+  assert.equal(localMondayIso(new Date(2026, 11, 14, 1, 0), 1), "2026-12-21");
+});

@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
+import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanCostCard from "./PlanCostCard";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
@@ -17,7 +18,10 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
+import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
+import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
+import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, type PendingEdits } from "../../lib/grid-edits";
 
 type PlanRecord = {
   id: number;
@@ -110,6 +114,7 @@ type WorkforcePreview = {
     required_fte?: number;
     supply_fte?: number;
     estimated_shortfall_fte?: number;
+    peak_shortfall_fte?: number;
     estimated_surplus_fte?: number;
     potential_hiring_saved_fte?: number;
     net_hiring_fte?: number;
@@ -447,11 +452,17 @@ type MonteCarloResult = {
   required_mean?: number;
   coverage_prob?: number | null;
   shortfall_prob?: number | null;
+  peak_week?: string;
+  weeks_considered?: number;
+  expected_short_weeks?: number;
+  coverage_by_week?: Array<{ week: string; required: number; supply: number; required_p90: number; coverage_prob: number }>;
 };
 
 type ApprovalState = {
   status: string;
   actor?: string;
+  actor_renamed?: boolean;
+  actor_idp_name?: string;
   ts?: string;
   note?: string;
   available_actions?: string[];
@@ -584,11 +595,8 @@ function toDate(value?: string) {
 }
 
 function addWeeksToDate(value: string, weeks: number) {
-  const base = toDate(value);
-  if (!base) return value;
-  const next = new Date(base);
-  next.setDate(next.getDate() + Math.max(0, Number(weeks || 0)) * 7);
-  return next.toISOString().slice(0, 10);
+  // Calendar arithmetic in UTC (lib/dates): a local midnight formatted as UTC shifts the day east of UTC.
+  return addDaysIso(value, Math.max(0, Number(weeks || 0)) * 7);
 }
 
 function tableSuffix(grain: string, intervalDate?: string) {
@@ -601,9 +609,9 @@ function tableSuffix(grain: string, intervalDate?: string) {
 }
 
 function toIsoDate(value?: Date | null) {
+  // Dates here are local midnights (toDate, getYesterdayDate): read them with local getters.
   if (!value) return "";
-  const iso = value.toISOString();
-  return iso.slice(0, 10);
+  return localIsoDate(value);
 }
 
 function getYesterdayDate() {
@@ -800,30 +808,8 @@ function normalizeRosterUploadRows(rows: Array<Record<string, any>>) {
 }
 
 function buildIntervalOptions(startWeek?: string, endWeek?: string) {
-  const start = toDate(startWeek);
-  const end = toDate(endWeek);
-  if (!start || !end) return [];
-  const dates: string[] = [];
-  const cursor = new Date(start);
-  while (cursor <= end) {
-    for (let i = 0; i < 7; i += 1) {
-      const day = new Date(cursor);
-      day.setDate(day.getDate() + i);
-      dates.push(day.toISOString().slice(0, 10));
-    }
-    cursor.setDate(cursor.getDate() + 7);
-  }
-  const seen = new Set<string>();
-  return dates
-    .filter((value) => {
-      if (seen.has(value)) return false;
-      seen.add(value);
-      return true;
-    })
-    .map((value) => ({
-      value,
-      label: new Date(`${value}T00:00:00`).toDateString()
-    }));
+  // One option per plan day, Monday of the first week to Sunday of the last, in every time zone.
+  return planDays(startWeek, endWeek).map((value) => ({ value, label: isoDateLabel(value) }));
 }
 
 async function parseCsv(text: string): Promise<Record<string, any>[]> {
@@ -1003,6 +989,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
   const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }> } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const [message, setMessage] = useState("");
   const [computeStatus, setComputeStatus] = useState<"idle" | "running">("idle");
   const pollRef = useRef<number | null>(null);
@@ -1014,6 +1002,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // Protected from being silently clobbered when a background recompute merges
   // freshly-computed tables over local state.
   const dirtyEditableKeysRef = useRef<Set<string>>(new Set());
+  // Cells the planner changed and has not saved (RC-5/RC-6): Save sends exactly these,
+  // with the grain they were typed at; leaving with any pending asks first.
+  const [pendingEdits, setPendingEdits] = useState<PendingEdits>({});
+  const pendingEditsRef = useRef<PendingEdits>({});
+  pendingEditsRef.current = pendingEdits;
+  const pendingCount = countEdits(pendingEdits);
+  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void } | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
   const [grain, setGrain] = useState("week");
   const [intervalDate, setIntervalDate] = useState("");
   const [upperCollapsed, setUpperCollapsed] = useState(false);
@@ -1262,8 +1258,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         hiringNeed: needRow ? periods.map((k) => num(needRow, k)) : undefined,
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
       },
-      // Staff-to-target: the service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang).
-      extras: [["SL @ Projected Supply %", "SL at projected supply", "%", 1], ["ASA @ Projected Supply (s)", "ASA at projected supply", " s", 0]]
+      // The service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang; Back Office: % within TAT).
+      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0]]
         .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
         .filter((e) => e.row)
         .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))
@@ -1281,7 +1277,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, whatIf.lockCriticalTeams]);
-  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked && viewLevel === "plan";
+  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && (grain === "week" || grain === "month" || grain === "day")
+    && !isRollup && !isLocked && viewLevel === "plan";
   const editableColumns = useMemo(() => {
     const cols = new Set<string>();
     filteredRows.forEach((row) => {
@@ -1687,6 +1684,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const loadRebalancePreview = useCallback(
     async (policy?: Partial<WhatIfState>) => {
       if (!planId && !rollupBa) return;
+      // Only the Borrow / Lend tab shows it: computing every plan in scope on each plan
+      // open kept the server busy for seconds (RC-3). Opening the tab loads it.
+      if (activeTabRef.current !== "xskill") return;
       setXskillLoading(true);
       try {
         const eff = Number(policy?.xskillEfficiencyPct ?? whatIf.xskillEfficiencyPct);
@@ -1833,12 +1833,19 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [computePlanTables, loadPlan, loadRollupTables, notify, rollupBa, setLoading]);
 
-  const saveAll = useCallback(async () => {
-    if (!planId || isRollup) return;
+  const saveAll = useCallback(async (): Promise<boolean> => {
+    if (!planId || isRollup) return false;
     setLoading(true);
     try {
+      // Grids: only the cells the planner changed, with the grain they were typed at
+      // (the server spreads month/day values onto weeks). Never whole grids, so a
+      // day/month view or a personal what-if can never become plan values (RC-5).
+      const bodies = saveBodies(Number(planId), grain, pendingEditsRef.current);
+      for (const body of bodies) {
+        await apiPost("/api/planning/plan/table", body);
+      }
       await Promise.all(
-        PERSIST_TABLE_KEYS.map((table) =>
+        ["emp", "bulk_files", "notes"].map((table) =>
           apiPost("/api/planning/plan/table", {
             plan_id: planId,
             name: table,
@@ -1847,113 +1854,34 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         )
       );
       dirtyEditableKeysRef.current.clear();
+      setPendingEdits({});
+      pendingEditsRef.current = {};
       setMessage("Saved.");
-      notify("success", "Plan saved.");
+      notify("success", bodies.length ? "Plan saved." : "Plan saved (no grid values changed).");
+      if (bodies.length) void computePlanTables({ force: true, wait: true });
+      return true;
     } catch (error: any) {
       notify("error", error?.message || "Could not save plan.");
+      return false;
     } finally {
       setLoading(false);
     }
-  }, [isRollup, notify, planId, setLoading, tables]);
+  }, [computePlanTables, grain, isRollup, notify, planId, setLoading, tables]);
 
-  const loadCapacityRollups = useCallback(
-    async (meta: PlanRecord | null) => {
-      if (!meta) return;
-      if (!meta.business_area || !meta.channel) return;
-      if (pollRef.current) {
-        window.clearTimeout(pollRef.current);
-      }
+  const discardEdits = useCallback(() => {
+    dirtyEditableKeysRef.current.clear();
+    setPendingEdits({});
+    pendingEditsRef.current = {};
+  }, []);
 
-      const channel = String(meta.channel || "")
-        .split(",")
-        .map((val) => val.trim())
-        .filter(Boolean)[0];
-      const scope = {
-        business_area: meta.business_area || "",
-        sub_business_area: meta.sub_business_area || "",
-        channel: channel || "",
-        location: meta.location || "",
-        site: meta.site || ""
-      };
-      const planKey = [scope.business_area, scope.sub_business_area, scope.channel, scope.site || scope.location]
-        .map((val) => String(val || "").trim())
-        .filter(Boolean)
-        .join("|");
-
-      const poll = async () => {
-        try {
-          const res = await apiPost<{
-            status?: string;
-            data?: Record<string, string>;
-          }>("/api/planning/calc/consolidated", {
-            scope,
-            plan_key: planKey
-          });
-          if (res.status === "running") {
-            pollRef.current = window.setTimeout(poll, 1200);
-            return;
-          }
-          if (res.status !== "ready" || !res.data) {
-            const detail = (res as any)?.job?.error ? ` (${(res as any).job.error})` : "";
-            notify("error", `Capacity rollup calculations failed.${detail}`);
-            return;
-          }
-
-          const parseRows = (key: string) => {
-            try {
-              const payload = res.data?.[key];
-              if (!payload) return [];
-              const parsed = JSON.parse(payload);
-              return Array.isArray(parsed?.data) ? parsed.data : [];
-            } catch {
-              return [];
-            }
-          };
-
-          const weekly: Array<Record<string, any>> = [];
-          const monthly: Array<Record<string, any>> = [];
-          const addRows = (
-            rows: Array<Record<string, any>>,
-            channelLabel: string,
-            periodKey: "week" | "month",
-            target: Array<Record<string, any>>
-          ) => {
-            rows.forEach((row) => {
-              target.push({
-                period: row?.[periodKey],
-                channel: channelLabel,
-                program: row?.program ?? channelLabel,
-                fte_req: row?.fte_req ?? 0,
-                phc: row?.phc ?? 0,
-                service_level: row?.service_level ?? 0
-              });
-            });
-          };
-
-          addRows(parseRows("voice_week"), "Voice", "week", weekly);
-          addRows(parseRows("chat_week"), "Chat", "week", weekly);
-          addRows(parseRows("ob_week"), "Outbound", "week", weekly);
-          addRows(parseRows("bo_week"), "Back Office", "week", weekly);
-
-          addRows(parseRows("voice_month"), "Voice", "month", monthly);
-          addRows(parseRows("chat_month"), "Chat", "month", monthly);
-          addRows(parseRows("ob_month"), "Outbound", "month", monthly);
-          addRows(parseRows("bo_month"), "Back Office", "month", monthly);
-
-          setTables((prev) => ({
-            ...prev,
-            capacity_weekly: weekly,
-            capacity_monthly: monthly
-          }));
-        } catch (error: any) {
-          notify("error", error?.message || "Capacity rollup calculations failed.");
-        }
-      };
-
-      await poll();
-    },
-    [notify]
-  );
+  /** Runs ``proceed`` now, or after the planner chose Save or Discard for pending edits (RC-6). */
+  const confirmLeave = useCallback((proceed: () => void) => {
+    if (countEdits(pendingEditsRef.current) === 0) {
+      proceed();
+      return;
+    }
+    setLeavePrompt({ proceed });
+  }, []);
 
   const loadScopeOptions = useCallback(async () => {
     if (!planId) return;
@@ -2002,11 +1930,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [isRollup, loadPlan, planId]);
 
   useEffect(() => {
-    if (isRollup) return;
-    void loadCapacityRollups(planMeta);
-  }, [loadCapacityRollups, planMeta, isRollup]);
-
-  useEffect(() => {
     if (!isRollup) return;
     setPlanMeta({
       id: 0,
@@ -2031,8 +1954,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   useEffect(() => {
     if (!planMeta && !isRollup) return;
+    if (activeTab !== "xskill") return;
     void loadRebalancePreview();
-  }, [isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
+  }, [activeTab, isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
 
   useEffect(() => {
     if (rosterAction !== "tp") return;
@@ -2244,9 +2168,38 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [nhMessage]);
 
+  useEffect(() => {
+    if (!pendingCount) return;
+    // Closing the tab / reloading with unsaved cells: the browser asks (RC-6).
+    const onUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    // In-app links (sidebar, breadcrumbs, back): ask Save / Discard / Cancel first.
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const a = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
+      const url = new URL(a.href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
+      event.preventDefault();
+      event.stopPropagation();
+      confirmLeave(() => router.push(url.pathname + url.search + url.hash));
+    };
+    window.addEventListener("beforeunload", onUnload);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [confirmLeave, pendingCount, router]);
+
   const handleFilteredChange = (rows: Array<Record<string, any>>) => {
     if (EDITABLE_TABLES.has(activeConfig.key)) {
       dirtyEditableKeysRef.current.add(activeConfig.key);
+      const edits = changedCells(filteredRows, rows, EDITABLE_METRICS[activeConfig.key]);
+      if (edits.length) setPendingEdits((prev) => addEdits(prev, activeConfig.key, edits));
     }
     if (!viewFrom || !viewTo) {
       setTables((prev) => ({ ...prev, [activeConfig.key]: rows }));
@@ -2844,7 +2797,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const handleSwitchPlan = () => {
     if (!switchPlanId) return;
     setSwitchOpen(false);
-    router.push(`/plan/${switchPlanId}`);
+    confirmLeave(() => router.push(`/plan/${switchPlanId}`));
   };
 
   const runCompare = async (g: CompareGrain, ivlDate?: string) => {
@@ -3489,24 +3442,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
           <div className="plan-nh-card">
             <h4>Weekly New Hire Plan/Actual</h4>
-            {canEdit ? (
-              <EditableTable
-                data={nhDisplayRows}
-                editableColumns={editableColumns}
-                onChange={(rows) => {
-                  if (!viewFrom || !viewTo) {
-                    setTables((prev) => ({ ...prev, nh: rows }));
-                    return;
-                  }
-                  setTables((prev) => ({
-                    ...prev,
-                    nh: mergeFilteredRows(prev.nh ?? [], rows)
-                  }));
-                }}
-              />
-            ) : (
-              <DataTable data={nhDisplayRows} emptyLabel="No new hire data available." />
-            )}
+            <DataTable data={nhDisplayRows} emptyLabel="No new hire data available." />
           </div>
         </div>
       </div>
@@ -3534,8 +3470,49 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     );
   };
 
+  const leaveDialog = leavePrompt ? (
+    <Modal className="ws-modal ws-modal-sm" role="alertdialog" onClose={() => setLeavePrompt(null)}>
+      <div className="ws-modal-header">
+        <h3>Unsaved changes</h3>
+      </div>
+      <div className="ws-modal-body">
+        <p style={{ margin: 0 }}>
+          You have unsaved changes ({pendingCount} cell{pendingCount === 1 ? "" : "s"}). Save them before you leave this view?
+        </p>
+      </div>
+      <div className="ws-modal-footer">
+        <button type="button" className="btn btn-primary" disabled={leaveBusy} autoFocus
+          onClick={async () => {
+            setLeaveBusy(true);
+            const ok = await saveAll();
+            setLeaveBusy(false);
+            if (!ok) return;
+            const next = leavePrompt.proceed;
+            setLeavePrompt(null);
+            next();
+          }}>
+          Save
+        </button>
+        <button type="button" className="btn btn-light" disabled={leaveBusy}
+          onClick={() => {
+            const next = leavePrompt.proceed;
+            discardEdits();
+            setLeavePrompt(null);
+            void computePlanTables({ silent: true });
+            next();
+          }}>
+          Discard
+        </button>
+        <button type="button" className="btn btn-light" disabled={leaveBusy} onClick={() => setLeavePrompt(null)}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
+  ) : null;
+
   return (
     <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+      {leaveDialog}
       <div className="plan-detail">
         <div className="plan-header">
           <div className="plan-header-left">
@@ -3548,9 +3525,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup || viewLevel !== "plan"}>
+            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || viewLevel !== "plan"}
+              aria-label={pendingCount ? `Save ${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"}` : "Save"}>
               <Icon name="save" size={16} title="Save" />
             </button>
+            {pendingCount ? (
+              <span className="hub-chip plan-unsaved" role="status">
+                Unsaved changes ({pendingCount})
+              </span>
+            ) : null}
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
@@ -3564,8 +3547,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <select className="select" aria-label="View: this plan or a roll-up" value={viewLevel}
                   onChange={(e) => {
                     const next = e.target.value as typeof viewLevel;
-                    if (next !== "plan" && grain === "interval") setGrain("day");
-                    setViewLevel(next);
+                    confirmLeave(() => {
+                      if (next !== "plan" && grain === "interval") setGrain("day");
+                      setViewLevel(next);
+                    });
                   }}>
                   <option value="plan">This plan</option>
                   {planMeta?.sub_business_area ? <option value="sba">Roll-up: {planMeta.business_area} / {planMeta.sub_business_area}</option> : null}
@@ -3585,8 +3570,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length || viewLevel !== "plan"))}
                   title={g === "interval" && isBackOffice ? "Back office plans have no interval view" : undefined}
                   onClick={() => {
-                    if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
-                    setGrain(g);
+                    if (g === grain) return;
+                    confirmLeave(() => {
+                      if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
+                      setGrain(g);
+                    });
                   }}
                 >
                   {g[0].toUpperCase() + g.slice(1)}
@@ -3653,7 +3641,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         ) : null}
 
         {isLocked ? (
-          <div className="plan-message">Plan is locked (history). Editing and extensions are disabled.</div>
+          <div className="plan-message plan-message--info">Plan is locked (history). Editing and extensions are disabled.</div>
         ) : null}
 
         {!upperCollapsed ? (
@@ -3731,7 +3719,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               key={table.key}
               type="button"
               className={`plan-tab ${activeTab === table.key ? "active" : ""}`}
-              onClick={() => setActiveTab(table.key)}
+              onClick={() => {
+                if (table.key !== activeTab) confirmLeave(() => setActiveTab(table.key));
+              }}
             >
               {table.label}
             </button>
@@ -3755,20 +3745,24 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </ul>
             ) : null}
           </div>
+          {canEdit && grain !== "week" ? (
+            <p className="plan-grain-hint" role="note">{grain === "month" ? GRAIN_EDIT_HINT : DAY_EDIT_HINT}</p>
+          ) : null}
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
               <div className="plan-meta" style={{ marginBottom: 12 }}>
                 {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? 0))}
                 {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? 0))}
-                {formatMetaRow("Pre-Rebalance Shortfall", String(orgHiring.estimated_shortfall_fte ?? 0))}
+                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? 0))}
+                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? 0))}
                 {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? 0))}
                 {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? 0))}
-                {formatMetaRow("Post-Rebalance Shortfall", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
+                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
                 {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? 0))}
                 {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? 0))}
                 {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? 0))}
               </div>
-              {xskillLoading ? <div className="plan-message">Loading rebalancing preview…</div> : null}
+              {xskillLoading ? <div className="plan-message plan-message--info">Loading rebalancing preview…</div> : null}
               <div style={{ marginBottom: 12 }}>
                 <h4 style={{ margin: "8px 0" }}>Borrow / Lend Moves</h4>
                 <DataTable data={rebalanceRows} emptyLabel="No borrowing/lending moves for this scope." />
@@ -3798,7 +3792,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <>
               {rosterPiiHidden ? (
                 <p className="plan-scenarios-hint plan-readonly-note" role="note">
-                  Names, employee IDs and managers are hidden: you have view-only access to this business area.
+                  You have view-only access to this business area, so only the columns the calculation uses (and any your tenant administrator made visible) are shown; names, employee IDs, managers and other personal details are hidden.
                 </p>
               ) : null}
               {renderRoster()}
@@ -3831,7 +3825,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <button type="button" className="plan-options-toggle" onClick={() => setOptionsOpen((prev) => !prev)}>
             <Icon name="settings" size={14} /> Options
           </button>
-          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}>
+          <div className={`plan-options-panel ${optionsOpen ? "open" : ""}`} role="dialog" aria-label="Plan options" aria-hidden={!optionsOpen}
+            inert={!optionsOpen} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) setOptionsOpen(false); }}>
             <div className="plan-options-header">
               <h4>Options</h4>
               <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
@@ -4139,12 +4134,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-risk">
                 <h5>Risk-Based Staffing</h5>
                 <p className="plan-scenarios-hint">
-                  Required FTE if you staffed to a higher percentile of demand. The demand band is derived from this
-                  scope&apos;s forecast error (or a manual CV).
+                  Required FTE if you staffed to a higher percentile of demand. The demand band uses the Demand CV
+                  you type (a fraction: 0.12 = 12%), or 10% when blank.
                 </p>
                 <div className="plan-risk-controls">
                   <label>
-                    Demand CV (blank = from forecast accuracy)
+                    Demand CV (blank = 10%; fraction, e.g. 0.12)
                     <input
                       className="input"
                       type="number"
@@ -4349,12 +4344,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-mc">
                 <h5>Monte Carlo (Demand Risk)</h5>
                 <p className="plan-scenarios-hint">
-                  Simulates uncertain demand to show the distribution of required FTE and the probability that supply
-                  covers demand. The demand spread uses this scope&apos;s forecast error (or a manual CV).
+                  Simulates uncertain demand (one demand level per draw, applied to every current and future week) and
+                  shows the probability that supply covers demand in every week, week by week. The spread uses the
+                  Demand CV you type (a fraction), or 10% when blank.
                 </p>
                 <div className="plan-risk-controls">
                   <label>
-                    Demand CV (blank = from forecast accuracy)
+                    Demand CV (blank = 10%; fraction, e.g. 0.12)
                     <input
                       className="input"
                       type="number"
@@ -4375,43 +4371,71 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       {mcResult.draws} draws · CV {mcResult.cv} ({mcResult.cv_source})
                     </div>
                     <div className="plan-mc-grid">
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P50</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P90</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P95</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Supply</span>
-                        <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
-                      </div>
                       <div
                         className={`plan-mc-stat ${
                           (mcResult.shortfall_prob ?? 0) > 0.25 ? "plan-mc-stat--risk" : ""
                         }`}
                       >
-                        <span className="plan-mc-stat__label">P(shortfall)</span>
-                        <span className="plan-mc-stat__value">
-                          {mcResult.shortfall_prob === null || mcResult.shortfall_prob === undefined
-                            ? "—"
-                            : `${Math.round(mcResult.shortfall_prob * 100)}%`}
-                        </span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">P(covered)</span>
+                        <span className="plan-mc-stat__label">P(every week covered)</span>
                         <span className="plan-mc-stat__value">
                           {mcResult.coverage_prob === null || mcResult.coverage_prob === undefined
                             ? "—"
                             : `${Math.round(mcResult.coverage_prob * 100)}%`}
                         </span>
                       </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Expected short weeks</span>
+                        <span className="plan-mc-stat__value">
+                          {mcResult.expected_short_weeks ?? "—"}
+                          {mcResult.weeks_considered ? ` of ${mcResult.weeks_considered}` : ""}
+                        </span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P50</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P90</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P95</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week supply</span>
+                        <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
+                      </div>
                     </div>
+                    {mcResult.coverage_by_week?.length ? (
+                      <div className="plan-mc-weeks">
+                        <table className="plan-mc-weeks__table">
+                          <caption className="plan-scenarios-hint">
+                            Chance each week is covered{mcResult.peak_week ? ` (peak week ${mcResult.peak_week})` : ""}
+                          </caption>
+                          <thead>
+                            <tr>
+                              <th scope="col">Week</th>
+                              <th scope="col">Required</th>
+                              <th scope="col"><abbr title="Required FTE at the 90th percentile of demand">P90</abbr></th>
+                              <th scope="col">Supply</th>
+                              <th scope="col">P(covered)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {mcResult.coverage_by_week.map((w) => (
+                              <tr key={w.week} className={w.coverage_prob < 0.75 ? "plan-mc-weeks__risk" : undefined}>
+                                <td>{w.week}</td>
+                                <td>{w.required}</td>
+                                <td>{w.required_p90}</td>
+                                <td>{w.supply}</td>
+                                <td>{Math.round(w.coverage_prob * 100)}%</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -4502,7 +4526,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   <span className={`plan-approval-chip plan-approval-chip--${approval.status}`}>{approval.status}</span>
                   {approval.actor ? (
                     <span className="plan-approval-meta">
-                      by {approval.actor}
+                      by <PersonName name={approval.actor} renamed={approval.actor_renamed} idpName={approval.actor_idp_name} />
                       {approval.ts ? ` · ${String(approval.ts).slice(0, 10)}` : ""}
                     </span>
                   ) : null}
@@ -4553,7 +4577,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <li key={idx}>
                         <span>{h.action === "edited" ? String(h.note || "edited → draft") : String(h.action || "")}</span>
                         <span className="plan-approval-meta">
-                          {String(h.actor || "")}
+                          <PersonName name={String(h.actor || "")} renamed={Boolean(h.actor_renamed)} idpName={String(h.actor_idp_name || "")} />
                           {h.ts || h.created_at ? ` · ${String(h.ts || h.created_at).slice(0, 10)}` : ""}
                         </span>
                       </li>
@@ -4635,9 +4659,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-optimizer">
                 <h5>Cross-Skill Optimiser</h5>
                 <p className="plan-scenarios-hint">
-                  Recommends borrow/lend moves that close the same shortfall as the default suggestion, but prefers
-                  transfers within the same business area / channel (less disruption). Uses the Cross-Skill Efficiency
-                  and Max Lend dials above.
+                  Week-by-week borrow/lend moves (a surplus in one week never covers another week&apos;s shortfall),
+                  preferring donors in the same business area, then channel. Uses the Cross-Skill Efficiency and Max Lend
+                  dials above. Lend FTE is the average over the plan&apos;s weeks; Peak is the largest weekly lend.
                 </p>
                 <div className="plan-whatif-actions">
                   <button type="button" className="btn btn-primary" onClick={handleOptimizeRebalance} disabled={optimizeBusy}>
@@ -4658,7 +4682,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             <tr>
                               <th>From</th>
                               <th>To</th>
-                              <th className="num">Lend FTE</th>
+                              <th className="num">Lend FTE (avg)</th>
+                              <th className="num">Peak</th>
+                              <th className="num">Weeks</th>
                               <th>Within</th>
                             </tr>
                           </thead>
@@ -4668,6 +4694,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                 <td>{String(m.from_scope)}</td>
                                 <td>{String(m.to_scope)}</td>
                                 <td className="num">{m.lend_fte}</td>
+                                <td className="num">{m.peak_lend_fte ?? "—"}</td>
+                                <td className="num">{m.weeks ?? "—"}</td>
                                 <td>{m.same_ba ? "BA" : m.same_channel ? "channel" : "cross-org"}</td>
                               </tr>
                             ))}
@@ -4753,8 +4781,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
 
           {viewModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setViewModalOpen(false)}>
                 <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
                   <h3>View Plan Between Weeks</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setViewModalOpen(false)}>
@@ -4803,13 +4830,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {scenarioCompare && scenarioCompare.length ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="scn-cmp-title">
+            <Modal className="ws-modal ws-modal-xl" labelledBy="scn-cmp-title" onClose={() => setScenarioCompare(null)}>
                 <div className="ws-modal-header">
                   <h3 id="scn-cmp-title">Compare scenarios</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
@@ -4909,13 +4934,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {deleteConfirmOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="del-plan-title">
+            <Modal className="ws-modal ws-modal-sm" role="alertdialog" labelledBy="del-plan-title" onClose={() => setDeleteConfirmOpen(false)}>
                 <div className="ws-modal-header">
                   <h3 id="del-plan-title">Delete this plan?</h3>
                 </div>
@@ -4933,13 +4956,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {saveAsOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setSaveAsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Save Plan As</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveAsOpen(false)}>
@@ -4968,13 +4989,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {extendOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setExtendOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Extend Plan</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setExtendOpen(false)}>
@@ -5005,14 +5024,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
 
           {switchOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setSwitchOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Switch Plan</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSwitchOpen(false)}>
@@ -5041,7 +5058,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       ))}
                     </select>
                   </label>
-                  {!scopeOptions.length ? <div className="plan-message">No other plans in scope.</div> : null}
+                  {!scopeOptions.length ? <div className="plan-message plan-message--info">No other plans in scope.</div> : null}
                 </div>
                 <div className="ws-modal-footer">
                   <button type="button" className="btn btn-primary" onClick={handleSwitchPlan} disabled={!switchPlanId}>
@@ -5051,13 +5068,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {compareOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setCompareOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Compare Plans</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareOpen(false)}>
@@ -5114,7 +5129,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       </select>
                     </div>
                   </div>
-                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message">No other plans or baselines to compare with.</div> : null}
+                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message plan-message--info">No other plans or baselines to compare with.</div> : null}
                   {compareWarning ? <div className="plan-message plan-message--error">{compareWarning}</div> : null}
                 </div>
                 <div className="ws-modal-footer">
@@ -5125,13 +5140,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {compareResultOpen && compareResult ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-label="Comparison result">
+            <Modal className="ws-modal ws-modal-xl" label="Comparison result" onClose={() => setCompareResultOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Comparison Result</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareResultOpen(false)}>
@@ -5162,13 +5175,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {nhModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setNhModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add New Hire Class</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhModalOpen(false)}>
@@ -5347,13 +5358,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {nhDetailsOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setNhDetailsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Training Details</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhDetailsOpen(false)}>
@@ -5416,13 +5425,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Close
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterAction === "tp" ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setRosterAction("")}>
                 <div className="ws-modal-header">
                   <h3>Transfer & Promotion</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
@@ -5762,13 +5769,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterAction && rosterAction !== "tp" ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal ws-modal-sm">
+            <Modal className="ws-modal ws-modal-sm" onClose={() => setRosterAction("")}>
                 <div className="ws-modal-header">
                   <h3>
                     {rosterAction === "class" && "Change Class"}
@@ -5873,13 +5878,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
 
           {rosterModalOpen ? (
-            <div className="ws-modal-backdrop">
-              <div className="ws-modal">
+            <Modal className="ws-modal" onClose={() => setRosterModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add Employee</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterModalOpen(false)}>
@@ -6028,8 +6031,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Cancel
                   </button>
                 </div>
-              </div>
-            </div>
+            </Modal>
           ) : null}
         </>
       ) : null}

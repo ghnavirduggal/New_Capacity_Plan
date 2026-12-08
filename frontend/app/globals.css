@@ -792,6 +792,9 @@ summary:focus-visible,
 .table-wrap {
   width: 100%;
   overflow-x: auto;
+  /* Keeps absolutely positioned children (visually-hidden captions) inside the scroller,
+     so a wide table never widens the page on a phone (RC-8). */
+  position: relative;
 }
 
 .forecast-page .table-wrap {
@@ -2090,6 +2093,7 @@ summary:focus-visible,
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 12px;
@@ -2098,9 +2102,25 @@ summary:focus-visible,
 .tab {
   padding: 8px 12px;
   border-radius: 10px 10px 0 0;
+  font: inherit;
   font-size: 14px;
-  color: var(--muted);
+  /* Darker than --muted: the page background is tinted, and --muted is 4.44:1 on it (RC-9). */
+  color: #556274;
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
   cursor: pointer;
+}
+
+html[data-theme="dark"] .tab:not(.active) {
+  color: var(--muted);
+}
+
+/* A fieldset is as wide as its content by default (min-inline-size: min-content), so a
+   two-column form inside one pushed the page sideways on a phone (RC-8). */
+fieldset {
+  min-inline-size: 0;
+  min-width: 0;
 }
 
 .tab.active {
@@ -2224,7 +2244,7 @@ summary:focus-visible,
 }
 
 .forecast-page-subtitle {
-  margin: 4px 0 0;
+  margin: 0 0 10px;
   color: #6b7280;
   font-size: 14px;
 }
@@ -3535,6 +3555,25 @@ summary:focus-visible,
 
 .plan-message--error {
   color: #dc2626;
+}
+
+/* Neutral notes ("Loading...", "No baselines yet") are not success messages (RC-9). */
+.plan-message--info {
+  color: #475569;
+}
+
+/* Pending grid edits and the month/day editing rule (RC-5, RC-6). */
+.plan-unsaved {
+  background: #fef3c7;
+  color: #78350f;
+  border: 1px solid #f59e0b;
+  font-weight: 600;
+}
+
+.plan-grain-hint {
+  font-size: 13px;
+  color: #475569;
+  margin: 0 0 10px;
 }
 
 .plan-toggle {
@@ -5249,6 +5288,38 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
 .plan-mc-stat--risk .plan-mc-stat__value {
   color: #b91c1c;
 }
+.plan-mc-weeks {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.plan-mc-weeks__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-mc-weeks__table caption {
+  text-align: left;
+  padding: 6px 8px 2px;
+}
+.plan-mc-weeks__table th,
+.plan-mc-weeks__table td {
+  padding: 4px 5px;
+  text-align: right;
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+}
+.plan-mc-weeks__table th:first-child,
+.plan-mc-weeks__table td:first-child {
+  text-align: left;
+}
+.plan-mc-weeks__risk td {
+  color: #b91c1c;
+}
+html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
 
 /* Plan segment + approval + top-down allocation + cross-skill optimiser panels */
 .plan-options-segment,
@@ -5783,6 +5854,11 @@ html[data-theme="dark"] .user-email { opacity: 1; }
 html[data-theme="dark"] .ws-caption { color: var(--muted); }
 html[data-theme="dark"] .seg button.active { color: #0b1220; }
 html[data-theme="dark"] .budget-message { color: #4ade80; }
+html[data-theme="dark"] .plan-message { color: #4ade80; }
+html[data-theme="dark"] .plan-message--error { color: #f87171; }
+html[data-theme="dark"] .plan-message--info,
+html[data-theme="dark"] .plan-grain-hint { color: #cbd5e1; }
+html[data-theme="dark"] .plan-unsaved { background: #422006; color: #fde68a; border-color: #b45309; }
 html[data-theme="dark"] .budget-message--warn { color: #fbbf24; }
 html[data-theme="dark"] .help-root a:not(.btn) { color: #7aa7ff; }
 html[data-theme="dark"] .plan-toolbar-meta { color: var(--muted); }
@@ -6036,7 +6112,7 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24 !important; }
 
 /* ---------- Planning Workspace (redesign) ---------- */
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.wsx { --wsx-red: #b91c1c; --wsx-green: #15803d; --wsx-amber: #b45309; --wsx-violet: #6d28d9; }
+.wsx { --wsx-red: #b91c1c; --wsx-green: #15803d; --wsx-amber: #92400e; --wsx-violet: #6d28d9; }
 html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-amber: #fbbf24; --wsx-violet: #c4b5fd; }
 .wsx-sp { flex: 1; }
 .wsx-hero { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
@@ -6099,6 +6175,7 @@ html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-a
 .wsx-tag.green { color: var(--wsx-green); }
 .wsx-tag.amber { color: var(--wsx-amber); }
 .wsx-tag.red { color: var(--wsx-red); }
+.wsx-tag.gray { color: var(--muted); }
 .wsx-bar { height: 5px; border-radius: 999px; background: var(--bg-subtle); overflow: hidden; }
 .wsx-bar i { display: block; height: 100%; background: var(--primary); border-radius: inherit; }
 .wsx-tl-lab { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 3px; }
@@ -6230,3 +6307,18 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 .feeds-check { display: inline-flex; gap: 8px; align-items: center; margin-top: 22px; }
 .feeds .hub-actions, .feeds td.hub-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .dq-name { text-align: left; min-width: 180px; }
+
+/* Settings › Data uploads › Holidays: closed / open flag per saved holiday */
+.holiday-flags { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.holiday-flags__table { border-collapse: collapse; font-size: 13px; }
+.holiday-flags__table th, .holiday-flags__table td { padding: 4px 10px; border-bottom: 1px solid var(--border); text-align: left; }
+.holiday-flags__table .select { min-width: 220px; }
+/* Colleague renamed marker (round-3 review RA-9): chosen name differs from the identity provider's. */
+.person-name { display: inline-flex; align-items: baseline; gap: 6px; }
+.person-renamed { position: relative; display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.4; padding: 0 6px;
+  border-radius: 999px; border: 1px solid var(--border); background: var(--bg-subtle); color: var(--muted); cursor: help; }
+.person-renamed:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.person-renamed[data-tip]:hover::after, .person-renamed[data-tip]:focus::after {
+  content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); z-index: 50; white-space: nowrap;
+  padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg, #fff); font-weight: 500; font-size: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }

@@ -1,0 +1,47 @@
+// Unit tests for the round-3 UX fixes: grid edits (RC-5/RC-6) and drift chart ticks (RC-7).
+// Run: node --experimental-strip-types --test scripts/test-ux.mjs   (Node 22.6+)
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { addEdits, changedCells, countEdits, saveBodies } from "../lib/grid-edits.ts";
+import { driftTicks, isFlat } from "../lib/drift.ts";
+
+const EDITABLE = new Set(["Seats Available (#)"]);
+
+test("only changed cells of input rows are recorded (RC-5)", () => {
+  const prev = [
+    { metric: "Seats Available (#)", "2027-03-01": 20, "2027-04-01": 30 },
+    { metric: "Seats Required (#)", "2027-03-01": 18, "2027-04-01": 19 }
+  ];
+  const next = [
+    { metric: "Seats Available (#)", "2027-03-01": "25", "2027-04-01": 30 },
+    { metric: "Seats Required (#)", "2027-03-01": 99, "2027-04-01": 19 }   // calculated row: ignored
+  ];
+  assert.deepEqual(changedCells(prev, next, EDITABLE), [{ metric: "Seats Available (#)", period: "2027-03-01", value: "25" }]);
+  // "30" typed over 30 is not a change; a hidden/meta column is never a period.
+  assert.deepEqual(changedCells(prev, [{ ...prev[0], "2027-04-01": "30", __tooltips: "x" }], EDITABLE), []);
+  assert.deepEqual(changedCells(prev, next, undefined), []);
+});
+
+test("pending edits: the last value per cell wins; one body per grid with its grain", () => {
+  let p = {};
+  p = addEdits(p, "seat", [{ metric: "Seats Available (#)", period: "2027-03-01", value: "2" }]);
+  p = addEdits(p, "seat", [{ metric: "Seats Available (#)", period: "2027-03-01", value: "25" }]);
+  p = addEdits(p, "attr", [{ metric: "Planned Attrition HC (#)", period: "2027-03-01", value: "44" }]);
+  assert.equal(countEdits(p), 2);
+  assert.deepEqual(saveBodies(7, "month", p), [
+    { plan_id: 7, name: "seat", grain: "month", cells: [{ metric: "Seats Available (#)", period: "2027-03-01", value: "25" }] },
+    { plan_id: 7, name: "attr", grain: "month", cells: [{ metric: "Planned Attrition HC (#)", period: "2027-03-01", value: "44" }] }
+  ]);
+  assert.deepEqual(saveBodies(7, "week", {}), []);   // nothing changed: no grid is posted at all
+});
+
+test("drift ticks are unique even when nothing moved (RC-7)", () => {
+  assert.deepEqual(driftTicks(0, 1), [0, 0.5, 1]);
+  assert.deepEqual(driftTicks(-4, 4), [-4, -2, 0, 2, 4]);
+  assert.deepEqual(driftTicks(-0, 0), [0]);
+  const t = driftTicks(-3, 0);
+  assert.equal(new Set(t).size, t.length);
+  assert.equal(isFlat([{ d_req: 0, d_sup: 0.001, d_over: -0.004 }]), true);
+  assert.equal(isFlat([{ d_req: 0.2, d_sup: 0, d_over: 0 }]), false);
+  assert.equal(isFlat([]), true);
+});

@@ -5,6 +5,7 @@ import React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "./_components/AppShell";
 import Sparkline from "./_components/Sparkline";
+import PersonName from "./_components/PersonName";
 import { apiGet, apiPost } from "../lib/api";
 import { initialsAvatar } from "../lib/avatar";
 
@@ -69,6 +70,8 @@ type DriverItem = {
 type ActivityItem = {
   id: string;
   user: string;
+  userRenamed?: boolean;
+  userIdpName?: string;
   photoUrl: string;
   action: string;
   time: string;
@@ -81,6 +84,8 @@ type ActivityRow = {
   id?: number;
   plan_id?: number;
   actor?: string;
+  actor_renamed?: boolean;
+  actor_idp_name?: string;
   action?: string;
   entity_type?: string;
   entity_id?: string;
@@ -460,6 +465,8 @@ export default function HomePage() {
           return {
             id: String(row.id ?? `${actor}-${row.action}-${row.created_at}`),
             user: actor,
+            userRenamed: Boolean(row.actor_renamed),
+            userIdpName: row.actor_idp_name || "",
             photoUrl: avatar,
             action: row.action || "updated",
             time: timeAgo(row.created_at),
@@ -1385,7 +1392,8 @@ export default function HomePage() {
                       />
                       <div>
                         <div style={{ fontWeight: 600 }}>
-                          {who.name} <span style={{ fontWeight: 400 }}>{act.action}</span>
+                          <PersonName name={who.name} renamed={act.userRenamed} idpName={act.userIdpName} />{" "}
+                          <span style={{ fontWeight: 400 }}>{act.action}</span>
                         </div>
                         <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>{act.time}</div>
                       </div>

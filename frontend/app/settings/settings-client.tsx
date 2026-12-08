@@ -7,6 +7,7 @@ import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } fro
 import FeedsSettings from "./FeedsSettings";
 import NotificationPrefs from "./NotificationPrefs";
 import PeopleSettings from "./PeopleSettings";
+import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
@@ -15,6 +16,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { localMondayIso } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseExcelFile } from "../../lib/excel";
 
@@ -750,12 +752,8 @@ export default function SettingsClient({
       ...supplyPayload(supply)
     };
 
-    const now = new Date();
-    const day = now.getDay();
-    const monday = new Date(now);
-    const delta = (day + 6) % 7;
-    monday.setDate(now.getDate() - delta);
-    const effectiveDate = monday.toISOString().slice(0, 10);
+    // Monday of the user's current week, from the local calendar (the server snaps to Monday too).
+    const effectiveDate = localMondayIso();
     setLoading(true);
     try {
       await apiPost("/api/forecast/settings", {
@@ -1514,6 +1512,7 @@ export default function SettingsClient({
       <section id="settings-people" className="section gauravi settings-block">
         <h2>People &amp; access</h2>
         <PeopleSettings />
+        <ViewerColumnsSettings />
       </section>
 
       <section id="settings-notifications" className="section gauravi settings-block">

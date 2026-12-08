@@ -351,7 +351,14 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                     value={localName}
                     onChange={(e) => setLocalName(e.target.value)}
                     placeholder={resolvedUser}
+                    aria-describedby={userInfo?.idp_name ? "profile-idp-name" : undefined}
                   />
+                  {userInfo?.idp_name ? (
+                    <span id="profile-idp-name" className="forecast-muted" style={{ fontSize: 12, fontWeight: 400 }}>
+                      Name from your sign-in: {String(userInfo.idp_name)}. If you choose a different name, colleagues see it with a
+                      &ldquo;renamed&rdquo; marker that shows your sign-in name.
+                    </span>
+                  ) : null}
                 </label>
                 <label className="profile-field">
                   Email

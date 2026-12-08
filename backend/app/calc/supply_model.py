@@ -453,6 +453,8 @@ def solve_hiring(
     limits: HiringLimits,
     keep: Callable[[dt.date, dt.date, dt.date], float],
     existing: list[ExistingClass] | None = None,
+    ramp_weeks: int = 0,
+    today: dt.date | None = None,
 ) -> dict:
     """Greedy, constraint-aware hiring plan.
 
@@ -464,12 +466,21 @@ def solve_hiring(
     is the share of a class's starters still there in ``week`` (attrition, including
     during training/nesting when tenure attrition is configured).
 
+    ``ramp_weeks``: weeks after the production week before a graduate counts in full (a
+    mid-week start, an SDA ramp-up); the class starts that much earlier when it can, and
+    ``keep`` sizes it for whatever share it gives in the target week. No class starts
+    before ``today`` (review RB-8).
+
     Returns the classes, the residual gap, and for every week left short the
     constraint that stopped it being closed.
     """
     lead = train_weeks + nest_weeks
     wk = [dt.date.fromisoformat(w) for w in weeks]
-    earliest = today_w + dt.timedelta(weeks=limits.recruit_lead_weeks)
+    # The first week whose start day is not in the past, then the recruiting lead time.
+    soonest = today_w
+    while today is not None and limits.start_date(soonest) < today:
+        soonest += dt.timedelta(weeks=1)
+    earliest = soonest + dt.timedelta(weeks=limits.recruit_lead_weeks)
     added = [0.0] * len(wk)
     trainees: dict[dt.date, float] = {}
     nclasses: dict[dt.date, int] = {}
@@ -503,7 +514,9 @@ def solve_hiring(
         if gap <= 0.01:
             continue
         ideal = w - dt.timedelta(weeks=lead)
-        if ideal < today_w:
+        if ramp_weeks and ideal - dt.timedelta(weeks=ramp_weeks) >= earliest:
+            ideal -= dt.timedelta(weeks=ramp_weeks)
+        if ideal < soonest:
             too_soon.append(weeks[i])
             reason[i] = "training and nesting lead time"
             continue
@@ -588,7 +601,7 @@ def solve_hiring(
             if not placed_here and c < earliest:
                 break
         if remaining > 0.01:
-            reason[i] = last_why or ("recruiting lead time" if earliest > today_w else "training and nesting lead time")
+            reason[i] = last_why or ("recruiting lead time" if earliest > soonest else "training and nesting lead time")
     residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(wk))]
     # Group weeks still short by the constraint that stopped them.
     groups: list[dict] = []

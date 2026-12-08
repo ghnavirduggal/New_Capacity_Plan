@@ -5,8 +5,15 @@
  * BACKEND_URL is read per request at RUNTIME (Next.js rewrites are fixed at
  * build time, which would bake in the wrong address for containers).
  * Only the headers the API needs are forwarded; cookies are never sent.
+ *
+ * Request bodies are capped here too (MAX_BODY_BYTES, default 25 MB): a declared
+ * Content-Length over the cap gets 413 at once, and a streamed (chunked) body is
+ * counted as it passes and cut off at the cap. The client address sent to the API
+ * is taken from X-Forwarded-For counting TRUSTED_PROXY_HOPS from the right (see
+ * lib/proxy-guard.ts), never the client-controlled left-most entry.
  */
 import type { NextRequest } from "next/server";
+import { clientAddress, intFromEnv, limitBody } from "../../../lib/proxy-guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -34,22 +41,35 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
     const v = req.headers.get(name);
     if (v) headers.set(name, v);
   }
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) headers.set("x-forwarded-for", fwd.split(",")[0].trim());
+  const client = clientAddress(req.headers.get("x-forwarded-for"), intFromEnv(process.env.TRUSTED_PROXY_HOPS, 1));
+  if (client) headers.set("x-forwarded-for", client);
 
-  const hasBody = !["GET", "HEAD"].includes(req.method);
+  const maxBody = intFromEnv(process.env.MAX_BODY_BYTES, 25 * 1024 * 1024);
+  const tooLarge = () => Response.json({ detail: "Request body too large" }, { status: 413 });
+  const declared = req.headers.get("content-length");
+  if (declared !== null) {
+    const n = Number(declared);
+    if (!/^\d+$/.test(declared.trim()) || !Number.isSafeInteger(n)) return Response.json({ detail: "Invalid Content-Length" }, { status: 400 });
+    if (n > maxBody) return tooLarge();
+    headers.set("content-length", String(n));
+  }
+
+  const hasBody = !["GET", "HEAD"].includes(req.method) && req.body !== null;
+  let overLimit = false;
+  const body = hasBody && req.body ? limitBody(req.body, maxBody, () => { overLimit = true; }) : undefined;
   let upstream: Response;
   try {
     upstream = await fetch(target, {
       method: req.method,
       headers,
-      body: hasBody ? req.body : undefined,
+      body,
       // Required by Node's fetch when streaming a request body.
       ...(hasBody ? ({ duplex: "half" } as Record<string, unknown>) : {}),
       redirect: "manual",
       cache: "no-store"
     });
   } catch {
+    if (overLimit) return tooLarge();
     return Response.json({ detail: "The API is not reachable right now." }, { status: 502 });
   }
 

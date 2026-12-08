@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import datetime as dt
 import math
+import functools
 import re
 from typing import Any, Iterable
 
@@ -117,13 +118,23 @@ def daterange(start: dt.date, end: dt.date) -> list[dt.date]:
     return [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
 
 
+_NON_ALNUM = re.compile(r"[^a-z0-9]")
+
+
+@functools.lru_cache(maxsize=8192)
+def _norm_key(name: str) -> str:
+    """Column name without case, spaces or punctuation (cached: rosters repeat the same few
+    column names thousands of times, review RC-3)."""
+    return _NON_ALNUM.sub("", name.lower())
+
+
 def pick(row: dict, *names: str) -> Any:
     """Case/spacing-insensitive column lookup."""
     if not row:
         return None
-    norm = {re.sub(r"[^a-z0-9]", "", str(k).lower()): k for k in row}
+    norm = {_norm_key(str(k)): k for k in row}
     for n in names:
-        k = norm.get(re.sub(r"[^a-z0-9]", "", n.lower()))
+        k = norm.get(_norm_key(n))
         if k is not None and row[k] not in (None, ""):
             return row[k]
     return None

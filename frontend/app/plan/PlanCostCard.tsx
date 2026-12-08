@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import DataTable from "../_components/DataTable";
+import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
 import { currencySymbol, fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 
@@ -125,7 +126,7 @@ export default function PlanCostCard({
           <DataTable data={filterRows(moneyRows(cost.rows, sym))} dateMode={dateMode} emptyLabel="No costs yet." rowTrend />
         </>
       ) : (
-        <p className="plan-message" role="note">
+        <p className="plan-message plan-message--info" role="note">
           No cost settings apply to this plan yet, so the cost rows are empty. A tenant administrator (organisation or site) or a
           planner in {businessArea || "this business area"} can add a loaded cost per FTE in{" "}
           <Link className="link-button" href="/settings#settings-cost">Settings › Cost</Link>.
@@ -179,9 +180,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
   ];
 
   return (
-    <div className="ws-modal-backdrop">
-      <div className="ws-modal ws-modal-xl" role="dialog" aria-modal="true" aria-labelledby="gap-title"
-        onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
           <h3 id="gap-title">Close the gap: hiring vs overtime vs agency</h3>
           <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
@@ -210,8 +209,8 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
               {busy ? "Comparing…" : "Compare"}
             </button>
           </div>
-          {error ? <div className="plan-message" role="alert">{error}</div> : null}
-          {res && res.status !== "ok" ? <div className="plan-message" role="status">{res.reason}</div> : null}
+          {error ? <div className="plan-message plan-message--error" role="alert">{error}</div> : null}
+          {res && res.status !== "ok" ? <div className="plan-message plan-message--info" role="status">{res.reason}</div> : null}
           {res?.status === "ok" ? (
             <>
               <p style={{ margin: "0 0 8px" }} role="status">
@@ -248,8 +247,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
         <div className="ws-modal-footer">
           <button type="button" className="btn btn-primary" onClick={onClose}>Close</button>
         </div>
-      </div>
-    </div>
+    </Modal>
   );
 }
 

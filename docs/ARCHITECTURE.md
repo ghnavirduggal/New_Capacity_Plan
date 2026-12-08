@@ -97,7 +97,8 @@ code cannot expose another tenant's or business area's data.
 | Per-request **CSP with nonce + strict-dynamic**, frame-ancestors none, base-uri none, object-src none | ✅ `frontend/proxy.ts` (verified in production build) |
 | HSTS, nosniff, DENY framing, no-referrer, COOP, Permissions-Policy | ✅ `frontend/next.config.js` |
 | No external calls with personal data (replaced ui-avatars.com with local initials) | ✅ `frontend/lib/avatar.ts` |
-| CSV exports neutralise spreadsheet formula injection (CWE-1236) | ✅ `frontend/lib/csv.ts`, all export paths |
+| CSV and Excel exports neutralise spreadsheet formula injection (CWE-1236) in header cells and values, also after leading spaces | ✅ tested (`frontend/lib/csv.ts`, plan Excel export) |
+| Same-origin `/api` proxy: forwards one client address (`X-Forwarded-For` counted `TRUSTED_PROXY_HOPS` from the right, never the client-typed left-most entry); caps request bodies (`MAX_BODY_BYTES`) whatever the framing | ✅ unit-tested (`frontend/lib/proxy-guard.ts`, `npm test`) |
 | No production source maps; `x-powered-by` off | ✅ |
 | Fonts self-hosted (`@fontsource-variable/*`); no third-party font CDN, so CSP needs no external origins | ✅ `frontend/app/layout.tsx` |
 | Theme boot script carries the per-request CSP nonce | ✅ `frontend/app/layout.tsx` |
@@ -114,14 +115,19 @@ code cannot expose another tenant's or business area's data.
 | Control | Status |
 |---|---|
 | Authentication on every endpoint except `/api/health` | ✅ tested |
-| JWT: RS/ES/PS algorithms only; `alg=none` and HS256 key confusion rejected; `exp`/`iat`/`sub`/`iss` required | ✅ tested |
+| JWT: RS/ES/PS algorithms only; `alg=none` and HS256 key confusion rejected; `exp`/`iat`/`sub`/`iss`/`aud` required; audience always verified | ✅ tested |
+| Token verification and JWKS fetches run in the worker thread pool (5 s JWKS timeout, 1 h key cache), never on the event loop | ✅ tested |
 | Role gate per endpoint; unknown role strings ignored; BA-scoped roles supported | ✅ tested |
-| Auth cannot be disabled outside `APP_ENV=development`; startup fails without `OIDC_ISSUER` | ✅ tested |
+| Auth cannot be disabled outside `APP_ENV=development`; startup fails without `OIDC_ISSUER` or `OIDC_AUDIENCE` | ✅ tested |
 | Input validation: types, ranges, allow-listed settings keys, row/size caps, plan span ≤ 156 weeks | ✅ |
-| Uploads: extension allow-list, streamed size cap, UTF-8, **zip-bomb guard** for .xlsx | ✅ |
+| Uploads: extension allow-list, size cap enforced on the byte stream before spooling, UTF-8, **zip-bomb guard** for .xlsx, column (1,000) and cell (2,000,000) caps; parsing in a worker thread, no DB connection held while parsing | ✅ tested |
 | Profile photo: PNG/JPEG/WebP data URL only, ≤ 256 KB (no `javascript:` / remote URLs) | ✅ tested |
 | Separation of duties: you cannot approve/reject a plan you submitted | ✅ tested |
-| Security headers, trusted hosts, body limit, rate limiting, docs disabled in production | ✅ tested |
+| Security headers, trusted hosts, docs disabled in production | ✅ tested |
+| Body limit counted on the ASGI receive stream (chunked bodies included), 413 before parsing or authentication; tighter cap for multipart uploads | ✅ tested |
+| Rate limits: per client address (before auth) **and** per signed-in user / API key (after auth), in process | ✅ tested |
+| Personal details: viewers/recruiters see only allow-listed roster/headcount columns (plus tenant-admin "visible columns"); everything else hidden on screen, in exports, history and baselines | ✅ tested |
+| Colleague names: current name resolved from the user id; never an e-mail for viewers; "renamed" marker when a self-chosen name differs from the identity provider's | ✅ tested |
 | Errors: generic 500s; DB permission errors map to 403/409 without internals | ✅ |
 | Request ID + one audit log line per request (who, what, status, latency) | ✅ |
 | Containers: non-root, read-only FS, dropped capabilities, no-new-privileges | ✅ Dockerfiles/compose (📋 orchestration policy) |
@@ -150,6 +156,7 @@ code cannot expose another tenant's or business area's data.
 |---|---|
 | No secrets in code/images; `.env*` ignored; gitleaks in CI | ✅ |
 | CI: unit + API + **API-with-database RLS** tests, Bandit (medium+ fails), pip-audit, npm audit, Trivy | ✅ `.github/workflows/ci.yml` |
+| Supply chain: hash-locked Python requirements (`--require-hashes`), base and CI images pinned by digest, Actions by commit SHA, Dependabot (pip, npm, Docker, compose, Actions); CI fails on unhashed requirements, `:latest` images or tag-pinned actions | ✅ |
 | IdP: MFA, conditional access, short token lifetime, role groups with access reviews | 📋 |
 | Image signing + admission policy; Dependabot/Renovate | 📋 |
 | Ship request + DB audit logs to SIEM; alert on 401/403/429 spikes and RLS refusals | 📋 |
@@ -171,9 +178,16 @@ users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification
 ```
 
 * **Context.** `app.begin_request(...)` runs first in every request transaction, after the API has
-  verified the token. It provisions the user just in time and **replaces their memberships with the
-  roles in the token**, so the IdP stays the source of truth. It then sets transaction-local
-  `app.user_id` / `app.tenant_id`.
+  verified the token. It provisions the user just in time and **syncs their memberships with the
+  roles in the token** (migration 013: only added, removed or changed roles are written, so the audit
+  log records real grants, role changes (UPDATE) and revocations, not every request), so the IdP stays
+  the source of truth. Business areas are matched ignoring case and surrounding spaces everywhere
+  (`app.has_ba_role`, datasets, costs, data quality, notifications, API checks). It also keeps the
+  identity provider's name (`users.idp_name`) next to the self-chosen display name. It then sets
+  transaction-local `app.user_id` / `app.tenant_id`. It never waits for a row lock held by the same
+  person's other requests (migration 014: the `last_seen_at` refresh, at most once a minute, uses
+  `FOR UPDATE SKIP LOCKED`), so one slow request (PDF pack, drift) does not freeze the person's other
+  tabs.
 * **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
   (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
   notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
@@ -191,10 +205,17 @@ hours per FTE in that period:
 |---|---|
 | Interval | interval length (demand = concurrent agents) |
 | Day | plan FT weekly hours ÷ working days (the Settings "hours per FTE" value is not used, so day and week agree) |
-| Week | plan FT weekly hours |
-| Month | FT weekly hours ÷ working days per week × working weekdays covered (holidays are paid, so they still count) |
+| Week | plan FT weekly hours (available: × open working days ÷ working days, see holidays) |
+| Month | FT weekly hours ÷ working days per week × working weekdays covered (available: closed holidays excluded) |
 
-Coarser inputs are spread evenly over the period's working days (holidays excluded), so totals are
+**Holidays** (`datasets` kind `holidays`, rows `{date, name, closed}`; a row without `closed` is closed). A *closed*
+holiday is paid but unavailable (100% shrinkage that day): FTE inputs still convert to hours with the paid hours above,
+but requirement and overtime FTE divide by the *available* hours (`Ctx.avail_hours`: paid hours less closed holidays),
+and the SL-at-supply hours shrink the same way, so a week equals the sum of its days. An *open* holiday only blocks
+leave placement (`leave_year`, `training_hours`); demand and staffing are unchanged. Scopes merge least to most
+specific and the more specific flag wins for a date (`loader.holiday_sets`). Baselines freeze `open_holidays` too.
+
+Coarser inputs are spread evenly over the period's working days (closed holidays excluded), so totals are
 preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
 at that grain or any coarser one.
 
@@ -290,10 +311,15 @@ overtime (total overtime, planned + extra, capped at a max % of contracted non-o
 blend for the shortfall from this week on. Read-only:
 no writes, no approval change.
 
-**SL @ Projected Supply** (Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per week from
-projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents) and
-Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
-Back Office keeps its % within TAT.
+**Projected Service Level** (one row; Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per
+week from projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents)
+and Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
+Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pts). Outbound linear and multi-channel
+plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
+requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
+utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to its
+linear requirement shows capacity = forecast. The Home Service Level / Handling Capacity cards, roll-ups and
+`/api/planning/calc/consolidated` read these rows.
 
 ### 6.3 Hiring results and alerts
 
@@ -362,7 +388,8 @@ from/to + note, baselines, hiring results old → new, shared scenarios). `audit
 tamper-proof record (tenant admins only; it holds row counts, not cell values). The History API
 renders entries in plain language; unless the caller has planner rights in the plan's business area,
 roster identities are masked and only allowlisted roster fields (`access.ROSTER_SAFE_FIELDS`: the ones the
-calculation uses) are shown. Colleague names are shown (product decision); their e-mail only to planners.
+calculation uses, plus the tenant's extra visible columns) are shown. Colleague names are shown (product
+decision), resolved from the stored user id with a "renamed" marker when needed; their e-mail only to planners.
 Rows mentioning the personal what-if are never shown.
 
 **PDF leadership pack** (`backend/app/pdf_pack.py`, ReportLab, pure Python): generated on the
@@ -421,23 +448,24 @@ flowchart LR
 
 | Threat | Example | Controls |
 |---|---|---|
-| Spoofing | forged/expired token, alg confusion, tenant hopping | JWKS + alg allow-list, iss/aud/exp, begin_request tenant check, MFA |
+| Spoofing | forged/expired token, alg confusion, tenant hopping, a token issued for another app (confused deputy), a colleague posing under a chosen display name | JWKS + alg allow-list, iss/exp, `aud` required and verified (start-up refused without `OIDC_AUDIENCE`), begin_request tenant check, MFA; history stores user ids and marks names that differ from the identity provider's |
 | Tampering | edit locked plan, move plan to another BA, forge audit rows | RLS WITH CHECK, guard triggers, append-only audit, column grants |
-| Repudiation | "I didn't approve that" | activity feed + DB audit (user, DB role, before/after), request IDs |
-| Information disclosure | cross-tenant/BA reads, PII to third parties, verbose errors | RESTRICTIVE tenant RLS, BA policies, local avatars, generic errors |
-| Denial of service | huge uploads, zip bombs, wide plans | body/upload caps, zip-bomb guard, row caps, plan span cap, rate limits, WAF |
+| Repudiation | "I didn't approve that", "my role was never changed" | activity feed + DB audit (user, DB role, before/after), approval entries carry the user id, membership audit rows only for real grants / role changes / revocations, request IDs |
+| Information disclosure | cross-tenant/BA reads, PII to third parties or to viewers, verbose errors, secrets replayed to another host | RESTRICTIVE tenant RLS, BA policies (one case-insensitive BA rule), preview endpoints filtered like the GET routes, allow-list masking for viewers/recruiters, no e-mail as a colleague's name, local avatars, generic errors, feed secrets dropped when the feed's origin changes, no SMTP credentials without TLS |
+| Denial of service | huge or chunked bodies, zip bombs, CPU-heavy spreadsheets, slow IdP, rotating `X-Forwarded-For`, wide plans | body/upload caps on the byte stream (API and web proxy), zip-bomb guard, row/column/cell caps, parsing and JWKS fetches off the event loop, rate limits per trusted client address and per user / API key, plan span cap, WAF (📋) |
 | Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
 
 ### 7.1 Keys, credentials and outbound calls (feeds & notifications)
 
 | Threat | Controls |
 |---|---|
-| Stolen API key | 256-bit random secret shown once; only SHA-256 stored, in a column the runtime role cannot SELECT; checked by `app.authenticate_api_key` (revoked/expired refused); scoped to kinds + business areas; revocable at once; `last_used_at` and run history per key; optional expiry; per-IP rate limit; every write audited as `API key: <name>` |
+| Stolen API key | 256-bit random secret shown once; only SHA-256 stored, in a column the runtime role cannot SELECT; checked by `app.authenticate_api_key` (revoked/expired refused); scoped to kinds + business areas; revocable at once; `last_used_at` and run history per key; optional expiry; per-IP and per-key rate limits; every write audited as `API key: <name>` |
 | Key used outside its scope | API check (kinds, business areas) **and** RLS through the key's derived roles (planner in its BAs only); organisation-wide kinds need an all-BA key |
-| Feed credentials / Teams URL disclosure | AES-256-GCM with `CAPACITY_SECRETS_KEY` held only by API/worker (not in the DB, code or images); associated data binds each value to its purpose and tenant; never returned by the API, never logged (errors report only exception types), stripped from the audit log; feed URL query strings (pre-signed / SAS tokens) are encrypted the same way (`data_feeds.url_query_enc`, migration 011), the stored URL and the audit trail hold "…" placeholders only, and an edited redacted URL gets its stored values back; rotation via `CAPACITY_SECRETS_KEY_OLD`. Audit rows written before migration 011 may still hold query values: rotate any SAS token saved earlier |
+| Feed credentials / Teams URL disclosure | AES-256-GCM with `CAPACITY_SECRETS_KEY` held only by API/worker (not in the DB, code or images); associated data binds each value to its purpose and tenant; never returned by the API, never logged (errors report only exception types), stripped from the audit log; feed URL query strings (pre-signed / SAS tokens) are encrypted the same way (`data_feeds.url_query_enc`, migration 011), the stored URL and the audit trail hold "…" placeholders only, and an edited redacted URL gets its stored values back **only while it points to the same origin** (scheme, host, port): when the origin changes, stored credentials and query values are dropped and must be re-entered (422 explains why), so they cannot be replayed to another host; rotation via `CAPACITY_SECRETS_KEY_OLD`. Audit rows written before migration 011 may still hold query values: rotate any SAS token saved earlier |
 | SSRF via feed URL or webhook | https only; no user-info in URLs; DNS resolved once and private, loopback, link-local, reserved and IPv4-embedding IPv6 addresses (mapped, compatible, NAT64, 6to4/Teredo to private) refused; the connection is pinned to the validated address (TLS still verified for the host name), so DNS rebinding cannot move it; redirects refused; size and time limits; Teams webhooks limited to `TEAMS_ALLOWED_HOSTS`; fetched content is never echoed back beyond a short sanitised snippet in data-quality messages. With `HTTPS_PROXY` set the egress proxy resolves and connects (it must enforce the same deny list). `FEEDS_ALLOW_HTTP` / `FEEDS_ALLOW_PRIVATE_HOSTS` are development only |
 | Malicious file content | same parser guards as uploads (UTF-8, row cap, zip-bomb guard), then the data-quality gate and normalisers |
 | Information disclosure by messages | recipients must hold a role in the business area; alerts computed in the recipient's own RLS context; colleague names only to planners of that BA; data-quality alerts carry counts only; outbox readable by the recipient (and tenant admins, without bodies in the UI) |
+| Mail credentials in clear text | `SMTP_TLS=none` is only for an unauthenticated local relay: with `SMTP_USERNAME`/`SMTP_PASSWORD` it is refused at start-up outside development, and the sender never logs in over an unencrypted connection |
 | Access revoked in the identity provider | roles are synced at each sign-in, so a revoked role takes effect on the next request; push channels stop after `NOTIFY_MAX_IDLE_DAYS` without a sign-in, re-checked at delivery; tenant admins can deactivate a person at once (Settings › People & access). Residual: a role change for someone who keeps signing in elsewhere is only seen at their next sign-in here (next step: SCIM / IdP group check before delivery) |
 | Abuse of worker functions | `worker_*`, `notify`, `begin_worker_context` are SECURITY DEFINER and callable by `capacity_app`: code running as `capacity_app` could act for another person or read pending messages. Same residual-risk class as `begin_request` (§5); mitigated by parameterised code only, review, and the audit trail. Next step: a separate worker DB role holding these grants |
 | Feed identity with tenant-admin role | only organisation-wide feeds get it, and the identity is only ever used for that feed's load inside the worker/API code |
@@ -450,18 +478,19 @@ API (`backend`):
 |---|---|
 | `APP_ENV` | `production` (default) or `development` |
 | `AUTH_DISABLED` | local only; refused unless `APP_ENV=development` |
-| `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` | token validation |
+| `OIDC_ISSUER`, `OIDC_AUDIENCE` (both required), `OIDC_JWKS_URL` | token validation |
 | `OIDC_ROLES_CLAIM` / `OIDC_NAME_CLAIM` / `OIDC_EMAIL_CLAIM` | claim names (defaults: roles, name, email) |
 | `OIDC_TENANT_CLAIM` or `TENANT_KEY` | tenant from a token claim (multi-tenant) or a fixed key |
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
-| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `DB_POOL_MAX` | limits |
+| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `DB_POOL_MAX` | limits |
+| `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
 `SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
 `FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL` only.
 
-Web (`frontend`): `BACKEND_URL` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
+Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.
 
 Database: run `python -m scripts.init_db` once with an admin DSN (creates roles, database, schema,

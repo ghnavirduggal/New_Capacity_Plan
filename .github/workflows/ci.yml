@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# Supply chain: third-party actions are pinned to a commit SHA and container images to a
+# digest (the tag is kept in a comment / alongside for readers); Python packages are
+# installed from hash-locked files (backend/requirements*.txt compiled from *.in).
+# .github/dependabot.yml keeps all of these up to date.
+
 # This repository uses SHA-256 object IDs, which actions/checkout cannot handle
 # (it initialises a SHA-1 repository and fails with "mismatched algorithms").
 # Each job therefore clones with plain git, which detects the object format,
@@ -25,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
         env:
           POSTGRES_PASSWORD: ci-only
         ports: ["5432:5432"]
@@ -41,10 +46,27 @@ jobs:
           git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
           git checkout --detach "$SRC_SHA"
           git log -1 --format='Checked out %H (%s)'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13"
-      - run: pip install -r requirements-dev.txt bandit pip-audit
+      - name: Install locked dependencies (hashes verified)
+        run: pip install --require-hashes --no-deps -r requirements-dev.txt
+      - name: Lock files carry hashes; no floating images in CI
+        working-directory: ${{ github.workspace }}
+        run: |
+          python - <<'PY'
+          import re, sys
+          bad = []
+          for f in ("backend/requirements.txt", "backend/requirements-dev.txt"):
+              text = open(f).read()
+              for block in re.split(r"\n(?=[A-Za-z0-9])", text):
+                  if "==" in block and "--hash=sha256:" not in block:
+                      bad.append(f"{f}: {block.splitlines()[0]}")
+          if bad:
+              sys.exit("unhashed requirements:\n" + "\n".join(bad))
+          PY
+          if grep -nE '(image:|docker run)[^#]*:latest' .github/workflows/*.yml; then echo "floating :latest image"; exit 1; fi
+          if grep -nE 'uses: [^@]+@v[0-9]' .github/workflows/*.yml; then echo "action pinned by tag, not commit"; exit 1; fi
       - name: Tests (engine, API security, API + database RLS end-to-end)
         env:
           RLS_TEST_ADMIN_DSN: host=localhost port=5432 user=postgres password=ci-only dbname=postgres
@@ -53,7 +75,7 @@ jobs:
       - name: SAST (Bandit, medium+ fails)
         run: bandit -q -ll -r app scripts
       - name: Dependency audit
-        run: pip-audit -r requirements.txt
+        run: pip-audit --require-hashes --disable-pip -r requirements.txt
 
   frontend:
     runs-on: ubuntu-latest
@@ -67,12 +89,14 @@ jobs:
           git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
           git checkout --detach "$SRC_SHA"
           git log -1 --format='Checked out %H (%s)'
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci --ignore-scripts
+      - name: Unit tests (API proxy guards)
+        run: npm test
       - name: Type-check and production build
         run: npm run build
         env:
@@ -90,7 +114,7 @@ jobs:
           git log -1 --format='Checked out %H (%s)'
       - name: Secret scan (gitleaks)
         run: |
-          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest detect --source /repo --redact --no-banner
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f detect --source /repo --redact --no-banner
 
   images:
     runs-on: ubuntu-latest
@@ -108,7 +132,7 @@ jobs:
         run: |
           status=0
           for img in capacity-api:ci capacity-web:ci; do
-            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest \
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
               image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done
           exit $status

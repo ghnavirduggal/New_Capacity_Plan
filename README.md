@@ -40,7 +40,7 @@ only**: the API refuses to start that way unless `APP_ENV=development`.
 ```bash
 cd backend
 python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/pip install --require-hashes --no-deps -r requirements-dev.txt
 .venv/bin/python -m scripts.init_db --admin-dsn "host=localhost user=postgres dbname=postgres" --db capacity --tenant-key default --app-password devonly
 ```
 
@@ -59,6 +59,21 @@ cp .env.example .env.local
 npm install
 npm run dev
 ```
+
+**Trying approvals locally.** With sign-in disabled every request is the same person,
+"Local Developer", and whoever submits a plan cannot approve it (separation of duties), so
+**Approve never appears** for a plan you submitted. To act as a second admin, start a second
+API with a different `DEV_USER` (honoured only with `AUTH_DISABLED=true`, which itself is refused
+outside `APP_ENV=development`) and point a second web app at it:
+
+```bash
+cd backend
+APP_ENV=development AUTH_DISABLED=true DEV_USER=second-admin TENANT_KEY=default DATABASE_URL="host=localhost dbname=capacity user=capacity_app password=devonly" .venv/bin/uvicorn app.main:create_app --factory --port 8001
+cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -p 3001
+```
+
+Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
+same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
 
 Or run the whole stack with Docker (local only, sign-in disabled):
 
@@ -79,6 +94,25 @@ The suite covers:
 * end-to-end API-plus-database flows.
 
 The database tests start a throwaway PostgreSQL if one is installed, or use `RLS_TEST_ADMIN_DSN`.
+The web proxy's guards (client address, body cap) have Node unit tests: `cd frontend && npm test`.
+
+## Dependencies
+
+Python packages are installed from **hash-locked** files: `backend/requirements.txt` (runtime, used by
+the Docker image) and `backend/requirements-dev.txt` (tests and CI tools) are compiled from
+`requirements.in` / `requirements-dev.in` with every version pinned and every file's SHA-256 listed, and
+are installed with `pip install --require-hashes`. To change a dependency, edit the `.in` file and
+regenerate both locks (needs network access to PyPI):
+
+```bash
+cd backend
+pip install pip-tools
+pip-compile --allow-unsafe --generate-hashes --strip-extras -o requirements.txt requirements.in
+pip-compile --allow-unsafe --generate-hashes --strip-extras -o requirements-dev.txt requirements-dev.in
+```
+
+Docker base images and CI images are pinned by digest and GitHub Actions by commit SHA;
+`.github/dependabot.yml` proposes updates for pip, npm, Docker, docker-compose and Actions weekly.
 
 ## FTE demand file format
 
@@ -117,8 +151,8 @@ notifications). Calculated numbers do not change.
 | `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only); re-save the feeds/webhooks, then remove it |
 | `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
 | `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
-| `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login |
-| `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (local relay only) |
+| `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login (needs `SMTP_TLS=starttls` or `ssl` outside development) |
+| `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (an unauthenticated local relay only: with credentials it is refused at start-up outside development) |
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
 | `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Settings › People & access |
@@ -130,8 +164,33 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 ## Production configuration
 
 * **API:** set `OIDC_ISSUER`, `OIDC_AUDIENCE`, `DATABASE_URL` (as `capacity_app`, TLS),
-  `ALLOWED_HOSTS`, and either `TENANT_KEY` or `OIDC_TENANT_CLAIM`.
+  `ALLOWED_HOSTS`, and either `TENANT_KEY` or `OIDC_TENANT_CLAIM`. **`OIDC_AUDIENCE` is required**: the
+  API refuses to start without it, and every token must carry it in `aud` (tokens the identity provider
+  issued for other applications are refused). Use the API's application ID URI / client id.
 * **Web:** build with `NEXT_PUBLIC_OIDC_AUTHORITY` and `NEXT_PUBLIC_OIDC_CLIENT_ID`, and set
-  `BACKEND_URL` at runtime.
+  `BACKEND_URL`, `TRUSTED_PROXY_HOPS` and `MAX_BODY_BYTES` at runtime (below).
+
+| Variable | Used by | Default | Purpose |
+|---|---|---|---|
+| `OIDC_AUDIENCE` | API | none (required) | expected `aud` of access tokens |
+| `MAX_BODY_BYTES` | API + web | 25 MB | largest request body, counted as it arrives (chunked bodies included); 413 beyond it. Set the same value on both |
+| `MAX_UPLOAD_BYTES` | API | 10 MB | largest uploaded file (multipart uploads are cut off at this size plus 64 KB before they are spooled) |
+| `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute (in-process backstop; rate limit at the gateway too) |
+| `RATE_LIMIT_PER_USER_PER_MINUTE` | API | 600 | requests per signed-in user / API key per minute, whatever address they use |
+| `TRUSTED_PROXY_HOPS` | web | 1 | reverse proxies in front of the web server that append to `X-Forwarded-For` (see "Client address") |
+| `FORWARDED_ALLOW_IPS` | API (uvicorn) | 127.0.0.1 | address(es) of the web tier, the only source whose `X-Forwarded-For` is trusted |
+
+**Client address.** The browser only talks to the web server, whose `/api` proxy forwards one
+`X-Forwarded-For` entry to the API: the one the outermost *trusted* proxy appended, counted
+`TRUSTED_PROXY_HOPS` from the right (entries further left were typed by the client and are ignored).
+`1` (default) fits the shipped `docker-compose.yml`, where browsers connect directly and Next.js fills in
+the socket address, and a deployment with one TLS proxy / load balancer in front that appends
+(nginx `$proxy_add_x_forwarded_for`, Azure Front Door / Application Gateway, AWS ALB). Use `2` for e.g.
+CDN + load balancer. Run production behind at least one proxy that appends; without one a client can
+choose the address the per-address limit sees (the per-user limit still applies).
+
+**Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
+with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,
+`/tmp`); in Docker give it a size limit (the compose file uses a 128 MB tmpfs).
 * **Tokens** carry roles in the `roles` claim: `capacity.viewer`, `capacity.planner` or
   `capacity.admin`. Each can be scoped to one business area, e.g. `capacity.planner@Retail`.

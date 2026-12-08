@@ -10,6 +10,7 @@ Authorisation layers on every endpoint:
 
 from __future__ import annotations
 
+import bisect
 import copy
 import datetime as dt
 import io
@@ -23,18 +24,22 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import notify
-from ..access import access, mask_row
-from ..calc import engine
-from ..calc.engine import INPUT_METRICS, compute
+from ..access import access, mask_row, tenant_visible_columns
+from ..calc import engine, grain_edit
+from ..calc.cache import cached_compute as compute
+from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
-from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
+from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
 from ..store import (
+    COLLEAGUE,
+    people,
+    person,
     PLAN_COLUMNS,
     PLAN_TYPES,
     as_rows,
@@ -193,6 +198,16 @@ def _confirm_demote(db: Db, data: dict, scope: tuple, keep_id: int | None = None
     })
 
 
+MAX_PLAN_WEEKS = 156
+
+
+def _check_span(start: dt.date, end: dt.date) -> None:
+    """Start and end weeks are both included, so a plan has (end - start) / 7 + 1 week
+    columns (the default 52-week plan is start + 51 weeks). RC-11."""
+    if (end - start).days // 7 + 1 > MAX_PLAN_WEEKS:
+        raise HTTPException(422, f"Plans can span at most {MAX_PLAN_WEEKS} weeks")
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -212,8 +227,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     start, end = monday(start), monday(end)
     if end < start:
         raise HTTPException(422, "end_week must be on or after start_week")
-    if (end - start).days > 156 * 7:
-        raise HTTPException(422, "Plans can span at most 156 weeks")
+    _check_span(start, end)
     channels = data.get("channels") if isinstance(data.get("channels"), list) else None
     if channels is None and isinstance(data.get("channel"), list):
         channels = data.get("channel")
@@ -338,8 +352,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
         raise HTTPException(422, "weeks must be between 1 and 104")
     plan = get_plan(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
-    if (end - to_date(plan["start_week"])).days > 156 * 7:
-        raise HTTPException(422, "Plans can span at most 156 weeks")
+    _check_span(to_date(plan["start_week"]), end)
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
     db.activity(f"extended plan by {weeks} weeks", "plan", pid,
                 {"changes": [{"field": "end_week", "label": "End week", "old": str(plan["end_week"]), "new": end.isoformat()}]})
@@ -472,15 +485,21 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
     if plan_id is not None:
         get_plan(db, plan_id)
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
             " u.id::text AS actor_key FROM app.activity a JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id=%s"
             " ORDER BY a.at DESC LIMIT %s", (plan_id, limit))
     else:
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
             " u.id::text AS actor_key, p.plan_name FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
             " LEFT JOIN app.plans p ON p.id = a.plan_id ORDER BY a.at DESC LIMIT %s", (limit,))
-    return {"rows": [clean({**r, "created_at": r["at"], "ts": r["at"]}) for r in rows]}
+    out = []
+    for r in rows:
+        # Current name (never an e-mail), with a "renamed" marker when it differs from the IdP's (RA-9).
+        who = person(r.pop("display_name"), r.pop("idp_name"))
+        out.append(clean({**r, "actor": who["name"], "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"],
+                          "created_at": r["at"], "ts": r["at"]}))
+    return {"rows": out}
 
 
 # ---------------------------------------------------------------------------
@@ -493,46 +512,131 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     rows = load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
     if name == "emp" and rows and not _can_write_plan(db, plan_id):
-        # Viewers see the plan roster without personal details (names, employee ids, managers).
-        masked = [mask_row(r) if isinstance(r, dict) else r for r in rows]
+        # Viewers see only allow-listed roster columns (access.is_visible_column), RA-13.
+        extra = tenant_visible_columns(db)
+        masked = [mask_row(r, extra) if isinstance(r, dict) else r for r in rows]
         return {"rows": masked, "pii_hidden": masked != rows}
     return {"rows": rows}
 
 
-def _capture_inputs(db: Db, pid: int, key: str, rows: list[dict]) -> list[dict]:
-    """Store planner-typed values for editable metrics as week-level overrides.
+def _plan_calendar(db: Db, plan: dict) -> tuple[grain_edit.Calendar, Any]:
+    inputs = load_inputs(db, plan)
+    ctx = engine.Ctx(inputs, None)
+    return grain_edit.Calendar(weeks=list(ctx.span.weeks), workdays=ctx.workdays(), closed=set(ctx.closed)), inputs
 
-    Only cells that differ from the last computed value become overrides, so
-    'Save' after a recompute doesn't freeze defaults; blanking a cell clears it.
-    Returns the cells that changed (metric, week, old shown value, new value or
-    None when cleared back to the calculated value) for the change history.
-    """
-    allowed = INPUT_METRICS.get(key)
-    changes: list[dict] = []
-    if not allowed:
-        return changes
-    computed = {r.get("metric"): r for r in (load_table(db, pid, key) or []) if isinstance(r, dict)}
-    current = load_table(db, pid, f"input_{key}")
-    ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
+
+def _check_week_rows(plan: dict, rows: list[dict]) -> None:
+    """A whole-grid save (``rows``) is only accepted at week grain: every date column
+    must be one of the plan's weeks (RC-5: a month or day snapshot posted under the
+    weekly name used to become week overrides)."""
+    weeks = {w.isoformat() for w in engine.Span.of(plan).weeks}
+    for row in rows:
+        for col in row:
+            if col == "metric" or str(col).startswith("__"):
+                continue
+            if to_date(col) is None or col not in weeks:
+                raise HTTPException(422, f"Column '{str(col)[:40]}' is not a week of this plan. Grid rows can only be "
+                                         "saved at week grain; send the changed cells with their grain instead.")
+
+
+def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tuple[str, str], float | None]:
+    """Week overrides implied by the cells a planner changed at ``grain`` (RC-5):
+    {(metric, week): value, or None to clear}."""
+    if not isinstance(raw, list) or not raw:
+        raise HTTPException(422, "cells must be a non-empty list of {metric, period, value}")
+    if len(raw) > 20000:
+        raise HTTPException(422, "Too many cells in one save (at most 20,000)")
+    allowed = INPUT_METRICS.get(base) or set()
+    cal, inputs = _plan_calendar(db, plan)
+    typed: dict[str, dict[dt.date, float | None]] = {}
+    try:
+        for cell in raw:
+            if not isinstance(cell, dict):
+                raise grain_edit.GrainEditError("each cell must be an object")
+            metric = str(cell.get("metric") or "")
+            if metric not in allowed:
+                raise grain_edit.GrainEditError(f"'{metric[:80]}' is not an input of this grid")
+            period = grain_edit.parse_period(grain, cell.get("period"), cal)
+            val = cell.get("value")
+            num = to_float(val)
+            if num is None or not math.isfinite(num):
+                if str(val if val is not None else "").strip() != "":
+                    raise grain_edit.GrainEditError(f"'{str(val)[:40]}' is not a number ({metric}, {period.isoformat()})")
+                if grain != "week":
+                    raise grain_edit.GrainEditError("A value can only be cleared at week grain")
+                num = None
+            typed.setdefault(metric, {})[period] = num
+        if grain == "week":
+            return {(m, w.isoformat()): v for m, cells in typed.items() for w, v in cells.items()}
+        # Current plan-of-record values (never the caller's what-if).
+        week = compute(inputs, grain="week")
+        day = compute(inputs, grain="day") if grain == "day" else None
+        out: dict[tuple[str, str], float | None] = {}
+        for metric, cells in typed.items():
+            kind = grain_edit.kind_of(base, metric)
+            row_w = next((r for r in week["tables"].get(base, []) if r.get("metric") == metric), {})
+            cur_w = {w: to_float(row_w.get(w.isoformat())) for w in cal.weeks}
+            vals = {k: v for k, v in cells.items() if v is not None}
+            if grain == "month":
+                res = grain_edit.month_to_weeks(kind, cal, vals, cur_w)
+            else:
+                row_d = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
+                cur_d = {d: to_float(row_d.get(d.isoformat())) for d in cal.days}
+                res = grain_edit.days_to_weeks(kind, cal, vals, cur_d, cur_w)
+            for w, v in res.items():
+                out[(metric, w.isoformat())] = v
+        return out
+    except grain_edit.GrainEditError as e:
+        raise HTTPException(422, str(e)) from None
+
+
+def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str, str], float | None]:
+    """Week-grain whole-grid save (API clients): the input cells that differ from the
+    last calculated value or already had an override, and blanked overrides (cleared)."""
+    allowed = INPUT_METRICS.get(base) or set()
+    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    current = load_table(db, pid, f"input_{base}")
+    ov = current if isinstance(current, dict) else {}
+    out: dict[tuple[str, str], float | None] = {}
     for row in rows:
         metric = row.get("metric")
         if metric not in allowed:
             continue
         for col, val in row.items():
-            d = to_date(col) if col != "metric" else None
-            if d is None or d.weekday() != 0:
+            if col == "metric" or to_date(col) is None:
                 continue
             new = to_float(val)
-            old = to_float((computed.get(metric) or {}).get(col))
-            prev = to_float((ov.get(metric) or {}).get(col))
             if new is None and str(val or "").strip() == "":
-                if (ov.get(metric) or {}).pop(col, None) is not None:
-                    changes.append({"metric": metric, "week": col, "old": prev, "new": None})
-            elif new is not None and (old is None or abs(new - old) > 1e-9):
-                if prev is None or abs(prev - new) > 1e-9:
-                    changes.append({"metric": metric, "week": col, "old": prev if prev is not None else old, "new": new})
-                ov.setdefault(metric, {})[col] = new
-    save_table(db, pid, f"input_{key}", {m: v for m, v in ov.items() if v})
+                if (ov.get(metric) or {}).get(col) is not None:
+                    out[(metric, col)] = None
+            elif new is not None:
+                old = to_float((computed.get(metric) or {}).get(col))
+                if old is None or abs(new - old) > 1e-9 or (ov.get(metric) or {}).get(col) is not None:
+                    out[(metric, col)] = new
+    return out
+
+
+def _apply_overrides(db: Db, pid: int, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
+    """Store week overrides; returns the cells that changed for the change history. A
+    value equal to the calculated one is not stored unless the week already had an
+    override (so Save does not freeze defaults)."""
+    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    current = load_table(db, pid, f"input_{base}")
+    ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
+    changes: list[dict] = []
+    for (metric, col), new in cells.items():
+        old = to_float((computed.get(metric) or {}).get(col))
+        prev = to_float((ov.get(metric) or {}).get(col))
+        if new is None:
+            if (ov.get(metric) or {}).pop(col, None) is not None:
+                changes.append({"metric": metric, "week": col, "old": prev, "new": None})
+            continue
+        if prev is None and old is not None and abs(new - old) <= 1e-9:
+            continue
+        if prev is None or abs(prev - new) > 1e-9:
+            changes.append({"metric": metric, "week": col, "old": prev if prev is not None else old, "new": new})
+        ov.setdefault(metric, {})[col] = new
+    save_table(db, pid, f"input_{base}", {m: v for m, v in ov.items() if v})
     return changes
 
 
@@ -543,18 +647,34 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     if plan["status"] == "history":
         raise HTTPException(409, "Plan is locked (history).")
     name = str(payload.get("name") or "")[:90]
-    rows = as_rows(payload.get("rows"), 50000)
     base = name.split("_")[0]
+    grain = str(payload.get("grain") or "week").lower()
+    if grain not in ("week", "month", "day"):
+        raise HTTPException(422, "grain must be week, month or day")
     if base in GRID_KEYS and name == base:
+        if "cells" in payload:
+            if not INPUT_METRICS.get(base):
+                raise HTTPException(422, "This grid has no inputs to save")
+            cells = _grain_cells(db, plan, base, grain, payload.get("cells"))
+        else:
+            if grain != "week":
+                raise HTTPException(422, "Grid values can only be saved as rows at week grain; "
+                                         "send the changed cells with their grain instead.")
+            rows = as_rows(payload.get("rows"), 50000)
+            _check_week_rows(plan, rows)
+            cells = _row_cells(db, pid, base, rows)
         before = load_table(db, pid, f"input_{base}")
-        changes = _capture_inputs(db, pid, base, rows)
-        save_table(db, pid, name, rows)
+        changes = _apply_overrides(db, pid, base, cells)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
             _reopen_if_signed_off(db, pid, f"{base} grid values")
         if changes:
-            db.activity(f"edited {GRID_LABELS.get(base, base)} grid ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
-                        "grid", pid, {"table": base, "count": len(changes), "changes": changes[:200]})
-    elif name in NON_GRAIN:
+            at = f" at {grain} level" if grain != "week" else ""
+            db.activity(f"edited {GRID_LABELS.get(base, base)} grid{at} ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
+                        "grid", pid, {"table": base, "count": len(changes), "grain": grain, "changes": changes[:200]})
+        return {"status": "saved", "grain": grain, "changed": len(changes),
+                "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
+    rows = as_rows(payload.get("rows"), 50000)
+    if name in NON_GRAIN:
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
@@ -564,7 +684,9 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
         if name in ("emp", "nh_classes"):
             _log_rows(db, pid, name, before, rows)
     elif base in GRID_KEYS or base == "upper":
-        pass  # computed snapshots at other grains are produced by /detail/compute only
+        # Calculated snapshots (other grains, calculation-only grids) are written by
+        # /detail/compute only; a posted snapshot is never stored (RC-5).
+        pass
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}
@@ -748,10 +870,34 @@ def _scenarios(db: Db, pid: int) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
+def _actor_name(db: Db) -> str:
+    """Name stored next to a user id in history entries (the identity provider's name, never
+    an e-mail); screens show the user's current name resolved from the id (RA-9)."""
+    return db.principal.name or ""
+
+
+def _with_people(db: Db, entries: list[dict], id_key: str, name_key: str, show_email: bool = False) -> list[dict]:
+    """Resolve ``id_key`` user ids to the current name (+ renamed marker) at read time.
+    Legacy entries without an id keep their stored name, but never show an e-mail."""
+    who = people(db, [e.get(id_key) for e in entries if isinstance(e, dict)], show_email)
+    out = []
+    for e in entries:
+        if not isinstance(e, dict):
+            out.append(e)
+            continue
+        p = who.get(str(e.get(id_key) or ""))
+        if p:
+            e = {**e, name_key: p["name"], f"{name_key}_renamed": p["renamed"], f"{name_key}_idp_name": p["idp_name"]}
+        elif "@" in str(e.get(name_key) or "") and not show_email:
+            e = {**e, name_key: COLLEAGUE}
+        out.append(e)
+    return out
+
+
 @router.get("/api/planning/plan/scenarios")
 def list_scenarios(plan_id: int, db: Db = Depends(get_db)) -> dict:
     get_plan(db, plan_id)
-    return {"scenarios": _scenarios(db, plan_id)}
+    return {"scenarios": _with_people(db, _scenarios(db, plan_id), "created_by_id", "created_by")}
 
 
 @router.post("/api/planning/plan/scenarios")
@@ -763,7 +909,7 @@ def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         raise HTTPException(422, "name is required")
     rows = [s for s in _scenarios(db, pid) if s.get("name") != name]
     rows.append({"scenario_id": uuid.uuid4().hex[:12], "name": name, "note": text(payload.get("note"), 500),
-                 "overrides": _clean_whatif(payload.get("overrides")), "created_by": db.principal.name or db.principal.email,
+                 "overrides": _clean_whatif(payload.get("overrides")), "created_by": _actor_name(db), "created_by_id": db.user_id,
                  "updated_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
     save_table(db, pid, "scenarios", rows[-50:])
     db.activity(f"saved scenario '{name}'", "scenario", pid, {"name": name})
@@ -868,6 +1014,8 @@ def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
 
 
 def _cv(db: Db, payload: dict) -> tuple[float, str]:
+    """Demand coefficient of variation: typed as a fraction (0.12 = 12%; a value above 1 is
+    read as a percentage); blank = a fixed 10% (it is not estimated from forecast accuracy)."""
     raw = to_float(payload.get("cv"))
     if raw is not None and raw > 0:
         return min(raw / 100.0 if raw > 1 else raw, 1.0), "manual"
@@ -880,20 +1028,65 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     plan = get_plan(db, pid)
     cv, src = _cv(db, payload)
     inputs = load_inputs(db, plan)
-    base = _series(compute(inputs, "week")["upper"], REQ_METRICS)
+    base_upper = compute(inputs, "week")["upper"]
+    base = _series(base_upper, REQ_METRICS)
     z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
     out = []
     for p in (payload.get("percentiles") or ["p50", "p75", "p90"])[:6]:
         if p not in z:
             continue
         mult = 1 + z[p] * cv
-        req = _series(compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"], REQ_METRICS)
+        # P50 (multiplier exactly 1) is the plan itself: reuse it (RC-3; same numbers, tested).
+        upper = base_upper if mult == 1 else compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"]
+        req = _series(upper, REQ_METRICS)
         vals = list(req.values())
         out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
     bvals = list(base.values())
     return {"cv": cv, "cv_source": src, "percentiles": out,
             "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
+
+
+def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float, draws: int, seed: int,
+                        from_week: dt.date) -> dict | None:
+    """Monte Carlo demand risk, week by week (review RB-9).
+
+    Only the current and future weeks count (past weeks cannot be staffed any more). Each
+    draw takes ONE demand multiplier m ~ lognormal(mean 1, CV) and applies it to every
+    week's requirement (a level error that persists, as the Risk Band assumes); the draw
+    is covered when req_w × m ≤ supply_w in EVERY week: a surplus in a quiet week cannot
+    serve a peak week. Returns P(every week covered), per-week coverage, the expected
+    number of short weeks and the required-FTE percentiles of the peak week.
+    """
+    weeks = sorted(w for w in req if dt.date.fromisoformat(w) >= from_week)
+    if not weeks or not any(req[w] for w in weeks):
+        return None
+    sigma = math.sqrt(math.log(1 + cv * cv))
+    mu = -sigma * sigma / 2
+    # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
+    rng = random.Random(seed)  # nosec B311
+    mults = sorted(math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
+    supply = {w: sup.get(w, 0.0) for w in weeks}
+    # Week w is covered by every draw with m <= supply / required (a threshold, as m is common).
+    limit = {w: (supply[w] / req[w]) if req[w] > 0 else math.inf for w in weeks}
+    covered_w = {w: bisect.bisect_right(mults, limit[w] + 1e-12) / draws for w in weeks}
+    all_limit = min(limit.values())
+    cover_all = bisect.bisect_right(mults, all_limit + 1e-12) / draws
+    short_weeks = sum(1 - covered_w[w] for w in weeks)
+    q = lambda p: mults[min(int(p * draws), draws - 1)]  # noqa: E731
+    peak = max(weeks, key=lambda w: (req[w], req[w] - supply[w]))   # the week with the highest requirement
+    return {
+        "weeks_considered": len(weeks), "first_week": weeks[0], "peak_week": peak,
+        "supply": round(supply[peak], 2), "required_peak_base": round(req[peak], 2),
+        "required_p10": round(req[peak] * q(0.10), 2), "required_p50": round(req[peak] * q(0.50), 2),
+        "required_p90": round(req[peak] * q(0.90), 2), "required_p95": round(req[peak] * q(0.95), 2),
+        "required_mean": round(req[peak] * sum(mults) / draws, 2),
+        "coverage_prob": round(cover_all, 4), "shortfall_prob": round(1 - cover_all, 4),
+        "expected_short_weeks": round(short_weeks, 2),
+        "coverage_by_week": [{"week": w, "required": round(req[w], 2), "supply": round(supply[w], 2),
+                              "required_p90": round(req[w] * q(0.90), 2), "coverage_prob": round(covered_w[w], 4)}
+                             for w in weeks],
+    }
 
 
 @router.post("/api/planning/plan/monte-carlo")
@@ -907,19 +1100,10 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     sup = _series(res["upper"], ("Projected Supply HC",))
     if not req or not any(req.values()):
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    mean_req = sum(req.values()) / len(req)
-    mean_sup = (sum(sup.values()) / len(sup)) if sup else None
-    # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
-    rng = random.Random(pid)  # nosec B311
-    sigma = math.sqrt(math.log(1 + cv * cv))
-    mu = -sigma * sigma / 2
-    sims = sorted(mean_req * math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
-    q = lambda p: round(sims[min(int(p * draws), draws - 1)], 2)  # noqa: E731
-    cover = (sum(1 for s in sims if mean_sup is not None and s <= mean_sup) / draws) if mean_sup is not None else None
-    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "supply": None if mean_sup is None else round(mean_sup, 2),
-            "required_p10": q(0.10), "required_p50": q(0.50), "required_p90": q(0.90), "required_p95": q(0.95),
-            "required_mean": round(sum(sims) / draws, 2), "coverage_prob": None if cover is None else round(cover, 4),
-            "shortfall_prob": None if cover is None else round(1 - cover, 4)}
+    sim = coverage_simulation(req, sup, cv, draws, pid, monday(engine.TODAY()))
+    if sim is None:
+        return {"status": "no_data", "reason": "No requirement in the current or future weeks of this plan."}
+    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "method": "every_week", **sim}
 
 
 @router.post("/api/planning/plan/hiring-plan")
@@ -1004,19 +1188,38 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         tp_train, tp_nest = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, nw > 0)
         return tp_train * tp_nest
 
+    limits = HiringLimits.of(s_now)
+
+    def share(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
+        exactly as the engine counts it (review RB-8): production starts on the class's
+        start weekday (so a mid-week start gives part of its first production week) and
+        the SDA ramp-up loss applies in the first production weeks."""
+        prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
+        tot = 0.0
+        for i in range(7):
+            d = week + dt.timedelta(days=i)
+            if d >= prod_s:
+                tot += 1.0 - engine._sda_loss(ctx, d, prod_s)
+        return tot / 7.0
+
     if attr_source == "tenure":
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             curve = model.survival(start)
-            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12)
+            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
     else:
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             k = throughput(start)
             for wj in wk_dates:
                 if prod < wj <= week:
                     k *= 1 - attr_by_week[wj.isoformat()]
-            return k
+            return k * share(start, week)
 
-    limits = HiringLimits.of(s_now)
+    # Weeks after the production week before a graduate counts in full (mid-week start,
+    # SDA ramp-up): the solver starts classes that much earlier when it can.
+    ramp_weeks = 0
+    while ramp_weeks < 26 and share(today_w, today_w + dt.timedelta(weeks=lead + ramp_weeks)) < 1 - 1e-9:
+        ramp_weeks += 1
     existing = []
     for c in inputs.classes:
         if str(c.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
@@ -1034,7 +1237,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             tws = []  # no training phase
         existing.append(ExistingClass(tr_s, tws, size))
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
-    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing)
+    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.
@@ -1105,7 +1308,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
                                    "grads_needed": grads, "billable_hc": 0, "training_weeks": tw, "nesting_weeks": nw,
                                    "induction_start": "", "training_start": start.isoformat(), "training_end": "",
                                    "nesting_start": "", "nesting_end": "", "production_start": "",
-                                   "created_by": db.principal.name or db.principal.email,
+                                   "created_by": _actor_name(db), "created_by_id": db.user_id,
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     save_table(db, pid, "nh_classes", classes)
     db.activity("applied hiring plan", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
@@ -1158,7 +1361,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}])[0]
-    row["created_by"] = db.principal.name or db.principal.email
+    row["created_by"], row["created_by_id"] = _actor_name(db), db.user_id
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     classes.append(row)
     save_table(db, pid, "nh_classes", classes)
@@ -1215,10 +1418,10 @@ def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
         return
     label = "approval" if prev == "approved" else "submission"
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    actor = db.principal.name or db.principal.email
+    actor = _actor_name(db)
     note = f"edited after {label} → draft ({change})"
-    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "ts": now, "note": note}
-    st = {**st, "status": "draft", "actor": actor, "ts": now, "note": note,
+    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "actor_id": db.user_id, "ts": now, "note": note}
+    st = {**st, "status": "draft", "actor": actor, "actor_id": db.user_id, "ts": now, "note": note,
           "history": (st.get("history") or [])[-99:] + [entry]}
     submitter = st.pop("submitted_by", None)
     save_table(db, pid, "approval", st)
@@ -1227,10 +1430,18 @@ def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
         notify.plan_event(db, db.settings, get_plan(db, pid), "edited", submitted_by=submitter, change=change)
 
 
+def _approval_out(db: Db, st: dict, pid: int) -> dict:
+    """Approval state with each actor resolved from their user id to their current name."""
+    show_email = _can_write_plan(db, int(pid))
+    hist = _with_people(db, list(st.get("history") or []), "actor_id", "actor", show_email)
+    top = _with_people(db, [st], "actor_id", "actor", show_email)[0]
+    return {**top, "history": hist}
+
+
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:
     acts = list(TRANSITIONS.get(state.get("status", "draft"), {}))
-    is_admin_for_ba = any(r.split("@")[0] == ROLE_ADMIN and ("@" not in r or r.split("@", 1)[1] == plan["business_area"])
-                          for r in db.principal.roles)
+    # Same business-area rule as RLS (app.has_ba_role): case and surrounding spaces ignored (RA-3).
+    is_admin_for_ba = access(db.principal).rank(plan["business_area"]) >= _ROLE_RANK[ROLE_ADMIN]
     if not is_admin_for_ba:
         acts = [a for a in acts if a not in ("approve", "reject", "reopen")]
     submitter = state.get("submitted_by")
@@ -1248,7 +1459,7 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
 def get_approval(plan_id: int, db: Db = Depends(get_db)) -> dict:
     plan = get_plan(db, plan_id)
     st = _approval(db, plan_id)
-    return {**st, "available_actions": _actions(st, db, plan)}
+    return {**_approval_out(db, st, plan_id), "available_actions": _actions(st, db, plan)}
 
 
 @router.post("/api/planning/plan/approval")
@@ -1264,9 +1475,9 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     entry_from = st.get("status", "draft")
     new_status = TRANSITIONS[entry_from][action]
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    entry = {"action": action, "status": new_status, "actor": db.principal.name or db.principal.email, "ts": now,
+    entry = {"action": action, "status": new_status, "actor": _actor_name(db), "actor_id": db.user_id, "ts": now,
              "note": text(payload.get("note"), 500)}
-    st = {**st, "status": new_status, "actor": entry["actor"], "ts": now, "note": entry["note"],
+    st = {**st, "status": new_status, "actor": entry["actor"], "actor_id": db.user_id, "ts": now, "note": entry["note"],
           "history": (st.get("history") or [])[-99:] + [entry]}
     if action == "submit":
         st["submitted_by"] = db.user_id
@@ -1279,7 +1490,7 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         take_baseline(db, plan, name=f"Approved {now[:10]}", kind="approval", note=entry["note"])
     # Queued in a savepoint: a notification problem never undoes the approval action.
     notify.plan_event(db, db.settings, plan, action, entry["note"], submitted_by=st.get("submitted_by"))
-    return {**st, "available_actions": _actions(st, db, plan)}
+    return {**_approval_out(db, st, pid), "available_actions": _actions(st, db, plan)}
 
 
 # ---------------------------------------------------------------------------
@@ -1539,68 +1750,118 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
-    """Average required/supply per plan. With n_periods, a plan that does not
-    cover every period counts as zero there, so the per-plan figures add up to
-    the portfolio averages."""
+    """Per plan: average required and supply, and the shortfall / surplus measured WEEK BY
+    WEEK (review RB-13): shortfall = mean over periods of max(required - supply, 0), so a
+    team short in half its weeks is short even when its surplus weeks average it away
+    (staff cannot be banked across weeks). Also the peak weekly shortfall. With n_periods,
+    a plan that does not cover every period counts as zero there, so the per-plan figures
+    add up to the portfolio averages."""
     agg: dict[int, dict] = {}
     for r in rows:
         a = agg.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "ba": r["ba"], "sba": r["sba"],
-                                          "ch": r["ch"], "site": r["site"], "required_fte": 0.0, "supply_fte": 0.0, "n": 0})
+                                          "ch": r["ch"], "site": r["site"], "required_fte": 0.0, "supply_fte": 0.0,
+                                          "short": 0.0, "surplus": 0.0, "peak": 0.0, "n": 0})
         a["required_fte"] += r["required_fte"]
         a["supply_fte"] += r["supply_fte"]
+        gap = r["supply_fte"] - r["required_fte"]
+        a["short"] += max(-gap, 0.0)
+        a["surplus"] += max(gap, 0.0)
+        a["peak"] = max(a["peak"], -gap)
         a["n"] += 1
     out = []
     for a in agg.values():
-        n = max(n_periods or a.pop("n"), 1)
-        a.pop("n", None)
+        n = max(n_periods or a["n"], 1)
         req, sup = a["required_fte"] / n, a["supply_fte"] / n
+        short, surplus, peak = a.pop("short") / n, a.pop("surplus") / n, max(a.pop("peak"), 0.0)
+        a.pop("n", None)
         out.append({**a, "required_fte": round(req, 2), "supply_fte": round(sup, 2), "gap_fte": round(sup - req, 2),
-                    "shortfall_fte": round(max(req - sup, 0), 2), "surplus_fte": round(max(sup - req, 0), 2)})
+                    "shortfall_fte": round(short, 2), "surplus_fte": round(surplus, 2), "peak_shortfall_fte": round(peak, 2)})
     return out
 
 
+def _scope_of(r: dict) -> str:
+    return f"{r['ba']}|{r['sba']}|{r['ch']}"
+
+
 def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None) -> dict:
-    """Greedy cross-skill rebalancing: surplus scopes lend to shortfall scopes."""
+    """Cross-skill rebalancing, week by week (review RB-13).
+
+    In every period, teams with spare FTE lend to teams that are short IN THAT PERIOD: a
+    donor lends at most Max Lend % of its spare FTE that week, and a borrowed FTE delivers
+    Cross-Skill Efficiency % of an FTE. Matching is greedy: the largest shortfall first,
+    donors in the same business area, then the same channel, then the largest spare first.
+    Moves are then summarised per donor -> receiver pair: average lend over all periods
+    (lend_fte), the peak weekly lend and the number of weeks. Shortfall, hiring saved and the
+    post-rebalance shortfall are averages over the periods of the weekly figures (peaks too).
+    """
     balance = _scope_balance(rows, n_periods)
     eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
     max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
     locked = {str(x).strip().lower() for x in policy.get("lock_critical_teams") or []}
-    donors = sorted([b for b in balance if b["surplus_fte"] > 0 and f"{b['ba']}|{b['sba']}|{b['ch']}".lower() not in locked],
-                    key=lambda b: -b["surplus_fte"])
-    receivers = sorted([b for b in balance if b["shortfall_fte"] > 0], key=lambda b: -b["shortfall_fte"])
-    moves, saved = [], 0.0
-    capacity = {d["plan_id"]: d["surplus_fte"] * max_lend for d in donors}
-    for rcv in receivers:
-        need = rcv["shortfall_fte"]
-        for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"])):
-            if need <= 0.01:
-                break
-            give = min(capacity[d["plan_id"]], need / eff if eff else 0)
-            if give <= 0.01:
-                continue
-            capacity[d["plan_id"]] -= give
-            need -= give * eff
-            saved += give * eff
-            moves.append({"from": d["plan_name"], "from_scope": f"{d['ba']}|{d['sba']}|{d['ch']}", "to": rcv["plan_name"],
-                          "to_scope": f"{rcv['ba']}|{rcv['sba']}|{rcv['ch']}", "lend_fte": round(give, 2),
-                          "effective_fte": round(give * eff, 2), "same_ba": d["ba"] == rcv["ba"]})
+    by_period: dict[str, list[dict]] = {}
+    for r in rows:
+        by_period.setdefault(str(r["date"]), []).append(r)
+    n = max(n_periods or len(by_period), 1)
+    pairs: dict[tuple[int, int], dict] = {}
+    short_w, saved_w, surplus_w = [], [], []
+    for period in sorted(by_period):
+        prs = by_period[period]
+        gap = {r["plan_id"]: r["supply_fte"] - r["required_fte"] for r in prs}
+        donors = [r for r in prs if gap[r["plan_id"]] > 0 and _scope_of(r).lower() not in locked]
+        receivers = sorted([r for r in prs if gap[r["plan_id"]] < 0], key=lambda r: gap[r["plan_id"]])
+        capacity = {d["plan_id"]: gap[d["plan_id"]] * max_lend for d in donors}
+        short = sum(-gap[r["plan_id"]] for r in receivers)
+        saved = 0.0
+        for rcv in receivers:
+            need = -gap[rcv["plan_id"]]
+            for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"], -capacity[d["plan_id"]])):
+                if need <= 0.01:
+                    break
+                give = min(capacity[d["plan_id"]], need / eff if eff else 0)
+                if give <= 0.01:
+                    continue
+                capacity[d["plan_id"]] -= give
+                need -= give * eff
+                saved += give * eff
+                m = pairs.setdefault((d["plan_id"], rcv["plan_id"]), {"lend": 0.0, "peak": 0.0, "weeks": 0})
+                m["lend"] += give
+                m["peak"] = max(m["peak"], give)
+                m["weeks"] += 1
+        short_w.append(short)
+        saved_w.append(saved)
+        surplus_w.append(sum(gap[d["plan_id"]] for d in prs if gap[d["plan_id"]] > 0))
+    plans = {r["plan_id"]: r for r in rows}
+    moves = []
+    for (src, dst), m in sorted(pairs.items(), key=lambda kv: -kv[1]["lend"]):
+        d, rcv = plans[src], plans[dst]
+        moves.append({"from": d["plan_name"], "from_scope": _scope_of(d), "to": rcv["plan_name"], "to_scope": _scope_of(rcv),
+                      "lend_fte": round(m["lend"] / n, 2), "effective_fte": round(m["lend"] * eff / n, 2),
+                      "peak_lend_fte": round(m["peak"], 2), "weeks": m["weeks"],
+                      "same_ba": d["ba"] == rcv["ba"], "same_channel": d["ch"] == rcv["ch"]})
     req = sum(b["required_fte"] for b in balance)
     sup = sum(b["supply_fte"] for b in balance)
-    short = sum(b["shortfall_fte"] for b in balance)
-    surplus = sum(b["surplus_fte"] for b in balance)
+    short = sum(short_w) / n
+    saved = sum(saved_w) / n
+    post = [s_ - v for s_, v in zip(short_w, saved_w)]
+    post_avg = max(sum(post) / n, 0.0)
     return {
         "org_hiring": {"required_fte": round(req, 2), "supply_fte": round(sup, 2), "estimated_shortfall_fte": round(short, 2),
-                       "estimated_surplus_fte": round(surplus, 2), "potential_hiring_saved_fte": round(saved, 2),
-                       "net_hiring_fte": round(max(short - saved, 0), 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                       "estimated_surplus_fte": round(sum(surplus_w) / n, 2), "potential_hiring_saved_fte": round(saved, 2),
+                       "net_hiring_fte": round(post_avg, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
+                       "peak_shortfall_fte": round(max(short_w, default=0.0), 2),
+                       "peak_post_rebalance_shortfall_fte": round(max(post, default=0.0), 2),
+                       "periods": n, "method": "weekly",
                        "cross_skill_efficiency_pct": round(eff * 100, 1), "max_lend_pct": round(max_lend * 100, 1),
                        "locked_critical_scope_count": len(locked)},
         "scope_balance": balance,
         "rebalancing": moves,
         "rebalancing_optimized": moves,
         "optimizer_summary": {"total_lend_fte": round(sum(m["lend_fte"] for m in moves), 2),
-                              "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(max(short - saved, 0), 2),
+                              "peak_lend_fte": round(max((m["peak_lend_fte"] for m in moves), default=0.0), 2),
+                              "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
                               "within_ba_pct": round(100 * sum(1 for m in moves if m["same_ba"]) / len(moves), 1) if moves else None,
-                              "within_channel_pct": None, "donors": len({m["from"] for m in moves}), "receivers": len({m["to"] for m in moves})},
+                              "within_channel_pct": round(100 * sum(1 for m in moves if m["same_channel"]) / len(moves), 1) if moves else None,
+                              "donors": len({m["from"] for m in moves}), "receivers": len({m["to"] for m in moves})},
     }
 
 
@@ -1635,6 +1896,8 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
         val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
         g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
                                     "shortfall_fte": 0.0, "surplus_fte": 0.0})
+        # shortfall / surplus are each scope's weekly figures averaged (review RB-13), so a group's
+        # shortfall is not netted against another scope's surplus.
         g["scope_count"] += 1
         for k in ("required_fte", "supply_fte", "gap_fte", "shortfall_fte", "surplus_fte"):
             g[k] = round(g[k] + b[k], 2)
@@ -1683,9 +1946,12 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 # Export
 # ---------------------------------------------------------------------------
 
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
 def _safe_cell(v: Any) -> Any:
-    """Neutralise spreadsheet formula injection (CWE-1236)."""
-    if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r"):
+    """Neutralise spreadsheet formula injection (CWE-1236), also after leading spaces."""
+    if isinstance(v, str) and (v[:1] in _FORMULA_START or v.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")):
         return "'" + v
     return v
 
@@ -1708,16 +1974,20 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> Streamin
         sheets.append((f"COST ({cost['currency']})", cost["rows"]))
     extra = {k: load_table(db, pid, k) for k in ("emp", "nh_classes", "notes")}
     if isinstance(extra["emp"], list) and not _can_write_plan(db, pid):
-        extra["emp"] = [mask_row(r) if isinstance(r, dict) else r for r in extra["emp"]]
+        visible_cols = tenant_visible_columns(db)
+        extra["emp"] = [mask_row(r, visible_cols) if isinstance(r, dict) else r for r in extra["emp"]]
     sheets += [(k.upper(), v) for k, v in extra.items() if isinstance(v, list) and v]
     for i, (title, rows) in enumerate(sheets):
         sheet = ws if i == 0 else wb.create_sheet(title[:31])
         if not rows:
             continue
-        headers = list(rows[0].keys())
-        sheet.append(headers)
+        # Every row's columns (not only the first row's); header cells are user text
+        # too (roster / notes column names), so they are neutralised like values (RA-1).
+        headers = list(dict.fromkeys(k for r in rows if isinstance(r, dict) for k in r))
+        sheet.append([_safe_cell(str(h)) for h in headers])
         for r in rows:
-            sheet.append([_safe_cell(r.get(h)) for h in headers])
+            if isinstance(r, dict):
+                sheet.append([_safe_cell(r.get(h)) for h in headers])
     buf = io.BytesIO()
     wb.save(buf)
     buf.seek(0)

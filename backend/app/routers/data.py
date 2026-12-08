@@ -15,11 +15,12 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
-from ..access import access, visible_rows
-from ..calc.loader import make_settings_resolver, settings_scope_keys
+from ..access import access, access_for, visible_rows
+from ..calc.loader import holiday_closed, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
@@ -33,8 +34,8 @@ from ..calc.supply_model import (
     validate_supply_settings,
 )
 from ..calc.util import canon_channel, monday, pick, to_date, to_float
-from ..db import Db, get_db
-from ..security import ROLE_PLANNER, require_role
+from ..db import Db, active_viewer, get_db
+from ..security import ROLE_PLANNER, Principal, require_role
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter()
@@ -131,13 +132,16 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     problems = validate_supply_settings(settings)
     if problems:
         raise HTTPException(422, "; ".join(problems[:10])[:1000])
-    eff = to_date(payload.get("effective_date")) or monday(dt.date.today())
+    # Settings apply per week (the engine reads them on Mondays), so an effective date is
+    # snapped to the Monday of its week: a Tuesday date would otherwise leave the current
+    # week on the old settings (review RB-17).
+    eff = monday(to_date(payload.get("effective_date")) or dt.date.today())
     versions = [v for v in ds_get(db, "settings", key) if str(v.get("effective_date")) != eff.isoformat()]
     versions.append({"effective_date": eff.isoformat(), "settings": settings})
     versions.sort(key=lambda v: str(v.get("effective_date")))
     ds_put(db, "settings", key, versions[-200:])
     db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat()})
-    return {"status": "saved", "settings": settings}
+    return {"status": "saved", "settings": settings, "effective_date": eff.isoformat()}
 
 
 @router.post("/api/forecast/settings/supply-preview")
@@ -289,7 +293,27 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
 def get_holidays(scope_type: str = "global", location: str | None = None, ba: str | None = None, sba: str | None = None,
                  channel: str | None = None, site: str | None = None, db: Db = Depends(get_db)) -> dict:
     keys = _query_scope_key(scope_type, location, ba, sba, channel, site)
-    return {"status": "ok", "rows": ds_get(db, "holidays", keys[-1])}
+    # Rows saved before the closed/open flag existed are closed (review RB-11).
+    rows = [{**h, "closed": holiday_closed(h)} for h in ds_get(db, "holidays", keys[-1]) if isinstance(h, dict)]
+    return {"status": "ok", "rows": rows}
+
+
+def _holiday_closed_flag(r: dict) -> bool:
+    """Closed (the default) or open, from a 'closed' / 'open' / 'status' column:
+    closed = true/yes/1/closed; open = 'open' status or closed = false/no/0. Anything else
+    (or no column) is closed: staff are paid but unavailable and demand moves off the day."""
+    status = str(pick(r, "status", "centre", "center", "centre_status") or "").strip().lower()
+    if status in ("open", "opened", "working", "worked"):
+        return False
+    if status in ("closed", "close", "shut"):
+        return True
+    c = pick(r, "closed", "is_closed")
+    if c is not None:
+        return not (c is False or str(c).strip().lower() in ("false", "no", "n", "0", "open"))
+    o = pick(r, "open", "is_open")
+    if o is not None:
+        return not (o is True or str(o).strip().lower() in ("true", "yes", "y", "1", "open"))
+    return True
 
 
 @router.post("/api/forecast/holidays")
@@ -299,7 +323,8 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     for r in as_rows(payload.get("rows"), 5000):
         d = to_date(pick(r, "date", "holiday_date"))
         if d:
-            rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200)})
+            rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200),
+                         "closed": _holiday_closed_flag(r)})
     _refuse_empty_replace(db, "holidays", key, rows, payload)
     ds_put(db, "holidays", key, rows)
     return {"status": "saved", "rows": rows}
@@ -326,9 +351,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
     gate = dq.start(db, f"ts_{kind}", key, raw)
     rows = domain.normalize_timeseries(kind, raw)
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
-    merged = domain.merge_fields(existing, rows, ("date", "interval"))
+    merged = domain.merge_timeseries(existing, rows)
     # Outliers are judged against everything already saved for this scope, even on replace.
-    history = domain.merge_fields(ds_get(db, f"ts_{kind}", key), rows, ("date", "interval")) if mode != "append" else merged
+    history = domain.merge_timeseries(ds_get(db, f"ts_{kind}", key), rows) if mode != "append" else merged
     quality = gate.finish(rows, history)
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})
@@ -382,7 +407,7 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db)) -> dict:
     # Tenant-wide file: other business areas' rows are left out, personal details
     # blanked for people without planner rights in the row's business area.
-    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access(db.principal), HEADCOUNT_BA_FIELDS)
+    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access_for(db), HEADCOUNT_BA_FIELDS)
     return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
 
 
@@ -439,7 +464,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
 def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, location: str | None = None,
                           site: str | None = None, db: Db = Depends(get_db)) -> dict:
     opts = sorted({f"{r['ba']}|{r['sba']}|{r['channel']}" for r in _hierarchy(db)
-                   if r.get("ba") and (not ba or r["ba"].lower() == ba.lower())})
+                   if r.get("ba") and (not ba or r["ba"].strip().lower() == ba.strip().lower())})
     return {"options": opts[:500]}
 
 
@@ -452,7 +477,7 @@ ROSTER_BA_FIELDS = ("Business Area", "business_area")
 
 @router.get("/api/forecast/roster")
 def get_roster(db: Db = Depends(get_db)) -> dict:
-    acc = access(db.principal)
+    acc = access_for(db)
     wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
     long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
     return {"wide": wide, "long": long, "pii_hidden": h1 or h2}
@@ -574,6 +599,9 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
                "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
+    # The merged view includes stored rows of every business area: return only the
+    # ones the caller may read (RA-8), as GET /api/forecast/shrinkage does.
+    combined = visible_rows(combined, access(db.principal), ("program",), mask=False)[0]
     return {**result, "combined": combined, "data_quality": db.dq_last}
 
 
@@ -630,8 +658,14 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 @router.post("/api/forecast/attrition/raw")
 def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     key, scope = _attr_scope(payload.get("scope"))
+    acc = access(db.principal)
+    if scope and scope.get("business_area") and not acc.can_read_ba(scope["business_area"]):
+        raise HTTPException(403, f"You have no access to business area '{scope['business_area']}'.")
     raw = as_rows(payload.get("rows"))
-    weekly = domain.attrition_from_raw(raw, ds_get(db, "roster_wide", "global"), scope)
+    # Active headcount comes from the tenant-wide roster: only rows of business
+    # areas the caller may read count (RA-8).
+    roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
+    weekly = domain.attrition_from_raw(raw, roster, scope)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
     if payload.get("save"):
@@ -709,7 +743,10 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 @router.post("/api/demand/preview")
 def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict:
-    ch = text((payload.get("scope") or {}).get("channel")) or "Voice"
+    scope = payload.get("scope") or {}
+    if not isinstance(scope, dict):
+        raise HTTPException(422, "scope must be an object")
+    ch = text(scope.get("channel")) or "Voice"
     ds_ = payload.get("default_shrinkage_pct")
     try:
         ds_ = None if ds_ in (None, "") else float(ds_)
@@ -735,11 +772,16 @@ def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depen
 # ---------------------------------------------------------------------------
 
 @router.post("/api/forecast/ingest/original")
-async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
+async def ingest_original(request: Request, file: UploadFile, _principal: Principal = Depends(active_viewer)) -> dict:
+    """Parse an uploaded spreadsheet into rows. The body is capped by the ASGI middleware
+    (MAX_UPLOAD_BYTES) before anything is spooled, the caller is checked with a short
+    database transaction that is released before parsing (no pooled connection is held
+    while a large file is parsed), and the CPU-bound parse runs in a worker thread so
+    other requests are not blocked (round-3 review RA-6/RA-7)."""
     name = (file.filename or "").lower()
     if not name.endswith((".xlsx", ".csv")):
         raise HTTPException(415, "Only .xlsx and .csv files are accepted")
-    limit = 10 * 1024 * 1024
+    limit = request.app.state.settings.max_upload_bytes
     data = bytearray()
     while chunk := await file.read(64 * 1024):
         data += chunk
@@ -747,4 +789,5 @@ async def ingest_original(file: UploadFile, db: Db = Depends(get_db)) -> dict:
             raise HTTPException(413, "File too large")
     from ..fileparse import parse_table
 
-    return {"rows": parse_table(bytes(data), "csv" if name.endswith(".csv") else "xlsx")}
+    rows = await run_in_threadpool(parse_table, bytes(data), "csv" if name.endswith(".csv") else "xlsx")
+    return {"rows": rows}

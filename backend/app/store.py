@@ -178,16 +178,33 @@ def _plan_out(row: dict, names: dict[str, str] | None = None) -> dict:
     return out
 
 
-def user_names(db: Db, ids: Iterable[Any]) -> dict[str, str]:
-    ids = sorted({str(i) for i in ids if i})
+COLLEAGUE = "A colleague"
+
+
+def person(display_name: Any, idp_name: Any, email: Any = "", show_email: bool = False) -> dict:
+    """How a colleague (app user) is named on screen (round-3 review RA-9).
+
+    The name they chose in their profile, else the name from the identity provider;
+    never their e-mail unless ``show_email`` (planners/admins of the plan), else
+    "A colleague". ``renamed`` is set when the chosen name differs from the identity
+    provider's, which is then given in ``idp_name`` (shown as a tooltip)."""
+    disp, idp = str(display_name or "").strip(), str(idp_name or "").strip()
+    name = disp or idp or (str(email or "").strip() if show_email else "") or COLLEAGUE
+    renamed = bool(disp and idp and disp != idp)
+    return {"name": name, "renamed": renamed, "idp_name": idp if renamed else ""}
+
+
+def people(db: Db, ids: Iterable[Any], show_email: bool = False) -> dict[str, dict]:
+    """user id -> person() for app users visible to the caller."""
+    ids = sorted({str(i) for i in ids if i and re.fullmatch(r"[0-9a-fA-F-]{36}", str(i))})
     if not ids:
         return {}
-    rows = db.all(
-        "SELECT id::text AS id, COALESCE(NULLIF(display_name, ''), NULLIF(email, ''), 'user') AS name"
-        " FROM app.users WHERE id = ANY(%s::uuid[])",
-        (ids,),
-    )
-    return {r["id"]: r["name"] for r in rows}
+    rows = db.all("SELECT id::text AS id, display_name, idp_name, email FROM app.users WHERE id = ANY(%s::uuid[])", (ids,))
+    return {r["id"]: person(r["display_name"], r["idp_name"], r["email"], show_email) for r in rows}
+
+
+def user_names(db: Db, ids: Iterable[Any]) -> dict[str, str]:
+    return {k: v["name"] for k, v in people(db, ids).items()}
 
 
 def plans_out(db: Db, rows: list[dict]) -> list[dict]:

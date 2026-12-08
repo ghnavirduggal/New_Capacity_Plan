@@ -7,12 +7,16 @@ column; plans need the whole document to calculate, so these rules are applied
 by the API when such rows are returned to a person:
 
 * rows tagged with a business area the caller holds no role in are left out;
-* personal details (names, employee ids, managers / supervisors / team leads,
-  e-mail, phone, address, date of birth) are blanked unless the caller has planner
-  rights in the row's business area.
-
-Change history shows roster fields to other readers only from an allowlist of
-fields the calculation uses (ROSTER_SAFE_FIELDS); everything else is hidden.
+* for callers without planner rights in the row's business area (viewers,
+  recruiters) every column is blanked unless it is on an ALLOW-LIST: the fields
+  the calculation and the organisation hierarchy use (ROSTER_SAFE_FIELDS, date
+  columns of a shift schedule) plus extra columns a tenant administrator made
+  visible (tenant setting "viewer_columns", Settings › People & access). Unknown
+  columns from HR/WFM extracts (employee numbers, payroll ids, national ids,
+  logins, ...) are therefore hidden by default. The same rule is used by the
+  roster/headcount API, the plan roster table and Excel export, change history
+  and baselines (round-3 review RA-13; the older deny-list below is only used to
+  refuse personal-detail columns as "extra visible" columns).
 Colleague (app user) names are not personal details in this sense: they are shown
 to anyone who can read the plan (approver, owner, note authors), never their e-mail.
 """
@@ -35,9 +39,16 @@ PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supe
              "contactno", "contactnumber", "nextofkin")
 PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor"}
 
-# Roster fields shown in change history to readers without planner rights: the ones
-# the calculation uses (normalised names). Anything else is "(hidden)".
+# Fields shown to readers without planner rights (normalised names): the ones the
+# calculation and the organisation hierarchy use. Anything else is hidden.
 ROSTER_SAFE_FIELDS = {
+    # shift schedule (long form) and headcount hierarchy columns
+    "date", "entry", "isleave", "country", "week", "level0", "level1", "level2", "level4", "level5", "level6",
+    "hours", "ftpt", "ba", "interval", "time", "dateofjoining",
+    "positiondescription", "positiongroup", "headcountoperationalstatusdescription", "employeegroupdescription",
+    "currentorganisationunit", "currentorganisationunitdescription", "positionlocationcountry", "positionlocationcity",
+    "positionlocationbuildingdescription", "ccid", "ccname", "classtype", "classlevel", "trainingweeks", "nestingweeks",
+    # roster fields the calculation reads
     "role", "position", "jobrole", "ftptstatus", "ftpthours", "workstatus", "currentstatus", "status", "classref",
     "classreference", "emptype", "businessarea", "bizarea", "subbusinessarea", "subbizarea", "program", "journey",
     "level3", "lob", "channel", "site", "location", "hiredate", "dateofjoining", "doj", "joiningdate", "trainingstart",
@@ -46,9 +57,67 @@ ROSTER_SAFE_FIELDS = {
 }
 
 
-def is_safe_roster_field(key: Any) -> bool:
-    return _norm(key) in ROSTER_SAFE_FIELDS
+# Plain-language summary of ROSTER_SAFE_FIELDS for the Settings page.
+BUILT_IN_VISIBLE = [
+    "Role / position", "FT/PT status and hours", "Work status and current status", "Class reference",
+    "Business area, sub business area, journey, LOB, channel, program", "Site, location, country",
+    "Hire, training, nesting, production, leave-of-absence and termination dates",
+    "Weekly / contracted hours and FTE", "Skills, language and shift", "Shift schedule dates and entries",
+    "Organisation levels, position, organisation unit and cost centre",
+]
+
+# Tenant setting (dataset kind, scope 'global': tenant admins write, everyone reads).
+VIEWER_COLUMNS_KIND = "viewer_columns"
+MAX_EXTRA_COLUMNS = 100
+
+# Shift-schedule column headers are dates: 2026-01-05, 05/01/2026, 5.1.26 (optionally with a time).
+_DATE_KEY = re.compile(r"^\s*(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})([ T]\d{1,2}:\d{2}(:\d{2})?)?\s*$")
+
 HIDDEN = ""
+
+
+def is_visible_column(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
+    """May a reader without planner rights see this column? (allow-list)"""
+    if _DATE_KEY.match(str(key or "")):
+        return True
+    k = _norm(key)
+    return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and not is_pii_column(k)))
+
+
+def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
+    return is_visible_column(key, extra)
+
+
+def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
+    """Tenant-admin input -> (accepted column names, refused personal-detail names)."""
+    if not isinstance(cols, list):
+        return [], []
+    ok: list[str] = []
+    refused: list[str] = []
+    seen: set[str] = set()
+    for c in cols:
+        name = str(c or "").strip()[:200]
+        k = _norm(name)
+        if not k or k in seen:
+            continue
+        seen.add(k)
+        (refused if is_pii_column(k) else ok).append(name)
+    return ok, refused
+
+
+def tenant_visible_columns(db: Any) -> frozenset[str]:
+    """Extra columns a tenant admin made visible to viewers/recruiters (normalised), cached per request."""
+    cached = getattr(db, "_visible_columns", None)
+    if cached is None:
+        from .store import ds_get_obj
+
+        cols = ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns")
+        cached = frozenset(_norm(c) for c in clean_extra_columns(cols)[0])
+        try:
+            db._visible_columns = cached
+        except AttributeError:  # pragma: no cover - plain objects in tests
+            pass
+    return cached
 
 
 def _norm(key: Any) -> str:
@@ -64,7 +133,8 @@ class Access:
     """What the caller may see, from the verified token roles (same source as the
     database memberships, which are synced from them on every request)."""
 
-    def __init__(self, principal: Principal):
+    def __init__(self, principal: Principal, extra_visible: frozenset[str] = frozenset()):
+        self.extra_visible = extra_visible   # tenant-admin "visible to viewers" columns (normalised)
         self.by_ba: dict[str, int] = {}
         self.all_rank = 0
         for r in principal.roles:
@@ -100,11 +170,18 @@ def _untagged(ba: Any) -> bool:
 
 
 def access(principal: Principal) -> Access:
+    """Access without the tenant's extra visible columns (strict allow-list)."""
     return Access(principal)
 
 
-def mask_row(row: dict) -> dict:
-    return {k: (HIDDEN if is_pii_column(k) and v not in (None, "") else v) for k, v in row.items()}
+def access_for(db: Any) -> Access:
+    """Access for the request's principal, including the tenant's extra visible columns."""
+    return Access(db.principal, tenant_visible_columns(db))
+
+
+def mask_row(row: dict, extra: frozenset[str] | set[str] = frozenset()) -> dict:
+    """Blank every non-allow-listed value (for readers without planner rights)."""
+    return {k: (v if v in (None, "") or is_visible_column(k, extra) else HIDDEN) for k, v in row.items()}
 
 
 def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], mask: bool = True) -> tuple[list[dict], bool]:
@@ -118,7 +195,7 @@ def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], m
         if not acc.can_read_ba(ba):
             continue
         if mask and not acc.can_see_pii(ba):
-            masked = mask_row(r)
+            masked = mask_row(r, acc.extra_visible)
             hidden = hidden or masked != r
             r = masked
         out.append(r)
