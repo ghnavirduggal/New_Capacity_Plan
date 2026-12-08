@@ -230,6 +230,13 @@ def test_levers_must_be_booleans(client, plans):  # noqa: F811
         assert run(client, PLANNER, **bad).status_code == 422
 
 
+def test_business_area_list_for_costs(client, plans):  # noqa: F811
+    # R4-11: the Optimise page lists only business areas whose costs the user may see.
+    get = lambda h, **kw: client.get("/api/planning/business-areas", headers=h, params=kw).json()["business_areas"]  # noqa: E731
+    assert "OptBA" in get(VIEWER) and "OptBA" not in get(VIEWER, **{"for": "costs"})
+    assert "OptBA" in get(PLANNER, **{"for": "costs"})
+
+
 def test_priced_saving_is_like_for_like(client, plans):  # noqa: F811
     # R4-2. Penalty 1,100 per unmet FTE-week, hiring off. A is 10 short x 12 weeks.
     # Optimiser: B lends 6 x 85% = 5.1 (free); agency 1,200 and overtime 1,500 cost more than

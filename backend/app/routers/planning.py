@@ -151,8 +151,15 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) 
 
 
 @router.get("/api/planning/business-areas")
-def business_areas(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
-    return {"business_areas": sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})}
+def business_areas(status: str | None = "current", db: Db = Depends(get_db), for_: str | None = Query(None, alias="for")) -> dict:
+    """Business areas with plans the caller can see; ``for=costs`` keeps only those whose
+    costs the caller may see (planners and admins: the cost optimiser's list)."""
+    bas = sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})
+    if for_ == "costs":
+        from .cost import can_see_costs
+
+        bas = [b for b in bas if can_see_costs(db, b)]
+    return {"business_areas": bas}
 
 
 def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:

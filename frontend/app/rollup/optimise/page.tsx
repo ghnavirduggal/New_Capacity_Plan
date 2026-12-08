@@ -33,23 +33,41 @@ type PlanOut = {
   gap_fte_weeks: number; unmet_fte_weeks: number; cost: Record<string, number>; total_cost: number; classes: OptClass[];
   starters: number; overtime_hours: number; agency_fte_weeks: number; borrowed_fte_weeks: number; lent_fte_weeks: number;
   weeks: Week[]; approval_status: string; can_apply: boolean; training_weeks: number; nesting_weeks: number;
-  group_label: string; baseline?: { cost: number | null; uncovered_fte_weeks: number | null; parts?: Record<string, { cost: number }> };
+  group_label: string; version: string;
+  baseline?: { cost: number | null; uncovered_fte_weeks: number | null; parts?: Record<string, { cost: number }> };
 };
 type Result = {
-  status: string; reason?: string; currency: string; coverage_pct: number; from_week: string;
-  solver: { status: string; optimal: boolean; mip_gap: number | null; time_s: number };
+  status: string; reason?: string; currency: string; coverage_pct: number; from_week: string; run_id: string;
+  allow_cross_site_lending: boolean; loan_cost_per_fte_week: number;
+  solver: { status: string; optimal: boolean; mip_gap: number | null; time_s: number; total_s?: number; note?: string | null };
   summary: {
     total_cost: number; cost_by_lever: Record<LeverKey, number>; fte_weeks_by_lever: Record<LeverKey, number>;
     gap_fte_weeks: number; unmet_fte_weeks: number; covered_pct: number; starters: number; classes: number;
     overtime_hours: number; agency_fte_weeks: number; lent_fte_weeks: number; unmet_mode: string;
+    unmet_cost: number | null; unmet_penalty_per_fte_week: number | null;
   };
   plans: PlanOut[];
   loans: Array<{ from: string; to: string; fte_weeks_lent: number; effective_fte_weeks: number; peak_fte: number; weeks: Array<{ week: string }> }>;
   unmet: Array<{ plan: string; from_week: string; to_week: string; weeks: string[]; fte_weeks: number; peak_fte: number; binding: string[] }>;
-  comparison: { plan_by_plan_cost: number | null; plan_by_plan_uncovered_fte_weeks: number | null; saving: number | null; method: string };
+  comparison: {
+    plan_by_plan_cost: number | null; plan_by_plan_uncovered_fte_weeks: number | null; optimiser_cost: number;
+    optimiser_uncovered_fte_weeks: number; saving: number | null; saving_note: string | null; like_for_like: boolean;
+    unmet_mode: string; optimiser_cost_incl_unmet?: number; plan_by_plan_cost_incl_unmet?: number; method: string;
+  };
   excluded: Array<{ plan_name: string; excluded: string }>;
 };
 type PlanRow = { id: number; business_area: string; sub_business_area: string; channel: string; site: string };
+type Applied = {
+  plans: Array<{ plan_id: number; plan_name: string; classes_added: string[]; overtime_weeks_changed: string[]; status_before: string; status_after: string }>;
+  not_applied: string[];
+};
+
+/** A number typed in a text box: kept as typed, clamped only when used. */
+const clampNum = (raw: string, lo: number, hi: number, fallback: number) => {
+  const v = Number(String(raw).trim());
+  if (String(raw).trim() === "" || !Number.isFinite(v)) return fallback;
+  return Math.min(hi, Math.max(lo, v));
+};
 
 const LEVERS: Array<{ key: LeverKey; label: string }> = [
   { key: "hiring", label: "Hiring" },
@@ -75,20 +93,36 @@ function OptimiseView() {
   const [sba, setSba] = useState(params.get("sba") ?? "");
   const [channel, setChannel] = useState(params.get("channel") ?? "");
   const [site, setSite] = useState(params.get("site") ?? "");
-  const [coverage, setCoverage] = useState(100);
+  const [coverageText, setCoverageText] = useState("100");
   const [levers, setLevers] = useState<Record<LeverKey, boolean>>({ hiring: true, overtime: true, agency: true, lending: true });
   const [unmetMode, setUnmetMode] = useState<"cover_all" | "priced">("cover_all");
-  const [penalty, setPenalty] = useState(2000);
+  const [penaltyText, setPenaltyText] = useState("2000");
+  const [crossSite, setCrossSite] = useState(false);
+  const [loanCostText, setLoanCostText] = useState("0");
   const [result, setResult] = useState<Result | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [applyOt, setApplyOt] = useState(true);
   const [applyBusy, setApplyBusy] = useState(false);
-  const [applied, setApplied] = useState<any | null>(null);
+  const [applied, setApplied] = useState<Applied | null>(null);
+  // Set once a result has been applied (or the server says the plans changed): Apply is
+  // off until the optimiser runs again, so one run is applied at most once.
+  const [stale, setStale] = useState<string | null>(null);
+  const coverage = clampNum(coverageText, 50, 100, 100);
+  const penalty = clampNum(penaltyText, 0, 10000000, 0);
+  const loanCost = clampNum(loanCostText, 0, 1000000, 0);
+
+  // Any change to the inputs makes the current result describe other settings: drop it
+  // (it could otherwise be applied for a scope the form no longer shows).
+  useEffect(() => {
+    setResult(null);
+    setStale(null);
+    setConfirm(false);
+  }, [ba, sba, channel, site, coverage, levers, unmetMode, penalty, crossSite, loanCost]);
 
   useEffect(() => {
-    apiGet<{ business_areas: string[] }>("/api/planning/business-areas")
+    apiGet<{ business_areas: string[] }>("/api/planning/business-areas?for=costs")
       .then((r) => setBas(r.business_areas ?? []))
       .catch(() => setBas([]));
   }, []);
@@ -121,10 +155,12 @@ function OptimiseView() {
     setLoading(true);
     setError(null);
     setApplied(null);
+    setStale(null);
+    setCoverageText(String(coverage));
     try {
       const body: Record<string, any> = {
         business_area: ba, sub_business_area: sba || undefined, channel: channel || undefined, site: site || undefined,
-        coverage_pct: coverage, levers,
+        coverage_pct: coverage, levers, allow_cross_site_lending: crossSite, loan_cost_per_fte_week: loanCost,
         unmet: unmetMode === "priced" ? { mode: "priced", penalty_per_fte_week: penalty } : { mode: "cover_all" }
       };
       const res = await apiPost<Result>("/api/planning/optimiser/run", body);
@@ -141,7 +177,7 @@ function OptimiseView() {
       setBusy(false);
       setLoading(false);
     }
-  }, [ba, sba, channel, site, coverage, levers, unmetMode, penalty, setLoading]);
+  }, [ba, sba, channel, site, coverage, levers, unmetMode, penalty, crossSite, loanCost, setLoading]);
 
   const cur = result?.currency || "GBP";
   const money = (v: number | null | undefined) => fmtMoney(v, cur);
@@ -155,32 +191,47 @@ function OptimiseView() {
     return out;
   }, [result]);
 
-  const applyPlans = useMemo(
-    () => (result?.plans ?? []).filter((p) => p.classes.length || (p.overtime_hours > 0)),
+  // Plans with anything to write: classes, or overtime when "also add overtime" is ticked.
+  const candidates = useMemo(
+    () => (result?.plans ?? []).filter((p) => p.classes.length || p.overtime_hours > 0),
     [result]
   );
+  const applyPlans = candidates.filter((p) => p.classes.length || (applyOt && p.overtime_hours > 0));
   const reopening = applyPlans.filter((p) => p.approval_status === "approved" || p.approval_status === "submitted");
   const noRights = applyPlans.filter((p) => !p.can_apply);
 
   const doApply = async () => {
-    if (!result) return;
+    if (!result || stale || !applyPlans.length) return;
     setApplyBusy(true);
     try {
       const body = {
         business_area: ba,
         apply_overtime: applyOt,
+        run_id: result.run_id,
         plans: applyPlans.map((p) => ({
-          plan_id: p.plan_id, training_weeks: p.training_weeks, nesting_weeks: p.nesting_weeks,
+          plan_id: p.plan_id, version: p.version,
           classes: p.classes.flatMap((c) => c.class_sizes.map((n) => ({ start_date: c.start_date, starters: n }))),
-          overtime: p.weeks.filter((w) => w.overtime_hours > 0).map((w) => ({ week: w.week, hours: w.overtime_hours }))
+          overtime: applyOt ? p.weeks.filter((w) => w.overtime_hours > 0).map((w) => ({ week: w.week, hours: w.overtime_hours })) : []
         }))
       };
-      const res = await apiPost<any>("/api/planning/optimiser/apply", body);
+      const res = await apiPost<Applied>("/api/planning/optimiser/apply", body);
       setApplied(res);
+      setStale("applied");
       setConfirm(false);
-      notify("success", "Recommended classes applied as tentative classes.");
+      const nClasses = res.plans.reduce((n, p) => n + p.classes_added.length, 0);
+      const nOt = res.plans.reduce((n, p) => n + p.overtime_weeks_changed.length, 0);
+      const parts = [
+        nClasses ? `${nClasses} tentative class${nClasses === 1 ? "" : "es"}` : "",
+        nOt ? `overtime in ${nOt} week${nOt === 1 ? "" : "s"}` : ""
+      ].filter(Boolean);
+      notify("success", `Applied to ${res.plans.length} plan${res.plans.length === 1 ? "" : "s"}: ${parts.join(" and ") || "nothing changed"}.`);
     } catch (e: any) {
-      notify("error", e?.message || "Could not apply the recommendations.");
+      const msg = e?.message || "Could not apply the recommendations.";
+      if (/changed since the optimiser ran/i.test(msg)) {
+        setStale("changed");
+        setConfirm(false);
+      }
+      notify("error", msg);
     } finally {
       setApplyBusy(false);
     }
@@ -254,8 +305,11 @@ function OptimiseView() {
             </label>
             <label className="opt-field opt-field--sm">
               <span>Coverage target %</span>
-              <input className="input" type="number" min={50} max={100} step={1} value={coverage}
-                onChange={(e) => setCoverage(Math.min(100, Math.max(50, Number(e.target.value) || 100)))} />
+              <input className="input" type="number" inputMode="numeric" min={50} max={100} step={1} value={coverageText}
+                aria-describedby="opt-coverage-hint"
+                onChange={(e) => setCoverageText(e.target.value)}
+                onBlur={() => setCoverageText(String(coverage))} />
+              <small id="opt-coverage-hint" className="forecast-muted">50–100</small>
             </label>
           </div>
 
@@ -278,14 +332,30 @@ function OptimiseView() {
             {unmetMode === "priced" ? (
               <label className="opt-field opt-field--sm">
                 <span>Cost per unmet FTE-week</span>
-                <input className="input" type="number" min={0} step={100} value={penalty}
-                  onChange={(e) => setPenalty(Math.max(0, Number(e.target.value) || 0))} />
+                <input className="input" type="number" inputMode="decimal" min={0} step={100} value={penaltyText}
+                  onChange={(e) => setPenaltyText(e.target.value)} onBlur={() => setPenaltyText(String(penalty))} />
               </label>
             ) : null}
+            <label className="opt-check">
+              <input type="checkbox" checked={crossSite} onChange={(e) => setCrossSite(e.target.checked)}
+                disabled={!levers.lending} aria-describedby="opt-lend-hint" />
+              Allow cross-site lending
+            </label>
+            <label className="opt-field opt-field--sm">
+              <span>Loan cost per FTE-week</span>
+              <input className="input" type="number" inputMode="decimal" min={0} step={50} value={loanCostText}
+                disabled={!levers.lending} aria-describedby="opt-lend-hint"
+                onChange={(e) => setLoanCostText(e.target.value)} onBlur={() => setLoanCostText(String(loanCost))} />
+            </label>
             <button type="button" className="btn btn-primary" onClick={run} disabled={!ba || busy}>
               {busy ? "Optimising…" : "Run optimiser"}
             </button>
           </div>
+          <p id="opt-lend-hint" className="forecast-muted" style={{ fontSize: 13, margin: "8px 0 0" }}>
+            Teams lend only to teams with the same LOB / channel at the same site, unless they share a Cross-skill group
+            (Settings) or you allow cross-site lending. The loan cost (recharges, travel; per FTE-week lent, reporting
+            currency) is added to the cost; 0 means lending is free.
+          </p>
           {error ? <div className="forecast-muted" role="alert" style={{ marginTop: 12 }}>{error}</div> : null}
         </section>
 
@@ -297,14 +367,16 @@ function OptimiseView() {
                 <span className={`type-badge ${result.solver.optimal ? "" : "type-badge--demand"}`}
                   title="The solver stops after a few seconds and returns the best plan found.">
                   {result.solver.optimal ? "Optimal" : "Best found (time limit)"}
-                  {result.solver.mip_gap !== null ? ` · gap ${num(result.solver.mip_gap * 100, 2)}%` : ""} · {num(result.solver.time_s, 1)} s
+                  {result.solver.mip_gap !== null ? ` · gap ${num(result.solver.mip_gap * 100, 2)}%` : ""} · {num(result.solver.total_s ?? result.solver.time_s, 1)} s
                 </span>
               </div>
+              {result.solver.note ? <p role="note" className="forecast-muted" style={{ fontSize: 13 }}>{result.solver.note}</p> : null}
               <div className="rollup-tiles">
                 <div className="rollup-tile"><span>Total cost</span><strong>{money(s.total_cost)}</strong></div>
-                <div className={`rollup-tile ${cmp?.saving && cmp.saving > 0 ? "pos" : ""}`}>
-                  <span>Saves vs plan-by-plan</span>
-                  <strong>{cmp?.saving === null || cmp?.saving === undefined ? "—" : money(cmp.saving)}</strong>
+                <div className={`rollup-tile ${cmp?.like_for_like && cmp.saving !== null && cmp.saving > 0 ? "pos" : ""}`}
+                  title={cmp?.saving_note ?? undefined}>
+                  <span>Saves vs plan-by-plan{cmp?.unmet_mode === "priced" ? " (incl. unmet)" : ""}</span>
+                  <strong>{cmp?.saving === null || cmp?.saving === undefined ? "Not comparable" : money(cmp.saving)}</strong>
                 </div>
                 <div className="rollup-tile"><span>Gap covered</span><strong>{num(s.covered_pct, 1)}%</strong></div>
                 <div className={`rollup-tile ${s.unmet_fte_weeks > 0 ? "neg" : ""}`}><span>Unmet FTE-weeks</span><strong>{num(s.unmet_fte_weeks)}</strong></div>
@@ -314,14 +386,38 @@ function OptimiseView() {
                 <div className="rollup-tile"><span>FTE-weeks lent</span><strong>{num(s.lent_fte_weeks)}</strong></div>
               </div>
               <p className="forecast-muted" style={{ fontSize: 13, margin: "10px 0 0" }}>
-                From week of {fmtWeek(result.from_week)}, coverage target {result.coverage_pct}% of the requirement. Plan-by-plan
-                (each plan&apos;s own close-the-gap blend, same levers, no lending): {money(cmp?.plan_by_plan_cost)}
-                {cmp?.plan_by_plan_uncovered_fte_weeks ? `, leaving ${num(cmp.plan_by_plan_uncovered_fte_weeks)} FTE-weeks uncovered` : ""}.
+                From week of {fmtWeek(result.from_week)}, coverage target {result.coverage_pct}% of the requirement.
+                {cmp?.saving_note ? ` ${cmp.saving_note}` : ""}
               </p>
+              <div className="table-wrap" style={{ marginTop: 8 }}>
+                <table className="table rollup-table">
+                  <caption className="sr-only">Optimiser compared with plan by plan</caption>
+                  <thead><tr><th>Compared on</th><th>Optimiser</th><th>Plan by plan (no lending)</th></tr></thead>
+                  <tbody>
+                    <tr><td>Lever cost</td><td>{money(cmp?.optimiser_cost)}</td><td>{money(cmp?.plan_by_plan_cost)}</td></tr>
+                    <tr>
+                      <td>Unmet FTE-weeks</td>
+                      <td className={(cmp?.optimiser_uncovered_fte_weeks ?? 0) > 0 ? "cell-neg" : ""}>{num(cmp?.optimiser_uncovered_fte_weeks)}</td>
+                      <td className={(cmp?.plan_by_plan_uncovered_fte_weeks ?? 0) > 0 ? "cell-neg" : ""}>{num(cmp?.plan_by_plan_uncovered_fte_weeks)}</td>
+                    </tr>
+                    {cmp?.unmet_mode === "priced" ? (
+                      <tr>
+                        <td>Total incl. unmet at {money(s.unmet_penalty_per_fte_week)} per FTE-week</td>
+                        <td>{money(cmp.optimiser_cost_incl_unmet)}</td><td>{money(cmp.plan_by_plan_cost_incl_unmet)}</td>
+                      </tr>
+                    ) : null}
+                  </tbody>
+                </table>
+              </div>
             </section>
 
             <section className="section rollup-card">
               <h4 className="ghanii" style={{ marginTop: 0 }}>Cost by lever</h4>
+              {result.loan_cost_per_fte_week > 0 ? (
+                <p className="forecast-muted" style={{ fontSize: 13, marginTop: 0 }}>
+                  Lending is costed at {money(result.loan_cost_per_fte_week)} per FTE-week lent.
+                </p>
+              ) : null}
               <BarChart
                 height={240}
                 data={{
@@ -346,6 +442,15 @@ function OptimiseView() {
                         <td>{l.key === "lending" ? "—" : money(baseParts[l.key])}</td>
                       </tr>
                     ))}
+                    {s.unmet_mode === "priced" ? (
+                      <tr>
+                        <td>Unmet FTE-weeks (priced)</td>
+                        <td>{money(s.unmet_cost)}</td>
+                        <td>{num(s.unmet_fte_weeks)} unmet</td>
+                        <td>{cmp?.plan_by_plan_cost_incl_unmet !== undefined && cmp?.plan_by_plan_cost !== null
+                          ? money((cmp.plan_by_plan_cost_incl_unmet ?? 0) - (cmp.plan_by_plan_cost ?? 0)) : "—"}</td>
+                      </tr>
+                    ) : null}
                   </tbody>
                 </table>
               </div>
@@ -356,13 +461,20 @@ function OptimiseView() {
                 <h4 className="ghanii" style={{ margin: 0 }}>Actions by plan</h4>
                 <div style={{ display: "flex", gap: 8 }}>
                   <button type="button" className="btn btn-light" onClick={exportCsv}>Export CSV</button>
-                  <button type="button" className="btn btn-primary" disabled={!applyPlans.length}
+                  <button type="button" className="btn btn-primary" disabled={!candidates.length || !!stale}
                     onClick={() => setConfirm(true)}
-                    title={applyPlans.length ? undefined : "Nothing to apply: no classes or overtime recommended."}>
-                    Apply…
+                    title={stale ? "Already applied: run the optimiser again first." : candidates.length ? undefined : "Nothing to apply: no classes or overtime recommended."}>
+                    {stale === "applied" ? "Applied" : "Apply…"}
                   </button>
                 </div>
               </div>
+              {stale ? (
+                <p role="status" className="forecast-muted" style={{ fontSize: 13 }}>
+                  {stale === "applied"
+                    ? "These recommendations have been applied. Run the optimiser again to see the plans as they are now."
+                    : "The plans changed since this run. Run the optimiser again before applying."}
+                </p>
+              ) : null}
               <div className="table-wrap">
                 <table className="table rollup-table">
                   <thead>
@@ -469,7 +581,7 @@ function OptimiseView() {
               <section className="section rollup-card" aria-live="polite">
                 <h4 className="ghanii" style={{ marginTop: 0 }}>Applied</h4>
                 <ul style={{ margin: 0 }}>
-                  {applied.plans.map((p: any) => (
+                  {applied.plans.map((p) => (
                     <li key={p.plan_id}>
                       <Link href={`/plan/${p.plan_id}`} className="link-button">{p.plan_name}</Link>: {p.classes_added.length} tentative
                       class{p.classes_added.length === 1 ? "" : "es"}{p.overtime_weeks_changed.length ? `, overtime in ${p.overtime_weeks_changed.length} week(s)` : ""}
@@ -490,15 +602,22 @@ function OptimiseView() {
             </div>
             <div className="ws-modal-body">
               <p style={{ marginTop: 0 }}>These are written into the plans of record:</p>
-              <ul>
-                {applyPlans.map((p) => (
-                  <li key={p.plan_id}>
-                    <strong>{p.plan_name}</strong>: {p.classes.reduce((n, c) => n + c.classes, 0)} tentative class(es),{" "}
-                    {p.starters} starters{applyOt && p.overtime_hours > 0 ? `; +${num(p.overtime_hours, 0)} overtime hours` : ""}
-                    {!p.can_apply ? " — you are not a planner for this plan" : ""}
-                  </li>
-                ))}
-              </ul>
+              {applyPlans.length ? (
+                <ul>
+                  {applyPlans.map((p) => (
+                    <li key={p.plan_id}>
+                      <strong>{p.plan_name}</strong>:{" "}
+                      {[
+                        p.classes.length ? `${p.classes.reduce((n, c) => n + c.classes, 0)} tentative class(es), ${p.starters} starters` : "",
+                        applyOt && p.overtime_hours > 0 ? `+${num(p.overtime_hours, 0)} overtime hours` : ""
+                      ].filter(Boolean).join("; ")}
+                      {!p.can_apply ? " — you are not a planner for this plan" : ""}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p role="note">Nothing to write: no classes are recommended and overtime is not selected.</p>
+              )}
               <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 <input type="checkbox" checked={applyOt} onChange={(e) => setApplyOt(e.target.checked)} />
                 Also add the recommended overtime to each week&apos;s Overtime Hours (#) input
@@ -517,7 +636,8 @@ function OptimiseView() {
             </div>
             <div className="ws-modal-footer">
               <button type="button" className="btn btn-light" onClick={() => setConfirm(false)}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={doApply} disabled={applyBusy || noRights.length > 0}>
+              <button type="button" className="btn btn-primary" onClick={doApply}
+                disabled={applyBusy || noRights.length > 0 || !applyPlans.length || !!stale}>
                 {applyBusy ? "Applying…" : "Apply"}
               </button>
             </div>

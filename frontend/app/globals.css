@@ -5583,6 +5583,8 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
 .opt-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 .opt-field { display: flex; flex-direction: column; gap: 4px; min-width: 170px; font-size: 13px; color: var(--muted); }
 .opt-field--sm { min-width: 130px; max-width: 170px; }
+.opt-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text, inherit); min-height: 38px; }
+.opt-check input { width: 18px; height: 18px; }
 .opt-details { margin-top: 10px; }
 .opt-details summary { cursor: pointer; font-weight: 600; color: var(--primary-700); padding: 4px 0; }
 .rollup-section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
