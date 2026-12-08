@@ -189,3 +189,38 @@ def test_drift_uses_one_driver_threshold_and_sends_it(env):
     d = r.json()
     assert d["totals"]["threshold"] == baselines.DRIVER_THRESHOLD
     assert all(abs(r["d_req"]) < 1e-9 and abs(r["d_sup"]) < 1e-9 for r in d["rows"])   # nothing moved yet
+
+
+# ---------------------------------------------------------------------------- RC-12
+
+def test_dev_user_is_only_honoured_with_sign_in_disabled(monkeypatch):
+    from app.config import load_settings
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("AUTH_DISABLED", "true")
+    monkeypatch.setenv("DEV_USER", "Second Admin!")
+    assert load_settings().dev_user == "secondadmin"
+    monkeypatch.setenv("AUTH_DISABLED", "false")
+    monkeypatch.setenv("OIDC_ISSUER", "https://idp.example.test/")
+    monkeypatch.setenv("OIDC_AUDIENCE", "capacity-api")
+    assert load_settings().dev_user == "local-dev"
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("AUTH_DISABLED", "true")
+    with pytest.raises(RuntimeError):
+        load_settings()
+
+
+def test_a_second_dev_identity_can_approve_locally(env):
+    """README 'Trying approvals locally': two API processes with different DEV_USER."""
+    apps = []
+    for who in ("local-dev", "second-admin"):
+        s = Settings(env="development", auth_disabled=True, dev_user=who, tenant_key="org-a", allowed_hosts=["testserver"],
+                     rate_limit_per_minute=100000, secrets_key=SECRET_KEY)
+        apps.append(TestClient(create_app(s, pool=env.pool), raise_server_exceptions=False))
+    first, second = apps
+    with first, second:
+        pid = make_plan(first, headers={}, name="rc12 approvals")
+        assert first.post("/api/planning/plan/approval", json={"plan_id": pid, "action": "submit"}).status_code == 200
+        assert first.post("/api/planning/plan/approval", json={"plan_id": pid, "action": "approve"}).status_code == 403
+        r = second.post("/api/planning/plan/approval", json={"plan_id": pid, "action": "approve"})
+        assert r.status_code == 200 and r.json()["status"] == "approved", r.text

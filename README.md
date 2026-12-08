@@ -60,6 +60,21 @@ npm install
 npm run dev
 ```
 
+**Trying approvals locally.** With sign-in disabled every request is the same person,
+"Local Developer", and whoever submits a plan cannot approve it (separation of duties), so
+**Approve never appears** for a plan you submitted. To act as a second admin, start a second
+API with a different `DEV_USER` (honoured only with `AUTH_DISABLED=true`, which itself is refused
+outside `APP_ENV=development`) and point a second web app at it:
+
+```bash
+cd backend
+APP_ENV=development AUTH_DISABLED=true DEV_USER=second-admin TENANT_KEY=default DATABASE_URL="host=localhost dbname=capacity user=capacity_app password=devonly" .venv/bin/uvicorn app.main:create_app --factory --port 8001
+cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -p 3001
+```
+
+Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
+same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
+
 Or run the whole stack with Docker (local only, sign-in disabled):
 
 ```bash

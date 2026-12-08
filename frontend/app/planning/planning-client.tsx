@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
@@ -22,6 +23,7 @@ type HeadcountOptions = {
 type PlanRecord = {
   id: number;
   plan_name?: string;
+  status?: string;
   business_area?: string;
   sub_business_area?: string;
   channel?: string;
@@ -47,8 +49,16 @@ const APPROVAL_LABEL: Record<string, [string, string]> = {
   submitted: ["Pending approval", "amber"],
   approved: ["Approved", "green"],
   rejected: ["Changes requested", "red"],
-  draft: ["Draft", ""]
+  draft: ["Not submitted", ""]
 };
+
+/** Chip for the plan's lifecycle (RC-4): drafts sit with current plans under "Active";
+ *  History plans are locked, so they show that instead of an approval state. */
+function stateChip(status: string | undefined, approval: [string, string]): Array<[string, string]> {
+  if (status === "history") return [["Locked", "gray"]];
+  if (status === "draft") return [["Draft", "amber"], approval];
+  return [approval];
+}
 const DAY_MS = 86_400_000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const shortDate = (iso?: string) => {
@@ -175,6 +185,7 @@ export default function PlanningClient() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
 
+  const router = useRouter();
   const [statusFilter, setStatusFilter] = useState<"current" | "history">("current");
   const [alphaFilter, setAlphaFilter] = useState("All");
   const [search, setSearch] = useState("");
@@ -568,13 +579,17 @@ export default function PlanningClient() {
       notify("success", `Created plan '${planForm.plan_name}'`);
       setMessage(`Created plan '${planForm.plan_name}' (ID ${res.id ?? "—"})`);
       setNewPlanOpen(false);
-      const nextStatus = planForm.is_current ? "current" : "history";
-      setStatusFilter(nextStatus);
+      // New plans (current or draft) are Active; open the one just made (RC-4).
+      setStatusFilter("current");
       setSelectedBa(planForm.business_area);
       setAlphaFilter("All");
       setSearch("");
+      if (res.id) {
+        router.push(`/plan/${res.id}`);
+        return;
+      }
       await loadBusinessAreas();
-      await loadPlans(planForm.business_area, nextStatus);
+      await loadPlans(planForm.business_area, "current");
       void loadSummary();
     } catch (error: any) {
       if (error?.status === 409 && error?.detail?.code === "current_plan_exists") {
@@ -637,7 +652,9 @@ export default function PlanningClient() {
               {TYPE_SHORT[plan.plan_type] ?? plan.plan_type}
             </span>
           ) : null}
-          <span className={`wsx-tag ${apprTone}`}>{apprLabel}</span>
+          {stateChip(plan.status, [apprLabel, apprTone]).map(([label, chipTone]) => (
+            <span key={label} className={`wsx-tag ${chipTone}`}>{label}</span>
+          ))}
           {String(plan.segment || "").trim() ? <span className="wsx-tag" title="Segment">{plan.segment}</span> : null}
           {dims.map(({ d, v }) => <span key={d.key} className="wsx-tag" title={d.label}>{v}</span>)}
         </div>
@@ -677,7 +694,7 @@ export default function PlanningClient() {
           <span className="wsx-sp" />
           <div className="seg-toggle" role="group" aria-label="Plan status">
             <button type="button" className={statusFilter === "current" ? "on" : ""} aria-pressed={statusFilter === "current"}
-              onClick={() => setStatusFilter("current")}>Current</button>
+              onClick={() => setStatusFilter("current")} title="Current plans and drafts">Active</button>
             <button type="button" className={statusFilter === "history" ? "on" : ""} aria-pressed={statusFilter === "history"}
               onClick={() => setStatusFilter("history")}>History</button>
           </div>
@@ -881,7 +898,9 @@ export default function PlanningClient() {
                               <td>{channelLabel(p)}</td>
                               <td>{[p.site, p.location].filter(Boolean).join(" · ")}</td>
                               <td>{TYPE_SHORT[p.plan_type || ""] ?? p.plan_type}</td>
-                              <td><span className={`wsx-tag ${at}`}>{al}</span></td>
+                              <td>{stateChip(p.status, [al, at]).map(([label, chipTone]) => (
+                                <span key={label} className={`wsx-tag ${chipTone}`}>{label}</span>
+                              ))}</td>
                               <td>{shortDate(p.start_week)} – {shortDate(p.end_week)} <small className="forecast-muted">({timeline(p.start_week, p.end_week).label})</small></td>
                               <td className={`num ${typeof sm.gap === "number" ? (sm.gap < 0 ? "neg" : "pos") : ""}`}>
                                 {typeof sm.gap === "number" ? fmtGap(sm.gap) : "—"}

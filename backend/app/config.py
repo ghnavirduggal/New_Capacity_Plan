@@ -7,6 +7,7 @@ only be disabled when APP_ENV=development.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 
@@ -28,6 +29,9 @@ def _list(name: str, default: str = "") -> list[str]:
 class Settings:
     env: str = "production"
     auth_disabled: bool = False
+    # Local development only (AUTH_DISABLED): which dev identity the API acts as, so a
+    # second API process can play a second admin and approve the first one's plan.
+    dev_user: str = "local-dev"
     oidc_issuer: str | None = None
     oidc_audience: str | None = None
     oidc_jwks_url: str | None = None
@@ -89,9 +93,11 @@ def load_settings() -> Settings:
             "identity provider puts in the 'aud' claim of access tokens for CAP-CONNECT)"
         )
 
+    dev_user = re.sub(r"[^a-z0-9-]", "", (os.environ.get("DEV_USER") or "").strip().lower())[:40] or "local-dev"
     return Settings(
         env=env,
         auth_disabled=auth_disabled,
+        dev_user=dev_user if auth_disabled else "local-dev",
         oidc_issuer=issuer,
         oidc_audience=audience,
         oidc_jwks_url=os.environ.get("OIDC_JWKS_URL")

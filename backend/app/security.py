@@ -127,11 +127,13 @@ def require_role(role: str) -> Callable[..., Principal]:
     ) -> Principal:
         settings: Settings = request.app.state.settings
         if settings.auth_disabled:
+            # DEV_USER picks the dev identity (development only; see README "Trying approvals").
+            who = settings.dev_user or "local-dev"
             principal = Principal(
-                subject="local-dev",
+                subject=who,
                 roles=frozenset({ROLE_ADMIN}),
                 issuer="local-dev",
-                name="Local Developer",
+                name="Local Developer" if who == "local-dev" else f"Local Developer ({who})",
                 email="dev@localhost",
                 tenant_key=settings.tenant_key,
             )
