@@ -171,15 +171,18 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     g_of: dict[tuple[int, str], int] = {}
     u_of: dict[tuple[int, str], int] = {}
     l_of: dict[tuple[int, int, str], int] = {}
-    max_gap = {p.plan_id: max((p.gap.get(w, 0.0) for w in p.weeks), default=0.0) for p in plans}
 
     for p in plans:
         if levers.hiring and gap_weeks[p.plan_id]:
             for o in p.options:
                 if not any(o.coef.get(w, 0.0) > TOL for w in gap_weeks[p.plan_id]):
                     continue   # a class that helps no short week is never worth it
-                best = max((o.coef.get(w, 0.0) for w in gap_weeks[p.plan_id]), default=0.0)
-                big = max(math.ceil(max_gap[p.plan_id] / max(best, 0.05)) + 1, 1)
+                # Upper bound on starters: more than max_w gap[w] / coef[w] would over-cover
+                # every week this class helps on its own, so it is never optimal (classes cost
+                # money). Bounding by the *best* coefficient instead under-sizes classes whose
+                # largest gap falls in a week the class has already eroded (attrition).
+                need = max((p.gap[w] / o.coef[w] for w in gap_weeks[p.plan_id] if o.coef.get(w, 0.0) > TOL), default=0.0)
+                big = max(math.ceil(need - 1e-9) + 1, 1)
                 if p.max_size:
                     big = min(big, p.max_size * 50)
                 big = min(big, 5000)

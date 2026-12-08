@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import itertools
+import math
 import random
 
 import pytest
@@ -309,3 +310,43 @@ def test_coefficients_match_the_hiring_solver(extra):
         fast = hc["coefs"](start)
         for w in weeks:
             assert fast.get(w.isoformat(), 0.0) == pytest.approx(hc["keep"](start, prod, w), abs=1e-12), (start, w)
+
+
+# ---------------------------------------------------------------------------
+# R4-1: the bound on a class's starters must not under-size eroding classes
+# ---------------------------------------------------------------------------
+
+def test_class_bound_uses_week_ratio():
+    # One class option whose starters erode 1.0, 0.8, 0.6, 0.5 while the gap grows 1, 2, 5, 10.
+    # Week 4 needs 10 / 0.5 = 20 starters; 20 then covers every other week (20, 16, 12 >= 1, 2, 5).
+    # The old bound was max gap / best coefficient + 1 = 10 / 1.0 + 1 = 11, leaving 4.5 FTE-weeks
+    # "unmet: hiring limits" although nothing limits hiring.
+    weeks = W[:4]
+    opt = ClassOption(week="2026-11-02", start_date="2026-11-02", production_week=weeks[0],
+                      coef=dict(zip(weeks, [1.0, 0.8, 0.6, 0.5])), train_weeks=["2026-11-02"],
+                      per_hire=100, trainee_pay=0, production_pay=0)
+    p = plan(1, [1, 2, 5, 10], weeks=weeks, options=[opt])
+    res = solve([p], levers=Levers(hiring=True, overtime=False, agency=False, lending=False))
+    assert res["plans"][0]["starters"] == 20
+    assert res["summary"]["unmet_fte_weeks"] == 0 and res["unmet"] == []
+    assert res["summary"]["total_cost"] == pytest.approx(2000)
+
+
+@pytest.mark.parametrize("seed", range(15))
+def test_single_class_option_matches_brute_force(seed):
+    # Random decaying coefficients and random gaps: the optimiser's starters equal the smallest
+    # x with x * coef[w] >= gap[w] in every week (hiring only, unmet priced far above hiring).
+    rnd = random.Random(100 + seed)
+    weeks = W[:5]
+    a, coef = rnd.uniform(0.4, 1.0), {}
+    for w in weeks:
+        coef[w] = round(a, 3)
+        a *= rnd.uniform(0.5, 1.0)
+    gaps = [round(rnd.uniform(0, 12), 1) for _ in weeks]
+    opt = ClassOption(week="2026-11-02", start_date="2026-11-02", production_week=weeks[0], coef=coef,
+                      train_weeks=["2026-11-02"], per_hire=50, trainee_pay=0, production_pay=0)
+    p = plan(1, gaps, weeks=weeks, options=[opt])
+    res = solve([p], levers=Levers(hiring=True, overtime=False, agency=False, lending=False), unmet_penalty=1e6)
+    want = max((math.ceil(g / coef[w] - 1e-9) for w, g in zip(weeks, gaps) if g > 0), default=0)
+    assert res["plans"][0]["starters"] == want
+    assert res["summary"]["unmet_fte_weeks"] == 0
