@@ -69,6 +69,8 @@ type SelectOption = {
   value: string;
 };
 
+type QueueModel = "erlang_c" | "erlang_a";
+
 type SettingsState = {
   intervalMinutes: number;
   hoursPerFte: number;
@@ -88,6 +90,13 @@ type SettingsState = {
   boHoursPerDay: number;
   boOpeningBacklog: number;
   obCapacityModel: "linear" | "erlang";
+  // Voice / Chat queue model: Erlang C (default) or Erlang A (callers hang up after a mean patience).
+  voiceQueueModel: QueueModel;
+  voicePatienceSec: number;
+  voiceMaxAbandonPct: number; // 0 = no abandon target
+  chatQueueModel: QueueModel;
+  chatPatienceSec: number;
+  chatMaxAbandonPct: number;
   obConnectRatePct: number;
   obAttemptSec: number;
   obAbandonRatePct: number;
@@ -168,6 +177,12 @@ const DEFAULT_SETTINGS: SettingsState = {
   boHoursPerDay: 8,
   boOpeningBacklog: 0,
   obCapacityModel: "linear",
+  voiceQueueModel: "erlang_c",
+  voicePatienceSec: 120,
+  voiceMaxAbandonPct: 0,
+  chatQueueModel: "erlang_c",
+  chatPatienceSec: 180,
+  chatMaxAbandonPct: 0,
   obConnectRatePct: 100,
   obAttemptSec: 0,
   obAbandonRatePct: 3,
@@ -651,6 +666,12 @@ export default function SettingsClient({
       })() as SettingsState["boCapacityModel"],
       boOpeningBacklog: Number(data.bo_opening_backlog ?? DEFAULT_SETTINGS.boOpeningBacklog) || 0,
       obCapacityModel: String(data.ob_capacity_model || "").toLowerCase() === "erlang" ? "erlang" : "linear",
+      voiceQueueModel: String(data.queue_model_voice || "").toLowerCase() === "erlang_a" ? "erlang_a" : "erlang_c",
+      voicePatienceSec: Number(data.patience_sec_voice ?? DEFAULT_SETTINGS.voicePatienceSec) || DEFAULT_SETTINGS.voicePatienceSec,
+      voiceMaxAbandonPct: data.max_abandon_rate_voice == null ? 0 : pct2(Number(data.max_abandon_rate_voice) * 100),
+      chatQueueModel: String(data.queue_model_chat || "").toLowerCase() === "erlang_a" ? "erlang_a" : "erlang_c",
+      chatPatienceSec: Number(data.patience_sec_chat ?? DEFAULT_SETTINGS.chatPatienceSec) || DEFAULT_SETTINGS.chatPatienceSec,
+      chatMaxAbandonPct: data.max_abandon_rate_chat == null ? 0 : pct2(Number(data.max_abandon_rate_chat) * 100),
       obConnectRatePct: pct2((data.ob_connect_rate ?? DEFAULT_SETTINGS.obConnectRatePct / 100) * 100),
       obAttemptSec: Number(data.ob_attempt_sec ?? DEFAULT_SETTINGS.obAttemptSec),
       obAbandonRatePct: pct2((data.ob_abandon_rate ?? DEFAULT_SETTINGS.obAbandonRatePct / 100) * 100),
@@ -698,6 +719,19 @@ export default function SettingsClient({
       notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
       return;
     }
+    for (const [label, model, patience, abandon] of [
+      ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
+      ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
+    ] as const) {
+      if (model === "erlang_a" && !(patience > 0)) {
+        notify("error", `${label} uses Erlang A: mean customer patience must be more than 0 seconds.`);
+        return;
+      }
+      if (abandon < 0 || abandon >= 100) {
+        notify("error", `${label} max abandon % must be between 0 and 100 (0 = no target).`);
+        return;
+      }
+    }
     const payload = {
       interval_minutes: settings.intervalMinutes,
       shrinkage_pct: settings.shrinkagePct / 100,
@@ -717,6 +751,13 @@ export default function SettingsClient({
       // 0 means "not set": the plan assumes the flow before its start ran at the first day's rate.
       bo_opening_backlog: settings.boOpeningBacklog > 0 ? settings.boOpeningBacklog : null,
       ob_capacity_model: settings.obCapacityModel,
+      queue_model_voice: settings.voiceQueueModel,
+      patience_sec_voice: settings.voicePatienceSec,
+      // 0 means "no abandon target" (stored as empty).
+      max_abandon_rate_voice: settings.voiceMaxAbandonPct > 0 ? settings.voiceMaxAbandonPct / 100 : null,
+      queue_model_chat: settings.chatQueueModel,
+      patience_sec_chat: settings.chatPatienceSec,
+      max_abandon_rate_chat: settings.chatMaxAbandonPct > 0 ? settings.chatMaxAbandonPct / 100 : null,
       ob_connect_rate: settings.obConnectRatePct / 100,
       ob_attempt_sec: settings.obAttemptSec,
       ob_abandon_rate: settings.obAbandonRatePct / 100,
@@ -914,6 +955,56 @@ export default function SettingsClient({
     </div>
   );
 
+  // Queue model (Erlang C / Erlang A) for Voice or Chat, with patience and an optional abandon ceiling.
+  const queueFields = (ch: "voice" | "chat") => {
+    const k = ch === "voice"
+      ? { model: "voiceQueueModel", patience: "voicePatienceSec", abandon: "voiceMaxAbandonPct" } as const
+      : { model: "chatQueueModel", patience: "chatPatienceSec", abandon: "chatMaxAbandonPct" } as const;
+    const isA = settings[k.model] === "erlang_a";
+    const label = ch === "voice" ? "Voice" : "Chat";
+    const tipId = `patience-help-${ch}`;
+    const tip = ch === "voice"
+      ? "Average time a caller is willing to wait before hanging up. Estimate it from your ACD as average abandon time ÷ abandon rate (e.g. 30 s ÷ 25% = 120 s), or from historic data."
+      : "Average time a customer waits for a chat to be picked up before leaving. Estimate it as average time to abandon ÷ abandon rate, or from historic data.";
+    return (
+      <>
+        <div>
+          <div className="label" id={`queue-model-label-${ch}`}>Queue model<span className="forecast-muted"> · how waiting {ch === "voice" ? "callers" : "chats"} are modelled</span></div>
+          <div className="seg" role="group" aria-labelledby={`queue-model-label-${ch}`}>
+            {([["erlang_c", "Erlang C"], ["erlang_a", "Erlang A (with abandonment)"]] as const).map(([value, text]) => (
+              <button key={value} type="button" className={settings[k.model] === value ? "active" : ""}
+                aria-pressed={settings[k.model] === value}
+                onClick={() => setSettings({ ...settings, [k.model]: value })}>{text}</button>
+            ))}
+          </div>
+          <div className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
+            {isA
+              ? `${label}: staffing assumes customers hang up after the patience below, so fewer agents meet the SL target; plans show Projected Abandon %.`
+              : "Erlang C (default): customers wait as long as it takes. Choose Erlang A to include customers hanging up."}
+          </div>
+        </div>
+        {isA ? (
+          <>
+            <div>
+              <label className="label" htmlFor={`patience-${ch}`}>
+                Mean customer patience (seconds)
+                <button type="button" className="hub-chip" style={{ marginLeft: 6, padding: "0 7px", minHeight: 0, lineHeight: "18px" }}
+                  data-tooltip={tip} aria-label={`What is patience? ${tip}`}>?</button>
+              </label>
+              <input id={`patience-${ch}`} className="input" type="number" min={1} step={5} value={settings[k.patience]}
+                aria-describedby={tipId} aria-invalid={!(settings[k.patience] > 0)}
+                onChange={(event) => setSettings({ ...settings, [k.patience]: Number(event.target.value) || 0 })} />
+              <div id={tipId} className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
+                {settings[k.patience] > 0 ? "Average abandon time ÷ abandon rate, from your ACD." : "Must be more than 0 seconds."}
+              </div>
+            </div>
+            {numField(k.abandon, "Max abandon %", { step: 0.5, min: 0, max: 99, hint: "optional ceiling; 0 = no abandon target" })}
+          </>
+        ) : null}
+      </>
+    );
+  };
+
   return (
     <div className={embedded ? "settings-embedded" : "settings-layout"}>
       {!embedded ? (
@@ -1089,6 +1180,7 @@ export default function SettingsClient({
               {numField("slSeconds", "Service level threshold (seconds)", { min: 0, hint: paramChannel === "Chat" ? "Shared with Voice" : undefined })}
             </>
           ) : null}
+          {paramChannel === "Voice" || paramChannel === "Chat" ? queueFields(paramChannel === "Voice" ? "voice" : "chat") : null}
           {paramChannel === "Voice" ? (
             <>
               {numField("occupancyCapVoicePct", "Max occupancy %", { min: 0, max: 100 })}

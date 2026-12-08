@@ -905,6 +905,8 @@ type PlanDetailClientProps = {
   rollupBa?: string;
 };
 
+type QueueModelNote = { channel: string; model: string; from_week: string; patience_sec: number; max_abandon_pct: number | null };
+
 export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientProps) {
   const router = useRouter();
   const { setLoading } = useGlobalLoader();
@@ -1027,6 +1029,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
   const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
+  // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
+  const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
   const [intervalMeta, setIntervalMeta] = useState<{
     has_interval_demand?: boolean;
     has_schedule?: boolean;
@@ -1259,7 +1263,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
       },
       // The service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang; Back Office: % within TAT).
-      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0]]
+      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0],
+        ["Projected Abandon %", "Projected abandon", "%", 1]]
         .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
         .filter((e) => e.row)
         .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))
@@ -1529,6 +1534,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         if (String(res.data?.grain || "") !== "interval") {
           const m = (res.data as any)?.meta ?? {};
           setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
+          setQueueModel(Array.isArray(m.queue_model) ? (m.queue_model as QueueModelNote[]) : []);
         }
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
@@ -3683,6 +3689,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </div>
                 ) : null}
               </div>
+              {queueModel.length && viewLevel === "plan" ? (
+                <p className="plan-grain-hint" role="note">
+                  <strong>Erlang A is on</strong> ({queueModel.map((q, i) => (
+                    <span key={`${q.channel}-${q.from_week}`}>{i ? "; " : ""}{q.channel} from {formatDate(q.from_week)}: mean patience {q.patience_sec} s
+                      {q.max_abandon_pct != null ? `, max abandon ${q.max_abandon_pct}%` : ""}</span>
+                  ))}). Required agents and Projected Service Level allow for customers hanging up; see Projected Abandon % and
+                  Abandon % at Required. Change it under Settings › Channel parameters.
+                </p>
+              ) : null}
               {summaryView === "chart" && summaryChart && grain !== "interval" ? (
                 <SupplyDemandChart
                   periods={summaryChart.periods}

@@ -12,7 +12,7 @@ Plan types:
 
 | Plan type | Demand input | Requirement |
 |---|---|---|
-| Volume Based | Volume + AHT/SUT uploads (interval, day, week or month) | Voice/chat: Erlang C per interval (SL target, occupancy cap); back office: linear, TAT-window or Erlang model (Settings) plus a day-by-day backlog projection against supply; outbound: dials × connect rate, linear or Erlang dialler model; ÷ (1 − shrinkage) |
+| Volume Based | Volume + AHT/SUT uploads (interval, day, week or month) | Voice/chat: Erlang C per interval (SL target, occupancy cap), or Erlang A with customer patience and an optional abandon ceiling (Settings); back office: linear, TAT-window or Erlang model (Settings) plus a day-by-day backlog projection against supply; outbound: dials × connect rate, linear or Erlang dialler model; ÷ (1 − shrinkage) |
 | Billable Hours Based | Billable hours per week (grid or upload) | hours ÷ FT weekly hours, ÷ (1 − shrinkage) |
 | FTE Based | Billable FTE per week | FTE ÷ (1 − shrinkage) |
 | FTE Based Billable Transaction | Transactions × SUT ÷ efficiency | as above |
@@ -320,6 +320,20 @@ requirement's own work content and utilisation per channel (voice AHT / occupanc
 utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to its
 linear requirement shows capacity = forecast. The Home Service Level / Handling Capacity cards, roll-ups and
 `/api/planning/calc/consolidated` read these rows.
+
+**Queue model: Erlang C or Erlang A** (Voice and Chat; `app/erlang.py`). Settings keys (same effective-dated,
+scope-keyed `settings` dataset as every channel parameter, so the same write rules: tenant admins for global/location,
+planners of the BA for BA scopes; no new table or migration): `queue_model_voice|chat` (`erlang_c` default /
+`erlang_a`), `patience_sec_voice|chat` (mean time to abandon, > 0), `max_abandon_rate_voice|chat` (fraction, optional).
+Validated on save (422 with reasons). Erlang A is the M/M/N+M queue (exponential patience): P(wait), P(abandon),
+SL = answered within T ÷ offered, ASA of answered calls and occupancy of answered work, computed in log space from
+Erlang B and the incomplete gamma function (series / continued fraction) with a Gauss–Legendre integral for ASA, so
+10,000 agents and very long patience are stable. Required agents = smallest N meeting the SL target and the abandon
+ceiling within the occupancy cap (gallop + bisection; never above Erlang C without a ceiling). It replaces Erlang C in
+the interval requirement, Projected Service Level / ASA and the interval view; two rows are added only when it is on
+(Projected Abandon %, Abandon % at Required; contact-weighted, rates not summed in roll-ups) and `meta.queue_model`
+lists the channels/weeks it applies to. Off = byte-identical output (tested against the previous engine). Settings
+are part of the calculation cache key through the settings-version fingerprint. Outbound keeps its dialler model.
 
 ### 6.3 Hiring results and alerts
 

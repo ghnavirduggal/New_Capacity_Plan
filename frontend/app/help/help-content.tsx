@@ -21,6 +21,7 @@ const tocItems = [
   { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
   { id: "cost-view", label: "Cost View: FTE in Money (New)" },
   { id: "sl-supply", label: "Projected Service Level and Capacity" },
+  { id: "erlang-a", label: "Erlang A: Staffing with Customer Abandonment (New)" },
   { id: "settings-uploads", label: "Settings and Data Uploads" },
   { id: "data-quality", label: "Data-Quality Checks" },
   { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
@@ -323,6 +324,24 @@ const sections: Section[] = [
       "Chat uses AHT ÷ concurrency; Outbound on the Erlang dialler model uses connected calls and its abandon target (answered within 2 seconds). Outbound on the linear model has no inbound service level (blank), and neither does a multi-channel (Blended) plan. Agents are whole people, so a fraction of an agent is dropped. ASA is blank when the supply is below the workload in some interval (the queue would never clear).",
       "Projected Handling Capacity uses the same work content and utilisation as the requirement: Voice = available productive hours × occupancy cap × 3600 ÷ AHT; Chat = … × chat utilisation × 3600 ÷ (AHT ÷ concurrency); Outbound = … × outbound utilisation × 3600 ÷ (connect rate × AHT + (1 − connect rate) × seconds per unconnected attempt), in dial attempts. Example (chat): 16.28 FTE × 40 h × (1 − 20%) × 0.8 × 3600 ÷ (600 s ÷ 2) = 5,000 chats, exactly the forecast the 16.28 FTE were sized for. Blended plans mix calls and items, so their capacity is blank.",
       "Back Office reports its service level as % of items worked within the TAT at projected supply (Projected Service Level), and its capacity from the backlog queue, so no ASA rows are added there."
+    ]
+  },
+  {
+    id: "erlang-a",
+    title: "Erlang A: Staffing with Customer Abandonment (New)",
+    body:
+      "Erlang C assumes every caller waits as long as it takes. Real callers hang up, and every caller who hangs up shortens the queue " +
+      "for the ones behind them, so Erlang C over-staffs a queue where people abandon. Erlang A adds one number, the customers' mean " +
+      "patience, and gives the service level, speed of answer and the share of callers who hang up. It is off by default: every plan " +
+      "keeps its numbers until someone picks Erlang A for Voice or Chat.",
+    bullets: [
+      "Where: Settings › Channel parameters › Voice (or Chat) › Queue model: Erlang C (default) or Erlang A (with abandonment). Then set Mean customer patience (seconds) and, optionally, Max abandon %. Like every setting these are saved for the chosen scope (global, location or business area › sub area › channel › site) from the effective week on, so you can switch a team over from a given week. Voice and Chat have their own settings.",
+      "Patience = average time a caller is willing to wait before hanging up. Your ACD does not report it directly; estimate it as average abandon time ÷ abandon rate (e.g. callers who hang up wait 30 s on average and 25% of callers hang up → 30 ÷ 0.25 = 120 s), or from historic data. For chat it is the time a customer waits for a chat to be picked up before leaving.",
+      "Requirement (interval volume): the smallest number of agents that meets the service-level target AND, if set, the max abandon %, within the occupancy cap. Service level = calls answered within the threshold ÷ calls offered (callers who hang up count as not answered). ASA is the average wait of answered calls. Occupancy counts answered calls only. Chat uses AHT ÷ concurrency exactly as Erlang C does; patience stays in real seconds.",
+      "Plan rows when Erlang A is on: Projected Service Level and Projected ASA (s) now come from Erlang A; Projected Abandon % = share of contacts that would hang up at the projected supply; Abandon % at Required = the same at the required staffing. Interval → day → week → month roll-ups are contact-weighted averages, exactly like the service level. The plan shows a note saying Erlang A is on, with the patience and the week it applies from. The interval view adds Abandon % at Required, and with a shift schedule also Projected Abandon %.",
+      "Worked example: 100 calls a half hour, AHT 300 s → 100 × 300 ÷ 1800 = 16.7 Erlangs, target 80% in 20 s. Erlang C needs 21 agents (SL 82.6%). With a mean patience of 120 s, Erlang A needs 19 agents: SL 83.2%, ASA 6 s, 6.0% of callers hang up (18 agents would give only 77.7%). The 21 Erlang C agents would actually give 91.4% with 3.0% abandoning. Add a 3% abandon ceiling and Erlang A asks for 21 agents (20 agents lose 4.3%).",
+      "As patience grows Erlang A turns into Erlang C (with very long patience the numbers match to the decimal), and it never asks for more agents than Erlang C for the same SL target unless you add an abandon ceiling. Daily, weekly or monthly volume keeps the linear requirement (workload ÷ occupancy), as with Erlang C; its Projected Service Level and abandon rows use Erlang A per day.",
+      "Outbound is not affected: its Erlang dialler model already treats a connected call not answered within 2 seconds as abandoned by the dialler (a nuisance call), so the abandon rate there is a dialler target, not customer patience. Back Office is not a phone queue and keeps its own models."
     ]
   },
   {
