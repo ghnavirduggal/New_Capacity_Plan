@@ -10,6 +10,7 @@ Authorisation layers on every endpoint:
 
 from __future__ import annotations
 
+import bisect
 import copy
 import datetime as dt
 import io
@@ -868,6 +869,8 @@ def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
 
 
 def _cv(db: Db, payload: dict) -> tuple[float, str]:
+    """Demand coefficient of variation: typed as a fraction (0.12 = 12%; a value above 1 is
+    read as a percentage); blank = a fixed 10% (it is not estimated from forecast accuracy)."""
     raw = to_float(payload.get("cv"))
     if raw is not None and raw > 0:
         return min(raw / 100.0 if raw > 1 else raw, 1.0), "manual"
@@ -896,6 +899,48 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
 
 
+def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float, draws: int, seed: int,
+                        from_week: dt.date) -> dict | None:
+    """Monte Carlo demand risk, week by week (review RB-9).
+
+    Only the current and future weeks count (past weeks cannot be staffed any more). Each
+    draw takes ONE demand multiplier m ~ lognormal(mean 1, CV) and applies it to every
+    week's requirement (a level error that persists, as the Risk Band assumes); the draw
+    is covered when req_w × m ≤ supply_w in EVERY week: a surplus in a quiet week cannot
+    serve a peak week. Returns P(every week covered), per-week coverage, the expected
+    number of short weeks and the required-FTE percentiles of the peak week.
+    """
+    weeks = sorted(w for w in req if dt.date.fromisoformat(w) >= from_week)
+    if not weeks or not any(req[w] for w in weeks):
+        return None
+    sigma = math.sqrt(math.log(1 + cv * cv))
+    mu = -sigma * sigma / 2
+    # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
+    rng = random.Random(seed)  # nosec B311
+    mults = sorted(math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
+    supply = {w: sup.get(w, 0.0) for w in weeks}
+    # Week w is covered by every draw with m <= supply / required (a threshold, as m is common).
+    limit = {w: (supply[w] / req[w]) if req[w] > 0 else math.inf for w in weeks}
+    covered_w = {w: bisect.bisect_right(mults, limit[w] + 1e-12) / draws for w in weeks}
+    all_limit = min(limit.values())
+    cover_all = bisect.bisect_right(mults, all_limit + 1e-12) / draws
+    short_weeks = sum(1 - covered_w[w] for w in weeks)
+    q = lambda p: mults[min(int(p * draws), draws - 1)]  # noqa: E731
+    peak = max(weeks, key=lambda w: (req[w], req[w] - supply[w]))   # the week with the highest requirement
+    return {
+        "weeks_considered": len(weeks), "first_week": weeks[0], "peak_week": peak,
+        "supply": round(supply[peak], 2), "required_peak_base": round(req[peak], 2),
+        "required_p10": round(req[peak] * q(0.10), 2), "required_p50": round(req[peak] * q(0.50), 2),
+        "required_p90": round(req[peak] * q(0.90), 2), "required_p95": round(req[peak] * q(0.95), 2),
+        "required_mean": round(req[peak] * sum(mults) / draws, 2),
+        "coverage_prob": round(cover_all, 4), "shortfall_prob": round(1 - cover_all, 4),
+        "expected_short_weeks": round(short_weeks, 2),
+        "coverage_by_week": [{"week": w, "required": round(req[w], 2), "supply": round(supply[w], 2),
+                              "required_p90": round(req[w] * q(0.90), 2), "coverage_prob": round(covered_w[w], 4)}
+                             for w in weeks],
+    }
+
+
 @router.post("/api/planning/plan/monte-carlo")
 def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     pid = _pid(payload)
@@ -907,19 +952,10 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     sup = _series(res["upper"], ("Projected Supply HC",))
     if not req or not any(req.values()):
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    mean_req = sum(req.values()) / len(req)
-    mean_sup = (sum(sup.values()) / len(sup)) if sup else None
-    # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
-    rng = random.Random(pid)  # nosec B311
-    sigma = math.sqrt(math.log(1 + cv * cv))
-    mu = -sigma * sigma / 2
-    sims = sorted(mean_req * math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
-    q = lambda p: round(sims[min(int(p * draws), draws - 1)], 2)  # noqa: E731
-    cover = (sum(1 for s in sims if mean_sup is not None and s <= mean_sup) / draws) if mean_sup is not None else None
-    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "supply": None if mean_sup is None else round(mean_sup, 2),
-            "required_p10": q(0.10), "required_p50": q(0.50), "required_p90": q(0.90), "required_p95": q(0.95),
-            "required_mean": round(sum(sims) / draws, 2), "coverage_prob": None if cover is None else round(cover, 4),
-            "shortfall_prob": None if cover is None else round(1 - cover, 4)}
+    sim = coverage_simulation(req, sup, cv, draws, pid, monday(engine.TODAY()))
+    if sim is None:
+        return {"status": "no_data", "reason": "No requirement in the current or future weeks of this plan."}
+    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "method": "every_week", **sim}
 
 
 @router.post("/api/planning/plan/hiring-plan")

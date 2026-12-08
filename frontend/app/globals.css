@@ -5249,6 +5249,54 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
 .plan-mc-stat--risk .plan-mc-stat__value {
   color: #b91c1c;
 }
+.plan-mc-weeks {
+  margin-top: 8px;
+  max-height: 220px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.plan-mc-weeks__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-mc-weeks__table caption {
+  text-align: left;
+  padding: 6px 8px 2px;
+}
+.plan-mc-weeks__table th,
+.plan-mc-weeks__table td {
+  padding: 4px 8px;
+  text-align: right;
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+}
+.plan-mc-weeks__table th:first-child,
+.plan-mc-weeks__table td:first-child {
+  text-align: left;
+}
+.plan-mc-weeks__risk td {
+  color: #b91c1c;
+}
+.plan-mc-weeks__bar {
+  display: inline-block;
+  width: 48px;
+  height: 6px;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+.plan-mc-weeks__bar > span {
+  display: block;
+  height: 100%;
+  background: #0f766e;
+}
+html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
+html[data-theme="dark"] .plan-mc-weeks__bar > span { background: #2dd4bf; }
 
 /* Plan segment + approval + top-down allocation + cross-skill optimiser panels */
 .plan-options-segment,

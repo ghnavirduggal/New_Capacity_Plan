@@ -447,6 +447,10 @@ type MonteCarloResult = {
   required_mean?: number;
   coverage_prob?: number | null;
   shortfall_prob?: number | null;
+  peak_week?: string;
+  weeks_considered?: number;
+  expected_short_weeks?: number;
+  coverage_by_week?: Array<{ week: string; required: number; supply: number; required_p90: number; coverage_prob: number }>;
 };
 
 type ApprovalState = {
@@ -4139,12 +4143,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-risk">
                 <h5>Risk-Based Staffing</h5>
                 <p className="plan-scenarios-hint">
-                  Required FTE if you staffed to a higher percentile of demand. The demand band is derived from this
-                  scope&apos;s forecast error (or a manual CV).
+                  Required FTE if you staffed to a higher percentile of demand. The demand band uses the Demand CV
+                  you type (a fraction: 0.12 = 12%), or 10% when blank.
                 </p>
                 <div className="plan-risk-controls">
                   <label>
-                    Demand CV (blank = from forecast accuracy)
+                    Demand CV (blank = 10%; fraction, e.g. 0.12)
                     <input
                       className="input"
                       type="number"
@@ -4349,12 +4353,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-mc">
                 <h5>Monte Carlo (Demand Risk)</h5>
                 <p className="plan-scenarios-hint">
-                  Simulates uncertain demand to show the distribution of required FTE and the probability that supply
-                  covers demand. The demand spread uses this scope&apos;s forecast error (or a manual CV).
+                  Simulates uncertain demand (one demand level per draw, applied to every current and future week) and
+                  shows the probability that supply covers demand in every week, week by week. The spread uses the
+                  Demand CV you type (a fraction), or 10% when blank.
                 </p>
                 <div className="plan-risk-controls">
                   <label>
-                    Demand CV (blank = from forecast accuracy)
+                    Demand CV (blank = 10%; fraction, e.g. 0.12)
                     <input
                       className="input"
                       type="number"
@@ -4375,43 +4380,76 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       {mcResult.draws} draws · CV {mcResult.cv} ({mcResult.cv_source})
                     </div>
                     <div className="plan-mc-grid">
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P50</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P90</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Required P95</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Supply</span>
-                        <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
-                      </div>
                       <div
                         className={`plan-mc-stat ${
                           (mcResult.shortfall_prob ?? 0) > 0.25 ? "plan-mc-stat--risk" : ""
                         }`}
                       >
-                        <span className="plan-mc-stat__label">P(shortfall)</span>
-                        <span className="plan-mc-stat__value">
-                          {mcResult.shortfall_prob === null || mcResult.shortfall_prob === undefined
-                            ? "—"
-                            : `${Math.round(mcResult.shortfall_prob * 100)}%`}
-                        </span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">P(covered)</span>
+                        <span className="plan-mc-stat__label">P(every week covered)</span>
                         <span className="plan-mc-stat__value">
                           {mcResult.coverage_prob === null || mcResult.coverage_prob === undefined
                             ? "—"
                             : `${Math.round(mcResult.coverage_prob * 100)}%`}
                         </span>
                       </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Expected short weeks</span>
+                        <span className="plan-mc-stat__value">
+                          {mcResult.expected_short_weeks ?? "—"}
+                          {mcResult.weeks_considered ? ` of ${mcResult.weeks_considered}` : ""}
+                        </span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P50</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P90</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week required P95</span>
+                        <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
+                      </div>
+                      <div className="plan-mc-stat">
+                        <span className="plan-mc-stat__label">Peak week supply</span>
+                        <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
+                      </div>
                     </div>
+                    {mcResult.coverage_by_week?.length ? (
+                      <div className="plan-mc-weeks">
+                        <table className="plan-mc-weeks__table">
+                          <caption className="plan-scenarios-hint">
+                            Chance each week is covered{mcResult.peak_week ? ` (peak week ${mcResult.peak_week})` : ""}
+                          </caption>
+                          <thead>
+                            <tr>
+                              <th scope="col">Week</th>
+                              <th scope="col">Required</th>
+                              <th scope="col">Required P90</th>
+                              <th scope="col">Supply</th>
+                              <th scope="col">P(covered)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {mcResult.coverage_by_week.map((w) => (
+                              <tr key={w.week} className={w.coverage_prob < 0.75 ? "plan-mc-weeks__risk" : undefined}>
+                                <td>{w.week}</td>
+                                <td>{w.required}</td>
+                                <td>{w.required_p90}</td>
+                                <td>{w.supply}</td>
+                                <td>
+                                  <span className="plan-mc-weeks__bar" aria-hidden="true">
+                                    <span style={{ width: `${Math.round(w.coverage_prob * 100)}%` }} />
+                                  </span>
+                                  {Math.round(w.coverage_prob * 100)}%
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
