@@ -991,6 +991,13 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             # Erlang A: callers' patience, and the abandon rate at the required staffing.
                             slot["_patience"] = qa[0]
                             slot[ABANDON_REQ_ROW] = res.prob_abandon * 100
+                        # Each channel's own queue (R4-9): a multi-channel plan's interval view
+                        # reports queue metrics per channel instead of the last channel's.
+                        slot.setdefault("_queues", {})[canon_channel(channel)] = {
+                            "contacts": vol * cr, "agents": res.agents, "traffic": res.traffic,
+                            "aht": max(eff_aht, 1.0), "sl_seconds": sl_sec, "sl_req": res.service_level,
+                            "occupancy": res.occupancy, "patience": qa[0] if qa is not None else None,
+                            "ab_req": res.prob_abandon if qa is not None else None}
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -2925,6 +2932,7 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
     for ivl, vals in slots.items():
         for k, v in vals.items():
             metrics.setdefault(k, {})[ivl] = v
+    multi_queue = any(len(v.get("_queues") or {}) > 1 for v in slots.values())
     if ctx.ptype == "FTE Demand Based":
         fw_spec = ["Productive FTE Demand (#)", "Total FTE Demand (#)", "Planned Shrinkage %"]
         req = metrics.get("Total FTE Demand (#)", {})
@@ -2945,6 +2953,9 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
               "SL at Required Staffing": metrics.get("SL at Required Staffing", {})}
         prod_req = metrics.get("Agents Required (#)", {})
         erlang_a_on = any("_patience" in v for v in slots.values())
+        if multi_queue:
+            return _interval_view_multi(ctx, day, ids, slots, metrics, scheduled, shr, fw_spec, upper_spec, up,
+                                        prod_req, gross_dem, dem)
         if scheduled is not None:
             up["Projected Service Level"] = {
                 i: service_level(int(math.floor(scheduled.get(i, 0.0) * (1 - shr) + 1e-9)), v["_traffic"], v["_aht"], v["_sl_seconds"]) * 100
@@ -2989,6 +3000,87 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
                  # scheduled agents (supply) for comparison.
                  "requirement_source": (("interval_fte_demand" if ctx.ptype == "FTE Demand Based" else "interval_volume")
                                         if slots else None),
+                 "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
+    }
+
+
+def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, metrics: dict, scheduled: dict | None,
+                         shr: float, fw_spec: list[str], upper_spec: list[str], up: dict, prod_req: dict,
+                         gross_dem: Demand | None, dem: Demand) -> dict:
+    """Interval view of a plan with several queued channels (R4-9). Each channel keeps its
+    own queue: SL at Required Staffing and Projected Service Level are the channels'
+    service levels weighted by their contacts, Occupancy is answered workload over all
+    agents, and abandon rates are shown per Erlang A channel ("Abandon % at Required —
+    Voice"); channels on Erlang C have no abandonment modelled. Scheduled agents are
+    shared between the channels in proportion to their required agents."""
+    sl_req: dict[str, float] = {}
+    occ: dict[str, float] = {}
+    ab_req: dict[str, dict[str, float]] = {}
+    proj_sl: dict[str, float] = {}
+    proj_ab: dict[str, dict[str, float]] = {}
+    for i, v in slots.items():
+        queues = v.get("_queues") or {}
+        if not queues:
+            continue
+        contacts = sum(q["contacts"] for q in queues.values())
+        agents = sum(q["agents"] for q in queues.values())
+        if contacts > 0:
+            sl_req[i] = sum(q["contacts"] * q["sl_req"] for q in queues.values()) / contacts * 100
+        if agents > 0:
+            occ[i] = sum(q["occupancy"] * q["agents"] for q in queues.values()) / agents * 100
+        for ch, q in queues.items():
+            if q["ab_req"] is not None:
+                ab_req.setdefault(ch, {})[i] = q["ab_req"] * 100
+        if scheduled is not None:
+            have = scheduled.get(i, 0.0) * (1 - shr)
+            num = 0.0
+            for ch, q in queues.items():
+                share = have * (q["agents"] / agents if agents else 1.0 / len(queues))
+                n = int(math.floor(share + 1e-9))
+                if q["patience"] is not None:
+                    sl_v, _asa, ab_v = _erlang_a_at(share, q["traffic"], q["aht"], q["sl_seconds"], q["patience"],
+                                                    with_asa=False)
+                    proj_ab.setdefault(ch, {})[i] = ab_v * 100
+                else:
+                    sl_v = service_level(n, q["traffic"], q["aht"], q["sl_seconds"])
+                num += q["contacts"] * sl_v
+            if contacts > 0:
+                proj_sl[i] = num / contacts * 100
+    metrics = {**metrics, "Occupancy": occ}
+    up = {**up, "SL at Required Staffing": sl_req}
+    if scheduled is not None:
+        up["Projected Service Level"] = proj_sl
+    for ch in sorted(ab_req):
+        name = f"{ABANDON_REQ_ROW} — {ch}"
+        up[name] = ab_req[ch]
+        upper_spec.append(name)
+    for ch in sorted(proj_ab):
+        name = f"{ABANDON_ROW} — {ch}"
+        up[name] = proj_ab[ch]
+        upper_spec.append(name)
+    if gross_dem is not None:
+        cut_row = "Deflected Volume (#)"
+        fw_spec.insert(1, cut_row)
+        g_slots = gross_dem.interval.get(day, {})
+        up[FTE_SAVED_ROW] = {i: (g_slots.get(i, {}).get("FTE Required (#)", 0.0) - slots.get(i, {}).get("FTE Required (#)", 0.0))
+                             for i in set(g_slots) | set(slots)}
+        upper_spec.insert(1, FTE_SAVED_ROW)
+    if scheduled is not None:
+        up["Scheduled Agents (#)"] = scheduled
+        up["Scheduled Productive Agents (#)"] = {i: v * (1 - shr) for i, v in scheduled.items()}
+        up["FTE Over/Under (#)"] = {i: (scheduled.get(i, 0.0) * (1 - shr) - (prod_req.get(i) or 0.0)) for i in ids
+                                    if i in prod_req or scheduled.get(i)}
+    empty = {k: _grid(TABLE_SPEC[k], {}, ids) for k in TABLE_SPEC}
+    return {
+        "grain": "interval",
+        "upper": _grid(upper_spec, up, ids),
+        "tables": {"fw": _grid(fw_spec, metrics, ids), **empty},
+        "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "interval_date": day.isoformat(),
+                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype,
+                 "requirement_source": "interval_volume" if slots else None,
+                 "queue_metrics": "per_channel",
+                 "queue_note": ("Several channels: service level and occupancy combine the channels' own queues "
+                                "(weighted by contacts and agents); abandon rates are per channel."),
                  "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
     }
 

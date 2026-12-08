@@ -221,3 +221,51 @@ def test_erlang_a_costs_at_most_about_twice_erlang_c():
 
     tc, ta = timed(c_set), timed(a_set)
     assert ta <= 3.0 * tc, (ta, tc)
+
+
+
+def test_multi_channel_interval_view_keeps_each_channels_queue():
+    # R4-9. Voice on Erlang A (patience 60 s), Chat on Erlang C, one interval (10:00, Monday):
+    # Voice 50 calls x 300 s, Chat 20 chats x 600 s. The "Voice, Chat" plan used to show
+    # Chat's SL (the last channel written) and Voice's abandon rate as the slot's.
+    st = {"shrinkage_pct": 0.3, "chat_shrinkage_pct": 0.3, "occupancy_cap_voice": 0.85, "util_chat": 0.85,
+          "chat_concurrency": 1.5, "interval_minutes": 30, "queue_model_voice": "erlang_a", "patience_sec_voice": 60}
+    day = MON + dt.timedelta(weeks=1)
+
+    def rows(vol, aht):
+        return [{"date": iso(day), "interval": f"{h:02d}:{m}", "volume": vol, "aht_sec": aht, "_grain": "interval"}
+                for h in range(9, 17) for m in ("00", "30")]
+
+    def view(channel, ts, schedule=None):
+        inp = PlanInputs(plan=plan(channel, weeks=2), settings_for=lambda d: st, timeseries=ts, schedule=schedule or [])
+        res = compute(inp, "interval", interval_date=iso(day))
+        return {r["metric"]: r.get("10:00") for r in res["upper"]}, {r["metric"]: r.get("10:00") for r in res["tables"]["fw"]}, res
+
+    voice, chat = {"voice_forecast": rows(50, 300)}, {"chat_forecast": rows(20, 600)}
+    v_up, v_fw, _ = view("Voice", voice)
+    c_up, c_fw, _ = view("Chat", chat)
+    b_up, b_fw, res = view("Voice, Chat", {**voice, **chat})
+    assert b_up["Agents Required (#)"] == pytest.approx(v_up["Agents Required (#)"] + c_up["Agents Required (#)"])
+    # SL at required staffing: the channels' own SLs weighted by contacts (50 calls, 20 chats).
+    want = (50 * v_up["SL at Required Staffing"] + 20 * c_up["SL at Required Staffing"]) / 70
+    assert b_up["SL at Required Staffing"] == pytest.approx(want, abs=0.006)   # grid values have 2 decimals
+    # Abandon only for the Erlang A channel, labelled with it; no slot-wide abandon row.
+    assert b_up["Abandon % at Required — Voice"] == pytest.approx(v_up["Abandon % at Required"], abs=0.005)
+    assert "Abandon % at Required" not in b_up and "Abandon % at Required — Chat" not in b_up
+    # Occupancy: answered workload over all agents.
+    va, ca = v_up["Agents Required (#)"], c_up["Agents Required (#)"]
+    assert b_fw["Occupancy"] == pytest.approx((v_fw["Occupancy"] * va + c_fw["Occupancy"] * ca) / (va + ca), abs=0.01)
+    assert res["meta"]["queue_metrics"] == "per_channel"
+    # Single-channel plans are unchanged (no per-channel rows).
+    assert "Abandon % at Required" in v_up and not any("—" in k for k in v_up)
+    # With a schedule: 30 on shift x 0.7 = 21 productive agents, shared by required agents;
+    # each channel's own queue gives its SL, blended by contacts; abandon per Erlang A channel.
+    sched = [{"date": iso(day), "entry": "09:00-17:00", "brid": f"E{i}"} for i in range(30)]
+    s_up, _fw, _res = view("Voice, Chat", {**voice, **chat}, sched)
+    have = 30 * 0.7
+    v_n, c_n = have * va / (va + ca), have * ca / (va + ca)
+    v_traffic, c_traffic = 50 * 300 / 1800, 20 * 600 / 1.5 / 1800
+    v_ref = erlang_a(int(v_n), v_traffic, 300, 60, 20)
+    c_sl = erlang_mod.service_level(int(c_n), c_traffic, 400, 20)
+    assert s_up["Projected Service Level"] == pytest.approx((50 * v_ref.service_level + 20 * c_sl) / 70 * 100, abs=0.006)
+    assert s_up["Projected Abandon % — Voice"] == pytest.approx(v_ref.prob_abandon * 100, abs=0.006)
