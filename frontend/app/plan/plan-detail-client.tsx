@@ -989,6 +989,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
   const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }> } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
+  const activeTabRef = useRef(activeTab);
+  activeTabRef.current = activeTab;
   const [message, setMessage] = useState("");
   const [computeStatus, setComputeStatus] = useState<"idle" | "running">("idle");
   const pollRef = useRef<number | null>(null);
@@ -1682,6 +1684,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const loadRebalancePreview = useCallback(
     async (policy?: Partial<WhatIfState>) => {
       if (!planId && !rollupBa) return;
+      // Only the Borrow / Lend tab shows it: computing every plan in scope on each plan
+      // open kept the server busy for seconds (RC-3). Opening the tab loads it.
+      if (activeTabRef.current !== "xskill") return;
       setXskillLoading(true);
       try {
         const eff = Number(policy?.xskillEfficiencyPct ?? whatIf.xskillEfficiencyPct);
@@ -1878,105 +1883,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     setLeavePrompt({ proceed });
   }, []);
 
-  const loadCapacityRollups = useCallback(
-    async (meta: PlanRecord | null) => {
-      if (!meta) return;
-      if (!meta.business_area || !meta.channel) return;
-      if (pollRef.current) {
-        window.clearTimeout(pollRef.current);
-      }
-
-      const channel = String(meta.channel || "")
-        .split(",")
-        .map((val) => val.trim())
-        .filter(Boolean)[0];
-      const scope = {
-        business_area: meta.business_area || "",
-        sub_business_area: meta.sub_business_area || "",
-        channel: channel || "",
-        location: meta.location || "",
-        site: meta.site || ""
-      };
-      const planKey = [scope.business_area, scope.sub_business_area, scope.channel, scope.site || scope.location]
-        .map((val) => String(val || "").trim())
-        .filter(Boolean)
-        .join("|");
-
-      const poll = async () => {
-        try {
-          const res = await apiPost<{
-            status?: string;
-            data?: Record<string, string>;
-          }>("/api/planning/calc/consolidated", {
-            scope,
-            plan_key: planKey
-          });
-          if (res.status === "running") {
-            pollRef.current = window.setTimeout(poll, 1200);
-            return;
-          }
-          if (res.status !== "ready" || !res.data) {
-            const detail = (res as any)?.job?.error ? ` (${(res as any).job.error})` : "";
-            notify("error", `Capacity rollup calculations failed.${detail}`);
-            return;
-          }
-
-          const parseRows = (key: string) => {
-            try {
-              const payload = res.data?.[key];
-              if (!payload) return [];
-              const parsed = JSON.parse(payload);
-              return Array.isArray(parsed?.data) ? parsed.data : [];
-            } catch {
-              return [];
-            }
-          };
-
-          const weekly: Array<Record<string, any>> = [];
-          const monthly: Array<Record<string, any>> = [];
-          const addRows = (
-            rows: Array<Record<string, any>>,
-            channelLabel: string,
-            periodKey: "week" | "month",
-            target: Array<Record<string, any>>
-          ) => {
-            rows.forEach((row) => {
-              target.push({
-                period: row?.[periodKey],
-                channel: channelLabel,
-                program: row?.program ?? channelLabel,
-                fte_req: row?.fte_req ?? 0,
-                phc: row?.phc ?? 0,
-                service_level: row?.service_level ?? 0
-              });
-            });
-          };
-
-          addRows(parseRows("voice_week"), "Voice", "week", weekly);
-          addRows(parseRows("chat_week"), "Chat", "week", weekly);
-          addRows(parseRows("ob_week"), "Outbound", "week", weekly);
-          addRows(parseRows("bo_week"), "Back Office", "week", weekly);
-
-          addRows(parseRows("voice_month"), "Voice", "month", monthly);
-          addRows(parseRows("chat_month"), "Chat", "month", monthly);
-          addRows(parseRows("ob_month"), "Outbound", "month", monthly);
-          addRows(parseRows("bo_month"), "Back Office", "month", monthly);
-
-          setTables((prev) => ({
-            ...prev,
-            capacity_weekly: weekly,
-            capacity_monthly: monthly
-          }));
-        } catch (error: any) {
-          notify("error", error?.message || "Capacity rollup calculations failed.");
-        }
-      };
-
-      await poll();
-    },
-    [notify]
-  );
-
   const loadScopeOptions = useCallback(async () => {
     if (!planId) return;
     try {
@@ -2024,11 +1930,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [isRollup, loadPlan, planId]);
 
   useEffect(() => {
-    if (isRollup) return;
-    void loadCapacityRollups(planMeta);
-  }, [loadCapacityRollups, planMeta, isRollup]);
-
-  useEffect(() => {
     if (!isRollup) return;
     setPlanMeta({
       id: 0,
@@ -2053,8 +1954,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   useEffect(() => {
     if (!planMeta && !isRollup) return;
+    if (activeTab !== "xskill") return;
     void loadRebalancePreview();
-  }, [isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
+  }, [activeTab, isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
 
   useEffect(() => {
     if (rosterAction !== "tp") return;
