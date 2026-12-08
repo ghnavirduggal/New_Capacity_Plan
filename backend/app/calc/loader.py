@@ -7,6 +7,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
+from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
@@ -175,6 +176,45 @@ def cost_config_for(db: Db, plan: dict) -> CostConfig:
     return CostConfig(make_resolver(versions, keys), fp=settings_fingerprint(keys, versions))
 
 
+def deflection_for(db: Db, plan: dict) -> list[dict]:
+    """Deflection initiatives of the plan's business area that match its sub business area
+    and site (every channel: the engine picks its own channels and channel-shift sources).
+    Read under RLS like any business-area dataset."""
+    ba = norm_key(plan.get("business_area") or "")
+    out: list[dict] = []
+    for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s", (dfl.KIND,)):
+        if norm_key(row["scope_key"]) != ba or not isinstance(row["rows"], list):
+            continue
+        out.extend(dfl.calc_view(i) for i in row["rows"] if isinstance(i, dict) and dfl.applies_to(i, plan))
+    return sorted(out, key=lambda i: str(i.get("id") or ""))
+
+
+def shift_rows_for(db: Db, plan: dict, inits: list[dict]) -> dict[str, list[dict]]:
+    """Forecast rows (this plan's scope) of channels whose deflected contacts partly move
+    into one of this plan's channels. Volume Based plans only."""
+    if plan.get("plan_type") != "Volume Based":
+        return {}
+    targets = set(plan_channels(plan.get("channel")))
+    out: dict[str, list[dict]] = {}
+    for init in inits:
+        src = init.get("channel")
+        if init.get("shift_channel") not in targets or not (to_float_or_zero(init.get("shift_pct")) > 0) or src in out:
+            continue
+        for variant in channel_label_variants(src):
+            rows = scoped_rows(db, f"ts_{channel_kind(src)}_forecast", plan, variant)
+            if rows:
+                out[src] = rows
+                break
+    return out
+
+
+def to_float_or_zero(v: Any) -> float:
+    try:
+        return float(v or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     """``with_cost``: also price the plan (only for callers allowed to see costs)."""
     pid = int(plan["id"])
@@ -218,6 +258,7 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
             merged.append(c)
         classes = merged
     schedule = schedule_rows_for(plan, ds_get(db, "roster_long", "global"))
+    inits = deflection_for(db, plan)
     return PlanInputs(
         plan=plan,
         settings_for=resolver,
@@ -236,4 +277,6 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         settings_keys=keys,
         settings_versions=versions,
         settings_fp=settings_fingerprint(keys, versions),
+        deflection=inits,
+        shift_rows=shift_rows_for(db, plan, inits) if inits else {},
     )

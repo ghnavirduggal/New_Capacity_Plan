@@ -1,7 +1,7 @@
 """Content-keyed cache of calculation results (review RC-3).
 
 A result is stored under a hash of everything the engine reads: the plan record, every
-input table, the effective-dated settings (by their stored versions), holidays, typed
+input table, deflection initiatives (and channel-shift source rows), the effective-dated settings (by their stored versions), holidays, typed
 overrides, cost settings, the grain, the what-if and "today". Identical inputs always
 give an identical result, so a hit can never be stale: any edit, upload or settings
 change produces a different key. This lets pages that recalculate every plan of a tenant
@@ -53,7 +53,7 @@ def fingerprint(inputs: engine.PlanInputs) -> str | None:
     h = hashlib.sha256()
     h.update(json.dumps(None if cost is None else [cost.fp, cost.as_of.isoformat()]).encode())
     for name in ("plan", "timeseries", "demand_rows", "budget_rows", "shrinkage_weekly", "attrition_weekly", "roster",
-                 "schedule", "classes", "overrides"):
+                 "schedule", "classes", "overrides", "deflection", "shift_rows"):
         h.update(name.encode())
         h.update(json.dumps(getattr(inputs, name), sort_keys=True, default=_default, separators=(",", ":")).encode())
     h.update(json.dumps([sorted(d.isoformat() for d in inputs.holidays), sorted(d.isoformat() for d in inputs.open_holidays)],

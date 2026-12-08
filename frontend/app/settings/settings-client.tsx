@@ -2,6 +2,7 @@
 
 import DataUploads from "./DataUploads";
 import CostSettings from "./CostSettings";
+import DeflectionSettings from "./DeflectionSettings";
 import DimensionSettings from "./DimensionSettings";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import FeedsSettings from "./FeedsSettings";
@@ -338,7 +339,7 @@ const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-scope", "Scope & effective date"], ["settings-parameters", "Channel parameters"], ["settings-learning", "Learning curve"],
   ["settings-supply", "Supply planning"], ["settings-tenure", "Attrition by tenure"], ["settings-hiring-limits", "Hiring limits"],
   ["settings-leave", "Leave & training calendar"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
-  ["settings-cost", "Cost"], ["settings-dq", "Data-quality checks"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"],
+  ["settings-cost", "Cost"], ["settings-deflection", "Automation & deflection"], ["settings-dq", "Data-quality checks"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"],
   ["settings-feeds-section", "Feeds & API keys"], ["settings-people", "People & access"], ["settings-notifications", "My notifications"]
 ];
 
@@ -1602,6 +1603,13 @@ export default function SettingsClient({
         <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
           <h2 id="settings-cost-title">Cost</h2>
           <CostSettings />
+        </section>
+      ) : null}
+
+      {!embedded ? (
+        <section id="settings-deflection" className="section gauravi settings-block" aria-labelledby="settings-deflection-title">
+          <h2 id="settings-deflection-title">Automation &amp; deflection</h2>
+          <DeflectionSettings />
         </section>
       ) : null}
 

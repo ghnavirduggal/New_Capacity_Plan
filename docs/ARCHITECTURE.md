@@ -171,6 +171,7 @@ tenants ─< datasets (kind, scope_key, rows jsonb)     settings, holidays, ts_<
                                                         new_hire, shrinkage, attrition, registries
 tenants ─< activity (feed)          audit_log (append-only, trigger-written)
 tenants ─< cost_settings (scope_key, versions jsonb)   planners/admins only (migration 007)
+tenants ─< datasets kind deflection_initiatives (scope_key = BA)   automation / deflection levers (§6.5)
 plans ─< plan_baselines (kind approval|manual, outputs, inputs, summary; immutable)
 tenants ─< api_keys (hash only) · data_feeds (encrypted credentials) ─< feed_runs
 tenants ─< dq_results (kind, scope_key, status, issues)
@@ -392,6 +393,36 @@ Each plan is first computed at week or month grain, then added up per period:
 The query runs inside the caller's RLS context, so a planner scoped to one business area sees a
 roll-up of only that area's plans; nothing is aggregated server-side across scopes they can't read.
 
+### 6.5 Automation & self-service deflection
+
+**Data.** Initiatives are business-area data in `app.datasets` (kind `deflection_initiatives`, scope key = the business
+area, rows = the initiatives), so the existing dataset RLS applies unchanged and no migration is needed: viewers and
+recruiters of the business area read them (`can_read_dataset`), planners there insert/update/delete them
+(`can_write_dataset`; the API checks `store.check_dataset_write` first for a clear 403); other business areas and tenants see
+nothing. API: `GET/POST /api/deflection/initiatives`, `POST /api/deflection/initiatives/delete` (planner role + BA check,
+422 with every reason from `calc/deflection.validate`), `POST /api/deflection/preview` (read-only ramp curve) and
+`GET /api/planning/plan/deflection` (summary card; cost only for planners/admins of the plan's business area). Changes are
+written to the activity feed with the business area as scope. Like a Settings change, they are reference data: they do not
+reopen approved plans.
+
+**Maths** (`backend/app/calc/deflection.py`, `engine.py`). rate_i(day) = target_i × ramp(t), t = days since start ÷ (ramp
+weeks × 7) capped at 1, ramp = t (linear) or 3t² − 2t³ (S-curve); 0 before the start and after the end date. Initiatives on
+one channel combine as 1 − Π(1 − rate_i); for channel shift each is credited combined × rate_i ÷ Σ rate_j. The combined rate
+multiplies the **forecast** only (volume, billable hours, transactions, or FTE demand) per day before the requirement is
+calculated, so every grain (interval, day, week, month) agrees; never actuals, tactical forecasts or days before the current
+week. Shifted contacts (source channel forecast in the target plan's scope × attributed rate × shift %) are merged into the
+target channel's forecast rows (same interval/day/week/month row, else a new day row) at that row's AHT unless the initiative
+gives one (volume-weighted). FTE Saved by Deflection = requirement of the same inputs without any initiative − requirement
+now (recomputed, so Erlang is exact; negative on a plan that only receives shifted work). Cost Saved by Deflection = the
+week's FTE saved × daily cost on each day of the week (like Cost of FTE Gap). Rows appear only on plans an initiative
+applies to; plans without one are byte-identical to before (tested against the previous engine).
+
+**Plan of record vs what-if.** Saved initiatives drive the plan of record, the calculation cache (`deflection` and
+`shift_rows` are hashed inputs), baselines (frozen and thawed; drift driver **Deflection**), roll-ups (FTE saved summed, so
+shifts net out; hierarchy roll-up series `fte_saved_by_deflection`), exports, the solver and close-the-gap (their requirement
+is already net). The personal what-if key `deflection_delta` (−100…100 percentage points) moves every initiative's target and
+can be saved in scenarios.
+
 ### 6.4 Baselines, drift, change history and the PDF pack
 
 **Baselines** (`app.plan_baselines`, migration 008) freeze a plan of record (never a personal
@@ -412,7 +443,7 @@ never reopens an approved plan.
 or month, and attributes the change by **sequential substitution**: starting from the thawed baseline
 inputs, drivers are switched to their current values in a fixed order (plan dates/hours → volume /
 FTE demand → AHT/SUT → shrinkage (+ leave and training calendar) → occupancy & model settings (+ holidays)
-→ roster → hiring classes (+ results, training/nesting settings) → attrition (+ tenure bands) → overtime →
+→ deflection initiatives (+ channel-shift source rows) → roster → hiring classes (+ results, training/nesting settings) → attrition (+ tenure bands) → overtime →
 other (+ hiring limits)), recalculating after
 each. Step differences telescope, so driver effects sum exactly to the total change. A first
 "passage of time" term = baseline inputs recalculated today − baseline as stored. Settings keys and

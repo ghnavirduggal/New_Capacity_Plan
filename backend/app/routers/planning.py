@@ -822,7 +822,7 @@ def get_whatif(plan_id: int, db: Db = Depends(get_db)) -> dict:
 
 
 WHATIF_KEYS = {"aht_delta", "shrink_delta", "attr_delta", "vol_delta", "fte_delta", "backlog_carryover", "rebalance_enabled",
-               "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams"}
+               "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams", "deflection_delta"}
 # fte_delta is an absolute number of FTE, not a percentage: only a sanity bound.
 FTE_DELTA_LIMIT = 100000.0
 
@@ -840,7 +840,8 @@ def _clean_whatif(o: Any) -> dict:
         else:
             f = to_float(v)
             if f is not None:
-                lo, hi = (-FTE_DELTA_LIMIT, FTE_DELTA_LIMIT) if k == "fte_delta" else (-100.0, 500.0)
+                lo, hi = (-FTE_DELTA_LIMIT, FTE_DELTA_LIMIT) if k == "fte_delta" else \
+                    (-100.0, 100.0) if k == "deflection_delta" else (-100.0, 500.0)
                 out[k] = max(min(f, hi), lo)
     return out
 
@@ -985,12 +986,14 @@ def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
     if not weeks:
         return {"avg_required": None, "avg_supply": None, "avg_over_under": None, "peak_hiring_need": None, "weeks_short": 0}
     gaps = [sup.get(w, 0.0) - req[w] for w in weeks]
+    saved = _series(upper, (engine.FTE_SAVED_ROW,))
+    extra = {"avg_fte_saved": round(sum(saved.get(w, 0.0) for w in weeks) / len(weeks), 2)} if saved else {}
     return {
         "avg_required": round(sum(req.values()) / len(weeks), 2),
         "avg_supply": round(sum(sup.get(w, 0.0) for w in weeks) / len(weeks), 2),
         "avg_over_under": round(sum(gaps) / len(weeks), 2),
         "peak_hiring_need": round(max(max(-g for g in gaps), 0.0), 2),
-        "weeks_short": sum(1 for g in gaps if g < -0.01),
+        "weeks_short": sum(1 for g in gaps if g < -0.01), **extra,
     }
 
 
@@ -1620,7 +1623,9 @@ def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
             bucket = totals.setdefault(metric, {})
             for k, v in vals.items():
                 bucket[k] = bucket.get(k, 0.0) + v
-    rows = [{"metric": m, **{k: round(v, 2) for k, v in sorted(totals.get(m, {}).items())}} for m in COST_ROWS]
+    # "Cost Saved by Deflection" only when a plan in the roll-up has a deflection initiative.
+    metrics = list(COST_ROWS) + [m for m in totals if m not in COST_ROWS]
+    rows = [{"metric": m, **{k: round(v, 2) for k, v in sorted(totals.get(m, {}).items())}} for m in metrics]
     return {"currency": rep_cur, "rows": rows, "plans_without_cost": missing,
             "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
@@ -1636,6 +1641,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
             continue
         req = _series(res["upper"], REQ_METRICS)
         sup = _series(res["upper"], ("Projected Supply HC",))
+        saved = _series(res["upper"], (engine.FTE_SAVED_ROW,))
         prod = _series(res["upper"], ("Productive FTE Required (#)", "Billable FTE Required (#)"))
         fw = {r["metric"]: r for r in res["tables"]["fw"]}
         for period in res["meta"]["periods"]:
@@ -1647,7 +1653,8 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
             out.append({"plan_id": p["id"], "plan_name": p["plan_name"], "ba": p["business_area"], "sba": p["sub_business_area"],
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
-                        "productive_fte": prod.get(period), "volume": vol, "aht": aht})
+                        "productive_fte": prod.get(period), "volume": vol, "aht": aht,
+                        **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     return out
 
 

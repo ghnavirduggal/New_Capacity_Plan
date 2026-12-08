@@ -32,6 +32,8 @@ Plan cost rows (each period = sum of its days, so day, week and month agree):
     Budgeted Cost      = budgeted FTE x daily cost x days (where a budget exists)
     Actual Cost        = actual FTE x daily cost x days (periods started)
     Actual vs Budget Cost = Actual Cost - Budgeted Cost
+    Cost Saved by Deflection (only with a deflection initiative) = sum over days of the
+                         week's FTE Saved by Deflection x daily cost (like the gap)
 """
 
 from __future__ import annotations
@@ -45,6 +47,8 @@ from .util import monday, r, to_date, to_float
 
 COST_ROWS = ["Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost", "Cost of FTE Gap",
              "Budgeted Cost", "Actual Cost", "Actual vs Budget Cost"]
+# Extra row on plans with a deflection initiative: FTE saved x daily cost (like the gap).
+SAVED_ROW = "Cost Saved by Deflection"
 DEFAULT_REPORTING_CURRENCY = "GBP"
 DEFAULT_OT_PREMIUM = 1.5
 DEFAULT_MAX_OT_PCT = 10.0
@@ -248,6 +252,7 @@ class CostSeries:
     budget_fte: dict[str, float]
     actual_fte: dict[str, float | None]
     gap_week: dict[dt.date, float] | None = None   # max(required - supply, 0) per week (keyed by Monday)
+    saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week (keyed by Monday)
 
 
 def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
@@ -260,6 +265,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     ot_c = {p: 0.0 for p in ids}
     hire_c = {p: 0.0 for p in ids}
     gap_c = {p: 0.0 for p in ids}
+    saved_c = {p: 0.0 for p in ids}
     for d in cs.days:
         p = cs.period_of(d)
         if p not in priced:
@@ -274,6 +280,8 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         hire_c[p] += cs.trainees.get(d, 0.0) * rt.daily + cs.hires.get(d, 0.0) * rt.per_hire
         if cs.gap_week is not None:
             gap_c[p] += cs.gap_week.get(monday(d), 0.0) * rt.daily
+        if cs.saved_week is not None:
+            saved_c[p] += cs.saved_week.get(monday(d), 0.0) * rt.daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 
@@ -286,12 +294,18 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     data = {"Supply Cost": only(supply_c), "Overtime Cost": only(ot_c), "Hiring Cost": only(hire_c), "Total Cost": only(total),
             "Cost of FTE Gap": only(gap), "Budgeted Cost": only(budget), "Actual Cost": only(actual),
             "Actual vs Budget Cost": only(var)}
-    rows = [{"metric": m, **{p: r(data[m].get(p), 2) for p in ids}} for m in COST_ROWS]
+    metrics = list(COST_ROWS)
+    total_keys = ["Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost", "Cost of FTE Gap"]
+    if cs.saved_week is not None:
+        # Only on plans with a deflection initiative (other plans keep their rows unchanged).
+        data[SAVED_ROW] = only(saved_c)
+        metrics.append(SAVED_ROW)
+        total_keys.append(SAVED_ROW)
+    rows = [{"metric": m, **{p: r(data[m].get(p), 2) for p in ids}} for m in metrics]
     start = cs.days[0] if cs.days else cfg.as_of
     cur = cfg.currency(start)
     configured = any(priced.values())
-    totals = {m: r(sum(v for v in data[m].values() if v is not None), 2) if configured else None
-              for m in ("Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost", "Cost of FTE Gap")}
+    totals = {m: r(sum(v for v in data[m].values() if v is not None), 2) if configured else None for m in total_keys}
     return {"rows": rows, "currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "configured": configured,
             "reporting_currency": cfg.reporting_currency(), "fx_to_reporting": cfg.fx(cur), "totals": totals}
 
