@@ -52,9 +52,10 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days)
     app.state.pool = pool
 
-    # Middleware runs outermost-last-added.
+    # Middleware runs outermost-last-added. The body limit is innermost so the
+    # route's body reader sees its counting receive() directly.
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes, upload_bytes=settings.max_upload_bytes)
     app.add_middleware(SecurityHeadersMiddleware, hsts=not settings.is_dev)
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes)
     app.add_middleware(RateLimitMiddleware, per_minute=settings.rate_limit_per_minute)
     if settings.cors_origins:
         app.add_middleware(

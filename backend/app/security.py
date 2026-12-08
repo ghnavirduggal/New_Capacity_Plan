@@ -182,26 +182,79 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-class BodySizeLimitMiddleware(BaseHTTPMiddleware):
-    """Rejects requests whose declared Content-Length exceeds the limit.
+class BodyTooLarge(HTTPException):
+    """Raised from the wrapped ``receive`` once a body passes its limit (413)."""
 
-    The upload endpoint additionally enforces its own limit while reading, so a
-    missing or false Content-Length cannot bypass it.
+    def __init__(self) -> None:
+        super().__init__(413, "Request body too large")
+
+
+class BodySizeLimitMiddleware:
+    """Caps every request body, whatever its framing (pure ASGI).
+
+    A declared Content-Length over the limit is refused before anything is read.
+    Chunked bodies (and bodies whose Content-Length is wrong) are counted as they
+    arrive: the wrapped ``receive`` raises a 413 as soon as the running total
+    passes the limit, so neither JSON parsing nor multipart spooling ever holds
+    more than the limit, and this happens before authentication runs.
+    Multipart (file upload) requests get the tighter ``upload_bytes`` cap.
     """
 
-    def __init__(self, app, max_bytes: int):
-        super().__init__(app)
-        self.max_bytes = max_bytes
+    MULTIPART_OVERHEAD = 64 * 1024   # form boundaries and part headers around the file
 
-    async def dispatch(self, request: Request, call_next) -> Response:
-        length = request.headers.get("content-length")
+    def __init__(self, app, max_bytes: int, upload_bytes: int | None = None):
+        self.app = app
+        self.max_bytes = max_bytes
+        self.upload_bytes = upload_bytes
+
+    def limit_for(self, headers: dict[bytes, bytes]) -> int:
+        ctype = headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
+        if ctype == b"multipart/form-data" and self.upload_bytes is not None:
+            return min(self.max_bytes, self.upload_bytes + self.MULTIPART_OVERHEAD)
+        return self.max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.lower(): v for k, v in scope.get("headers") or []}
+        limit = self.limit_for(headers)
+        length = headers.get(b"content-length")
         if length is not None:
             try:
-                if int(length) > self.max_bytes:
-                    return JSONResponse({"detail": "Request body too large"}, status_code=413)
+                declared = int(length)
             except ValueError:
-                return JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)
-        return await call_next(request)
+                await JSONResponse({"detail": "Invalid Content-Length"}, status_code=400)(scope, receive, send)
+                return
+            if declared > limit:
+                await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
+                return
+
+        received = 0
+        started = False
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                received += len(message.get("body") or b"")
+                if received > limit:
+                    raise BodyTooLarge()
+            return message
+
+        async def tracking_send(message):
+            nonlocal started
+            if message.get("type") == "http.response.start":
+                started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracking_send)
+        except BodyTooLarge:
+            # Normally turned into a 413 by FastAPI's exception handling; this covers
+            # code paths that let it escape.
+            if not started:
+                await JSONResponse({"detail": "Request body too large"}, status_code=413)(scope, receive, send)
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
