@@ -6322,3 +6322,21 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
   content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); z-index: 50; white-space: nowrap;
   padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg, #fff); font-weight: 500; font-size: 12px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }
+
+/* Automation & deflection (plan summary card, Settings ramp preview) */
+.plan-deflection-card { display: grid; gap: 10px; }
+.plan-deflection-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+.plan-deflection-head h3 { margin: 0; }
+.plan-deflection-headline { margin: 0; color: var(--text-2); }
+.plan-deflection-headline strong { color: var(--text); }
+.plan-deflection-list { margin: 0; padding-left: 18px; color: var(--text-2); }
+.defl-preview { width: 100%; max-width: 440px; height: auto; display: block; }
+.defl-preview .axis { stroke: var(--border-strong); }
+.defl-preview .line { stroke: var(--primary); fill: none; stroke-width: 2; }
+.defl-preview .area { fill: rgba(var(--primary-rgb), 0.12); }
+.defl-preview text { fill: var(--muted); font-size: 10px; }
+.defl-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 14px; }
+.defl-form label { display: grid; gap: 4px; font-size: 13px; color: var(--text-2); }
+.defl-form .defl-wide { grid-column: 1 / -1; }
+.defl-errors { margin: 8px 0 0; padding-left: 18px; color: #b91c1c; }
+html[data-theme="dark"] .defl-errors { color: #fca5a5; }
