@@ -968,8 +968,8 @@ export default function SettingsClient({
       : "Average time a customer waits for a chat to be picked up before leaving. Estimate it as average time to abandon ÷ abandon rate, or from historic data.";
     return (
       <>
-        <div>
-          <div className="label" id={`queue-model-label-${ch}`}>Queue model<span className="forecast-muted"> · how waiting {ch === "voice" ? "callers" : "chats"} are modelled</span></div>
+        <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px" }}>
+          <div className="label" style={{ margin: 0 }} id={`queue-model-label-${ch}`}>Queue model<span className="forecast-muted"> · how waiting {ch === "voice" ? "callers" : "chats"} are modelled</span></div>
           <div className="seg" role="group" aria-labelledby={`queue-model-label-${ch}`}>
             {([["erlang_c", "Erlang C"], ["erlang_a", "Erlang A (with abandonment)"]] as const).map(([value, text]) => (
               <button key={value} type="button" className={settings[k.model] === value ? "active" : ""}
@@ -977,7 +977,7 @@ export default function SettingsClient({
                 onClick={() => setSettings({ ...settings, [k.model]: value })}>{text}</button>
             ))}
           </div>
-          <div className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
+          <div className="forecast-muted" style={{ fontSize: 12 }}>
             {isA
               ? `${label}: staffing assumes customers hang up after the patience below, so fewer agents meet the SL target; plans show Projected Abandon %.`
               : "Erlang C (default): customers wait as long as it takes. Choose Erlang A to include customers hanging up."}
