@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from ..calc.engine import compute
+from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs
 from ..calc.util import monday, to_date
 from ..db import Db, get_db

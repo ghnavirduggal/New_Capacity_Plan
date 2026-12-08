@@ -120,6 +120,51 @@ def test_interval_view_is_byte_identical(monkeypatch):
     assert json.dumps(compute(inputs, grain="interval"), sort_keys=True, default=str) == ref
 
 
+def _dump(res) -> str:
+    return json.dumps(res, sort_keys=True, default=str)
+
+
+def _cacheable(inputs: PlanInputs, tag: str = "v1") -> PlanInputs:
+    inputs.settings_fp = f"test-settings-{tag}"
+    return inputs
+
+
+def test_cached_compute_returns_the_same_result_and_never_a_stale_one():
+    from app.calc import cache
+
+    cache.clear()
+    inputs = _cacheable(synthetic(n=200, weeks=12, seed=21))
+    ref = _dump(compute(inputs, grain="week"))
+    first = cache.cached_compute(inputs, "week")
+    assert _dump(first) == ref and cache.stats["misses"] == 1
+    first["upper"][0]["metric"] = "changed by the caller"        # callers get their own copy
+    again = cache.cached_compute(inputs, "week")
+    assert _dump(again) == ref and cache.stats["hits"] == 1
+    # Any change to the inputs is a different key: a roster edit, a typed override,
+    # settings, the what-if, the grain.
+    inputs.roster[0]["production_start"] = "2030-02-04"
+    assert _dump(cache.cached_compute(inputs, "week")) == _dump(compute(inputs, grain="week"))
+    inputs.overrides = {"fw": {"Overtime Hours (#)": {"2029-11-12": 40.0}}}
+    assert _dump(cache.cached_compute(inputs, "week")) == _dump(compute(inputs, grain="week"))
+    assert _dump(cache.cached_compute(inputs, "week", whatif={"vol_delta": 5})) == _dump(compute(inputs, "week", whatif={"vol_delta": 5}))
+    assert _dump(cache.cached_compute(inputs, "month")) == _dump(compute(inputs, grain="month"))
+    inputs.settings_fp = "test-settings-v2"
+    cache.cached_compute(inputs, "week")
+    assert cache.stats["hits"] == 1 and cache.stats["misses"] == 6
+    # Without a settings identity (a hand-built resolver) nothing is cached.
+    inputs.settings_fp = None
+    cache.cached_compute(inputs, "week")
+    assert cache.stats["uncached"] == 1
+    cache.clear()
+
+
+@pytest.mark.parametrize("ptype,channel", [("FTE Demand Based", "Back Office"), ("Volume Based", "Voice"), ("FTE Based", "Voice")])
+def test_a_zero_volume_what_if_is_the_plan_itself(ptype, channel):
+    """The risk band reuses the plan's own result for P50 (multiplier exactly 1)."""
+    inputs = synthetic(n=150, weeks=10, seed=31, ptype=ptype, channel=channel)
+    assert _dump(compute(inputs, "week", whatif={"vol_delta": 0.0})) == _dump(compute(inputs, "week"))
+
+
 @pytest.mark.perf
 def test_compute_budget_for_a_5000_agent_156_week_plan():
     """Before RC-3: ~5 s per compute on this plan (and drift/PDF ran 11-13 of them).

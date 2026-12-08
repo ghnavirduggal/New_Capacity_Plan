@@ -196,6 +196,9 @@ class PlanInputs:
     # The settings versions behind settings_for (kept so a baseline can freeze them).
     settings_keys: list[str] = field(default_factory=list)
     settings_versions: dict[str, list[dict]] = field(default_factory=dict)
+    # Identity of settings_for when it is built from stored versions (loader, baselines):
+    # lets calc.cache key results on content. None = not cacheable.
+    settings_fp: str | None = None
 
 
 # ---------------------------------------------------------------------------

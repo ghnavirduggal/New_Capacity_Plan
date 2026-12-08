@@ -8,6 +8,7 @@ from typing import Any
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
 from .cost import CostConfig, cost_scope_keys, make_resolver
+from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
 from .util import channel_kind, plan_channels, to_date
 
@@ -234,4 +235,5 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         cost=cost_config_for(db, plan) if with_cost else None,
         settings_keys=keys,
         settings_versions=versions,
+        settings_fp=settings_fingerprint(keys, versions),
     )

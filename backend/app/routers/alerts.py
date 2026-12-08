@@ -25,7 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from psycopg.types.json import Jsonb
 
-from ..calc.engine import compute
+from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db

@@ -26,7 +26,8 @@ from fastapi.responses import StreamingResponse
 from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..calc import engine, grain_edit
-from ..calc.engine import INPUT_METRICS, compute
+from ..calc.cache import cached_compute as compute
+from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
@@ -1027,14 +1028,17 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     plan = get_plan(db, pid)
     cv, src = _cv(db, payload)
     inputs = load_inputs(db, plan)
-    base = _series(compute(inputs, "week")["upper"], REQ_METRICS)
+    base_upper = compute(inputs, "week")["upper"]
+    base = _series(base_upper, REQ_METRICS)
     z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
     out = []
     for p in (payload.get("percentiles") or ["p50", "p75", "p90"])[:6]:
         if p not in z:
             continue
         mult = 1 + z[p] * cv
-        req = _series(compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"], REQ_METRICS)
+        # P50 (multiplier exactly 1) is the plan itself: reuse it (RC-3; same numbers, tested).
+        upper = base_upper if mult == 1 else compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"]
+        req = _series(upper, REQ_METRICS)
         vals = list(req.values())
         out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})

@@ -61,7 +61,8 @@ import datetime as dt
 from typing import Any, Callable
 
 from .access import mask_row
-from .calc.engine import PlanInputs, compute, shrinkage_rows_for
+from .calc.cache import cached_compute as compute, settings_fingerprint
+from .calc.engine import PlanInputs, shrinkage_rows_for
 from .calc.loader import resolver_from_versions
 from .calc.supply_model import HIRING_LIMIT_KEYS, LEAVE_KEYS, TENURE_KEY, TRAINING_KEY
 from .calc.util import pick, plan_channels, to_date, to_float, to_hhmm
@@ -200,6 +201,7 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
         overrides=dict(frozen.get("overrides") or {}),
         settings_keys=keys,
         settings_versions=versions,
+        settings_fp=settings_fingerprint(keys, versions),
     )
 
 
@@ -264,6 +266,21 @@ def _mix_overrides(base: dict, now: dict, switched: set[str]) -> dict:
     return out
 
 
+SETTINGS_DRIVERS = ("shrinkage", "attrition", "classes", "other", "model")
+
+
+def _hybrid_settings_fp(base: PlanInputs, now: PlanInputs, switched: set[str]) -> str | None:
+    """Identity of the mixed settings resolver: the base's when both sides have the same
+    settings (mixing then changes nothing), else both sides plus the settings drivers that
+    are switched (the only ones _mix_settings looks at)."""
+    if not base.settings_fp or not now.settings_fp:
+        return None
+    if base.settings_fp == now.settings_fp:
+        return base.settings_fp
+    return settings_fingerprint(["hybrid"], {"base": base.settings_fp, "now": now.settings_fp,
+                                             "switched": sorted(d for d in switched if d in SETTINGS_DRIVERS)})
+
+
 def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
     """Inputs with the ``switched`` drivers taken from ``now`` and the rest from ``base``."""
     on = switched.__contains__
@@ -292,6 +309,7 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
         holidays=now.holidays if on("model") else base.holidays,
         open_holidays=now.open_holidays if on("model") else base.open_holidays,
         overrides=_mix_overrides(base.overrides, now.overrides, switched),
+        settings_fp=_hybrid_settings_fp(base, now, switched),
     )
 
 

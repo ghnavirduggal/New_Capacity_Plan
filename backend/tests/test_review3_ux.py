@@ -191,6 +191,56 @@ def test_drift_uses_one_driver_threshold_and_sends_it(env):
     assert all(abs(r["d_req"]) < 1e-9 and abs(r["d_sup"]) < 1e-9 for r in d["rows"])   # nothing moved yet
 
 
+# ---------------------------------------------------------------------------- RC-3
+
+def _drift_core(c, pid, bid):
+    r = c.post("/api/planning/plan/drift", headers=ALICE, json={"plan_id": pid, "baseline_id": bid})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    return {k: d[k] for k in ("rows", "drivers", "totals", "explanation")}
+
+
+def test_drift_reuses_unchanged_steps_and_gives_the_same_answer(env, monkeypatch):
+    """Drift was 11 full calculations (base, 9 driver steps, now). With the content-keyed
+    cache a driver whose inputs did not change reuses the previous step; the numbers are
+    the same as with no cache at all."""
+    from app.calc import cache, engine
+
+    c = env.c
+    pid = make_plan(c, name="rc3 drift", weeks=10)
+    roster = [{"brid": f"D{i}", "role": "Agent", "ftpt_status": "FT", "production_start": "2026-06-01"} for i in range(30)]
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
+    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    bid = c.post("/api/planning/plan/baselines", headers=ALICE, json={"plan_id": pid, "name": "b"}).json()["baseline"]["id"]
+    calls = {"n": 0}
+    real = engine.compute
+
+    def counting(*a, **kw):
+        calls["n"] += 1
+        return real(*a, **kw)
+
+    monkeypatch.setattr(engine, "compute", counting)
+    cache.clear()
+    fast = _drift_core(c, pid, bid)
+    assert calls["n"] <= 3, calls            # was 11: base, (roster: masked copy), now
+    # A roster change: only the roster step (and the plan now) are new.
+    roster[0]["terminate_date"] = "2027-01-20"
+    c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster})
+    calls["n"] = 0
+    fast2 = _drift_core(c, pid, bid)
+    assert calls["n"] <= 3, calls
+    # Same answers without the cache.
+    monkeypatch.setattr(cache, "MAX_ENTRIES", 0)
+    cache.clear()
+    calls["n"] = 0
+    slow2 = _drift_core(c, pid, bid)
+    assert calls["n"] >= 10
+    assert slow2 == fast2 and fast != fast2
+    roster[0].pop("terminate_date")
+    c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster})
+    assert _drift_core(c, pid, bid) == fast
+
+
 # ---------------------------------------------------------------------------- RC-12
 
 def test_dev_user_is_only_honoured_with_sign_in_disabled(monkeypatch):

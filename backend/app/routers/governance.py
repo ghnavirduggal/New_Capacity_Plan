@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import baselines as bl
-from ..calc.engine import compute
+from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
 from ..calc.util import to_date, to_float
 from ..db import Db, get_db, jsonb
