@@ -209,8 +209,8 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
               {busy ? "Comparing…" : "Compare"}
             </button>
           </div>
-          {error ? <div className="plan-message" role="alert">{error}</div> : null}
-          {res && res.status !== "ok" ? <div className="plan-message" role="status">{res.reason}</div> : null}
+          {error ? <div className="plan-message plan-message--error" role="alert">{error}</div> : null}
+          {res && res.status !== "ok" ? <div className="plan-message plan-message--info" role="status">{res.reason}</div> : null}
           {res?.status === "ok" ? (
             <>
               <p style={{ margin: "0 0 8px" }} role="status">

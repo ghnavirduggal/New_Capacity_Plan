@@ -580,26 +580,31 @@ export default function ShrinkageClient() {
 
   return (
     <section className="section shrinkage-page">
-      <div className="tabs">
-        <div className={`tab ${activeTab === "shrink" ? "active" : ""}`} onClick={() => setActiveTab("shrink")}>
+      <div className="tabs" role="tablist" aria-label="Upload">
+        <button type="button" role="tab" aria-selected={activeTab === "shrink"} className={`tab ${activeTab === "shrink" ? "active" : ""}`}
+          onClick={() => setActiveTab("shrink")}>
           Shrinkage
-        </div>
-        <div className={`tab ${activeTab === "attrition" ? "active" : ""}`} onClick={() => setActiveTab("attrition")}>
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "attrition"} className={`tab ${activeTab === "attrition" ? "active" : ""}`}
+          onClick={() => setActiveTab("attrition")}>
           Attrition
-        </div>
+        </button>
       </div>
 
       {activeTab === "shrink" ? (
         <>
-          <div className="tabs">
+          <div className="tabs" role="tablist" aria-label="Shrinkage data">
             {SHRINK_TABS.map((tab) => (
-              <div
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeShrinkTab === tab.key}
                 key={tab.key}
                 className={`tab ${activeShrinkTab === tab.key ? "active" : ""}`}
                 onClick={() => setActiveShrinkTab(tab.key)}
               >
                 {tab.label}
-              </div>
+              </button>
             ))}
           </div>
 

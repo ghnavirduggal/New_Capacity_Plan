@@ -21,6 +21,7 @@ import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
 import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
+import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, type PendingEdits } from "../../lib/grid-edits";
 
 type PlanRecord = {
   id: number;
@@ -999,6 +1000,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // Protected from being silently clobbered when a background recompute merges
   // freshly-computed tables over local state.
   const dirtyEditableKeysRef = useRef<Set<string>>(new Set());
+  // Cells the planner changed and has not saved (RC-5/RC-6): Save sends exactly these,
+  // with the grain they were typed at; leaving with any pending asks first.
+  const [pendingEdits, setPendingEdits] = useState<PendingEdits>({});
+  const pendingEditsRef = useRef<PendingEdits>({});
+  pendingEditsRef.current = pendingEdits;
+  const pendingCount = countEdits(pendingEdits);
+  const [leavePrompt, setLeavePrompt] = useState<{ proceed: () => void } | null>(null);
+  const [leaveBusy, setLeaveBusy] = useState(false);
   const [grain, setGrain] = useState("week");
   const [intervalDate, setIntervalDate] = useState("");
   const [upperCollapsed, setUpperCollapsed] = useState(false);
@@ -1266,7 +1275,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, whatIf.lockCriticalTeams]);
-  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && grain === "week" && !isRollup && !isLocked && viewLevel === "plan";
+  const canEdit = EDITABLE_TABLES.has(activeConfig.key) && (grain === "week" || grain === "month" || grain === "day")
+    && !isRollup && !isLocked && viewLevel === "plan";
   const editableColumns = useMemo(() => {
     const cols = new Set<string>();
     filteredRows.forEach((row) => {
@@ -1818,12 +1828,19 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [computePlanTables, loadPlan, loadRollupTables, notify, rollupBa, setLoading]);
 
-  const saveAll = useCallback(async () => {
-    if (!planId || isRollup) return;
+  const saveAll = useCallback(async (): Promise<boolean> => {
+    if (!planId || isRollup) return false;
     setLoading(true);
     try {
+      // Grids: only the cells the planner changed, with the grain they were typed at
+      // (the server spreads month/day values onto weeks). Never whole grids, so a
+      // day/month view or a personal what-if can never become plan values (RC-5).
+      const bodies = saveBodies(Number(planId), grain, pendingEditsRef.current);
+      for (const body of bodies) {
+        await apiPost("/api/planning/plan/table", body);
+      }
       await Promise.all(
-        PERSIST_TABLE_KEYS.map((table) =>
+        ["emp", "bulk_files", "notes"].map((table) =>
           apiPost("/api/planning/plan/table", {
             plan_id: planId,
             name: table,
@@ -1832,14 +1849,34 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         )
       );
       dirtyEditableKeysRef.current.clear();
+      setPendingEdits({});
+      pendingEditsRef.current = {};
       setMessage("Saved.");
-      notify("success", "Plan saved.");
+      notify("success", bodies.length ? "Plan saved." : "Plan saved (no grid values changed).");
+      if (bodies.length) void computePlanTables({ force: true, wait: true });
+      return true;
     } catch (error: any) {
       notify("error", error?.message || "Could not save plan.");
+      return false;
     } finally {
       setLoading(false);
     }
-  }, [isRollup, notify, planId, setLoading, tables]);
+  }, [computePlanTables, grain, isRollup, notify, planId, setLoading, tables]);
+
+  const discardEdits = useCallback(() => {
+    dirtyEditableKeysRef.current.clear();
+    setPendingEdits({});
+    pendingEditsRef.current = {};
+  }, []);
+
+  /** Runs ``proceed`` now, or after the planner chose Save or Discard for pending edits (RC-6). */
+  const confirmLeave = useCallback((proceed: () => void) => {
+    if (countEdits(pendingEditsRef.current) === 0) {
+      proceed();
+      return;
+    }
+    setLeavePrompt({ proceed });
+  }, []);
 
   const loadCapacityRollups = useCallback(
     async (meta: PlanRecord | null) => {
@@ -2229,9 +2266,38 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [nhMessage]);
 
+  useEffect(() => {
+    if (!pendingCount) return;
+    // Closing the tab / reloading with unsaved cells: the browser asks (RC-6).
+    const onUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    // In-app links (sidebar, breadcrumbs, back): ask Save / Discard / Cancel first.
+    const onClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const a = (event.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!a || a.target === "_blank" || a.hasAttribute("download")) return;
+      const url = new URL(a.href, window.location.href);
+      if (url.origin !== window.location.origin) return;
+      if (url.pathname === window.location.pathname && url.search === window.location.search) return;
+      event.preventDefault();
+      event.stopPropagation();
+      confirmLeave(() => router.push(url.pathname + url.search + url.hash));
+    };
+    window.addEventListener("beforeunload", onUnload);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      document.removeEventListener("click", onClick, true);
+    };
+  }, [confirmLeave, pendingCount, router]);
+
   const handleFilteredChange = (rows: Array<Record<string, any>>) => {
     if (EDITABLE_TABLES.has(activeConfig.key)) {
       dirtyEditableKeysRef.current.add(activeConfig.key);
+      const edits = changedCells(filteredRows, rows, EDITABLE_METRICS[activeConfig.key]);
+      if (edits.length) setPendingEdits((prev) => addEdits(prev, activeConfig.key, edits));
     }
     if (!viewFrom || !viewTo) {
       setTables((prev) => ({ ...prev, [activeConfig.key]: rows }));
@@ -2829,7 +2895,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const handleSwitchPlan = () => {
     if (!switchPlanId) return;
     setSwitchOpen(false);
-    router.push(`/plan/${switchPlanId}`);
+    confirmLeave(() => router.push(`/plan/${switchPlanId}`));
   };
 
   const runCompare = async (g: CompareGrain, ivlDate?: string) => {
@@ -3474,24 +3540,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
           <div className="plan-nh-card">
             <h4>Weekly New Hire Plan/Actual</h4>
-            {canEdit ? (
-              <EditableTable
-                data={nhDisplayRows}
-                editableColumns={editableColumns}
-                onChange={(rows) => {
-                  if (!viewFrom || !viewTo) {
-                    setTables((prev) => ({ ...prev, nh: rows }));
-                    return;
-                  }
-                  setTables((prev) => ({
-                    ...prev,
-                    nh: mergeFilteredRows(prev.nh ?? [], rows)
-                  }));
-                }}
-              />
-            ) : (
-              <DataTable data={nhDisplayRows} emptyLabel="No new hire data available." />
-            )}
+            <DataTable data={nhDisplayRows} emptyLabel="No new hire data available." />
           </div>
         </div>
       </div>
@@ -3519,8 +3568,49 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     );
   };
 
+  const leaveDialog = leavePrompt ? (
+    <Modal className="ws-modal ws-modal-sm" role="alertdialog" onClose={() => setLeavePrompt(null)}>
+      <div className="ws-modal-header">
+        <h3>Unsaved changes</h3>
+      </div>
+      <div className="ws-modal-body">
+        <p style={{ margin: 0 }}>
+          You have unsaved changes ({pendingCount} cell{pendingCount === 1 ? "" : "s"}). Save them before you leave this view?
+        </p>
+      </div>
+      <div className="ws-modal-footer">
+        <button type="button" className="btn btn-primary" disabled={leaveBusy} autoFocus
+          onClick={async () => {
+            setLeaveBusy(true);
+            const ok = await saveAll();
+            setLeaveBusy(false);
+            if (!ok) return;
+            const next = leavePrompt.proceed;
+            setLeavePrompt(null);
+            next();
+          }}>
+          Save
+        </button>
+        <button type="button" className="btn btn-light" disabled={leaveBusy}
+          onClick={() => {
+            const next = leavePrompt.proceed;
+            discardEdits();
+            setLeavePrompt(null);
+            void computePlanTables({ silent: true });
+            next();
+          }}>
+          Discard
+        </button>
+        <button type="button" className="btn btn-light" disabled={leaveBusy} onClick={() => setLeavePrompt(null)}>
+          Cancel
+        </button>
+      </div>
+    </Modal>
+  ) : null;
+
   return (
     <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+      {leaveDialog}
       <div className="plan-detail">
         <div className="plan-header">
           <div className="plan-header-left">
@@ -3533,9 +3623,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={saveAll} disabled={isRollup || viewLevel !== "plan"}>
+            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || viewLevel !== "plan"}
+              aria-label={pendingCount ? `Save ${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"}` : "Save"}>
               <Icon name="save" size={16} title="Save" />
             </button>
+            {pendingCount ? (
+              <span className="hub-chip plan-unsaved" role="status">
+                Unsaved changes ({pendingCount})
+              </span>
+            ) : null}
             <button type="button" className="btn btn-light refresh" onClick={refreshAll}>
               <Icon name="refresh" size={16} title="Refresh" />
             </button>
@@ -3549,8 +3645,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <select className="select" aria-label="View: this plan or a roll-up" value={viewLevel}
                   onChange={(e) => {
                     const next = e.target.value as typeof viewLevel;
-                    if (next !== "plan" && grain === "interval") setGrain("day");
-                    setViewLevel(next);
+                    confirmLeave(() => {
+                      if (next !== "plan" && grain === "interval") setGrain("day");
+                      setViewLevel(next);
+                    });
                   }}>
                   <option value="plan">This plan</option>
                   {planMeta?.sub_business_area ? <option value="sba">Roll-up: {planMeta.business_area} / {planMeta.sub_business_area}</option> : null}
@@ -3570,8 +3668,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   disabled={isRollup || (g === "interval" && (isBackOffice || !intervalOptions.length || viewLevel !== "plan"))}
                   title={g === "interval" && isBackOffice ? "Back office plans have no interval view" : undefined}
                   onClick={() => {
-                    if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
-                    setGrain(g);
+                    if (g === grain) return;
+                    confirmLeave(() => {
+                      if (g === "interval" && intervalOptions.length && !intervalDate) setIntervalDate(intervalOptions[0].value);
+                      setGrain(g);
+                    });
                   }}
                 >
                   {g[0].toUpperCase() + g.slice(1)}
@@ -3638,7 +3739,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         ) : null}
 
         {isLocked ? (
-          <div className="plan-message">Plan is locked (history). Editing and extensions are disabled.</div>
+          <div className="plan-message plan-message--info">Plan is locked (history). Editing and extensions are disabled.</div>
         ) : null}
 
         {!upperCollapsed ? (
@@ -3716,7 +3817,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               key={table.key}
               type="button"
               className={`plan-tab ${activeTab === table.key ? "active" : ""}`}
-              onClick={() => setActiveTab(table.key)}
+              onClick={() => {
+                if (table.key !== activeTab) confirmLeave(() => setActiveTab(table.key));
+              }}
             >
               {table.label}
             </button>
@@ -3727,6 +3830,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-tab-title">
             <h3>{activeConfig.label}</h3>
             {activeConfig.description ? <p>{activeConfig.description}</p> : null}
+            {canEdit && grain !== "week" ? (
+              <p className="plan-grain-hint" role="note">{grain === "month" ? GRAIN_EDIT_HINT : DAY_EDIT_HINT}</p>
+            ) : null}
             {activeConfig.key === "attr" && supplyMeta.tenure ? (
               <p className="forecast-muted">
                 Attrition by tenure band is on (Settings › Attrition by tenure): each cohort leaves at its own band&apos;s rate, so
@@ -3754,7 +3860,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? 0))}
                 {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? 0))}
               </div>
-              {xskillLoading ? <div className="plan-message">Loading rebalancing preview…</div> : null}
+              {xskillLoading ? <div className="plan-message plan-message--info">Loading rebalancing preview…</div> : null}
               <div style={{ marginBottom: 12 }}>
                 <h4 style={{ margin: "8px 0" }}>Borrow / Lend Moves</h4>
                 <DataTable data={rebalanceRows} emptyLabel="No borrowing/lending moves for this scope." />
@@ -5050,7 +5156,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       ))}
                     </select>
                   </label>
-                  {!scopeOptions.length ? <div className="plan-message">No other plans in scope.</div> : null}
+                  {!scopeOptions.length ? <div className="plan-message plan-message--info">No other plans in scope.</div> : null}
                 </div>
                 <div className="ws-modal-footer">
                   <button type="button" className="btn btn-primary" onClick={handleSwitchPlan} disabled={!switchPlanId}>
@@ -5121,7 +5227,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       </select>
                     </div>
                   </div>
-                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message">No other plans or baselines to compare with.</div> : null}
+                  {!scopeOptions.length && !compareBaselines.length ? <div className="plan-message plan-message--info">No other plans or baselines to compare with.</div> : null}
                   {compareWarning ? <div className="plan-message plan-message--error">{compareWarning}</div> : null}
                 </div>
                 <div className="ws-modal-footer">

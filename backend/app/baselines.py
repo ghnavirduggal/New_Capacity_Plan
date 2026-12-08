@@ -378,6 +378,7 @@ def decompose(base_inputs: PlanInputs | None, now_inputs: PlanInputs, base_upper
         "periods": len(rows),
         "periods_short_base": sum(1 for r in rows if r["over_base"] is not None and r["over_base"] < -0.01),
         "periods_short_now": sum(1 for r in rows if r["over_now"] is not None and r["over_now"] < -0.01),
+        "threshold": DRIVER_THRESHOLD,
     }
     return {"grain": grain, "periods": periods, "rows": rows, "drivers": drivers, "totals": totals,
             "explanation": explain(totals, drivers, grain)}
@@ -387,6 +388,11 @@ def _fmt(v: float | None) -> str:
     if v is None:
         return "n/a"
     return f"{v:+.1f}"
+
+
+# A driver "moved" a figure when its average change is at least this many FTE. One value
+# for the explanation sentences and the driver bars on screen (sent as totals.threshold).
+DRIVER_THRESHOLD = 0.05
 
 
 def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
@@ -400,12 +406,12 @@ def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
     out.append(f"{unit.title()}s short of the requirement: {totals['periods_short_base']} in the baseline, "
                f"{totals['periods_short_now']} now.")
     for side, key, what in (("requirement", "avg_d_req", "FTE Required"), ("supply", "avg_d_sup", "Projected Supply")):
-        moved = sorted((d for d in drivers if abs(d.get(key) or 0.0) >= 0.05), key=lambda d: -abs(d[key]))
+        moved = sorted((d for d in drivers if abs(d.get(key) or 0.0) >= DRIVER_THRESHOLD), key=lambda d: -abs(d[key]))
         if moved:
             parts = [f"{d['label'].lower()} {_fmt(d[key])}" for d in moved[:3]]
             out.append(f"{what} change explained by: " + "; ".join(parts) + ".")
         elif drivers:
-            out.append(f"No driver moved {what} by 0.05 FTE or more on average.")
+            out.append(f"No driver moved {what} by {DRIVER_THRESHOLD:g} FTE or more on average.")
     return out
 
 

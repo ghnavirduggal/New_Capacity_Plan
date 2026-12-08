@@ -167,3 +167,25 @@ def test_role_changes_still_land_and_unchanged_roles_write_nothing(env):
     rows = su(env, "SELECT m.business_area, m.role FROM app.memberships m JOIN app.users u ON u.id = m.user_id"
                    " WHERE u.idp_subject = %s", (sub,))
     assert rows == [{"business_area": "Retail", "role": "capacity.planner"}]
+
+
+# ---------------------------------------------------------------------------- RC-7
+
+def test_drift_uses_one_driver_threshold_and_sends_it(env):
+    from app import baselines
+
+    drivers = [{"key": "roster", "label": "Roster", "avg_d_req": 0.0, "avg_d_sup": 0.03}]
+    totals = {"avg_d_req": 0.0, "avg_d_sup": 0.03, "avg_d_over": 0.03, "periods": 4, "periods_short_base": 0, "periods_short_now": 0}
+    text = " ".join(baselines.explain(totals, drivers, "week"))
+    assert f"by {baselines.DRIVER_THRESHOLD:g} FTE" in text and baselines.DRIVER_THRESHOLD == 0.05
+    # The drift payload carries the same threshold for the driver bars on screen.
+    c = env.c
+    pid = make_plan(c, name="rc7 drift", weeks=4)
+    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    b = c.post("/api/planning/plan/baselines", headers=ALICE, json={"plan_id": pid, "name": "b1"})
+    assert b.status_code == 200, b.text
+    r = c.post("/api/planning/plan/drift", headers=ALICE, json={"plan_id": pid, "baseline_id": b.json()["baseline"]["id"]})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["totals"]["threshold"] == baselines.DRIVER_THRESHOLD
+    assert all(abs(r["d_req"]) < 1e-9 and abs(r["d_sup"]) < 1e-9 for r in d["rows"])   # nothing moved yet

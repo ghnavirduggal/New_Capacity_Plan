@@ -6,6 +6,7 @@ import DataTable from "../_components/DataTable";
 import PersonName from "../_components/PersonName";
 import { useToast } from "../_components/ToastProvider";
 import Modal from "../_components/Modal";
+import { DRIVER_THRESHOLD_DEFAULT, driftTicks, isFlat } from "../../lib/drift";
 
 /* Plan governance: baselines + drift (what changed since a frozen copy of the plan)
  * and the readable change history. Both are read-only views except "Take baseline"
@@ -33,7 +34,7 @@ type Driver = { key: string; label: string; side: string; d_req: Record<string, 
 type HistoryEntry = { id: number; at: string; actor: string; actor_key: string; actor_renamed?: boolean; actor_idp_name?: string; type: string; type_label: string; summary: string; details: string[] };
 type Drift = {
   grain: "week" | "month"; rows: DriftRow[]; drivers: Driver[];
-  totals: { avg_d_req: number | null; avg_d_sup: number | null; avg_d_over: number | null; periods: number; periods_short_base: number; periods_short_now: number };
+  totals: { avg_d_req: number | null; avg_d_sup: number | null; avg_d_over: number | null; periods: number; periods_short_base: number; periods_short_now: number; threshold?: number };
   explanation: string[]; inputs: Array<{ key: string; label: string; baseline: any; now: any; change: number | null; changed: boolean }>;
   changes: HistoryEntry[]; baseline: Baseline; method: string;
 };
@@ -61,11 +62,15 @@ const reqTone = (v: number | null | undefined) => tone(v === null || v === undef
 /** Per-period change in FTE Required and Projected Supply (bars) and in Over/Under (line). */
 export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | "month" }) {
   const [active, setActive] = useState<number | null>(null);
+  if (isFlat(rows)) {
+    // Right after a baseline nothing has moved: a sentence, not an empty chart (RC-7).
+    return <p className="plan-message plan-message--info gov-no-change" role="status">No change since this baseline.</p>;
+  }
   const width = 1100, height = 260, pad = { top: 14, right: 12, bottom: 28, left: 46 };
   const plotW = width - pad.left - pad.right, plotH = height - pad.top - pad.bottom;
   const vals = rows.flatMap((r) => [r.d_req, r.d_sup, r.d_over]).filter((v) => Number.isFinite(v));
   const max = Math.max(1, ...vals.map((v) => Math.abs(v)));
-  const lo = Math.min(0, ...vals) < 0 ? -max : 0, hi = Math.max(0, ...vals) > 0 ? max : 0.0001;
+  const lo = Math.min(0, ...vals) < 0 ? -max : 0, hi = Math.max(0, ...vals) > 0 ? max : (lo < 0 ? 0 : 1);
   const y = (v: number) => pad.top + ((hi - v) / (hi - lo || 1)) * plotH;
   const step = rows.length ? plotW / rows.length : plotW;
   const bw = Math.max(2, Math.min(14, step * 0.32));
@@ -89,7 +94,7 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
       <svg viewBox={`0 0 ${width} ${height}`} role="img" tabIndex={0} onKeyDown={onKey} onBlur={() => setActive(null)}
         aria-label={`Change since the baseline per ${grain}: use the left and right arrow keys to read each ${grain}.`}
         onMouseLeave={() => setActive(null)}>
-        {[lo, lo / 2, 0, hi / 2, hi].filter((t, i, arr) => arr.indexOf(t) === i && Math.abs(t) > 1e-9 || t === 0).map((t) => (
+        {driftTicks(lo, hi).map((t) => (
           <g key={t}>
             <line className={t === 0 ? "gov-zero" : "sd-grid"} x1={pad.left} x2={width - pad.right} y1={y(t)} y2={y(t)} />
             <text className="sd-axis" x={pad.left - 6} y={y(t) + 4} textAnchor="end">{fmt(t, true, 0)}</text>
@@ -118,8 +123,8 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
   );
 }
 
-function DriverBars({ drivers, field, title }: { drivers: Driver[]; field: "avg_d_req" | "avg_d_sup"; title: string }) {
-  const items = drivers.filter((d) => Math.abs(d[field] ?? 0) >= 0.005);
+function DriverBars({ drivers, field, title, threshold }: { drivers: Driver[]; field: "avg_d_req" | "avg_d_sup"; title: string; threshold: number }) {
+  const items = drivers.filter((d) => Math.abs(d[field] ?? 0) >= threshold);
   const max = Math.max(0.01, ...items.map((d) => Math.abs(d[field] ?? 0)));
   const total = drivers.reduce((s, d) => s + (d[field] ?? 0), 0);
   const t = field === "avg_d_req" ? reqTone : tone;
@@ -142,7 +147,7 @@ function DriverBars({ drivers, field, title }: { drivers: Driver[]; field: "avg_
             );
           })}
         </ul>
-      ) : <p className="forecast-muted">No driver moved this by 0.01 FTE or more.</p>}
+      ) : <p className="forecast-muted">No driver moved this by {threshold} FTE or more.</p>}
     </div>
   );
 }
@@ -305,7 +310,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             </table>
           </div>
         ) : (
-          <p className="plan-message">No baselines yet. {canTake && !isLocked ? "Take one below, or approve the plan." : "One is taken when the plan is approved."}</p>
+          <p className="plan-message plan-message--info">No baselines yet. {canTake && !isLocked ? "Take one below, or approve the plan." : "One is taken when the plan is approved."}</p>
         )}
         {canTake && !isLocked ? (
           <form className="gov-take" onSubmit={(e) => { e.preventDefault(); void take(); }}>
@@ -350,9 +355,9 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             </div>
           </div>
         </div>
-        {isLocked ? <p className="plan-message">This plan is locked (history); drift is shown for current and draft plans.</p> : null}
+        {isLocked ? <p className="plan-message plan-message--info">This plan is locked (history); drift is shown for current and draft plans.</p> : null}
         {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
-        {busy ? <p className="plan-message" role="status">Calculating drift…</p> : null}
+        {busy ? <p className="plan-message plan-message--info" role="status">Calculating drift…</p> : null}
         {drift && !busy ? (
           <>
             <div className="gov-kpis" role="list">
@@ -369,8 +374,8 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             )}
             <h5 className="gov-sub">What changed: change attributed to each driver</h5>
             <div className="gov-driver-grid">
-              <DriverBars drivers={drift.drivers} field="avg_d_req" title="FTE Required" />
-              <DriverBars drivers={drift.drivers} field="avg_d_sup" title="Projected Supply" />
+              <DriverBars drivers={drift.drivers} field="avg_d_req" title="FTE Required" threshold={drift.totals?.threshold ?? DRIVER_THRESHOLD_DEFAULT} />
+              <DriverBars drivers={drift.drivers} field="avg_d_sup" title="Projected Supply" threshold={drift.totals?.threshold ?? DRIVER_THRESHOLD_DEFAULT} />
             </div>
             <details className="gov-details">
               <summary>Driver table and method</summary>
@@ -465,7 +470,7 @@ export function HistoryPanel({ planId }: { planId: number }) {
         {data?.pii_hidden ? " You have view-only access to this business area: employees are numbered and only the roster fields the calculation uses (and any your tenant administrator made visible) are shown." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
-      {data ? <HistoryList entries={data.entries} empty="No changes match these filters." /> : <p className="plan-message" role="status">Loading history…</p>}
+      {data ? <HistoryList entries={data.entries} empty="No changes match these filters." /> : <p className="plan-message plan-message--info" role="status">Loading history…</p>}
     </div>
   );
 }

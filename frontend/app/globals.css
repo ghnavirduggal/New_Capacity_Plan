@@ -2090,6 +2090,7 @@ summary:focus-visible,
 
 .tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   border-bottom: 1px solid var(--border);
   margin-bottom: 12px;
@@ -2098,9 +2099,25 @@ summary:focus-visible,
 .tab {
   padding: 8px 12px;
   border-radius: 10px 10px 0 0;
+  font: inherit;
   font-size: 14px;
-  color: var(--muted);
+  /* Darker than --muted: the page background is tinted, and --muted is 4.44:1 on it (RC-9). */
+  color: #556274;
+  background: none;
+  border: 1px solid transparent;
+  border-bottom: none;
   cursor: pointer;
+}
+
+html[data-theme="dark"] .tab:not(.active) {
+  color: var(--muted);
+}
+
+/* A fieldset is as wide as its content by default (min-inline-size: min-content), so a
+   two-column form inside one pushed the page sideways on a phone (RC-8). */
+fieldset {
+  min-inline-size: 0;
+  min-width: 0;
 }
 
 .tab.active {
@@ -3535,6 +3552,25 @@ summary:focus-visible,
 
 .plan-message--error {
   color: #dc2626;
+}
+
+/* Neutral notes ("Loading...", "No baselines yet") are not success messages (RC-9). */
+.plan-message--info {
+  color: #475569;
+}
+
+/* Pending grid edits and the month/day editing rule (RC-5, RC-6). */
+.plan-unsaved {
+  background: #fef3c7;
+  color: #78350f;
+  border: 1px solid #f59e0b;
+  font-weight: 600;
+}
+
+.plan-grain-hint {
+  font-size: 13px;
+  color: #475569;
+  margin: 4px 0 0;
 }
 
 .plan-toggle {
@@ -5815,6 +5851,11 @@ html[data-theme="dark"] .user-email { opacity: 1; }
 html[data-theme="dark"] .ws-caption { color: var(--muted); }
 html[data-theme="dark"] .seg button.active { color: #0b1220; }
 html[data-theme="dark"] .budget-message { color: #4ade80; }
+html[data-theme="dark"] .plan-message { color: #4ade80; }
+html[data-theme="dark"] .plan-message--error { color: #f87171; }
+html[data-theme="dark"] .plan-message--info,
+html[data-theme="dark"] .plan-grain-hint { color: #cbd5e1; }
+html[data-theme="dark"] .plan-unsaved { background: #422006; color: #fde68a; border-color: #b45309; }
 html[data-theme="dark"] .budget-message--warn { color: #fbbf24; }
 html[data-theme="dark"] .help-root a:not(.btn) { color: #7aa7ff; }
 html[data-theme="dark"] .plan-toolbar-meta { color: var(--muted); }
