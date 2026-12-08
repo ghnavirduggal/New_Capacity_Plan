@@ -192,6 +192,10 @@ users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification
 * **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
   (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
   notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
+  One exception, read-only and aggregated (migration 015): `app.site_training_load` (SECURITY DEFINER, owner-only
+  SELECT policy on `nh_classes` rows) returns trainees and classes in training per site and week over every
+  business area of the caller's tenant, for planners only, so the optimiser does not over-book a site's trainers;
+  no names, plans or business areas leave it.
 * **Known residual risk.** Code able to run arbitrary SQL as `capacity_app` could call
   `begin_request` with another identity. Mitigations: parameterised queries only (Bandit-checked),
   no dynamic SQL from input, code review, and the DB audit trail. The next hardening step is a
@@ -317,23 +321,35 @@ One mixed-integer programme over every current plan of a business area (optional
 from this week to each plan's end, in the reporting currency. Decisions per plan and week: starters in new-hire classes
 (integer, with a class count for min/max size and the minimum weeks between starts; no start before today + recruiting
 lead time or in blackout weeks), overtime FTE (≤ (max overtime % × contracted hours − planned overtime) ÷ FT hours, as
-close-the-gap), agency FTE (from the agency lead time on), FTE lent from a team with spare (supply − required) to a team
-in the same cross-skill group (setting `cross_skill_group`; blank = same channel), at most Max Lend % of the spare, never
+close-the-gap), agency FTE (from the agency lead time on), FTE lent from a team with spare (supply − required) to a compatible team
+(same channel AND same site by default; teams sharing a `cross_skill_group` setting are compatible across sites and
+countries; the run option `allow_cross_site_lending` drops the site from the default), at most Max Lend % of the spare, never
 from Locked Critical Teams, delivering Cross-Skill Efficiency %, and unmet FTE-weeks. Coverage per plan and week:
 Σ starters × keep(start, week) + overtime + agency + efficiency × borrowed + unmet ≥ coverage target × required − supply,
 where keep is the hiring solver's own figure (throughput, attrition from production, ramp-up; `_hiring_context.coefs`,
 equal to `keep` by test), so hires persist and erode. A starter costs cost per hire + trainee pay (training weeks +
 training pass rate × nesting weeks) + salary × keep to the plan end, as close-the-gap prices a class. Trainer capacity /
-classroom seats (the lower) and concurrent classes are shared by the plans at one site, counting existing classes.
+classroom seats (the lower) and concurrent classes are shared by the plans at one site, counting the classes of EVERY
+current plan at the site in any business area through `app.site_training_load(sites, from, to)` (migration 015: SECURITY
+DEFINER, `search_path` pinned, planners/admins only (42501), always the caller's tenant; returns only site, week,
+trainees and classes in training; an owner-only SELECT policy on `plan_tables` rows named `nh_classes` lets it read them).
+An optional `loan_cost_per_fte_week` prices each FTE-week lent (paid by the borrower, in the Lending line).
 Objective: lever costs + penalty × unmet (default far above any lever, so infeasible weeks are reported with their
 binding constraints; or a priced penalty per FTE-week). HiGHS runs with a time limit (default 5 s) and a 0.1% relative
-gap and returns the best solution found with its gap. The comparison is the sum over plans of close-the-gap's blend
-with the same target and levers. Run is read-only (no writes, approval unchanged) and limited to planners/admins of
+gap and returns the best solution found with its gap and a note when the limit was reached; the whole run has a budget of
+the time limit + 10 s for loading, loans are indexed by receiver/donor week, at most 10 donors per receiver-week are
+considered and models above 200,000 decisions are refused (422). Run loads all inputs in one short transaction and
+returns the connection before solving; one run per person at a time (429). The comparison is the sum over plans of
+close-the-gap's blend with the same target and levers; in priced-unmet mode the blend may also leave a week short at the
+same penalty (`close_gap(..., unmet_penalty=)`) and both totals include penalty × unmet FTE-weeks; in cover-all mode the
+saving is null (with a note) when the two cover different FTE-weeks. Run is read-only (no writes, approval unchanged) and limited to planners/admins of
 the business area (403; viewers and recruiters never see it). Apply (planner rights in every plan, else 403) appends
-tentative classes (`source_system_id = ba-optimiser`) and, if asked, adds the overtime hours to the plan's
-`Overtime Hours (#)` input; that is an edit, so submitted / approved plans return to Draft. Agency and loans have no
-input row and stay recommendations. No new table or migration; `cross_skill_group` is an ordinary effective-dated
-setting under the existing `datasets` RLS. Engine results are unchanged (the optimiser only reads them).
+tentative classes (`source_system_id = ba-optimiser`, training/nesting weeks from the plan's settings) and, if asked, adds
+the overtime hours to the plan's `Overtime Hours (#)` input; that is an edit, so submitted / approved plans return to
+Draft. Each plan in a run carries a `version` (hash of the plan's `updated_at` and its input tables' latest `updated_at`
+and count); Apply locks the plans and refuses with 409 if any version changed, so a run is applied once; nothing to write
+→ 422; levers must be JSON booleans. Agency and loans have no input row and stay recommendations. `cross_skill_group` is
+an ordinary effective-dated setting under the existing `datasets` RLS. Engine results are unchanged (the optimiser only reads them).
 
 **Projected Service Level** (one row; Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per
 week from projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents)
@@ -353,10 +369,14 @@ Validated on save (422 with reasons). Erlang A is the M/M/N+M queue (exponential
 SL = answered within T ÷ offered, ASA of answered calls and occupancy of answered work, computed in log space from
 Erlang B and the incomplete gamma function (series / continued fraction) with a Gauss–Legendre integral for ASA, so
 10,000 agents and very long patience are stable. Required agents = smallest N meeting the SL target and the abandon
-ceiling within the occupancy cap (gallop + bisection; never above Erlang C without a ceiling). It replaces Erlang C in
+ceiling within the occupancy cap (first guess = the last answer for the same targets scaled by traffic, else Erlang C's; gallop + bisection; evaluations
+memoised, ASA skipped where not shown). It is usually below Erlang C but can exceed it when patience is shorter than
+the SL threshold, because abandons before the threshold count as misses (SL = answered within T ÷ all offered; e.g.
+100 calls/30 min, AHT 120 s, 95% in 60 s, patience 5 s: C 10, A 11). It replaces Erlang C in
 the interval requirement, Projected Service Level / ASA and the interval view; two rows are added only when it is on
 (Projected Abandon %, Abandon % at Required; contact-weighted, rates not summed in roll-ups) and `meta.queue_model`
-lists the channels/weeks it applies to. Off = byte-identical output (tested against the previous engine). Settings
+lists the channels/weeks it applies to. Off = byte-identical output (tested against the previous engine). Multi-channel plans keep each channel's queue in
+the interval slot (`_queues`): the interval view blends SL by contacts and shows abandon rows per Erlang A channel. Settings
 are part of the calculation cache key through the settings-version fingerprint. Outbound keeps its dialler model.
 
 ### 6.3 Hiring results and alerts
@@ -403,13 +423,17 @@ nothing. API: `GET/POST /api/deflection/initiatives`, `POST /api/deflection/init
 422 with every reason from `calc/deflection.validate`), `POST /api/deflection/preview` (read-only ramp curve) and
 `GET /api/planning/plan/deflection` (summary card; cost only for planners/admins of the plan's business area). Changes are
 written to the activity feed with the business area as scope. Like a Settings change, they are reference data: they do not
-reopen approved plans.
+reopen approved plans. Save and delete take a tenant-scoped transaction advisory lock before reading the business area's
+list (the list is written back whole, so concurrent saves would otherwise lose one), and each save stamps a `version`;
+an edit or delete sent with an out-of-date `version` is refused with 409. Start and end dates are bounded to
+2000-01-01…2100-12-31 (422).
 
 **Maths** (`backend/app/calc/deflection.py`, `engine.py`). rate_i(day) = target_i × ramp(t), t = days since start ÷ (ramp
 weeks × 7) capped at 1, ramp = t (linear) or 3t² − 2t³ (S-curve); 0 before the start and after the end date. Initiatives on
 one channel combine as 1 − Π(1 − rate_i); for channel shift each is credited combined × rate_i ÷ Σ rate_j. The combined rate
 multiplies the **forecast** only (volume, billable hours, transactions, or FTE demand) per day before the requirement is
-calculated, so every grain (interval, day, week, month) agrees; never actuals, tactical forecasts or days before the current
+calculated (multi-channel Billable Hours / FTE Based / Transaction plans: Σ_channel share_c × rate_c, share = the channel's
+share of the week's uploaded billable work, equal shares when the week has typed values only), so every grain (interval, day, week, month) agrees; never actuals, tactical forecasts or days before the current
 week. Shifted contacts (source channel forecast in the target plan's scope × attributed rate × shift %) are merged into the
 target channel's forecast rows (same interval/day/week/month row, else a new day row) at that row's AHT unless the initiative
 gives one (volume-weighted). FTE Saved by Deflection = requirement of the same inputs without any initiative − requirement

@@ -984,7 +984,7 @@ export default function SettingsClient({
           </div>
           <div className="forecast-muted" style={{ fontSize: 12 }}>
             {isA
-              ? `${label}: staffing assumes customers hang up after the patience below, so fewer agents meet the SL target; plans show Projected Abandon %.`
+              ? `${label}: staffing assumes customers hang up after the patience below, so usually fewer agents meet the SL target; plans show Projected Abandon %.`
               : "Erlang C (default): customers wait as long as it takes. Choose Erlang A to include customers hanging up."}
           </div>
         </div>
@@ -1002,6 +1002,12 @@ export default function SettingsClient({
               <div id={tipId} className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
                 {settings[k.patience] > 0 ? "Average abandon time ÷ abandon rate, from your ACD." : "Must be more than 0 seconds."}
               </div>
+              {settings[k.patience] > 0 && settings[k.patience] < settings.slSeconds ? (
+                <div role="note" className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
+                  Patience is shorter than the service level threshold ({settings.slSeconds} s): customers who leave before it
+                  count as not answered, so Erlang A may need more agents than Erlang C.
+                </div>
+              ) : null}
             </div>
             {numField(k.abandon, "Max abandon %", { step: 0.5, min: 0, max: 99, hint: "optional ceiling; 0 = no abandon target" })}
           </>
