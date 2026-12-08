@@ -1,0 +1,169 @@
+"""Regression tests for the round-3 UX / robustness / performance review (RC-*),
+end to end against PostgreSQL with RLS."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import os
+import time
+from types import SimpleNamespace
+
+import jwt
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+
+from app.config import Settings
+from app.db import create_pool
+from app.main import create_app
+from tests.pg import create_database
+from tests.test_api_db import ISSUER, KEY
+
+SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
+
+
+def tok(sub, roles, tid="org-a"):
+    now = int(time.time())
+    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+              "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}
+    return {"Authorization": f"Bearer {jwt.encode(claims, KEY, algorithm='RS256', headers={'kid': 'k'})}"}
+
+
+DAVE = tok("ux-dave", ["capacity.admin"])
+ALICE = tok("ux-alice", ["capacity.planner@Retail"])
+BOB = tok("ux-bob", ["capacity.viewer@Retail"])
+
+
+@pytest.fixture(scope="module")
+def env(admin_dsn):
+    dsns = create_database(admin_dsn, {"org-a": "Org A"})
+    settings = Settings(env="development", oidc_issuer=ISSUER, oidc_audience="capacity-api",
+                        oidc_jwks_url="https://idp.example.test/jwks", allowed_hosts=["testserver"],
+                        rate_limit_per_minute=100000, tenant_claim="tid", secrets_key=SECRET_KEY)
+    pool = create_pool(dsns["app"], 6)
+    pool.wait()
+    app = create_app(settings, pool=pool)
+    app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=lambda _t: SimpleNamespace(key=KEY.public_key()))
+    with TestClient(app, raise_server_exceptions=False) as c:
+        for who in (DAVE, ALICE, BOB):
+            assert c.get("/api/user", headers=who).status_code == 200      # first sign-in
+        yield SimpleNamespace(c=c, pool=pool, su=dsns["su"], app_dsn=dsns["app"])
+    pool.close()
+
+
+def su(env, sql, params=()):
+    with psycopg.connect(env.su, row_factory=dict_row) as conn:
+        cur = conn.execute(sql, params)
+        return cur.fetchall() if cur.description else None
+
+
+def monday(d: dt.date) -> dt.date:
+    return d - dt.timedelta(days=d.weekday())
+
+
+def make_plan(c, headers=ALICE, name="UX plan", weeks=8, start="2027-01-04", ptype="FTE Demand Based", **extra):
+    s = dt.date.fromisoformat(start)
+    body = {"business_area": "Retail", "sub_business_area": "Cards", "channels": ["Back Office"], "plan_name": name,
+            "plan_type": ptype, "start_week": start, "end_week": (s + dt.timedelta(weeks=weeks - 1)).isoformat(),
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "is_current": False, "location": "UK", "site": "Glasgow", **extra}
+    r = c.post("/api/planning/plan", json=body, headers=headers)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+# ---------------------------------------------------------------------------- RC-10
+
+@pytest.mark.parametrize("scope", ["x", 1, True, ["a"]])
+def test_demand_preview_rejects_a_non_object_scope(env, scope):
+    r = env.c.post("/api/demand/preview", headers=ALICE, json={"scope": scope, "rows": []})
+    assert r.status_code == 422, r.text
+    assert "scope must be an object" in r.text
+
+
+def test_demand_preview_still_works_with_an_object_scope(env):
+    r = env.c.post("/api/demand/preview", headers=ALICE, json={"scope": {"channel": "Voice"},
+                                                                   "rows": [{"date": "2027-01-04", "productive_fte": 5}]})
+    assert r.status_code == 200, r.text
+
+
+# ---------------------------------------------------------------------------- RC-11
+
+def test_plans_span_at_most_156_week_columns(env):
+    c = env.c
+    start = dt.date(2027, 1, 4)
+    ok = {"business_area": "Retail", "plan_name": "156 weeks", "plan_type": "FTE Demand Based", "is_current": False,
+          "start_week": start.isoformat(), "end_week": (start + dt.timedelta(weeks=155)).isoformat()}
+    assert c.post("/api/planning/plan", headers=ALICE, json=ok).status_code == 200
+    too_long = {**ok, "plan_name": "157 weeks", "end_week": (start + dt.timedelta(weeks=156)).isoformat()}
+    r = c.post("/api/planning/plan", headers=ALICE, json=too_long)
+    assert r.status_code == 422 and "156 weeks" in r.text
+
+
+def test_extend_cannot_go_past_156_weeks(env):
+    c = env.c
+    pid = make_plan(c, name="extend me", weeks=150)
+    r = c.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 7})   # 157 columns
+    assert r.status_code == 422 and "156 weeks" in r.text
+    r = c.post("/api/planning/plan/extend", headers=ALICE, json={"plan_id": pid, "weeks": 6})   # exactly 156
+    assert r.status_code == 200, r.text
+    plan = c.get(f"/api/planning/plan?plan_id={pid}", headers=ALICE).json()["plan"]
+    cols = (dt.date.fromisoformat(str(plan["end_week"])[:10]) - dt.date.fromisoformat(str(plan["start_week"])[:10])).days // 7 + 1
+    assert cols == 156
+
+
+# ---------------------------------------------------------------------------- RC-2
+
+def _begin(conn, sub, roles):
+    return conn.execute("SELECT * FROM app.begin_request(%s, %s, 'org-a', %s, %s, %s)",
+                        (ISSUER, sub, sub.title(), f"{sub}@example.test", roles)).fetchone()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_long_request_does_not_block_the_same_persons_other_requests(env, stale):
+    """Two connections, one identity. A starts a request (begin_request) and keeps its
+    transaction open, as a 60-second PDF does; B's begin_request must not wait for A,
+    both when last_seen_at is fresh and when A is the request that refreshed it."""
+    sub, roles = "ux-dave", ["capacity.admin"]
+    if stale:
+        su(env, "UPDATE app.users SET last_seen_at = now() - interval '1 hour' WHERE idp_subject = %s", (sub,))
+    a = psycopg.connect(env.app_dsn)
+    b = psycopg.connect(env.app_dsn)
+    try:
+        _begin(a, sub, roles)                       # A: transaction stays open
+        if stale:   # A really holds the users row (it refreshed last_seen_at)
+            assert su(env, "SELECT last_seen_at > now() - interval '1 minute' AS fresh FROM app.users"
+                           " WHERE idp_subject = %s", (sub,)) == [{"fresh": False}]   # not committed yet
+        b.execute("SET lock_timeout = '1s'")
+        t0 = time.monotonic()
+        _begin(b, sub, roles)                       # red: blocked until A commits (lock_timeout)
+        assert time.monotonic() - t0 < 1.0
+        b.execute("SELECT count(*) FROM app.plans").fetchone()   # and B can do its work
+        b.commit()
+        a.commit()
+    finally:
+        a.close()
+        b.close()
+    seen = su(env, "SELECT last_seen_at > now() - interval '1 minute' AS fresh FROM app.users WHERE idp_subject = %s", (sub,))
+    assert seen == [{"fresh": True}]                # the refresh still happened (by A)
+
+
+def test_role_changes_still_land_and_unchanged_roles_write_nothing(env):
+    sub = "ux-roles"
+    conn = psycopg.connect(env.app_dsn)
+    try:
+        _begin(conn, sub, ["capacity.viewer@Retail"])
+        conn.commit()
+        before = su(env, "SELECT count(*) AS n FROM app.audit_log WHERE table_name = 'memberships'")[0]["n"]
+        for _ in range(20):
+            _begin(conn, sub, ["capacity.viewer@Retail"])
+            conn.commit()
+        assert su(env, "SELECT count(*) AS n FROM app.audit_log WHERE table_name = 'memberships'")[0]["n"] == before
+        _begin(conn, sub, ["capacity.planner@Retail"])
+        conn.commit()
+    finally:
+        conn.close()
+    rows = su(env, "SELECT m.business_area, m.role FROM app.memberships m JOIN app.users u ON u.id = m.user_id"
+                   " WHERE u.idp_subject = %s", (sub,))
+    assert rows == [{"business_area": "Retail", "role": "capacity.planner"}]

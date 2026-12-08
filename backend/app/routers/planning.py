@@ -197,6 +197,16 @@ def _confirm_demote(db: Db, data: dict, scope: tuple, keep_id: int | None = None
     })
 
 
+MAX_PLAN_WEEKS = 156
+
+
+def _check_span(start: dt.date, end: dt.date) -> None:
+    """Start and end weeks are both included, so a plan has (end - start) / 7 + 1 week
+    columns (the default 52-week plan is start + 51 weeks). RC-11."""
+    if (end - start).days // 7 + 1 > MAX_PLAN_WEEKS:
+        raise HTTPException(422, f"Plans can span at most {MAX_PLAN_WEEKS} weeks")
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -216,8 +226,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     start, end = monday(start), monday(end)
     if end < start:
         raise HTTPException(422, "end_week must be on or after start_week")
-    if (end - start).days > 156 * 7:
-        raise HTTPException(422, "Plans can span at most 156 weeks")
+    _check_span(start, end)
     channels = data.get("channels") if isinstance(data.get("channels"), list) else None
     if channels is None and isinstance(data.get("channel"), list):
         channels = data.get("channel")
@@ -342,8 +351,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
         raise HTTPException(422, "weeks must be between 1 and 104")
     plan = get_plan(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
-    if (end - to_date(plan["start_week"])).days > 156 * 7:
-        raise HTTPException(422, "Plans can span at most 156 weeks")
+    _check_span(to_date(plan["start_week"]), end)
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
     db.activity(f"extended plan by {weeks} weeks", "plan", pid,
                 {"changes": [{"field": "end_week", "label": "End week", "old": str(plan["end_week"]), "new": end.isoformat()}]})

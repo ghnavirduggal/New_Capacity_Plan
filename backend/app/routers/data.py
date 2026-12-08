@@ -743,7 +743,10 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 @router.post("/api/demand/preview")
 def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict:
-    ch = text((payload.get("scope") or {}).get("channel")) or "Voice"
+    scope = payload.get("scope") or {}
+    if not isinstance(scope, dict):
+        raise HTTPException(422, "scope must be an object")
+    ch = text(scope.get("channel")) or "Voice"
     ds_ = payload.get("default_shrinkage_pct")
     try:
         ds_ = None if ds_ in (None, "") else float(ds_)

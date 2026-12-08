@@ -184,7 +184,10 @@ users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification
   the source of truth. Business areas are matched ignoring case and surrounding spaces everywhere
   (`app.has_ba_role`, datasets, costs, data quality, notifications, API checks). It also keeps the
   identity provider's name (`users.idp_name`) next to the self-chosen display name. It then sets
-  transaction-local `app.user_id` / `app.tenant_id`.
+  transaction-local `app.user_id` / `app.tenant_id`. It never waits for a row lock held by the same
+  person's other requests (migration 014: the `last_seen_at` refresh, at most once a minute, uses
+  `FOR UPDATE SKIP LOCKED`), so one slow request (PDF pack, drift) does not freeze the person's other
+  tabs.
 * **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
   (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
   notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
