@@ -35,6 +35,9 @@ from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
 from ..store import (
+    COLLEAGUE,
+    people,
+    person,
     PLAN_COLUMNS,
     PLAN_TYPES,
     as_rows,
@@ -472,15 +475,21 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
     if plan_id is not None:
         get_plan(db, plan_id)
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
             " u.id::text AS actor_key FROM app.activity a JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id=%s"
             " ORDER BY a.at DESC LIMIT %s", (plan_id, limit))
     else:
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, COALESCE(NULLIF(u.display_name,''), u.email) AS actor,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
             " u.id::text AS actor_key, p.plan_name FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
             " LEFT JOIN app.plans p ON p.id = a.plan_id ORDER BY a.at DESC LIMIT %s", (limit,))
-    return {"rows": [clean({**r, "created_at": r["at"], "ts": r["at"]}) for r in rows]}
+    out = []
+    for r in rows:
+        # Current name (never an e-mail), with a "renamed" marker when it differs from the IdP's (RA-9).
+        who = person(r.pop("display_name"), r.pop("idp_name"))
+        out.append(clean({**r, "actor": who["name"], "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"],
+                          "created_at": r["at"], "ts": r["at"]}))
+    return {"rows": out}
 
 
 # ---------------------------------------------------------------------------
@@ -749,10 +758,34 @@ def _scenarios(db: Db, pid: int) -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
+def _actor_name(db: Db) -> str:
+    """Name stored next to a user id in history entries (the identity provider's name, never
+    an e-mail); screens show the user's current name resolved from the id (RA-9)."""
+    return db.principal.name or ""
+
+
+def _with_people(db: Db, entries: list[dict], id_key: str, name_key: str, show_email: bool = False) -> list[dict]:
+    """Resolve ``id_key`` user ids to the current name (+ renamed marker) at read time.
+    Legacy entries without an id keep their stored name, but never show an e-mail."""
+    who = people(db, [e.get(id_key) for e in entries if isinstance(e, dict)], show_email)
+    out = []
+    for e in entries:
+        if not isinstance(e, dict):
+            out.append(e)
+            continue
+        p = who.get(str(e.get(id_key) or ""))
+        if p:
+            e = {**e, name_key: p["name"], f"{name_key}_renamed": p["renamed"], f"{name_key}_idp_name": p["idp_name"]}
+        elif "@" in str(e.get(name_key) or "") and not show_email:
+            e = {**e, name_key: COLLEAGUE}
+        out.append(e)
+    return out
+
+
 @router.get("/api/planning/plan/scenarios")
 def list_scenarios(plan_id: int, db: Db = Depends(get_db)) -> dict:
     get_plan(db, plan_id)
-    return {"scenarios": _scenarios(db, plan_id)}
+    return {"scenarios": _with_people(db, _scenarios(db, plan_id), "created_by_id", "created_by")}
 
 
 @router.post("/api/planning/plan/scenarios")
@@ -764,7 +797,7 @@ def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         raise HTTPException(422, "name is required")
     rows = [s for s in _scenarios(db, pid) if s.get("name") != name]
     rows.append({"scenario_id": uuid.uuid4().hex[:12], "name": name, "note": text(payload.get("note"), 500),
-                 "overrides": _clean_whatif(payload.get("overrides")), "created_by": db.principal.name or db.principal.email,
+                 "overrides": _clean_whatif(payload.get("overrides")), "created_by": _actor_name(db), "created_by_id": db.user_id,
                  "updated_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
     save_table(db, pid, "scenarios", rows[-50:])
     db.activity(f"saved scenario '{name}'", "scenario", pid, {"name": name})
@@ -1106,7 +1139,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
                                    "grads_needed": grads, "billable_hc": 0, "training_weeks": tw, "nesting_weeks": nw,
                                    "induction_start": "", "training_start": start.isoformat(), "training_end": "",
                                    "nesting_start": "", "nesting_end": "", "production_start": "",
-                                   "created_by": db.principal.name or db.principal.email,
+                                   "created_by": _actor_name(db), "created_by_id": db.user_id,
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
     save_table(db, pid, "nh_classes", classes)
     db.activity("applied hiring plan", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
@@ -1159,7 +1192,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}])[0]
-    row["created_by"] = db.principal.name or db.principal.email
+    row["created_by"], row["created_by_id"] = _actor_name(db), db.user_id
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     classes.append(row)
     save_table(db, pid, "nh_classes", classes)
@@ -1216,16 +1249,24 @@ def _reopen_if_signed_off(db: Db, pid: int, change: str) -> None:
         return
     label = "approval" if prev == "approved" else "submission"
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    actor = db.principal.name or db.principal.email
+    actor = _actor_name(db)
     note = f"edited after {label} → draft ({change})"
-    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "ts": now, "note": note}
-    st = {**st, "status": "draft", "actor": actor, "ts": now, "note": note,
+    entry = {"action": "edited", "status": "draft", "from": prev, "actor": actor, "actor_id": db.user_id, "ts": now, "note": note}
+    st = {**st, "status": "draft", "actor": actor, "actor_id": db.user_id, "ts": now, "note": note,
           "history": (st.get("history") or [])[-99:] + [entry]}
     submitter = st.pop("submitted_by", None)
     save_table(db, pid, "approval", st)
     db.activity(f"edited after {label} → draft", "approval", pid, {"from": prev, "change": change[:200]})
     if prev == "approved":
         notify.plan_event(db, db.settings, get_plan(db, pid), "edited", submitted_by=submitter, change=change)
+
+
+def _approval_out(db: Db, st: dict, pid: int) -> dict:
+    """Approval state with each actor resolved from their user id to their current name."""
+    show_email = _can_write_plan(db, int(pid))
+    hist = _with_people(db, list(st.get("history") or []), "actor_id", "actor", show_email)
+    top = _with_people(db, [st], "actor_id", "actor", show_email)[0]
+    return {**top, "history": hist}
 
 
 def _actions(state: dict, db: Db, plan: dict) -> list[str]:
@@ -1249,7 +1290,7 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
 def get_approval(plan_id: int, db: Db = Depends(get_db)) -> dict:
     plan = get_plan(db, plan_id)
     st = _approval(db, plan_id)
-    return {**st, "available_actions": _actions(st, db, plan)}
+    return {**_approval_out(db, st, plan_id), "available_actions": _actions(st, db, plan)}
 
 
 @router.post("/api/planning/plan/approval")
@@ -1265,9 +1306,9 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     entry_from = st.get("status", "draft")
     new_status = TRANSITIONS[entry_from][action]
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    entry = {"action": action, "status": new_status, "actor": db.principal.name or db.principal.email, "ts": now,
+    entry = {"action": action, "status": new_status, "actor": _actor_name(db), "actor_id": db.user_id, "ts": now,
              "note": text(payload.get("note"), 500)}
-    st = {**st, "status": new_status, "actor": entry["actor"], "ts": now, "note": entry["note"],
+    st = {**st, "status": new_status, "actor": entry["actor"], "actor_id": db.user_id, "ts": now, "note": entry["note"],
           "history": (st.get("history") or [])[-99:] + [entry]}
     if action == "submit":
         st["submitted_by"] = db.user_id
@@ -1280,7 +1321,7 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
         take_baseline(db, plan, name=f"Approved {now[:10]}", kind="approval", note=entry["note"])
     # Queued in a savepoint: a notification problem never undoes the approval action.
     notify.plan_event(db, db.settings, plan, action, entry["note"], submitted_by=st.get("submitted_by"))
-    return {**st, "available_actions": _actions(st, db, plan)}
+    return {**_approval_out(db, st, pid), "available_actions": _actions(st, db, plan)}
 
 
 # ---------------------------------------------------------------------------

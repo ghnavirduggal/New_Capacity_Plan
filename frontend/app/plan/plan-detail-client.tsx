@@ -17,6 +17,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
+import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
 
 type PlanRecord = {
@@ -452,6 +453,8 @@ type MonteCarloResult = {
 type ApprovalState = {
   status: string;
   actor?: string;
+  actor_renamed?: boolean;
+  actor_idp_name?: string;
   ts?: string;
   note?: string;
   available_actions?: string[];
@@ -4502,7 +4505,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   <span className={`plan-approval-chip plan-approval-chip--${approval.status}`}>{approval.status}</span>
                   {approval.actor ? (
                     <span className="plan-approval-meta">
-                      by {approval.actor}
+                      by <PersonName name={approval.actor} renamed={approval.actor_renamed} idpName={approval.actor_idp_name} />
                       {approval.ts ? ` · ${String(approval.ts).slice(0, 10)}` : ""}
                     </span>
                   ) : null}
@@ -4553,7 +4556,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <li key={idx}>
                         <span>{h.action === "edited" ? String(h.note || "edited → draft") : String(h.action || "")}</span>
                         <span className="plan-approval-meta">
-                          {String(h.actor || "")}
+                          <PersonName name={String(h.actor || "")} renamed={Boolean(h.actor_renamed)} idpName={String(h.actor_idp_name || "")} />
                           {h.ts || h.created_at ? ` · ${String(h.ts || h.created_at).slice(0, 10)}` : ""}
                         </span>
                       </li>

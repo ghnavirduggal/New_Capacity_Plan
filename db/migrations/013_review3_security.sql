@@ -17,6 +17,12 @@
 --       written, and the audit trigger also records UPDATE (a role change).
 --       last_seen_at is refreshed at most once a minute.
 --
+-- RA-9  People can still choose their display name, but the name the identity
+--       provider sends is kept in app.users.idp_name (refreshed at sign-in, not
+--       editable by the app role), so screens can mark a chosen name that differs
+--       from it ("renamed", with the IdP name as a tooltip). History entries store
+--       user ids and are rendered with the current name.
+--
 -- Run as capacity_owner (scripts/init_db.py applies pending migrations).
 -- =============================================================================
 BEGIN;
@@ -38,6 +44,21 @@ $$;
 -- be locked history plans) are left as they are; matching ignores spaces anyway.
 ALTER TABLE app.plans DROP CONSTRAINT IF EXISTS plans_business_area_trimmed;
 ALTER TABLE app.plans ADD CONSTRAINT plans_business_area_trimmed CHECK (business_area = btrim(business_area)) NOT VALID;
+
+-- RA-9 ------------------------------------------------------------------------
+ALTER TABLE app.users ADD COLUMN IF NOT EXISTS idp_name text NOT NULL DEFAULT '';
+
+CREATE OR REPLACE FUNCTION app.users_guard() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+BEGIN
+  IF current_user = 'capacity_app' AND (
+       NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.idp_issuer <> OLD.idp_issuer
+    OR NEW.idp_subject <> OLD.idp_subject OR NEW.email <> OLD.email OR NEW.idp_name IS DISTINCT FROM OLD.idp_name
+    OR NEW.is_active <> OLD.is_active OR NEW.created_at <> OLD.created_at) THEN
+    RAISE EXCEPTION 'only display_name, photo_url and profile can be changed' USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
 
 -- RA-14 -----------------------------------------------------------------------
 DROP TRIGGER IF EXISTS memberships_audit ON app.memberships;
@@ -69,8 +90,9 @@ BEGIN
   IF v_user IS NULL THEN
     -- A user's first page load sends several requests at once; only one may
     -- create the row, the others must pick it up instead of failing.
-    INSERT INTO app.users (tenant_id, idp_issuer, idp_subject, display_name, email)
-    VALUES (v_tenant, p_issuer, p_subject, left(coalesce(p_name, ''), 200), left(coalesce(p_email, ''), 320))
+    INSERT INTO app.users (tenant_id, idp_issuer, idp_subject, display_name, idp_name, email)
+    VALUES (v_tenant, p_issuer, p_subject, left(coalesce(p_name, ''), 200), left(coalesce(p_name, ''), 200),
+            left(coalesce(p_email, ''), 320))
     ON CONFLICT (idp_issuer, idp_subject) DO NOTHING
     RETURNING id INTO v_user;
     IF v_user IS NULL THEN
@@ -92,10 +114,12 @@ BEGIN
   -- (and last_seen_at at most once a minute), so read-only requests write nothing.
   UPDATE app.users u SET last_seen_at = now(),
          email = CASE WHEN coalesce(p_email, '') <> '' THEN left(p_email, 320) ELSE u.email END,
-         display_name = CASE WHEN u.display_name = '' THEN left(coalesce(p_name, ''), 200) ELSE u.display_name END
+         display_name = CASE WHEN u.display_name = '' THEN left(coalesce(p_name, ''), 200) ELSE u.display_name END,
+         idp_name = CASE WHEN coalesce(p_name, '') <> '' THEN left(p_name, 200) ELSE u.idp_name END
    WHERE u.id = v_user
      AND (u.last_seen_at IS NULL OR u.last_seen_at < now() - interval '1 minute'
           OR (coalesce(p_email, '') <> '' AND u.email IS DISTINCT FROM left(p_email, 320))
+          OR (coalesce(p_name, '') <> '' AND u.idp_name IS DISTINCT FROM left(p_name, 200))
           OR (u.display_name = '' AND coalesce(p_name, '') <> ''));
 
   -- Memberships wanted by the token: one per business area (trimmed), highest role.

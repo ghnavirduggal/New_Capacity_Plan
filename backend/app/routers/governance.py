@@ -30,7 +30,7 @@ from ..db import Db, get_db, jsonb
 from ..history import TYPE_LABELS, render, scope_matches
 from ..access import tenant_visible_columns
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
-from ..store import clean, get_plan, list_plans, load_table, text, user_names
+from ..store import clean, get_plan, list_plans, load_table, person, text, user_names
 from .planning import _approval, _can_write_plan, _pid, combine_plan_results
 
 router = APIRouter()
@@ -213,7 +213,7 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
     # Only fixed clauses enter the SQL text; every value is a bound parameter.
     rows = db.all(
         "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
-        " u.display_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
+        " u.display_name, u.idp_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
         f" WHERE {' AND '.join(where)} ORDER BY a.at DESC, a.id DESC LIMIT 3000",  # nosec B608
         tuple(params),
     )
@@ -223,8 +223,10 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
     visible_cols = tenant_visible_columns(db)
     entries, users = [], {}
     for r in rows:
-        # Colleagues are named; their e-mail (contact details) only to planners.
-        r["actor"] = r["display_name"] or (r["email"] if pii else "") or "A colleague"
+        # Colleagues are named (current name, "renamed" marker when it differs from the
+        # identity provider's); their e-mail only to planners (RA-9).
+        who = person(r["display_name"], r["idp_name"], r["email"], pii)
+        r["actor"] = who["name"]
         if r["plan_id"] is None:
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             if not scope_matches(payload.get("scope"), plan, keys, r["entity_type"]):
@@ -239,7 +241,8 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
             continue
         if types and e["type"] not in types:
             continue
-        entries.append({"id": r["id"], "at": clean(r["at"]), "actor": r["actor"], "actor_key": r["actor_key"], **e})
+        entries.append({"id": r["id"], "at": clean(r["at"]), "actor": r["actor"], "actor_key": r["actor_key"],
+                        "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"], **e})
         if len(entries) >= limit:
             break
     return {"entries": entries, "users": [{"key": k, "name": v} for k, v in sorted(users.items(), key=lambda x: x[1] or "")],

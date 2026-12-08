@@ -315,3 +315,52 @@ def test_export_neutralises_formula_headers(env):
                     assert cell.data_type != "f", (name, cell.value)
         heads = [cell.value for cell in wb["EMP"][1]]
         assert "'" + payload in heads and "' =1+1" in heads           # every row's columns, neutralised
+
+
+# ---------------------------------------------------------------------------- RA-9: colleague names
+
+def test_colleague_names_never_fall_back_to_email_and_renames_are_marked(env):
+    c = env.c
+    noname = tok("r3-noname", ["capacity.planner@Retail"], name=None, email="j.smith@corp.example")
+    assert c.get("/api/user", headers=noname).status_code == 200
+    pid = new_plan(c, noname, name="RA-9 plan").json()["id"]
+    assert c.post("/api/planning/plan/approval", headers=noname, json={"plan_id": pid, "action": "submit"}).status_code == 200
+    for who in (BOB, RON):
+        acts = c.get(f"/api/planning/activity?plan_id={pid}", headers=who).json()["rows"]
+        assert acts and all("@" not in a["actor"] for a in acts)                     # red: j.smith@corp.example
+        st = c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=who).json()
+        assert "@" not in json.dumps({k: st.get(k) for k in ("actor", "history")})
+        hist = c.get(f"/api/planning/plan/history?plan_id={pid}", headers=who).json()
+        assert "j.smith@corp.example" not in json.dumps(hist)
+        names = c.post("/api/users/display", headers=who, json={"keys": [st["history"][0]["actor_id"]]}).json()
+        assert "@" not in json.dumps(names)
+        plan = c.get(f"/api/planning/plan?plan_id={pid}", headers=who).json()["plan"]
+        assert "@" not in plan["owner"] and "@" not in plan["created_by"]
+    # History stores the user id.
+    uid = su(env, "SELECT id::text FROM app.users WHERE idp_subject = 'r3-noname'")[0]["id"]
+    assert st["history"][-1]["actor_id"] == uid
+
+    # Self-rename is kept, but marked wherever the name is shown, with the IdP name as a tooltip.
+    mal = tok("r3-mal", ["capacity.planner@Retail"], name="Mal Lory")
+    c.get("/api/user", headers=mal)
+    assert c.patch("/api/user", headers=mal, json={"name": "Dave Okafor (Tenant Admin)"}).status_code == 200
+    pid2 = new_plan(c, mal, name="RA-9 plan 2").json()["id"]
+    assert c.post("/api/planning/plan/approval", headers=mal, json={"plan_id": pid2, "action": "submit"}).status_code == 200
+    acts = c.get(f"/api/planning/activity?plan_id={pid2}", headers=BOB).json()["rows"]
+    assert {(a["actor"], a["actor_renamed"], a["actor_idp_name"]) for a in acts} == {("Dave Okafor (Tenant Admin)", True, "Mal Lory")}
+    st = c.get(f"/api/planning/plan/approval?plan_id={pid2}", headers=BOB).json()
+    h = st["history"][-1]
+    assert (h["actor"], h["actor_renamed"], h["actor_idp_name"]) == ("Dave Okafor (Tenant Admin)", True, "Mal Lory")
+    hist = c.get(f"/api/planning/plan/history?plan_id={pid2}", headers=BOB).json()["entries"]
+    assert hist and all(e["actor_renamed"] and e["actor_idp_name"] == "Mal Lory" for e in hist)
+    me = c.get("/api/user", headers=mal).json()
+    assert me["renamed"] is True and me["idp_name"] == "Mal Lory"
+    # Renaming back to the IdP name removes the marker; history follows the current name.
+    assert c.patch("/api/user", headers=mal, json={"name": "Mal Lory"}).status_code == 200
+    h = c.get(f"/api/planning/plan/approval?plan_id={pid2}", headers=BOB).json()["history"][-1]
+    assert (h["actor"], h["actor_renamed"]) == ("Mal Lory", False)
+    # The app role cannot change the IdP name.
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):
+        with psycopg.connect(env.su) as conn:
+            conn.execute("SET ROLE capacity_app")
+            conn.execute("UPDATE app.users SET idp_name = 'x'")

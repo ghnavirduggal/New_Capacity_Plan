@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..access import BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMNS_KIND, clean_extra_columns
 from ..db import Db, get_db
-from ..store import ds_get_obj, ds_put, text
+from ..store import ds_get_obj, ds_put, person, text
 
 router = APIRouter()
 
@@ -20,7 +20,7 @@ MAX_PHOTO_BYTES = 256 * 1024
 
 def _me(db: Db) -> dict:
     row = db.one(
-        "SELECT id::text AS id, display_name, email, photo_url, profile, created_at FROM app.users WHERE id = app.current_user_id()"
+        "SELECT id::text AS id, display_name, idp_name, email, photo_url, profile, created_at FROM app.users WHERE id = app.current_user_id()"
     )
     if not row:
         raise HTTPException(404, "User not found")
@@ -29,7 +29,9 @@ def _me(db: Db) -> dict:
     return {
         "key": row["id"],
         "id": row["id"],
-        "name": row["display_name"] or row["email"],
+        "name": row["display_name"] or row["idp_name"] or row["email"],
+        "idp_name": row["idp_name"],   # name from the identity provider (shown next to a chosen name)
+        "renamed": bool(row["display_name"] and row["idp_name"] and row["display_name"] != row["idp_name"]),
         "email": row["email"],
         "photo_url": row["photo_url"],
         "roles": [{"business_area": r["business_area"], "role": r["role"]} for r in roles],
@@ -74,11 +76,13 @@ def users_display(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     out: dict[str, dict] = {}
     if uuids:
         rows = db.all(
-            "SELECT id::text AS id, COALESCE(NULLIF(display_name, ''), email) AS name, photo_url FROM app.users WHERE id = ANY(%s::uuid[])",
+            "SELECT id::text AS id, display_name, idp_name, photo_url FROM app.users WHERE id = ANY(%s::uuid[])",
             (uuids,),
         )
         for r in rows:
-            out[r["id"]] = {"name": r["name"], "photo": r["photo_url"]}
+            # Never an e-mail as a colleague's name (RA-9); "renamed" when it differs from the IdP's.
+            who = person(r["display_name"], r["idp_name"])
+            out[r["id"]] = {"name": who["name"], "renamed": who["renamed"], "idp_name": who["idp_name"], "photo": r["photo_url"]}
     return out
 
 
