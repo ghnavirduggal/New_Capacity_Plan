@@ -283,3 +283,49 @@ def test_rb1_typed_leavers_drive_supply_and_sum_at_every_grain():
     assert row(compute(inp, grain="month"), "attr", "Planned Attrition HC (#)")["2030-01-01"] == pytest.approx(8.0)
     day = row(compute(inp, grain="day"), "attr", "Planned Attrition HC (#)")
     assert sum(day[iso(MON + i * DAY)] for i in range(7)) == pytest.approx(2.0)          # before: 14
+
+
+# ---- RB-16: Blended budgets add up -----------------------------------------------------------
+
+def test_rb16_blended_plan_sums_channel_budgets():
+    # Voice budget 40 HC + Back Office budget 20 HC for W0 -> the Blended plan's budget is 60 (before: mean 30).
+    rows = [{"week": iso(W[0]), "budget_headcount": 40}, {"week": iso(W[0]), "budget_headcount": 20}]
+    p = plan("Volume Based", channel="Blended")
+    res = compute(inputs(p, budget_rows=rows))
+    assert row(res, "hc", "Budgeted HC (#)")[iso(W[0])] == pytest.approx(60)
+    assert row(res, "bva", "Budgeted FTE (#)")[iso(W[0])] == pytest.approx(60)
+    # Month: mean over the days that have budget rows (W0 only) = 60.
+    assert row(compute(inputs(p, budget_rows=rows), grain="month"), "hc", "Budgeted HC (#)")["2030-01-01"] == pytest.approx(60)
+    # A single-channel plan is unchanged.
+    one = compute(inputs(plan("Volume Based", channel="Voice"), budget_rows=rows[:1]))
+    assert row(one, "hc", "Budgeted HC (#)")[iso(W[0])] == pytest.approx(40)
+
+
+# ---- RB-2: typed Tactical Forecast -------------------------------------------------------------
+
+def test_rb2_typed_tactical_forecast_drives_the_vs_tactical_row():
+    # Voice, 1,000 calls a day Mon-Fri at 300 s (daily rows -> linear workload, occupancy cap 0.85, 30 % shrinkage):
+    # FTE @ Forecast = 5000 x 300 / 3600 = 416.67 h / 0.85 = 490.20 / 0.7 = 700.28 h / 40 = 17.51. Typed tactical
+    # 8,000 for W0 -> FTE @ Tactical = 17.51 x 8000 / 5000 = 28.01; no supply, so Over/Under vs Tactical = -28.01
+    # (before: blank).
+    fc = [{"date": iso(MON + i * DAY), "_grain": "day", "volume": 1000, "aht_sec": 300} for i in range(5)]
+    tac = [{"date": iso(MON + i * DAY), "_grain": "day", "volume": 1200, "aht_sec": 300} for i in range(5)]
+    p = plan("Volume Based", channel="Voice", weeks=2)
+    ov = {"fw": {"Tactical Forecast": {iso(W[0]): 8000}}}
+    res = compute(inputs(p, timeseries={"voice_forecast": fc, "voice_tactical": tac}, overrides=ov))
+    assert row(res, "fw", "Tactical Forecast")[iso(W[0])] == pytest.approx(8000)       # typed wins over the 6,000 upload
+    req = row(res, "upper", "FTE Required @ Forecast Volume")[iso(W[0])]
+    assert req == pytest.approx(17.51, abs=0.01)
+    assert row(res, "upper", "FTE Over/Under vs Tactical")[iso(W[0])] == pytest.approx(-req * 8000 / 5000, abs=0.01)
+
+
+# ---- RB-15: shrinkage what-if moves a typed shrinkage week ---------------------------------------
+
+def test_rb15_shrinkage_dial_applies_to_typed_shrinkage():
+    # Billable FTE 10 in W0 and W1; Shrinkage typed 30 for W0 only (W1 uses Settings 30 %). Dial +10 points ->
+    # both weeks 40 %: 10 / 0.6 = 16.67 FTE (before: W0 stayed at 10 / 0.7 = 14.29).
+    ov = {"fw": {"Billable FTE Required": {iso(W[0]): 10, iso(W[1]): 10}, "Shrinkage": {iso(W[0]): 30}}}
+    res = compute(inputs(plan("FTE Based", weeks=2), overrides=ov), whatif={"shrink_delta": 10})
+    for w in W[:2]:
+        assert row(res, "upper", "FTE Required (#)")[iso(w)] == pytest.approx(16.67, abs=0.01)
+        assert row(res, "fw", "Shrinkage")[iso(w)] == pytest.approx(40)

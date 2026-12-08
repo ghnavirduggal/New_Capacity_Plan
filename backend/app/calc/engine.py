@@ -677,6 +677,8 @@ def _period_end(start: dt.date, grain: str) -> dt.date:
 def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     span_days = set(ctx.span.days)
     s_plan = ctx.settings(ctx.span.days[0])
+    # Weeks with a typed "Tactical Forecast": the typed volume replaces the tactical upload.
+    typed_tac = {w: v for w in ctx.span.weeks if (v := ctx.override("fw", "Tactical Forecast", w)) is not None}
     for channel in ctx.channels:
         workdays = ctx.workdays(channel)
         kind = channel_kind(channel)
@@ -779,6 +781,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     hours = vol * work_sec / 3600.0 / util
                     per_day = {d_: h * vm(d_) * am(d_) for d_, h in spread(ctx, start, g, hours, workdays).items()}
                     occ_used = util
+                if which == "tactical" and typed_tac:
+                    per_day = {d_: h for d_, h in per_day.items() if monday(d_) not in typed_tac}
+                    vol_days = {d_: v for d_, v in vol_days.items() if monday(d_) not in typed_tac}
                 for day, h in per_day.items():
                     if bo_reroute:
                         # The TAT model needs pre-plan days too; added to the demand below.
@@ -815,12 +820,49 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
             if w and aht_b:
                 for i in range(7):
                     dem.fw_wavg("Budgeted AHT/SUT", w + dt.timedelta(days=i), aht_b, 1.0)
+    _typed_tactical(ctx, dem, typed_tac)
     # Budget-volume requirement = forecast hours rescaled by budget AHT / forecast AHT.
     for d, hours in dem.total_hours.items():
         f = dem.fw_avg.get("Forecast AHT/SUT", {}).get(d)
         b = dem.fw_avg.get("Budgeted AHT/SUT", {}).get(d)
         if f and b and f[1] and b[1]:
             dem.budget_total_hours[d] = hours * (b[0] / b[1]) / (f[0] / f[1])
+
+
+def _typed_tactical(ctx: Ctx, dem: Demand, typed: dict[dt.date, float]) -> None:
+    """A typed weekly "Tactical Forecast" (review RB-2): the week's forecast workload scaled to
+    the typed volume, day by day (same AHT, concurrency, connect rate, utilisation and
+    shrinkage as the forecast), so FTE @ Tactical = FTE @ Forecast x typed ÷ forecast volume.
+    A week with no forecast volume uses the linear workload at the default handling time."""
+    if not typed:
+        return
+    fc = dem.fw_day.get("Forecast", {})
+    channel = ctx.channels[0]
+    kind = channel_kind(channel)
+    workdays = ctx.workdays(channel)
+    for w, v in typed.items():
+        wk = [w + dt.timedelta(days=i) for i in range(7)]
+        fvol = sum(fc.get(d, 0.0) for d in wk)
+        if fvol > 0:
+            ratio = max(v, 0.0) / fvol
+            for d in wk:
+                if dem.total_hours.get(d):
+                    dem.add(dem.tactical_total_hours, d, dem.total_hours[d] * ratio)
+                if fc.get(d):
+                    dem.fw_sum("Tactical Forecast", d, fc[d] * ratio)
+            continue
+        s = ctx.settings(w)
+        aht = default_aht(s, channel)
+        util_key = {"voice": "occupancy_cap_voice", "chat": "util_chat", "ob": "util_ob"}.get(kind, "util_bo")
+        util = max(frac(s.get(util_key), 0.85), 0.05)
+        work = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
+        if kind == "ob":
+            cr, attempt_sec = _ob_params(s, {})
+            work = cr * aht + (1 - cr) * attempt_sec
+        for d, vd in spread(ctx, w, "week", max(v, 0.0), workdays).items():
+            if d in ctx.span.days:
+                dem.add(dem.tactical_total_hours, d, vd * work / 3600.0 / util / (1 - ctx.shrink(d, channel)))
+                dem.fw_sum("Tactical Forecast", d, vd)
 
 
 def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
@@ -1776,13 +1818,18 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # ---- budget ------------------------------------------------------------
     budget_hc: dict[str, float] = {}
     bud_vals: dict[str, list[float]] = {}
+    # A multi-channel (Blended) plan gets one budget row per channel for a week: the plan's
+    # budget is their SUM (review RB-16); the mean then only runs over the days of a period.
+    bud_week: dict[dt.date, float] = {}
     for brow in inputs.budget_rows:
         w = to_date(pick(brow, "week"))
         hc = to_float(pick(brow, "budget_headcount", "budget_fte", "headcount"))
         if w and hc is not None:
-            for i in range(7):
-                p = period_of(monday(w) + dt.timedelta(days=i), grain)
-                bud_vals.setdefault(p, []).append(hc)
+            bud_week[monday(w)] = bud_week.get(monday(w), 0.0) + hc
+    for w, hc in bud_week.items():
+        for i in range(7):
+            p = period_of(w + dt.timedelta(days=i), grain)
+            bud_vals.setdefault(p, []).append(hc)
     budget_hc = {p: sum(v) / len(v) for p, v in bud_vals.items() if p in ids}
     budget_hc.update(_week_override_series(ctx, "hc", "Budgeted HC (#)", ids, grain))
     budget_fte = dict(budget_hc)
