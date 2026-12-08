@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root:  docker build -f backend/Dockerfile .
 # Base images are pinned by digest (tag kept for readers; Dependabot updates both).
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
 WORKDIR /build
 # requirements.txt is a hash-locked file compiled from requirements.in (see README
 # "Dependencies"): every package and version is fixed and verified by SHA-256.
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r requirements.txt
 
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
     # Only trust X-Forwarded-For from these proxy addresses: the web tier's address on
     # the private network. The web proxy sends a single entry chosen with TRUSTED_PROXY_HOPS.
