@@ -317,6 +317,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
             if c is not None:
                 key_cols.add(c)
             ident.append(str(raw or "").strip().lower())
+        extra_cols: list[str] = []
         if spec.identity_columns:
             # The dataset's real grain: every other non-value column present
             # (site, team, location, ...), in a stable order.
@@ -325,6 +326,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
                 v = row[c]
                 if not _blank(v) and to_float(v) is None:
                     ident.append(f"{_norm(c)}={str(v).strip().lower()}")
+                    extra_cols.append(_norm(c))
         if spec.key and not spec.dates and not any(ident):
             continue
         if ident:
@@ -333,7 +335,14 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
                 if spec.personal:
                     dups.append(f"row {n} repeats row {seen[t]}")
                 else:
-                    what = " / ".join(_safe(str(x).split("=", 1)[-1], 40) for x in t if x != "")
+                    # Quote only the file's own key values (program, channel, ...). Extra
+                    # identity columns can hold agent IDs, names or dates of birth, so they
+                    # are named, never quoted (viewers and recruiters read these messages).
+                    n_ident = len(t) - len(extra_cols) if spec.identity_columns else len(t)
+                    keys = [x for x in t[:n_ident] if x != ""]
+                    what = " / ".join(_safe(str(x), 40) for x in keys)
+                    if spec.identity_columns and extra_cols:
+                        what = (what + "; " if what else "") + "same " + ", ".join(_safe(c, 30) for c in extra_cols)
                     dups.append(f"row {n} repeats row {seen[t]} ({what[:80]})")
             else:
                 seen[t] = n
