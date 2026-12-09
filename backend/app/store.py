@@ -55,6 +55,29 @@ def text(value: Any, max_len: int = 200) -> str:
     return str(value or "").strip()[:max_len]
 
 
+def name_text(value: Any, field: str = "name", max_len: int = 200) -> str:
+    """Like text(), but refuses (422) anything that is not a string or a number, so a
+    list/dict/bool is not stored as its Python repr (e.g. a plan named "[None]")."""
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
+        raise HTTPException(422, f"{field} must be text")
+    return text(value, max_len)
+
+
+def list_param(payload: dict, key: str, item_types: tuple = (str,), default: Any = None) -> list:
+    """payload[key] as a list (missing/null -> default or []); 422 unless it is a list whose
+    items are all of item_types (bools are never accepted as numbers)."""
+    v = payload.get(key)
+    if v is None:
+        return list(default or [])
+    if not isinstance(v, list):
+        raise HTTPException(422, f"{key} must be a list")
+    for x in v:
+        if isinstance(x, bool) and bool not in item_types or not isinstance(x, item_types):
+            names = " or ".join("text" if t is str else "an object" if t is dict else t.__name__ for t in item_types)
+            raise HTTPException(422, f"{key} must be a list of {names}")
+    return v
+
+
 # ---------------------------------------------------------------------------
 # Scope keys
 # ---------------------------------------------------------------------------

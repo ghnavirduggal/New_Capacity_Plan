@@ -49,8 +49,10 @@ from ..store import (
     ds_put,
     ds_scopes,
     get_plan,
+    list_param,
     list_plans,
     load_table,
+    name_text,
     plans_out,
     save_table,
     text,
@@ -224,7 +226,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     ba = text(data.get("business_area"))
     if not ba:
         raise HTTPException(422, "business_area is required")
-    name = text(data.get("plan_name"))
+    name = name_text(data.get("plan_name"), "plan_name")
     if not name:
         raise HTTPException(422, "plan_name is required")
     start, end = to_date(data.get("start_week")), to_date(data.get("end_week"))
@@ -328,7 +330,7 @@ def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
 @router.post("/api/planning/plan/save-as")
 def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    name = text(payload.get("name"))
+    name = name_text(payload.get("name"))
     if not name:
         raise HTTPException(422, "name is required")
     src = get_plan(db, pid)
@@ -912,7 +914,7 @@ def list_scenarios(plan_id: int, db: Db = Depends(get_db)) -> dict:
 def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
-    name = text(payload.get("name"), 120)
+    name = name_text(payload.get("name"), max_len=120)
     if not name:
         raise HTTPException(422, "name is required")
     rows = [s for s in _scenarios(db, pid) if s.get("name") != name]
@@ -1042,7 +1044,7 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     base = _series(base_upper, REQ_METRICS)
     z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
     out = []
-    for p in (payload.get("percentiles") or ["p50", "p75", "p90"])[:6]:
+    for p in (list_param(payload, "percentiles") or ["p50", "p75", "p90"])[:6]:
         if p not in z:
             continue
         mult = 1 + z[p] * cv
@@ -1357,7 +1359,7 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
     before = copy.deepcopy(classes)
     from ..domain import auto_dates
 
-    for c in (payload.get("classes") or [])[:100]:
+    for c in list_param(payload, "classes", (dict,))[:100]:
         if not isinstance(c, dict):
             continue
         start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
@@ -1436,7 +1438,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
 def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
-    refs = {str(v).strip().lower() for v in (payload.get("class_refs") or []) if str(v).strip()}
+    refs = {str(v).strip().lower() for v in list_param(payload, "class_refs", (str, int)) if str(v).strip()}
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     changed = False

@@ -63,7 +63,10 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
     depth = len(path)
     child = levels[depth] if depth < len(levels) else None
 
-    plans = [p for p in list_plans(db, status=payload.get("status") or "current")
+    status = payload.get("status") or "current"
+    if not isinstance(status, str) or status.strip().lower() not in ("current", "history"):
+        raise HTTPException(422, "status must be 'current' or 'history'")
+    plans = [p for p in list_plans(db, status=status)
              if all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path)]
     rows = portfolio(db, plans, grain)
 
