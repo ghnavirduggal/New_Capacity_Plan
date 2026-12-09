@@ -275,3 +275,20 @@ def test_teams_card_shape():
     card = p["attachments"][0]["content"]
     assert p["type"] == "message" and card["type"] == "AdaptiveCard"
     assert card["actions"][0]["url"] == "https://x/plan/1"
+
+
+def test_teams_payload_escapes_markdown():
+    """RA5-9: user text (plan name, note, actor) in a Teams card is shown literally; a
+    Markdown link cannot be disguised next to the genuine "Open in CAP-CONNECT" action."""
+    from app.notify import md_escape
+    note = "[CAP-CONNECT sign-in](https://e.example)"
+    p = teams_payload(f"Plan awaiting your approval: **{note}**", f"Bob_x submitted it.\nNote: {note}\n- one\n12. two", "https://x/plan/1")
+    subject, body = (b["text"] for b in p["attachments"][0]["content"]["body"])
+    assert "\\[CAP-CONNECT sign-in\\]\\(https://e.example\\)" in body
+    assert "](" not in body.replace("\\]\\(", "") and "\\*\\*" in subject
+    assert "Bob\\_x" in body and "\n\\- one" in body and "\n12\\. two" in body
+    assert md_escape("Plan 1 (Retail)") == "Plan 1 \\(Retail\\)" and md_escape("plain words") == "plain words"
+    # E-mail stays plain text (no HTML part), so nothing in it is interpreted.
+    import inspect
+    from app import notify
+    assert "add_alternative" not in inspect.getsource(notify.send_email) and "text/html" not in inspect.getsource(notify)
