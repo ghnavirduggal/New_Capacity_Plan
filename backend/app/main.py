@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from psycopg import errors as pg
 
 from .config import Settings, load_settings
-from .db import create_pool
+from .db import active_viewer_if_db, create_pool
 from .routers import (alerts, cost, data, deflection, governance, hiring, hub, insights, integrations, optimiser, planning, rollup,
                       staffing, users)
 from .security import (
@@ -114,7 +114,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/api/me")
-    def me(principal: Principal = Depends(require_role(ROLE_VIEWER))) -> dict:
+    def me(principal: Principal = Depends(active_viewer_if_db)) -> dict:
         return {"subject": principal.subject, "roles": sorted(principal.roles)}
 
     for r in (users.router, data.router, planning.router, rollup.router, insights.router, staffing.router, hiring.router, hub.router, alerts.router, cost.router, governance.router, deflection.router,

@@ -14,11 +14,14 @@ from ..schemas import (
     SingleIntervalRequest,
     SingleIntervalResponse,
 )
-from ..security import ROLE_VIEWER, Principal, require_role
+from ..db import active_viewer_if_db
+from ..security import Principal
 from ..staffing import ForecastParseError, build_plan, parse_forecast_csv, sample_forecast
 
 router = APIRouter()
-viewer = require_role(ROLE_VIEWER)
+# Same identity checks as database-backed routes (active account, tenant), so a
+# deactivated user loses the calculator too, not only when their token expires.
+viewer = active_viewer_if_db
 
 
 @router.post("/api/staffing/interval", response_model=SingleIntervalResponse)
