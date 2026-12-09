@@ -274,3 +274,35 @@ def test_address_limit_uses_the_address_uvicorn_derived():
     lim = FixedWindowLimiter(2)
     assert [lim.hit("a"), lim.hit("a"), lim.hit("a"), lim.hit("b")] == [True, True, False, True]
     assert FixedWindowLimiter(0).hit("x")
+
+
+def test_limiter_overflow_bucket_is_constant_time(monkeypatch):
+    """RA5-8: when the per-window table is full, new keys share one overflow bucket; the
+    table is never rebuilt per request, and a new minute starts empty."""
+    import time as _time
+
+    from app import security
+    from app.security import FixedWindowLimiter
+
+    now = [600.0]
+    monkeypatch.setattr(security.time, "time", lambda: now[0])
+    lim = FixedWindowLimiter(3, max_keys=100)
+    for i in range(100):
+        assert lim.hit(f"10.0.0.{i}")
+    assert len(lim._hits) == 100
+    # New addresses this minute share the overflow bucket (3 allowed between them) ...
+    assert [lim.hit(f"10.1.0.{i}") for i in range(5)] == [True, True, True, False, False]
+    assert len(lim._hits) == 101
+    # ... while keys already in the table keep their own budget.
+    assert lim.hit("10.0.0.1") and lim.hit("10.0.0.1") and not lim.hit("10.0.0.1")
+    # Cost per request does not grow with the table (no rebuild per hit).
+    big = FixedWindowLimiter(10, max_keys=50_000)
+    for i in range(50_000):
+        big.hit(str(i))
+    t0 = _time.perf_counter()
+    for i in range(2_000):
+        big.hit(f"x{i}")
+    assert _time.perf_counter() - t0 < 0.5
+    # Next minute: table emptied, everyone has a fresh budget.
+    now[0] += 60
+    assert lim.hit("10.1.0.4") and len(lim._hits) == 1

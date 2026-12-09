@@ -12,7 +12,6 @@ import logging
 import threading
 import time
 import uuid
-from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -272,11 +271,20 @@ class BodySizeLimitMiddleware:
 
 
 class FixedWindowLimiter:
-    """Fixed one-minute windows per key, in process (thread safe)."""
+    """Fixed one-minute windows per key, in process (thread safe), O(1) per request.
 
-    def __init__(self, per_minute: int):
+    The table only holds the current window (it is emptied when a new minute starts).
+    Once it holds ``max_keys`` keys, further new keys in that minute share one overflow
+    bucket instead of growing the table or rebuilding it on every request (RA5-8: a
+    flood from many distinct addresses used to make each request scan 50,000 keys)."""
+
+    OVERFLOW = "\x00overflow"
+
+    def __init__(self, per_minute: int, max_keys: int = 50_000):
         self.per_minute = per_minute
-        self._hits: dict[str, tuple[int, int]] = defaultdict(lambda: (0, 0))
+        self.max_keys = max_keys
+        self._window = -1
+        self._hits: dict[str, int] = {}
         self._lock = threading.Lock()
 
     def hit(self, key: str) -> bool:
@@ -285,11 +293,12 @@ class FixedWindowLimiter:
             return True
         window = int(time.time() // 60)
         with self._lock:
-            w, count = self._hits[key]
-            count = count + 1 if w == window else 1
-            self._hits[key] = (window, count)
-            if len(self._hits) > 50_000:  # bound memory
-                self._hits = defaultdict(lambda: (0, 0), {k: v for k, v in self._hits.items() if v[0] == window})
+            if window != self._window:
+                self._window, self._hits = window, {}
+            if key not in self._hits and len(self._hits) >= self.max_keys:  # bound memory
+                key = self.OVERFLOW
+            count = self._hits.get(key, 0) + 1
+            self._hits[key] = count
         return count <= self.per_minute
 
 
