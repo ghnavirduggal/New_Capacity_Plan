@@ -118,6 +118,18 @@ def active_viewer(
     return principal
 
 
+def active_viewer_if_db(
+    request: Request,
+    principal: Principal = Depends(require_role(ROLE_VIEWER)),
+) -> Principal:
+    """active_viewer for routes that otherwise need no database (/api/me, the staffing
+    calculator): a deactivated or removed account is refused whenever the app has a
+    database. An app started without one (stateless tests) keeps the token-only check."""
+    if request.app.state.pool is None:
+        return principal
+    return active_viewer(request, principal)
+
+
 def _keeps_record(exc: Exception) -> bool:
     from .dq import DQBlocked
 

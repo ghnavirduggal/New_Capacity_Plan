@@ -313,6 +313,10 @@ def test_tenant_admin_deactivates_and_reactivates(env):
     assert not su(env, "SELECT 1 FROM app.notification_prefs WHERE user_id = %s", (lid,))
     assert not su(env, "SELECT 1 FROM app.notification_outbox WHERE user_id = %s", (lid,))
     assert env.c.get("/api/user", headers=LEAVER).status_code == 403          # sign-in refused
+    # Round-5 RA5-1: routes that never query the database must refuse them too.
+    calc = {"calls": 100, "aht_seconds": 300}
+    assert env.c.get("/api/me", headers=LEAVER).status_code == 403
+    assert env.c.post("/api/staffing/interval", headers=LEAVER, json=calc).status_code == 403
     with env.pool.connection() as conn:
         assert lid not in [str(x["user_id"]) for x in conn.execute("SELECT user_id FROM app.worker_alert_users(5)").fetchall()]
     # Plan submissions in their old business area no longer reach them.
@@ -322,6 +326,8 @@ def test_tenant_admin_deactivates_and_reactivates(env):
     r = env.c.post("/api/admin/users/reactivate", headers=TADMIN, json={"id": lid})
     assert r.status_code == 200 and r.json()["status"] == "active"
     assert env.c.get("/api/user", headers=LEAVER).status_code == 200          # roles come back from the token
+    assert env.c.get("/api/me", headers=LEAVER).status_code == 200
+    assert env.c.post("/api/staffing/interval", headers=LEAVER, json=calc).status_code == 200
     assert su(env, "SELECT role FROM app.memberships WHERE user_id = %s", (lid,))[0]["role"] == "capacity.admin"
     audit = su(env, "SELECT action FROM app.audit_log WHERE table_name = 'users' AND row_id = %s ORDER BY id", (lid,))
     assert [a["action"] for a in audit] == ["DEACTIVATE", "REACTIVATE"]
