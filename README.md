@@ -32,7 +32,8 @@ samples/    Example files
 
 ## Run locally
 
-Requires Python 3.12+, Node 20+ and PostgreSQL 15+. Sign-in is disabled **for local development
+Requires Python 3.12+, Node 22.6+ (the web unit tests use `--experimental-strip-types`; 20.9+ runs the
+app) and PostgreSQL 15+. Sign-in is disabled **for local development
 only**: the API refuses to start that way unless `APP_ENV=development`.
 
 **1. Database** (one-off, with an admin connection):
@@ -75,6 +76,18 @@ cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -p 3001
 Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
 same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
 
+**Upgrading.** After pulling a new version, re-run the database step (without `--app-password`, so the
+`capacity_app` password is left as it is) before starting the API: `init_db` applies any new migrations
+and skips the ones already applied, so it is safe to run on every upgrade.
+
+```bash
+cd backend
+.venv/bin/pip install --require-hashes --no-deps -r requirements-dev.txt
+.venv/bin/python -m scripts.init_db --admin-dsn "host=localhost user=postgres dbname=postgres" --db capacity --tenant-key default
+```
+
+Docker Compose does this for you: its `migrate` service runs `init_db` on every `docker compose up`.
+
 Or run the whole stack with Docker (local only, sign-in disabled):
 
 ```bash
@@ -95,6 +108,8 @@ The suite covers:
 
 The database tests start a throwaway PostgreSQL if one is installed, or use `RLS_TEST_ADMIN_DSN`.
 The web proxy's guards (client address, body cap) have Node unit tests: `cd frontend && npm test`.
+The type check is `cd frontend && npx tsc --noEmit -p .`. There is no linter yet (Next.js 16 dropped
+`next lint`); adding ESLint with a flat config is a planned task.
 
 ## Dependencies
 
@@ -183,11 +198,13 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 **Client address.** The browser only talks to the web server, whose `/api` proxy forwards one
 `X-Forwarded-For` entry to the API: the one the outermost *trusted* proxy appended, counted
 `TRUSTED_PROXY_HOPS` from the right (entries further left were typed by the client and are ignored).
-`1` (default) fits the shipped `docker-compose.yml`, where browsers connect directly and Next.js fills in
-the socket address, and a deployment with one TLS proxy / load balancer in front that appends
-(nginx `$proxy_add_x_forwarded_for`, Azure Front Door / Application Gateway, AWS ALB). Use `2` for e.g.
-CDN + load balancer. Run production behind at least one proxy that appends; without one a client can
-choose the address the per-address limit sees (the per-user limit still applies).
+`1` (default) is right for a deployment with one TLS proxy / load balancer in front that appends the
+client address (nginx `$proxy_add_x_forwarded_for`, Azure Front Door / Application Gateway, AWS ALB);
+use `2` for e.g. CDN + load balancer. It is **not** safe when clients can reach the web server directly,
+as in the shipped `docker-compose.yml` (local use): a client that sends its own `X-Forwarded-For` header
+then chooses the right-most entry, i.e. the address the per-address limit and the audit log see (the
+per-user / API-key limit still applies). Run production behind at least one proxy that appends the client
+address, and do not let clients reach the web server around it.
 
 **Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
 with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,

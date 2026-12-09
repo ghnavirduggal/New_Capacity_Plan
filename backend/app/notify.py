@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import smtplib
 import ssl
 from email.message import EmailMessage
@@ -213,13 +214,26 @@ def send_email(settings, to: str, subject: str, body: str, link: str) -> None:
         raise DeliveryError(f"SMTP: {type(exc).__name__}") from None
 
 
+_MD_SPECIAL = re.compile(r"([\\`*_\[\]()#>~|<!])")
+_MD_LIST = re.compile(r"^(\s*\d*)([-+.])(?=\s|$)", re.MULTILINE)   # "- x", "+ x", "1. x" ("1)" is escaped above)
+
+
+def md_escape(value: str) -> str:
+    """Plain text for an Adaptive Card TextBlock, which Teams renders as Markdown
+    (RA5-9): backslash-escape the Markdown characters and leading list markers, so a
+    plan name, note or actor name like "[sign in](https://evil.example/)" shows as typed
+    instead of as a relabelled link. Our own messages use no Markdown."""
+    return _MD_LIST.sub(lambda m: m.group(1) + "\\" + m.group(2), _MD_SPECIAL.sub(r"\\\1", value))
+
+
 def teams_payload(subject: str, body: str, link: str) -> dict:
     """Adaptive Card message, accepted by Teams Workflows ("post to a chat or channel
-    when a webhook request is received") and by incoming webhooks."""
+    when a webhook request is received") and by incoming webhooks. All text is shown
+    literally: user-provided parts are never interpreted as Markdown."""
     card: dict[str, Any] = {
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.4",
-        "body": [{"type": "TextBlock", "text": subject, "weight": "Bolder", "wrap": True},
-                 {"type": "TextBlock", "text": body, "wrap": True}],
+        "body": [{"type": "TextBlock", "text": md_escape(subject), "weight": "Bolder", "wrap": True},
+                 {"type": "TextBlock", "text": md_escape(body), "wrap": True}],
     }
     if link:
         card["actions"] = [{"type": "Action.OpenUrl", "title": "Open in CAP-CONNECT", "url": link}]

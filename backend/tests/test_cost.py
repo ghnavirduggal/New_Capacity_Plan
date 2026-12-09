@@ -4,13 +4,23 @@ import datetime as dt
 
 import pytest
 
-from app.calc import engine, hiring_solver
+from app.calc import engine, supply_model
 from app.calc.cost import CostConfig, close_gap, cost_scope_keys, make_resolver, validate_settings
 from app.calc.engine import PlanInputs, compute
 
 MON = dt.date(2030, 1, 7)
 W0, W1 = MON, MON + dt.timedelta(weeks=1)
 iso = lambda d: d.isoformat()  # noqa: E731
+
+
+def _solve(weeks, req, sup, this_w, train_weeks=4, nest_weeks=2):
+    """The hiring solve close-the-gap uses (supply_model.solve_hiring, as in the
+    close-gap endpoint): no buffer, no hiring limits, no attrition."""
+    shortfall = [max(req[w] - sup.get(w, 0.0), 0.0) for w in weeks]
+    out = supply_model.solve_hiring(weeks, shortfall, this_w, train_weeks, nest_weeks, supply_model.HiringLimits(),
+                                    lambda start, prod, week: 1.0)
+    return {"shortfall": shortfall, "added": out["added"], "residual": out["residual"], "classes": out["classes"],
+            "too_soon": out["too_soon"]}
 
 
 @pytest.fixture(autouse=True)
@@ -163,7 +173,7 @@ def test_close_the_gap_worked_example():
         "reporting_currency": "GBP", "currency": "GBP", "annual_cost_per_fte": 30000, "overtime_premium": 1.5,
         "max_overtime_pct": 10, "agency_cost_per_hour": 24, "cost_per_hire": 2500}}]}
     c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
-    solved = hiring_solver.solve(weeks, req, sup, {w: 0.0 for w in weeks}, 6, 0.0, this_w)
+    solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 37.5, dt.date(2030, 1, 1), solved, 4, 2)
     assert out["status"] == "ok" and out["gap_fte_weeks"] == 96 and out["weeks_short"] == 8
     opt = {o["key"]: o for o in out["options"]}
@@ -186,7 +196,7 @@ def test_close_the_gap_hiring_too_late_and_not_configured():
     sup = {w: 100.0 for w in weeks}
     versions = {"global": [{"effective_date": "2029-01-01", "settings": {"annual_cost_per_fte": 30000, "agency_cost_per_hour": 24}}]}
     c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
-    solved = hiring_solver.solve(weeks, req, sup, {w: 0.0 for w in weeks}, 6, 0.0, this_w)
+    solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2)
     opt = {o["key"]: o for o in out["options"]}
     assert opt["hiring"]["fte_weeks_covered"] == 0 and opt["hiring"]["weeks_not_covered_count"] == 4
@@ -256,7 +266,7 @@ def _gap_case(planned_ot):
     req = {w: 20.0 for w in weeks}
     versions = {"global": [{"effective_date": "2029-01-01", "settings": {**RATES, "max_overtime_pct": 10}}]}
     c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
-    solved = hiring_solver.solve(weeks, req, sup, {w: 0.0 for w in weeks}, 6, 0.0, this_w)
+    solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2, {w: planned_ot for w in weeks})
     return {o["key"]: o for o in out["options"]}["overtime"]
 

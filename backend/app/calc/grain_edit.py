@@ -162,8 +162,16 @@ def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
 
 
 def days_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float], current_day: dict[dt.date, float | None],
-                  current_week: dict[dt.date, float | None]) -> dict[dt.date, float]:
-    """Weekly values after typing ``edits`` (date -> value) at Day grain."""
+                  current_week: dict[dt.date, float | None], skipped: list[dt.date] | None = None) -> dict[dt.date, float]:
+    """Weekly values after typing ``edits`` (date -> value) at Day grain. A rate typed on
+    a non-working day is refused, or, when ``skipped`` is given, left out and listed
+    there so the other cells of the save still apply (RC5-11)."""
+    if skipped is not None and kind != COUNT:
+        days = set(cal.days)
+        bad = [d for d in edits if d in days and not cal.is_work(d)
+               and any(cal.is_work(x) for x in cal.week_days(d - dt.timedelta(days=d.weekday())))]
+        skipped.extend(sorted(bad))
+        edits = {d: v for d, v in edits.items() if d not in bad}
     plan_days = set(cal.days)
     by_week: dict[dt.date, list[dt.date]] = {}
     for d in edits:
@@ -185,6 +193,17 @@ def days_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float], current
         base = cur_w if cur_w is not None else 0.0
         delta = sum(edits[d] - (current_day.get(d) if current_day.get(d) is not None else base) for d in days)
         out[w] = _r(base + delta / n)
+    return out
+
+
+def non_working_days(cal: Calendar) -> list[str]:
+    """Plan days that are not worked (outside the working days per week, or a closed
+    holiday) in a week that has working days: rate rows cannot be typed there."""
+    out = []
+    for w in cal.weeks:
+        days = cal.week_days(w)
+        if any(cal.is_work(d) for d in days):
+            out.extend(d.isoformat() for d in days if not cal.is_work(d))
     return out
 
 

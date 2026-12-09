@@ -721,3 +721,48 @@ def test_backoffice_and_outbound_model_settings_drive_compute(client):
     pv = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={"kind": "bo_actual", "rows": [
         {"date": MON, "items": 10, "backlog": 250}]}).json()["rows"][0]
     assert pv["backlog"] == 250
+
+
+# ---------------------------------------------------------------------------- RC5-1: malformed payloads -> 422, not 500
+
+@pytest.mark.parametrize("url,body", [
+    ("/api/planning/plan/risk-band", {"percentiles": 5}),
+    ("/api/planning/plan/risk-band", {"percentiles": [{}]}),
+    ("/api/planning/plan/risk-band", {"percentiles": [[1]]}),
+    ("/api/planning/rollup/hierarchy", {"status": True}),
+    ("/api/planning/rollup/hierarchy", {"status": "galaxy"}),
+    ("/api/planning/plan/new-hire/confirm", {"class_refs": 5}),
+    ("/api/planning/plan/new-hire/confirm", {"class_refs": [{"a": 1}]}),
+    ("/api/planning/plan/hiring-plan/apply", {"classes": {"a": 1}}),
+    ("/api/planning/plan/hiring-plan/apply", {"classes": ["x"]}),
+    ("/api/planning/plan/save-as", {"name": [None]}),
+    ("/api/planning/plan/save-as", {"name": {"a": 1}}),
+    ("/api/planning/plan/scenarios", {"name": True, "overrides": {}}),
+])
+def test_rc5_malformed_payloads_are_422(client, url, body):
+    r = new_plan(client, ALICE, name=f"rc5 {url} {body}")
+    pid = r.json()["id"] if r.status_code == 200 else None
+    pid = pid or next(p["id"] for p in client.get("/api/planning/plan", headers=ALICE).json()["plans"])
+    r = client.post(url, headers=ALICE, json={"plan_id": pid, **body})
+    assert r.status_code == 422, (r.status_code, r.text)
+    assert r.json()["detail"]
+
+
+def test_save_as_non_string_name_422(client):
+    pid = new_plan(client, ALICE, name="rc5-name").json()["id"]
+    assert client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": [None]}).status_code == 422
+    names = [p["plan_name"] for p in client.get("/api/planning/plan", headers=ALICE).json()["plans"]]
+    assert "[None]" not in names
+    bad = new_plan(client, ALICE, name=["x"])
+    assert bad.status_code == 422 and "plan_name" in bad.json()["detail"]
+
+
+def test_upload_non_workbook_xlsx_422(client):
+    import io as _io
+    import zipfile as _zip
+    buf = _io.BytesIO()
+    with _zip.ZipFile(buf, "w") as z:
+        z.writestr("[Content_Types].xml", "<x/>")
+    r = client.post("/api/forecast/ingest/original", headers=ALICE,
+                    files={"file": ("fake.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+    assert r.status_code == 422 and "xlsx" in r.json()["detail"]

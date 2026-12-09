@@ -5511,7 +5511,7 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
   border-radius: 999px;
   cursor: pointer;
 }
-.seg button:hover:not(:disabled) { background: var(--primary-050); color: var(--primary-700); }
+.seg button:hover:not(:disabled):not(.active) { background: var(--primary-050); color: var(--primary-700); }
 .seg button.active { background: var(--primary); color: #fff; }
 .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 
@@ -5795,6 +5795,7 @@ html[data-theme="dark"] .alert-amber { color: #fbbf24; }
 .req { color: var(--neg); margin-left: 2px; }
 tr.row-input td:first-child { font-weight: 700; }
 tr.row-input .table-input { background: color-mix(in srgb, var(--primary) 6%, var(--panel)); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+tr.row-input td.cell-locked { cursor: not-allowed; }
 .ws-type-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .plan-view-pick .select { min-width: 190px; max-width: 280px; padding: 6px 10px; }

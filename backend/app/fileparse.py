@@ -78,9 +78,12 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
             raise HTTPException(422, "Not a valid .xlsx file") from None
         from openpyxl import load_workbook
 
-        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
         try:
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
             ws = wb.worksheets[0]
+        except Exception:  # noqa: BLE001 - any openpyxl failure means "not a workbook" (RC5-1)
+            raise HTTPException(422, "Not a valid .xlsx file") from None
+        try:
             it = ws.iter_rows(values_only=True)
             header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
             if len(header) > MAX_COLUMNS:
