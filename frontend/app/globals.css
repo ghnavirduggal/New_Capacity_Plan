@@ -5511,7 +5511,7 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
   border-radius: 999px;
   cursor: pointer;
 }
-.seg button:hover:not(:disabled) { background: var(--primary-050); color: var(--primary-700); }
+.seg button:hover:not(:disabled):not(.active) { background: var(--primary-050); color: var(--primary-700); }
 .seg button.active { background: var(--primary); color: #fff; }
 .seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 
