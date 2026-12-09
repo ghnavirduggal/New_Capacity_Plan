@@ -585,8 +585,8 @@ Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRET
 Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.
 
-Database: run `python -m scripts.init_db` once with an admin DSN (creates roles, database, schema,
-tenant). Set the `capacity_app` password from a secrets manager, or use IAM/Entra DB auth.
+Database: run `python -m scripts.init_db` with an admin DSN on install and again after every upgrade
+(creates roles, database, schema, tenant; applies pending migrations idempotently). Set the `capacity_app` password from a secrets manager, or use IAM/Entra DB auth.
 
 ## 9. Roadmap / next enhancements
 

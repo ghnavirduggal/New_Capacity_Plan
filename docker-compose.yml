@@ -30,8 +30,9 @@ services:
       TENANT_KEY: default
       ALLOWED_HOSTS: api,localhost
       FORWARDED_ALLOW_IPS: "*"   # only reachable from the web container on a private network
-      # The web proxy forwards ONE X-Forwarded-For entry (chosen with TRUSTED_PROXY_HOPS),
-      # so uvicorn's client address is the real browser address, never one the client typed.
+      # The web proxy forwards ONE X-Forwarded-For entry (chosen with TRUSTED_PROXY_HOPS).
+      # It is the real browser address only when a proxy in front of the web server appends
+      # it; with browsers connecting directly (this file as shipped) a client can set it.
     read_only: true
     # Upload spool files (over 1 MB) are written here; bodies are capped (MAX_UPLOAD_BYTES /
     # MAX_BODY_BYTES) before they are spooled, and the size limit bounds the RAM tmpfs uses.
@@ -71,9 +72,10 @@ services:
     environment:
       BACKEND_URL: http://api:8000
       # Reverse proxies in front of this container that APPEND to X-Forwarded-For.
-      # 1 = use the right-most entry: correct for this file as shipped (browsers connect
-      # directly; Next.js fills in the socket address) and for one TLS proxy / load balancer
-      # in front. Use 2 for e.g. CDN + load balancer. See README "Client address".
+      # 1 = use the right-most entry: correct with ONE TLS proxy / load balancer in front
+      # that appends the client address; use 2 for e.g. CDN + load balancer. Without such a
+      # proxy (browsers connecting directly, as in this local file) a client can choose the
+      # address the API rate-limits by. See README "Client address".
       TRUSTED_PROXY_HOPS: "1"
       MAX_BODY_BYTES: "26214400"   # same as the API's MAX_BODY_BYTES (25 MB)
     ports:
