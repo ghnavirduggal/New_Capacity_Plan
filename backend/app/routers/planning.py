@@ -548,6 +548,14 @@ def _check_week_rows(plan: dict, rows: list[dict]) -> None:
                                          "saved at week grain; send the changed cells with their grain instead.")
 
 
+def _negative(metric: str, period: str, value: float) -> str:
+    """RB5-5: every typed grid input (volumes, AHT/SUT, hours, headcount, rates, overtime,
+    ratios, seats) is a quantity that cannot be below 0; refuse instead of letting a
+    stray minus sign flow into roll-ups, hiring and cost. Signed rows (Over/Under,
+    gaps) are calculated, never typed."""
+    return f"'{metric[:80]}' must be 0 or more ({period}: {value:g})"
+
+
 def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tuple[str, str], float | None]:
     """Week overrides implied by the cells a planner changed at ``grain`` (RC-5):
     {(metric, week): value, or None to clear}."""
@@ -574,6 +582,8 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tu
                 if grain != "week":
                     raise grain_edit.GrainEditError("A value can only be cleared at week grain")
                 num = None
+            if num is not None and num < 0:
+                raise grain_edit.GrainEditError(_negative(metric, period.isoformat(), num))
             typed.setdefault(metric, {})[period] = num
         if grain == "week":
             return {(m, w.isoformat()): v for m, cells in typed.items() for w, v in cells.items()}
@@ -621,6 +631,8 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
             elif new is not None:
                 old = to_float((computed.get(metric) or {}).get(col))
                 if old is None or abs(new - old) > 1e-9 or (ov.get(metric) or {}).get(col) is not None:
+                    if new < 0:
+                        raise HTTPException(422, _negative(metric, col, new))
                     out[(metric, col)] = new
     return out
 
