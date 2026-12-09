@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import hashlib
 import os
 from types import SimpleNamespace
 
@@ -129,7 +130,10 @@ def test_push_with_scoped_key(env):
                   " WHERE a.table_name = 'datasets' AND a.row_id = 'fte_demand:Retail|Cards|Voice' ORDER BY a.id DESC LIMIT 1")[0]
     assert who == {"display_name": "API key: WFM export", "idp_issuer": "urn:cap-connect:api-key"}
     key = su(env, "SELECT last_used_at, secret_hash FROM app.api_keys WHERE id = %s", (kid,))[0]
-    assert key["last_used_at"] is not None and secret.split("_")[-1] not in key["secret_hash"]
+    # The key is cck_<id>_<secret>, and the secret itself may contain "_": only its hash is stored.
+    raw = secret.split("_", 2)[2]
+    assert key["last_used_at"] is not None and key["secret_hash"] == hashlib.sha256(raw.encode()).hexdigest()
+    assert raw not in key["secret_hash"]
     runs = env.c.get("/api/integrations/runs", headers=TADMIN, params={"key_id": kid}).json()["runs"]
     assert [(x["status"], x["source"], x["rows_loaded"]) for x in runs] == [("ok", "push", 3), ("ok", "push", 4)]
     # Revoked keys stop working at once.
