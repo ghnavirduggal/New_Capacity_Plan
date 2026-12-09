@@ -292,3 +292,19 @@ def test_teams_payload_escapes_markdown():
     import inspect
     from app import notify
     assert "add_alternative" not in inspect.getsource(notify.send_email) and "text/html" not in inspect.getsource(notify)
+
+
+@pytest.mark.parametrize("kind", ["shrinkage_weekly", "attrition_weekly"])
+def test_duplicate_messages_never_quote_per_agent_identity_values(kind):
+    """Review RA5-3: per-agent shrinkage/attrition rows with duplicates must not leak agent IDs,
+    names or dates of birth into data-quality messages (read by viewers and recruiters)."""
+    spec = dq.spec_for(kind)
+    agent = {"week": "2026-11-30", "program": "Retail", "sub_business_area": "Cards", "channel": "Voice",
+             "agent name": "Jane Doe", "employee id": "G01234567", "dob": "1990-01-02",
+             "ooo_hours": 4, "ino_hours": 2, "base_hours": 40, "leavers": 1, "headcount": 10}
+    iss = dq.check_raw(spec, [agent, dict(agent)], CFG, TODAY)
+    text = repr(iss).lower()
+    for secret in ("jane doe", "g01234567", "1990-01-02"):
+        assert secret not in text, (kind, secret)
+    msg = warnings(iss, "duplicates")[0]["message"].lower()
+    assert "row 2 repeats row 1" in msg and "same" in msg   # columns are named, values are not
