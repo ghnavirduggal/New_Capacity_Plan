@@ -5579,6 +5579,14 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
 .rollup-tile strong { font-size: 22px; color: var(--text); font-variant-numeric: tabular-nums; }
 .rollup-tile.neg strong { color: var(--neg); }
 .rollup-tile.pos strong { color: var(--pos); }
+/* Business-area optimiser */
+.opt-filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.opt-field { display: flex; flex-direction: column; gap: 4px; min-width: 170px; font-size: 13px; color: var(--muted); }
+.opt-field--sm { min-width: 130px; max-width: 170px; }
+.opt-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text, inherit); min-height: 38px; }
+.opt-check input { width: 18px; height: 18px; }
+.opt-details { margin-top: 10px; }
+.opt-details summary { cursor: pointer; font-weight: 600; color: var(--primary-700); padding: 4px 0; }
 .rollup-section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 12px; }
 .table.rollup-table td, .table.rollup-table th { text-align: left; }
 .rollup-table td { font-variant-numeric: tabular-nums; }
@@ -6322,3 +6330,21 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
   content: attr(data-tip); position: absolute; left: 0; top: calc(100% + 4px); z-index: 50; white-space: nowrap;
   padding: 4px 8px; border-radius: 6px; background: var(--text); color: var(--bg, #fff); font-weight: 500; font-size: 12px;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18); }
+
+/* Automation & deflection (plan summary card, Settings ramp preview) */
+.plan-deflection-card { display: grid; gap: 10px; }
+.plan-deflection-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
+.plan-deflection-head h3 { margin: 0; }
+.plan-deflection-headline { margin: 0; color: var(--text-2); }
+.plan-deflection-headline strong { color: var(--text); }
+.plan-deflection-list { margin: 0; padding-left: 18px; color: var(--text-2); }
+.defl-preview { width: 100%; max-width: 440px; height: auto; display: block; }
+.defl-preview .axis { stroke: var(--border-strong); }
+.defl-preview .line { stroke: var(--primary); fill: none; stroke-width: 2; }
+.defl-preview .area { fill: rgba(var(--primary-rgb), 0.12); }
+.defl-preview text { fill: var(--muted); font-size: 10px; }
+.defl-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px 14px; }
+.defl-form label { display: grid; gap: 4px; font-size: 13px; color: var(--text-2); }
+.defl-form .defl-wide { grid-column: 1 / -1; }
+.defl-errors { margin: 8px 0 0; padding-left: 18px; color: #b91c1c; }
+html[data-theme="dark"] .defl-errors { color: #fca5a5; }

@@ -10,6 +10,7 @@ import DataTable from "../_components/DataTable";
 import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanCostCard from "./PlanCostCard";
+import PlanDeflectionCard from "./PlanDeflectionCard";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
@@ -97,6 +98,7 @@ type WhatIfState = {
   attrDelta: number;
   volDelta: number;
   fteDelta: number;
+  deflectionDelta: number;
   backlogCarryover: boolean;
   rebalanceEnabled: boolean;
   xskillEfficiencyPct: number;
@@ -372,6 +374,7 @@ const WHATIF_DEFAULT: WhatIfState = {
   attrDelta: 0,
   volDelta: 0,
   fteDelta: 0,
+  deflectionDelta: 0,
   backlogCarryover: false,
   rebalanceEnabled: true,
   xskillEfficiencyPct: 85,
@@ -515,7 +518,9 @@ function whatIfToOverrides(w: WhatIfState): Record<string, any> {
     rebalance_enabled: w.rebalanceEnabled,
     cross_skill_efficiency_pct: (Number(w.xskillEfficiencyPct) || WHATIF_DEFAULT.xskillEfficiencyPct) / 100,
     max_lend_pct: (Number(w.xskillMaxLendPct) || WHATIF_DEFAULT.xskillMaxLendPct) / 100,
-    lock_critical_teams: (w.lockCriticalTeams || []).map((v) => String(v || "").trim()).filter(Boolean)
+    lock_critical_teams: (w.lockCriticalTeams || []).map((v) => String(v || "").trim()).filter(Boolean),
+    // Sent only when moved, so existing what-ifs and scenarios stay exactly as they were.
+    ...(Number(w.deflectionDelta) ? { deflection_delta: Number(w.deflectionDelta) } : {})
   };
 }
 
@@ -544,6 +549,7 @@ function overridesToWhatIf(overrides: Record<string, any>): WhatIfState {
     attrDelta: Number(o.attr_delta ?? 0),
     volDelta: Number(o.vol_delta ?? 0),
     fteDelta: Number(o.fte_delta ?? 0),
+    deflectionDelta: Number(o.deflection_delta ?? 0),
     backlogCarryover: Boolean(o.backlog_carryover ?? false),
     rebalanceEnabled: Boolean(o.rebalance_enabled ?? true),
     xskillEfficiencyPct: Math.round(Number(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? 0.85) * 100),
@@ -905,6 +911,8 @@ type PlanDetailClientProps = {
   rollupBa?: string;
 };
 
+type QueueModelNote = { channel: string; model: string; from_week: string; patience_sec: number; max_abandon_pct: number | null };
+
 export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientProps) {
   const router = useRouter();
   const { setLoading } = useGlobalLoader();
@@ -1027,6 +1035,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
   const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
+  // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
+  const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
   const [intervalMeta, setIntervalMeta] = useState<{
     has_interval_demand?: boolean;
     has_schedule?: boolean;
@@ -1259,7 +1269,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         productive: prodRow && prodRow !== reqRow ? periods.map((k) => num(prodRow, k)) : undefined
       },
       // The service level and ASA the projected supply gives (Voice/Chat/Outbound Erlang; Back Office: % within TAT).
-      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0]]
+      extras: [["Projected Service Level", "Projected service level", "%", 1], ["Projected ASA (s)", "Projected ASA", " s", 0],
+        ["Projected Abandon %", "Projected abandon", "%", 1]]
         .map(([metric, label, suffix, digits]) => ({ row: find(String(metric)), label: String(label), suffix: String(suffix), digits: Number(digits) }))
         .filter((e) => e.row)
         .map((e) => ({ label: e.label, suffix: e.suffix, digits: e.digits, values: periods.map((k) => num(e.row, k)) }))
@@ -1529,6 +1540,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         if (String(res.data?.grain || "") !== "interval") {
           const m = (res.data as any)?.meta ?? {};
           setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
+          setQueueModel(Array.isArray(m.queue_model) ? (m.queue_model as QueueModelNote[]) : []);
         }
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
@@ -1794,6 +1806,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         attrDelta: Number(overrides.attr_delta ?? 0),
         volDelta: Number(overrides.vol_delta ?? 0),
         fteDelta: Number(overrides.fte_delta ?? 0),
+        deflectionDelta: Number(overrides.deflection_delta ?? 0),
         backlogCarryover: Boolean(overrides.backlog_carryover ?? false),
         rebalanceEnabled: Boolean(overrides.rebalance_enabled ?? true),
         xskillEfficiencyPct: toPct(
@@ -3683,6 +3696,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </div>
                 ) : null}
               </div>
+              {queueModel.length && viewLevel === "plan" ? (
+                <p className="plan-grain-hint" role="note">
+                  <strong>Erlang A is on</strong> ({queueModel.map((q, i) => (
+                    <span key={`${q.channel}-${q.from_week}`}>{i ? "; " : ""}{q.channel} from {formatDate(q.from_week)}: mean patience {q.patience_sec} s
+                      {q.max_abandon_pct != null ? `, max abandon ${q.max_abandon_pct}%` : ""}</span>
+                  ))}). Required agents and Projected Service Level allow for customers hanging up; see Projected Abandon % and
+                  Abandon % at Required. Change it under Settings › Channel parameters.
+                </p>
+              ) : null}
               {summaryView === "chart" && summaryChart && grain !== "interval" ? (
                 <SupplyDemandChart
                   periods={summaryChart.periods}
@@ -3700,6 +3722,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 />
               )}
             </div>
+            {viewLevel === "plan" && !isRollup && planId ? (
+              <PlanDeflectionCard planId={planId} refreshKey={upperRows} />
+            ) : null}
             {grain !== "interval" && ((viewLevel === "plan" && !isRollup) ? planCost : rollupCost) ? (
               <PlanCostCard
                 planId={planId ?? 0}
@@ -3986,6 +4011,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     <small id="fte-delta-hint" className="forecast-muted">Adds or removes this many FTE every period</small>
                   </label>
                 ) : null}
+                <label>
+                  Deflection Delta (% pts)
+                  <input
+                    className="input"
+                    type="number"
+                    min={-100}
+                    max={100}
+                    value={whatIf.deflectionDelta}
+                    step={1}
+                    aria-describedby="deflection-delta-hint"
+                    onChange={(event) => setWhatIf((prev) => ({ ...prev, deflectionDelta: Number(event.target.value) }))}
+                  />
+                  <small id="deflection-delta-hint" className="forecast-muted">
+                    Moves every automation initiative&apos;s target (e.g. −5 = a 15% bot reaches 10%); no effect without one
+                  </small>
+                </label>
                 <label>
                   Cross-Skill Efficiency (%)
                   <input

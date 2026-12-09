@@ -76,6 +76,8 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
         t["shortfall"] += max(r["required_fte"] - r["supply_fte"], 0.0)
         if r.get("productive_fte") is not None:
             t["productive"] += r["productive_fte"]
+        if "fte_saved" in r:
+            t["fte_saved"] += r["fte_saved"]
     periods = sorted(per)
     series = {
         "required": [round(per[p]["required"], 2) for p in periods],
@@ -84,6 +86,10 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
         "hiring_need": [round(per[p]["shortfall"], 2) for p in periods],
         "productive_required": [round(per[p]["productive"], 2) for p in periods],
     }
+    if any("fte_saved" in r for r in rows):
+        # Only when a plan under this node has a deflection initiative: net FTE saved
+        # (a plan receiving shifted contacts counts negative).
+        series["fte_saved_by_deflection"] = [round(per[p]["fte_saved"], 2) for p in periods]
 
     # Breakdown of the next level down.
     children = []

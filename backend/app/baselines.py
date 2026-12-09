@@ -17,7 +17,7 @@ now. After each switch the plan is recalculated; the change in FTE Required and
 in Projected Supply from the previous step is attributed to that driver. The
 steps telescope, so the driver effects add up exactly to the total change:
 
-    total = time_and_method + plan + volume + aht + shrinkage + model
+    total = time_and_method + plan + volume + aht + shrinkage + model + deflection
             + roster + classes + attrition + overtime + other
 
 ``time_and_method`` is the difference between the baseline as stored and the
@@ -39,6 +39,9 @@ shrinkage  shrinkage settings, uploaded shrinkage, typed planned shrinkage,
 model      occupancy, service level, capacity models, working days,
            interval length and every other requirement setting; holidays;
            typed training %
+deflection automation / self-service deflection initiatives (targets, ramps,
+           dates, channel shift) and the forecast rows of channels shifting
+           contacts into the plan
 roster     the plan roster, shift schedule and typed planned/tactical HC
 classes    new-hire classes, recorded hiring results, training/nesting and
            ramp settings
@@ -79,6 +82,7 @@ DRIVERS: list[tuple[str, str, str]] = [
     ("aht", "AHT / SUT", "requirement"),
     ("shrinkage", "Shrinkage", "requirement"),
     ("model", "Occupancy, service level and model settings", "requirement"),
+    ("deflection", "Deflection", "requirement"),
     ("roster", "Roster changes", "supply"),
     ("classes", "Hiring classes added, moved or resized", "supply"),
     ("attrition", "Attrition", "supply"),
@@ -179,6 +183,8 @@ def freeze_inputs(inputs: PlanInputs) -> dict:
         "holidays": sorted(d.isoformat() for d in inputs.holidays),
         "open_holidays": sorted(d.isoformat() for d in inputs.open_holidays),
         "overrides": inputs.overrides,
+        "deflection": list(inputs.deflection or []),
+        "shift_rows": {k: _clip_rows(v, lo, hi) for k, v in (inputs.shift_rows or {}).items()},
     }
 
 
@@ -199,6 +205,10 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
         holidays={d for d in (to_date(x) for x in frozen.get("holidays") or []) if d},
         open_holidays={d for d in (to_date(x) for x in frozen.get("open_holidays") or []) if d},
         overrides=dict(frozen.get("overrides") or {}),
+        # Baselines taken before deflection existed have none (drift then shows any
+        # initiative under the Deflection driver).
+        deflection=list(frozen.get("deflection") or []),
+        shift_rows=dict(frozen.get("shift_rows") or {}),
         settings_keys=keys,
         settings_versions=versions,
         settings_fp=settings_fingerprint(keys, versions),
@@ -309,6 +319,8 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
         holidays=now.holidays if on("model") else base.holidays,
         open_holidays=now.open_holidays if on("model") else base.open_holidays,
         overrides=_mix_overrides(base.overrides, now.overrides, switched),
+        deflection=now.deflection if on("deflection") else base.deflection,
+        shift_rows=now.shift_rows if on("deflection") else base.shift_rows,
         settings_fp=_hybrid_settings_fp(base, now, switched),
     )
 

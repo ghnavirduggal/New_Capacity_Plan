@@ -445,3 +445,22 @@ def test_personal_whatif_migration_keeps_existing_whatifs(admin_dsn):
         assert s.one("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.plan_tables'::regclass") is True
     with Session(dsns, "bob") as s:
         assert s.q("SELECT 1 FROM app.plan_whatif") == []
+
+
+def test_deflection_initiatives_follow_business_area_rules(db):
+    """Deflection initiatives (datasets kind deflection_initiatives, key = business area):
+    planners of that BA write, its viewers read, other BAs and tenants see nothing."""
+    row = '[{"id": "bot", "name": "Bot", "channel": "Voice", "start_date": "2030-01-07", "target_pct": 10}]'
+    with Session(db, "alice") as s:   # planner in Retail, viewer in Cards
+        s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('deflection_initiatives', 'Retail', %s)", (row,))
+        s.conn.commit()
+    with Session(db, "alice") as s:
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('deflection_initiatives', 'Cards', %s)", (row,))
+    with Session(db, "bob") as s:     # viewer in Retail: reads, cannot change
+        assert s.one("SELECT count(*) FROM app.datasets WHERE kind = 'deflection_initiatives'") == 1
+        s.q("UPDATE app.datasets SET rows = '[]' WHERE kind = 'deflection_initiatives'")
+        assert s.one("SELECT jsonb_array_length(rows) FROM app.datasets WHERE kind = 'deflection_initiatives'") == 1
+    for who in ("nora", "carol"):     # no role / another tenant
+        with Session(db, who) as s:
+            assert s.one("SELECT count(*) FROM app.datasets WHERE kind = 'deflection_initiatives'") == 0
