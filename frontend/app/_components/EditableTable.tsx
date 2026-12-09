@@ -10,6 +10,8 @@ type EditableTableProps = {
   editableColumns?: string[];
   /** Only these rows get inputs (e.g. planner inputs); other rows are calculated and read-only. */
   isRowEditable?: (row: Record<string, any>) => boolean;
+  /** Read-only reason for one cell of an editable row (e.g. "Not a working day"), or null when it can be typed. */
+  cellLockReason?: (row: Record<string, any>, col: string) => string | null;
   onChange?: (rows: Array<Record<string, any>>) => void;
   wrapperRef?: Ref<HTMLDivElement>;
 };
@@ -55,6 +57,7 @@ export default function EditableTable({
   className,
   editableColumns,
   isRowEditable,
+  cellLockReason,
   onChange,
   wrapperRef
 }: EditableTableProps) {
@@ -94,9 +97,11 @@ export default function EditableTable({
             const rowEditable = isRowEditable ? isRowEditable(row) : true;
             return (
             <tr key={`${idx}-${columns[0] || "row"}`} className={isRowEditable && rowEditable ? "row-input" : undefined}>
-              {columns.map((col) => (
-                <td key={col} data-col={col}>
-                  {rowEditable && editableSet.has(col) ? (
+              {columns.map((col) => {
+                const locked = rowEditable && editableSet.has(col) ? cellLockReason?.(row, col) ?? null : null;
+                return (
+                <td key={col} data-col={col} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
+                  {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"
                       aria-label={`${row?.metric ?? "Row " + (idx + 1)} ${col}`}
@@ -107,7 +112,8 @@ export default function EditableTable({
                     formatCell(row?.[col])
                   )}
                 </td>
-              ))}
+                );
+              })}
             </tr>
             );
           })}

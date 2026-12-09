@@ -184,3 +184,22 @@ def test_typed_negative_cells_are_refused(env):
     assert {t: _overrides(env, pid, t) for t in ("fw", "hc", "attr")} == before
     # Zero is still a valid value.
     assert _cells(c, pid, "fw", "week", ("Overtime Hours (#)", "2027-03-08", 0)).status_code == 200
+
+
+def test_day_edit_weekend_rate_is_skipped_and_valid_cells_saved(env):
+    """RC5-11: a Day-grain save with a valid Friday rate and a Saturday rate saves the
+    Friday cell and reports the Saturday one as skipped (was: whole save 422); the day
+    compute lists the non-working days and the rate rows the grid shows read-only."""
+    c = env.c
+    pid = make_plan(c, name="rc5-11 weekend", start="2027-03-01", weeks=4)
+    _cells(c, pid, "seat", None, ("Seats Available (#)", "2027-03-08", 20))
+    r = _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-12", 25), ("Seats Available (#)", "2027-03-13", 45))
+    assert r.status_code == 200, r.text
+    assert r.json()["skipped"] == [{"metric": "Seats Available (#)", "period": "2027-03-13", "reason": "not a working day"}]
+    assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-08"] == 21.0   # 20 + 5 / 5 working days
+    # Only weekend cells: still refused with the reason, nothing changes.
+    r = _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-14", 45))
+    assert r.status_code == 422 and "not a working day" in r.json()["detail"]
+    meta = c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "day"}).json()["data"]["meta"]
+    assert {"2027-03-06", "2027-03-07"} <= set(meta["non_working_days"]) and "2027-03-05" not in meta["non_working_days"]
+    assert "Seats Available (#)" in meta["rate_metrics"]["seat"] and "Overtime Hours (#)" not in meta["rate_metrics"]["fw"]

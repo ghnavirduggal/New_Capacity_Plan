@@ -1037,6 +1037,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
   // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
   const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
+  /** Day grain (RC5-11): days that are not worked and the rate rows that cannot be typed on them. */
+  const [dayLocks, setDayLocks] = useState<{ days: Set<string>; rates: Record<string, Set<string>> } | null>(null);
   const [intervalMeta, setIntervalMeta] = useState<{
     has_interval_demand?: boolean;
     has_schedule?: boolean;
@@ -1541,6 +1543,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           const m = (res.data as any)?.meta ?? {};
           setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
           setQueueModel(Array.isArray(m.queue_model) ? (m.queue_model as QueueModelNote[]) : []);
+          if (String(res.data?.grain || "") === "day" && Array.isArray(m.non_working_days)) {
+            const rates: Record<string, Set<string>> = {};
+            Object.entries((m.rate_metrics ?? {}) as Record<string, unknown>).forEach(([t, list]) => {
+              rates[t] = new Set(Array.isArray(list) ? list.map(String) : []);
+            });
+            setDayLocks({ days: new Set(m.non_working_days.map(String)), rates });
+          } else {
+            setDayLocks(null);
+          }
         }
         if (String(res.data?.grain || "") === "interval") {
           const meta = (res.data as any)?.meta ?? null;
@@ -1854,8 +1865,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       // (the server spreads month/day values onto weeks). Never whole grids, so a
       // day/month view or a personal what-if can never become plan values (RC-5).
       const bodies = saveBodies(Number(planId), grain, pendingEditsRef.current);
+      const skipped: string[] = [];
       for (const body of bodies) {
-        await apiPost("/api/planning/plan/table", body);
+        const res = await apiPost<{ skipped?: { metric: string; period: string }[] }>("/api/planning/plan/table", body);
+        (res?.skipped ?? []).forEach((c) => skipped.push(`${c.metric} ${c.period}`));
       }
       await Promise.all(
         ["emp", "bulk_files", "notes"].map((table) =>
@@ -1871,6 +1884,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       pendingEditsRef.current = {};
       setMessage("Saved.");
       notify("success", bodies.length ? "Plan saved." : "Plan saved (no grid values changed).");
+      if (skipped.length) {
+        notify("warning", `Not saved (not a working day; rates are set for working days only): ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`);
+      }
       if (bodies.length) void computePlanTables({ force: true, wait: true });
       return true;
     } catch (error: any) {
@@ -3831,6 +3847,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               data={filteredRows}
               editableColumns={editableColumns}
               isRowEditable={(row) => Boolean(EDITABLE_METRICS[activeConfig.key]?.has(String(row?.metric ?? "")))}
+              cellLockReason={grain === "day" && dayLocks ? (row, col) =>
+                dayLocks.days.has(col) && dayLocks.rates[activeConfig.key]?.has(String(row?.metric ?? ""))
+                  ? "Not a working day: rates are set for working days only" : null : undefined}
               onChange={handleFilteredChange}
               wrapperRef={lowerTableRef}
             />

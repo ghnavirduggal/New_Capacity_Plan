@@ -556,9 +556,12 @@ def _negative(metric: str, period: str, value: float) -> str:
     return f"'{metric[:80]}' must be 0 or more ({period}: {value:g})"
 
 
-def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tuple[str, str], float | None]:
+def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
+                 skipped: list[dict] | None = None) -> dict[tuple[str, str], float | None]:
     """Week overrides implied by the cells a planner changed at ``grain`` (RC-5):
-    {(metric, week): value, or None to clear}."""
+    {(metric, week): value, or None to clear}. At Day grain a rate typed on a
+    non-working day is left out and listed in ``skipped`` (RC5-11); a save where every
+    cell was skipped is refused."""
     if not isinstance(raw, list) or not raw:
         raise HTTPException(422, "cells must be a non-empty list of {metric, period, value}")
     if len(raw) > 20000:
@@ -601,9 +604,15 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any) -> dict[tu
             else:
                 row_d = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
                 cur_d = {d: to_float(row_d.get(d.isoformat())) for d in cal.days}
-                res = grain_edit.days_to_weeks(kind, cal, vals, cur_d, cur_w)
+                bad: list[dt.date] = []
+                res = grain_edit.days_to_weeks(kind, cal, vals, cur_d, cur_w, bad)
+                if skipped is not None:
+                    skipped.extend({"metric": metric, "period": d.isoformat(), "reason": "not a working day"} for d in bad)
             for w, v in res.items():
                 out[(metric, w.isoformat())] = v
+        if not out and skipped:
+            s = skipped[0]
+            raise grain_edit.GrainEditError(f"{s['period']} is not a working day: rates are set for working days only")
         return out
     except grain_edit.GrainEditError as e:
         raise HTTPException(422, str(e)) from None
@@ -673,10 +682,11 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     if grain not in ("week", "month", "day"):
         raise HTTPException(422, "grain must be week, month or day")
     if base in GRID_KEYS and name == base:
+        skipped: list[dict] = []
         if "cells" in payload:
             if not INPUT_METRICS.get(base):
                 raise HTTPException(422, "This grid has no inputs to save")
-            cells = _grain_cells(db, plan, base, grain, payload.get("cells"))
+            cells = _grain_cells(db, plan, base, grain, payload.get("cells"), skipped)
         else:
             if grain != "week":
                 raise HTTPException(422, "Grid values can only be saved as rows at week grain; "
@@ -692,7 +702,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
             at = f" at {grain} level" if grain != "week" else ""
             db.activity(f"edited {GRID_LABELS.get(base, base)} grid{at} ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
                         "grid", pid, {"table": base, "count": len(changes), "grain": grain, "changes": changes[:200]})
-        return {"status": "saved", "grain": grain, "changed": len(changes),
+        return {"status": "saved", "grain": grain, "changed": len(changes), "skipped": skipped,
                 "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
     rows = as_rows(payload.get("rows"), 50000)
     if name in NON_GRAIN:
@@ -786,6 +796,11 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
             save_table(db, pid, f"{k}{suffix}", rows)
         save_table(db, pid, f"upper{suffix}", record["upper"])
     meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif), "cost_visible": show_cost}
+    if grain == "day":
+        # RC5-11: rate rows cannot be typed on these days (the grid shows them read-only).
+        meta["non_working_days"] = grain_edit.non_working_days(_plan_calendar(db, plan)[0])
+        meta["rate_metrics"] = {t: sorted(m for (tt, m), k in grain_edit.METRIC_KIND.items() if tt == t and k == grain_edit.LEVEL)
+                                for t in sorted({t for t, _m in grain_edit.METRIC_KIND})}
     data = {"grain": result["grain"], "tables": result["tables"], "upper": result["upper"], "meta": meta}
     if show_cost:
         data["cost"] = result.get("cost")

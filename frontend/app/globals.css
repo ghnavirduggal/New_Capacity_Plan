@@ -5795,6 +5795,7 @@ html[data-theme="dark"] .alert-amber { color: #fbbf24; }
 .req { color: var(--neg); margin-left: 2px; }
 tr.row-input td:first-child { font-weight: 700; }
 tr.row-input .table-input { background: color-mix(in srgb, var(--primary) 6%, var(--panel)); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+tr.row-input td.cell-locked { cursor: not-allowed; }
 .ws-type-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 .plan-view-pick .select { min-width: 190px; max-width: 280px; padding: 6px 10px; }
