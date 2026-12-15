@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import datetime as dt
 from typing import Any
 
@@ -216,7 +218,36 @@ def to_float_or_zero(v: Any) -> float:
 
 
 def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
-    """``with_cost``: also price the plan (only for callers allowed to see costs)."""
+    """``with_cost``: also price the plan (only for callers allowed to see costs).
+
+    Remembered for the rest of the request while the request has only read (review RC5-3:
+    the alert bell loaded each plan's inputs three times, ~3,200 SQL statements for 34
+    plans): alerts, data flow and hiring cadence then share one load per plan. Once the
+    request writes, the memory is dropped and inputs are read afresh, so a save followed
+    by a recalculation never sees old data. Callers get their own copy."""
+    if getattr(db, "_dirty", True):
+        if hasattr(db, "_inputs_memo"):
+            db._inputs_memo = {}
+        return _load_inputs(db, plan, with_cost)
+    # Keyed on what the load reads (the plan, its scope and dates, its last change), not on
+    # the record's shape: list and single-plan reads of the same plan share one load. The
+    # caller's own plan record goes back in the result, so a changed copy (another end
+    # week, say) is calculated as given.
+    key = (bool(with_cost),) + tuple(str(plan.get(k) or "") for k in _MEMO_FIELDS)
+    memo = getattr(db, "_inputs_memo", None)
+    if memo is None:
+        memo = db._inputs_memo = {}
+    if key not in memo:
+        memo[key] = _load_inputs(db, plan, with_cost)
+    inputs = copy.deepcopy(memo[key])
+    return dataclasses.replace(inputs, plan=plan) if dataclasses.is_dataclass(inputs) else inputs
+
+
+_MEMO_FIELDS = ("id", "updated_at", "status", "plan_type", "business_area", "sub_business_area", "channel",
+                "location", "site", "start_week", "end_week")
+
+
+def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     pid = int(plan["id"])
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
