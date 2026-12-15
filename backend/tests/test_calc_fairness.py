@@ -1,0 +1,121 @@
+"""Regression tests for review RA6-3: one caller cannot occupy the calculation gate. Each
+caller may have CALC_PER_CALLER (2) calculations running or waiting (HTTP 429 beyond),
+and when CALC_QUEUE requests already wait for a slot the next is refused at once (503)
+instead of parking a worker thread for every tenant to wait behind."""
+
+from __future__ import annotations
+
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from app.calc import cache, engine
+from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fixture (own database)
+
+
+@pytest.fixture
+def fresh(monkeypatch):
+    cache.clear()
+    monkeypatch.setattr(cache, "_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(cache, "_active", cache.Counter())
+    monkeypatch.setattr(cache, "_waiting", 0)
+    monkeypatch.setattr(cache, "fingerprint", lambda inputs: str(inputs))
+    yield
+    cache.clear()
+
+
+def _slow(gate: threading.Event):
+    def compute(inputs, **k):
+        gate.wait(5)
+        return {"id": inputs}
+    return compute
+
+
+def test_a_caller_gets_429_beyond_its_share(fresh, monkeypatch):
+    gate = threading.Event()
+    monkeypatch.setattr(engine, "compute", _slow(gate))
+    monkeypatch.setattr(cache, "_caller", lambda: "t|iss|alice")
+    with ThreadPoolExecutor(2) as ex:
+        running = [ex.submit(cache.cached_compute, name) for name in "AB"]
+        time.sleep(0.2)
+        with pytest.raises(cache.TooMany):
+            cache.cached_compute("C")                     # a third at once
+        monkeypatch.setattr(cache, "_caller", lambda: "t|iss|bob")
+        gate.set()
+        assert [f.result() for f in running] == [{"id": "A"}, {"id": "B"}]
+    monkeypatch.setattr(cache, "_caller", lambda: "t|iss|alice")
+    assert cache.cached_compute("C") == {"id": "C"}      # freed again
+    assert not cache._active
+
+
+def test_a_full_queue_is_refused_at_once(fresh, monkeypatch):
+    monkeypatch.setattr(engine, "compute", lambda inputs, **k: {})
+    monkeypatch.setattr(cache, "_caller", lambda: None)
+    slots = threading.BoundedSemaphore(1)
+    slots.acquire()
+    monkeypatch.setattr(cache, "_slots", slots)
+    monkeypatch.setattr(cache, "QUEUE", 0)
+    monkeypatch.setattr(cache, "WAIT_SECONDS", 30)
+    started = time.perf_counter()
+    with pytest.raises(cache.Busy):
+        cache.cached_compute("A")
+    assert time.perf_counter() - started < 0.5
+    slots.release()
+    assert cache.cached_compute("A") == {}
+    assert cache._waiting == 0
+
+
+def test_requests_without_a_caller_are_not_capped(fresh, monkeypatch):
+    # The worker and scripts run outside a request: only the slots bound them.
+    gate = threading.Event()
+    monkeypatch.setattr(engine, "compute", _slow(gate))
+    monkeypatch.setattr(cache, "_caller", lambda: None)
+    with ThreadPoolExecutor(4) as ex:
+        fs = [ex.submit(cache.cached_compute, n) for n in "ABCD"]
+        time.sleep(0.2)
+        gate.set()
+        assert len([f.result() for f in fs]) == 4
+
+
+def test_waiting_for_an_identical_result_counts_and_a_refused_leader_lets_go(fresh, monkeypatch):
+    gate = threading.Event()
+    monkeypatch.setattr(engine, "compute", _slow(gate))
+    monkeypatch.setattr(cache, "_caller", lambda: "t|iss|alice")
+    with ThreadPoolExecutor(2) as ex:
+        fs = [ex.submit(cache.cached_compute, n) for n in "AB"]
+        time.sleep(0.2)
+        with pytest.raises(cache.TooMany):
+            cache.cached_compute("A")                    # would wait on A: still counted
+        gate.set()
+        [f.result() for f in fs]
+    with pytest.raises(cache.TooMany):
+        # A leader refused at admission must not leave its key in flight for others.
+        monkeypatch.setattr(cache, "PER_CALLER", 0)
+        cache.cached_compute("Z")
+    assert len(cache._inflight) == 0
+
+
+def test_one_user_flooding_computes_does_not_stall_others(env, monkeypatch):
+    real = engine.compute
+
+    def slow(*a, **k):
+        time.sleep(1.5)
+        return real(*a, **k)
+
+    monkeypatch.setattr(engine, "compute", slow)
+    cache.clear()
+    with ThreadPoolExecutor(12) as ex:
+        flood = [ex.submit(env.c.post, "/api/planning/plan/detail/compute", headers=PLANNER,
+                           json={"plan_id": env.pid, "grain": "week", "persist": False, "whatif": {"volume_pct": i + 1}})
+                 for i in range(10)]
+        time.sleep(0.5)
+        started = time.perf_counter()
+        other = env.c.get("/api/planning/plan", headers=ADMIN)
+        waited = time.perf_counter() - started
+        codes = sorted(f.result().status_code for f in flood)
+    assert other.status_code == 200 and waited < 1.0, (other.status_code, waited)
+    assert codes.count(429) >= 8 and set(codes) <= {200, 429}, codes
+    r429 = next(f.result() for f in flood if f.result().status_code == 429)
+    assert r429.headers.get("Retry-After") == "5" and "already have calculations" in r429.text

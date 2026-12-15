@@ -548,7 +548,7 @@ flowchart LR
 | Tampering | edit locked plan, move plan to another BA, forge audit rows | RLS WITH CHECK, guard triggers, append-only audit, column grants |
 | Repudiation | "I didn't approve that", "my role was never changed" | activity feed + DB audit (user, DB role, before/after), approval entries carry the user id, membership audit rows only for real grants / role changes / revocations, request IDs |
 | Information disclosure | cross-tenant/BA reads, PII to third parties or to viewers, verbose errors, secrets replayed to another host | RESTRICTIVE tenant RLS, BA policies (one case-insensitive BA rule), preview endpoints filtered like the GET routes, allow-list masking for viewers/recruiters, no e-mail as a colleague's name, local avatars, generic errors, feed secrets dropped when the feed's origin changes, no SMTP credentials without TLS |
-| Denial of service | huge or chunked bodies, zip bombs, CPU-heavy spreadsheets, slow IdP, rotating `X-Forwarded-For`, wide plans | body/upload caps on the byte stream (API and web proxy), zip-bomb guard with per-part .xlsx limits, row/column/cell caps, staffing-calculator work budget and input bounds, container memory/process limits in compose, parsing and JWKS fetches off the event loop, rate limits per trusted client address and per user / API key, plan span cap, WAF (📋) |
+| Denial of service | huge or chunked bodies, zip bombs, CPU-heavy spreadsheets, slow IdP, rotating `X-Forwarded-For`, wide plans | body/upload caps on the byte stream (API and web proxy), zip-bomb guard with per-part .xlsx limits, row/column/cell caps, staffing-calculator work budget and input bounds, container memory/process limits in compose, parsing and JWKS fetches off the event loop, rate limits per trusted client address and per user / API key, at most 2 calculations per caller and a bounded calculation queue, plan span cap, WAF (📋) |
 | Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
 
 ### 7.1 Keys, credentials and outbound calls (feeds & notifications)
@@ -580,7 +580,7 @@ API (`backend`):
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
 | `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `DB_POOL_MAX` | limits |
-| `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (60) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry" |
+| `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (10), `CALC_PER_CALLER` (2), `CALC_QUEUE` (4 × concurrency) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry"; calculations one person or API key may have running or waiting (429 beyond); requests that may wait for a slot (503 at once beyond) |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,

@@ -19,7 +19,13 @@ Under load (review RC5-2 / RC5-3):
 - before computing, the request gives its pooled database connection back if it has only
   read (see ``db.release_request_connections``), so a slow calculation never starves the pool;
 - at most ``CALC_CONCURRENCY`` (default 2) calculations run at once; a request that cannot
-  start one within ``CALC_WAIT_SECONDS`` (default 60) gets ``Busy`` (HTTP 503, retry later).
+  start one within ``CALC_WAIT_SECONDS`` (default 10) gets ``Busy`` (HTTP 503, retry later).
+
+Fairness (review RA6-3: one viewer firing 45 what-ifs parked 40 worker threads on the gate
+and stalled every tenant's requests): one caller may have at most ``CALC_PER_CALLER``
+(default 2) calculations running or waiting (``TooMany``, HTTP 429), and when
+``CALC_QUEUE`` (default 4 x concurrency) requests already wait for a slot, the next gets
+``Busy`` at once instead of holding a thread.
 """
 
 from __future__ import annotations
@@ -30,7 +36,9 @@ import hashlib
 import json
 import os
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from . import engine
@@ -44,18 +52,53 @@ def _env_num(name: str, default: float, low: float) -> float:
 
 MAX_BYTES = int(_env_num("CALC_CACHE_MB", 256, 1) * 1024 * 1024)
 CONCURRENCY = int(_env_num("CALC_CONCURRENCY", 2, 1))
-WAIT_SECONDS = _env_num("CALC_WAIT_SECONDS", 60, 1)
+WAIT_SECONDS = _env_num("CALC_WAIT_SECONDS", 10, 1)
+PER_CALLER = int(_env_num("CALC_PER_CALLER", 2, 1))
+QUEUE = int(_env_num("CALC_QUEUE", 4 * CONCURRENCY, 0))
 
 _lock = threading.Lock()
 _store: OrderedDict[str, tuple[dict, int]] = OrderedDict()  # key -> (result, approx bytes)
 _bytes = 0
 _inflight: dict[str, threading.Event] = {}
 _slots = threading.BoundedSemaphore(CONCURRENCY)
-stats = {"hits": 0, "misses": 0, "uncached": 0, "shared": 0, "busy": 0}
+_active: Counter[str] = Counter()   # caller -> calculations running or waiting
+_waiting = 0                        # requests waiting for a slot
+stats = {"hits": 0, "misses": 0, "uncached": 0, "shared": 0, "busy": 0, "too_many": 0}
 
 
 class Busy(Exception):
     """No calculation slot became free in time (mapped to HTTP 503 with Retry-After)."""
+
+
+class TooMany(Exception):
+    """This caller already has its share of calculations running (HTTP 429, Retry-After)."""
+
+
+def _caller() -> str | None:
+    from .. import db  # late import: the engine itself never touches the database
+
+    return db.request_caller()
+
+
+@contextmanager
+def _admitted() -> Iterator[None]:
+    """Count this calculation against its caller (none outside a request: worker, tests)."""
+    who = _caller()
+    if who is None:
+        yield
+        return
+    with _lock:
+        if _active[who] >= PER_CALLER:
+            stats["too_many"] += 1
+            raise TooMany()
+        _active[who] += 1
+    try:
+        yield
+    finally:
+        with _lock:
+            _active[who] -= 1
+            if _active[who] <= 0:
+                del _active[who]
 
 
 def _size(result: dict) -> int:
@@ -69,11 +112,28 @@ def _release_connection() -> None:
     db.release_request_connections()
 
 
-def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:
-    _release_connection()
-    if not _slots.acquire(timeout=WAIT_SECONDS):
+def _acquire_slot() -> None:
+    global _waiting
+    if _slots.acquire(blocking=False):
+        return
+    with _lock:
+        if _waiting >= QUEUE:
+            stats["busy"] += 1
+            raise Busy()   # the queue is full: say so now rather than hold a thread
+        _waiting += 1
+    try:
+        ok = _slots.acquire(timeout=WAIT_SECONDS)
+    finally:
+        with _lock:
+            _waiting -= 1
+    if not ok:
         stats["busy"] += 1
         raise Busy()
+
+
+def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:
+    _release_connection()
+    _acquire_slot()
     try:
         return engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
     finally:
@@ -118,7 +178,8 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
     fp = fingerprint(inputs) if grain != "interval" else None
     if fp is None:
         stats["uncached"] += 1
-        return _run(inputs, grain, whatif, interval_date)
+        with _admitted():
+            return _run(inputs, grain, whatif, interval_date)
     key = hashlib.sha256(json.dumps([fp, grain, whatif or None, interval_date, engine.TODAY().isoformat()],
                                     sort_keys=True, default=str).encode()).hexdigest()
     with _lock:
@@ -129,6 +190,19 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
             event = _inflight[key] = threading.Event()
     if hit is not None:
         return copy.deepcopy(hit)
+    try:
+        with _admitted():
+            return _miss(key, inputs, grain, whatif, interval_date, leader, event)
+    except TooMany:
+        if leader:   # let anyone waiting on this key compute it themselves
+            with _lock:
+                _inflight.pop(key, None)
+            event.set()
+        raise
+
+
+def _miss(key: str, inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None,
+          leader: bool, event: threading.Event) -> dict:
     if not leader:
         # Someone is computing this exact result: wait for it rather than repeat the work.
         _release_connection()

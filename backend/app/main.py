@@ -11,7 +11,7 @@ from psycopg import errors as pg
 from psycopg_pool import PoolTimeout
 
 from .config import Settings, load_settings
-from .calc.cache import Busy
+from .calc.cache import Busy, TooMany
 from .db import active_viewer_if_db, create_pool, request_scope
 from .routers import (alerts, cost, data, deflection, governance, hiring, hub, insights, integrations, optimiser, planning, rollup,
                       staffing, users)
@@ -122,6 +122,13 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         log.warning("busy rid=%s: %s", _rid(request), type(exc).__name__)
         return JSONResponse({"detail": "The service is busy. Please try again in a few seconds."},
                             status_code=503, headers={"Retry-After": "5"})
+
+    @app.exception_handler(TooMany)
+    async def _too_many(request: Request, exc: Exception):
+        # One caller may not occupy every calculation slot (review RA6-3).
+        log.warning("too many calculations rid=%s", _rid(request))
+        return JSONResponse({"detail": "You already have calculations running. Please wait for them to finish."},
+                            status_code=429, headers={"Retry-After": "5"})
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
