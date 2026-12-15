@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
@@ -266,151 +267,146 @@ export default function FeedsSettings() {
       <button type="button" className="btn btn-light" style={{ marginTop: 10 }} onClick={() => setDraft({ ...EMPTY })}>Add feed</button>
 
       {shownSecret ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal ws-modal-sm" role="dialog" aria-modal="true" aria-labelledby="secret-title">
-            <div className="ws-modal-header"><h3 id="secret-title">Copy your new API key</h3></div>
-            <div className="ws-modal-body">
-              <p>This is the only time the key is shown. Store it in the sending system&apos;s secret store.</p>
-              <input className="input" readOnly value={shownSecret} aria-label="New API key" onFocus={(e) => e.currentTarget.select()} />
-            </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-light" onClick={() => { void navigator.clipboard?.writeText(shownSecret); notify("success", "Copied."); }}>Copy</button>
-              <button type="button" className="btn btn-primary" onClick={() => setShownSecret("")}>I have stored it</button>
-            </div>
+        // The key cannot be shown again: Escape does not close this one; "I have stored it" does.
+        <Modal onClose={() => {}} className="ws-modal ws-modal-sm" role="alertdialog" labelledBy="secret-title">
+          <div className="ws-modal-header"><h3 id="secret-title">Copy your new API key</h3></div>
+          <div className="ws-modal-body">
+            <p>This is the only time the key is shown. Store it in the sending system&apos;s secret store.</p>
+            <input className="input" readOnly value={shownSecret} aria-label="New API key" onFocus={(e) => e.currentTarget.select()} />
           </div>
-        </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-light" onClick={() => { void navigator.clipboard?.writeText(shownSecret); notify("success", "Copied."); }}>Copy</button>
+            <button type="button" className="btn btn-primary" onClick={() => setShownSecret("")}>I have stored it</button>
+          </div>
+        </Modal>
       ) : null}
 
       {runs ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal" role="dialog" aria-modal="true" aria-labelledby="runs-title">
-            <div className="ws-modal-header"><h3 id="runs-title">{runs.title}</h3></div>
-            <div className="ws-modal-body">
-              <div className="table-wrap">
-                <table className="table rollup-table">
-                  <thead><tr><th>Started</th><th>How</th><th>Result</th><th>Rows in</th><th>Loaded</th><th>Problems</th></tr></thead>
-                  <tbody>
-                    {runs.rows.map((r) => (
-                      <tr key={r.id}>
-                        <td>{when(r.started_at)}</td><td>{r.trigger}</td><td><StatusPill s={r.status} /></td><td>{r.rows_in}</td><td>{r.rows_loaded}</td>
-                        <td>{[...r.errors.map((e) => e.message), ...r.warnings.map((w) => `Warning: ${w.message}`)].join(" · ") || "—"}
-                          {r.errors.some((e) => e.details?.length) ? (
-                            <details><summary>Rows</summary><ul>{r.errors.flatMap((e) => e.details ?? []).slice(0, 30).map((d, i) => <li key={i}>{d}</li>)}</ul></details>
-                          ) : null}
-                        </td>
-                      </tr>
-                    ))}
-                    {!runs.rows.length ? <tr><td colSpan={6} className="forecast-muted">No runs yet.</td></tr> : null}
-                  </tbody>
-                </table>
-              </div>
+        <Modal onClose={() => setRuns(null)} className="ws-modal" labelledBy="runs-title">
+          <div className="ws-modal-header"><h3 id="runs-title">{runs.title}</h3></div>
+          <div className="ws-modal-body">
+            <div className="table-wrap">
+              <table className="table rollup-table">
+                <thead><tr><th>Started</th><th>How</th><th>Result</th><th>Rows in</th><th>Loaded</th><th>Problems</th></tr></thead>
+                <tbody>
+                  {runs.rows.map((r) => (
+                    <tr key={r.id}>
+                      <td>{when(r.started_at)}</td><td>{r.trigger}</td><td><StatusPill s={r.status} /></td><td>{r.rows_in}</td><td>{r.rows_loaded}</td>
+                      <td>{[...r.errors.map((e) => e.message), ...r.warnings.map((w) => `Warning: ${w.message}`)].join(" · ") || "—"}
+                        {r.errors.some((e) => e.details?.length) ? (
+                          <details><summary>Rows</summary><ul>{r.errors.flatMap((e) => e.details ?? []).slice(0, 30).map((d, i) => <li key={i}>{d}</li>)}</ul></details>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                  {!runs.rows.length ? <tr><td colSpan={6} className="forecast-muted">No runs yet.</td></tr> : null}
+                </tbody>
+              </table>
             </div>
-            <div className="ws-modal-footer"><button type="button" className="btn btn-primary" onClick={() => setRuns(null)}>Close</button></div>
           </div>
-        </div>
+          <div className="ws-modal-footer"><button type="button" className="btn btn-primary" onClick={() => setRuns(null)}>Close</button></div>
+        </Modal>
       ) : null}
 
       {draft ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal" role="dialog" aria-modal="true" aria-labelledby="feed-title">
-            <div className="ws-modal-header"><h3 id="feed-title">{draft.id ? `Edit feed "${draft.name}"` : "New feed"}</h3></div>
-            <div className="ws-modal-body">
-              <div className="grid grid-2">
-                <label><span className="label">Name</span>
-                  <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
-                <label><span className="label">File address (https://)</span>
-                  <input className="input" value={draft.url} aria-describedby="feed-url-help"
-                    onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
-                  <span id="feed-url-help" className="forecast-muted" style={{ fontSize: 12 }}>
-                    Values after <code>?</code> (e.g. a SAS signature) are stored encrypted and shown as “…”. Leave a “…” as it is to keep the saved value.
+        <Modal onClose={() => setDraft(null)} className="ws-modal" labelledBy="feed-title">
+          <div className="ws-modal-header"><h3 id="feed-title">{draft.id ? `Edit feed "${draft.name}"` : "New feed"}</h3></div>
+          <div className="ws-modal-body">
+            <div className="grid grid-2">
+              <label><span className="label">Name</span>
+                <input className="input" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} /></label>
+              <label><span className="label">File address (https://)</span>
+                <input className="input" value={draft.url} aria-describedby="feed-url-help"
+                  onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
+                <span id="feed-url-help" className="forecast-muted" style={{ fontSize: 12 }}>
+                  Values after <code>?</code> (e.g. a SAS signature) are stored encrypted and shown as “…”. Leave a “…” as it is to keep the saved value.
+                </span>
+                {originChanged ? (
+                  <span className="plan-message plan-message--error" role="note" style={{ fontSize: 12 }}>
+                    This address points to a different server than the saved one, so saved secrets are not sent there: re-enter every
+                    value after <code>?</code>{draft.auth_type !== "none" ? " and the credentials below" : ""}.
                   </span>
-                  {originChanged ? (
-                    <span className="plan-message plan-message--error" role="note" style={{ fontSize: 12 }}>
-                      This address points to a different server than the saved one, so saved secrets are not sent there: re-enter every
-                      value after <code>?</code>{draft.auth_type !== "none" ? " and the credentials below" : ""}.
-                    </span>
-                  ) : null}</label>
-                <label><span className="label">File format</span>
-                  <select className="select" value={draft.format} onChange={(e) => setDraft({ ...draft, format: e.target.value })}>
-                    {cat.formats.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
-                  </select></label>
-                <label><span className="label">Loads into</span>
-                  <select className="select" value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })}>
-                    {cat.kinds.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
-                  </select></label>
-                {dk && (dk.scope === "hier" || dk.scope === "ba_optional" || dk.scope === "plans") ? (
-                  <label><span className="label">Business area{dk.scope === "ba_optional" ? " (blank = organisation)" : ""}</span>
-                    <input className="input" value={draft.ba} onChange={(e) => setDraft({ ...draft, ba: e.target.value })} /></label>
-                ) : null}
-                {dk && (dk.scope === "hier" || dk.scope === "ba_optional") ? (
-                  <>
-                    <label><span className="label">Sub business area</span>
-                      <input className="input" value={draft.sba} onChange={(e) => setDraft({ ...draft, sba: e.target.value })} /></label>
-                    <label><span className="label">Channel</span>
-                      <select className="select" value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value })}>
-                        {["Voice", "Back Office", "Chat", "Outbound"].map((c) => <option key={c}>{c}</option>)}
-                      </select></label>
-                    <label><span className="label">Site (optional)</span>
-                      <input className="input" value={draft.site} onChange={(e) => setDraft({ ...draft, site: e.target.value })} /></label>
-                  </>
-                ) : null}
-                <label><span className="label">When it loads</span>
-                  <select className="select" value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value })}>
-                    <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
-                  </select></label>
-              </div>
-              <label style={{ display: "block", marginTop: 10 }}><span className="label">Column mapping (one per line: source column = field, e.g. Week Start = week)</span>
-                <textarea className="input" rows={3} value={draft.mappingText} onChange={(e) => setDraft({ ...draft, mappingText: e.target.value })} /></label>
-              <div className="grid grid-2" style={{ marginTop: 10 }}>
-                <label><span className="label">Sign-in to the source</span>
-                  <select className="select" value={draft.auth_type} onChange={(e) => setDraft({ ...draft, auth_type: e.target.value })}>
-                    <option value="none">None</option><option value="bearer">Bearer token</option><option value="basic">User name and password</option><option value="header">API key header</option>
-                  </select></label>
-                {draft.auth_type === "bearer" ? (
-                  <label><span className="label">Token {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
-                    <input className="input" type="password" autoComplete="off" value={draft.token} onChange={(e) => setDraft({ ...draft, token: e.target.value })} /></label>
-                ) : null}
-                {draft.auth_type === "basic" ? (
-                  <>
-                    <label><span className="label">User name {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
-                      <input className="input" autoComplete="off" value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label>
-                    <label><span className="label">Password</span>
-                      <input className="input" type="password" autoComplete="off" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label>
-                  </>
-                ) : null}
-                {draft.auth_type === "header" ? (
-                  <>
-                    <label><span className="label">Header name</span>
-                      <input className="input" value={draft.header} onChange={(e) => setDraft({ ...draft, header: e.target.value })} /></label>
-                    <label><span className="label">Header value {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
-                      <input className="input" type="password" autoComplete="off" value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} /></label>
-                  </>
-                ) : null}
-                <div>
-                  <span className="label" id="sched-label">Schedule (UTC)</span>
-                  <div className="seg-toggle" role="radiogroup" aria-labelledby="sched-label">
-                    <button type="button" role="radio" aria-checked={draft.schedType === "hours"} className={draft.schedType === "hours" ? "active" : ""}
-                      onClick={() => setDraft({ ...draft, schedType: "hours" })}>Every N hours</button>
-                    <button type="button" role="radio" aria-checked={draft.schedType === "cron"} className={draft.schedType === "cron" ? "active" : ""}
-                      onClick={() => setDraft({ ...draft, schedType: "cron" })}>Cron</button>
-                  </div>
-                </div>
-                {draft.schedType === "hours" ? (
-                  <label><span className="label">Hours between runs</span>
-                    <input className="input" type="number" min={1} max={744} value={draft.every_hours} onChange={(e) => setDraft({ ...draft, every_hours: e.target.value })} /></label>
-                ) : (
-                  <label><span className="label">Cron (minute hour day month weekday)</span>
-                    <input className="input" value={draft.schedule_cron} onChange={(e) => setDraft({ ...draft, schedule_cron: e.target.value })} /></label>
-                )}
-                <label className="feeds-check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Run on this schedule</label>
-              </div>
+                ) : null}</label>
+              <label><span className="label">File format</span>
+                <select className="select" value={draft.format} onChange={(e) => setDraft({ ...draft, format: e.target.value })}>
+                  {cat.formats.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
+                </select></label>
+              <label><span className="label">Loads into</span>
+                <select className="select" value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })}>
+                  {cat.kinds.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
+                </select></label>
+              {dk && (dk.scope === "hier" || dk.scope === "ba_optional" || dk.scope === "plans") ? (
+                <label><span className="label">Business area{dk.scope === "ba_optional" ? " (blank = organisation)" : ""}</span>
+                  <input className="input" value={draft.ba} onChange={(e) => setDraft({ ...draft, ba: e.target.value })} /></label>
+              ) : null}
+              {dk && (dk.scope === "hier" || dk.scope === "ba_optional") ? (
+                <>
+                  <label><span className="label">Sub business area</span>
+                    <input className="input" value={draft.sba} onChange={(e) => setDraft({ ...draft, sba: e.target.value })} /></label>
+                  <label><span className="label">Channel</span>
+                    <select className="select" value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value })}>
+                      {["Voice", "Back Office", "Chat", "Outbound"].map((c) => <option key={c}>{c}</option>)}
+                    </select></label>
+                  <label><span className="label">Site (optional)</span>
+                    <input className="input" value={draft.site} onChange={(e) => setDraft({ ...draft, site: e.target.value })} /></label>
+                </>
+              ) : null}
+              <label><span className="label">When it loads</span>
+                <select className="select" value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value })}>
+                  <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
+                </select></label>
             </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-primary" disabled={busy || !draft.name} onClick={() => void saveFeed()}>Save feed</button>
-              <button type="button" className="btn btn-light" onClick={() => setDraft(null)}>Cancel</button>
+            <label style={{ display: "block", marginTop: 10 }}><span className="label">Column mapping (one per line: source column = field, e.g. Week Start = week)</span>
+              <textarea className="input" rows={3} value={draft.mappingText} onChange={(e) => setDraft({ ...draft, mappingText: e.target.value })} /></label>
+            <div className="grid grid-2" style={{ marginTop: 10 }}>
+              <label><span className="label">Sign-in to the source</span>
+                <select className="select" value={draft.auth_type} onChange={(e) => setDraft({ ...draft, auth_type: e.target.value })}>
+                  <option value="none">None</option><option value="bearer">Bearer token</option><option value="basic">User name and password</option><option value="header">API key header</option>
+                </select></label>
+              {draft.auth_type === "bearer" ? (
+                <label><span className="label">Token {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
+                  <input className="input" type="password" autoComplete="off" value={draft.token} onChange={(e) => setDraft({ ...draft, token: e.target.value })} /></label>
+              ) : null}
+              {draft.auth_type === "basic" ? (
+                <>
+                  <label><span className="label">User name {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
+                    <input className="input" autoComplete="off" value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label>
+                  <label><span className="label">Password</span>
+                    <input className="input" type="password" autoComplete="off" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label>
+                </>
+              ) : null}
+              {draft.auth_type === "header" ? (
+                <>
+                  <label><span className="label">Header name</span>
+                    <input className="input" value={draft.header} onChange={(e) => setDraft({ ...draft, header: e.target.value })} /></label>
+                  <label><span className="label">Header value {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
+                    <input className="input" type="password" autoComplete="off" value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} /></label>
+                </>
+              ) : null}
+              <div>
+                <span className="label" id="sched-label">Schedule (UTC)</span>
+                <div className="seg-toggle" role="radiogroup" aria-labelledby="sched-label">
+                  <button type="button" role="radio" aria-checked={draft.schedType === "hours"} className={draft.schedType === "hours" ? "active" : ""}
+                    onClick={() => setDraft({ ...draft, schedType: "hours" })}>Every N hours</button>
+                  <button type="button" role="radio" aria-checked={draft.schedType === "cron"} className={draft.schedType === "cron" ? "active" : ""}
+                    onClick={() => setDraft({ ...draft, schedType: "cron" })}>Cron</button>
+                </div>
+              </div>
+              {draft.schedType === "hours" ? (
+                <label><span className="label">Hours between runs</span>
+                  <input className="input" type="number" min={1} max={744} value={draft.every_hours} onChange={(e) => setDraft({ ...draft, every_hours: e.target.value })} /></label>
+              ) : (
+                <label><span className="label">Cron (minute hour day month weekday)</span>
+                  <input className="input" value={draft.schedule_cron} onChange={(e) => setDraft({ ...draft, schedule_cron: e.target.value })} /></label>
+              )}
+              <label className="feeds-check"><input type="checkbox" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> Run on this schedule</label>
             </div>
           </div>
-        </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-primary" disabled={busy || !draft.name} onClick={() => void saveFeed()}>Save feed</button>
+            <button type="button" className="btn btn-light" onClick={() => setDraft(null)}>Cancel</button>
+          </div>
+        </Modal>
       ) : null}
     </div>
   );

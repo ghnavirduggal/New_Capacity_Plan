@@ -2,6 +2,7 @@
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
+import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
 import EditableTable from "../_components/EditableTable";
 import LineChart from "../_components/LineChart";
@@ -804,68 +805,64 @@ export default function ShrinkageClient() {
       ) : null}
 
       {saveRawModalOpen ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal ws-modal-sm">
-            <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
-              <h3>Save Shrinkage Upload</h3>
-              <button type="button" className="btn btn-light closeOptions" onClick={() => setSaveRawModalOpen(false)}>
-                <svg width="16" height="16" viewBox="0 0 16 16">
-                  <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                  <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                </svg>
-              </button>
-            </div>
-            <div className="ws-modal-body">
-              <p style={{ margin: 0 }}>
-                Do you want to replace existing shrinkage values for the same weeks, or append this upload on top?
-              </p>
-            </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-primary" onClick={() => confirmSaveRaw("replace")}>
-                Replace Existing
-              </button>
-              <button type="button" className="btn btn-light" onClick={() => confirmSaveRaw("append")}>
-                Append to Existing
-              </button>
-              <button type="button" className="btn btn-light" onClick={() => setSaveRawModalOpen(false)}>
-                Cancel
-              </button>
-            </div>
+        <Modal onClose={() => setSaveRawModalOpen(false)} className="ws-modal ws-modal-sm">
+          <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
+            <h3>Save Shrinkage Upload</h3>
+            <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveRawModalOpen(false)}>
+              <svg width="16" height="16" viewBox="0 0 16 16">
+                <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+                <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+              </svg>
+            </button>
           </div>
-        </div>
+          <div className="ws-modal-body">
+            <p style={{ margin: 0 }}>
+              Do you want to replace existing shrinkage values for the same weeks, or append this upload on top?
+            </p>
+          </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-primary" onClick={() => confirmSaveRaw("replace")}>
+              Replace Existing
+            </button>
+            <button type="button" className="btn btn-light" onClick={() => confirmSaveRaw("append")}>
+              Append to Existing
+            </button>
+            <button type="button" className="btn btn-light" onClick={() => setSaveRawModalOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </Modal>
       ) : null}
 
       {saveAttritionModalOpen ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal ws-modal-sm">
-            <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
-              <h3>Save Attrition Upload</h3>
-              <button type="button" className="btn btn-light closeOptions" onClick={() => setSaveAttritionModalOpen(false)}>
-                <svg width="16" height="16" viewBox="0 0 16 16">
-                  <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                  <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                </svg>
-              </button>
-            </div>
-            <div className="ws-modal-body">
-              <p style={{ margin: 0 }}>
-                Scope: <strong>{attrScopeLabel}</strong>. Do you want to replace existing attrition values for the
-                same weeks, or append this upload on top?
-              </p>
-            </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-primary" onClick={() => confirmSaveAttrition("replace")}>
-                Replace Existing
-              </button>
-              <button type="button" className="btn btn-light" onClick={() => confirmSaveAttrition("append")}>
-                Append to Existing
-              </button>
-              <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)}>
-                Cancel
-              </button>
-            </div>
+        <Modal onClose={() => setSaveAttritionModalOpen(false)} className="ws-modal ws-modal-sm">
+          <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
+            <h3>Save Attrition Upload</h3>
+            <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveAttritionModalOpen(false)}>
+              <svg width="16" height="16" viewBox="0 0 16 16">
+                <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+                <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+              </svg>
+            </button>
           </div>
-        </div>
+          <div className="ws-modal-body">
+            <p style={{ margin: 0 }}>
+              Scope: <strong>{attrScopeLabel}</strong>. Do you want to replace existing attrition values for the
+              same weeks, or append this upload on top?
+            </p>
+          </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-primary" onClick={() => confirmSaveAttrition("replace")}>
+              Replace Existing
+            </button>
+            <button type="button" className="btn btn-light" onClick={() => confirmSaveAttrition("append")}>
+              Append to Existing
+            </button>
+            <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </Modal>
       ) : null}
     </section>
   );

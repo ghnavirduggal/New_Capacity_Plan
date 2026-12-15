@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import Modal from "./Modal";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -308,88 +309,86 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
         </div>
 
         {profileOpen ? (
-          <div className="ws-modal-backdrop" onClick={() => setProfileOpen(false)}>
-            <div className="ws-modal ws-modal-sm" onClick={(e) => e.stopPropagation()}>
-              <div className="ws-modal-header">
-                <h3>My Profile</h3>
-                <button type="button" className="btn btn-light closeOptions" onClick={() => setProfileOpen(false)}>
-                  <svg width="16" height="16" viewBox="0 0 16 16">
-                    <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />
-                    <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2" />
-                  </svg>
-                </button>
-              </div>
-              <div className="ws-modal-body">
-                <div className="profile-photo-row">
-                  {previewPhoto ? (
-                    <img src={previewPhoto} alt={localName || effectiveName} className="profile-photo" />
-                  ) : (
-                    <div className="profile-photo profile-photo--fallback">{previewInitials}</div>
-                  )}
-                  <div className="profile-photo-actions">
-                    <label className="btn btn-light">
-                      Change photo
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="file-input"
-                        onChange={(e) => { const file = e.currentTarget; onPickPhoto(e.target.files?.[0]); file.value = ""; }}
-                      />
-                    </label>
-                    {localPhoto ? (
-                      <button type="button" className="btn btn-ghost" onClick={() => setLocalPhoto("")}>
-                        Remove
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-
-                <label className="profile-field">
-                  Display Name
-                  <input
-                    className="input"
-                    value={localName}
-                    onChange={(e) => setLocalName(e.target.value)}
-                    placeholder={resolvedUser}
-                    aria-describedby={userInfo?.idp_name ? "profile-idp-name" : undefined}
-                  />
-                  {userInfo?.idp_name ? (
-                    <span id="profile-idp-name" className="forecast-muted" style={{ fontSize: 12, fontWeight: 400 }}>
-                      Name from your sign-in: {String(userInfo.idp_name)}. If you choose a different name, colleagues see it with a
-                      &ldquo;renamed&rdquo; marker that shows your sign-in name.
-                    </span>
-                  ) : null}
-                </label>
-                <label className="profile-field">
-                  Email
-                  <input className="input" value={resolvedEmail} readOnly disabled />
-                </label>
-
-                {orgFields.length ? (
-                  <div className="profile-org">
-                    <div className="profile-org-title">From your organization (onboarding)</div>
-                    {orgFields.map((f) => (
-                      <div className="profile-org-row" key={f.label}>
-                        <span className="profile-org-label">{f.label}</span>
-                        <span className="profile-org-value">{f.value}</span>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="profile-org-empty">Organization details will appear here once provided at onboarding.</div>
-                )}
-              </div>
-              <div className="ws-modal-footer">
-                {profileError ? <span className="plan-message plan-message--error">{profileError}</span> : null}
-                <button type="button" className="btn btn-light" onClick={() => setProfileOpen(false)} disabled={profileSaving}>
-                  Cancel
-                </button>
-                <button type="button" className="btn btn-primary" onClick={saveProfile} disabled={profileSaving}>
-                  {profileSaving ? "Saving…" : "Save"}
-                </button>
-              </div>
+          <Modal onClose={() => setProfileOpen(false)} className="ws-modal ws-modal-sm">
+            <div className="ws-modal-header">
+              <h3>My Profile</h3>
+              <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setProfileOpen(false)}>
+                <svg width="16" height="16" viewBox="0 0 16 16">
+                  <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />
+                  <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2" />
+                </svg>
+              </button>
             </div>
-          </div>
+            <div className="ws-modal-body">
+              <div className="profile-photo-row">
+                {previewPhoto ? (
+                  <img src={previewPhoto} alt={localName || effectiveName} className="profile-photo" />
+                ) : (
+                  <div className="profile-photo profile-photo--fallback">{previewInitials}</div>
+                )}
+                <div className="profile-photo-actions">
+                  <label className="btn btn-light">
+                    Change photo
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="file-input"
+                      onChange={(e) => { const file = e.currentTarget; onPickPhoto(e.target.files?.[0]); file.value = ""; }}
+                    />
+                  </label>
+                  {localPhoto ? (
+                    <button type="button" className="btn btn-ghost" onClick={() => setLocalPhoto("")}>
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <label className="profile-field">
+                Display Name
+                <input
+                  className="input"
+                  value={localName}
+                  onChange={(e) => setLocalName(e.target.value)}
+                  placeholder={resolvedUser}
+                  aria-describedby={userInfo?.idp_name ? "profile-idp-name" : undefined}
+                />
+                {userInfo?.idp_name ? (
+                  <span id="profile-idp-name" className="forecast-muted" style={{ fontSize: 12, fontWeight: 400 }}>
+                    Name from your sign-in: {String(userInfo.idp_name)}. If you choose a different name, colleagues see it with a
+                    &ldquo;renamed&rdquo; marker that shows your sign-in name.
+                  </span>
+                ) : null}
+              </label>
+              <label className="profile-field">
+                Email
+                <input className="input" value={resolvedEmail} readOnly disabled />
+              </label>
+
+              {orgFields.length ? (
+                <div className="profile-org">
+                  <div className="profile-org-title">From your organization (onboarding)</div>
+                  {orgFields.map((f) => (
+                    <div className="profile-org-row" key={f.label}>
+                      <span className="profile-org-label">{f.label}</span>
+                      <span className="profile-org-value">{f.value}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="profile-org-empty">Organization details will appear here once provided at onboarding.</div>
+              )}
+            </div>
+            <div className="ws-modal-footer">
+              {profileError ? <span className="plan-message plan-message--error">{profileError}</span> : null}
+              <button type="button" className="btn btn-light" onClick={() => setProfileOpen(false)} disabled={profileSaving}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary" onClick={saveProfile} disabled={profileSaving}>
+                {profileSaving ? "Saving…" : "Save"}
+              </button>
+            </div>
+          </Modal>
         ) : null}
         <main id="main-content" tabIndex={-1} className="main-content">
           {children}
