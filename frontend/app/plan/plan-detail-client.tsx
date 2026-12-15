@@ -1924,9 +1924,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       // day/month view or a personal what-if can never become plan values (RC-5).
       const bodies = saveBodies(Number(planId), grain, pendingEditsRef.current);
       const skipped: string[] = [];
+      // A week shared by two months is a working-day-weighted mix: the other month can move too (RB6-5).
+      const alsoChanged: string[] = [];
       for (const body of bodies) {
-        const res = await apiPost<{ skipped?: { metric: string; period: string }[] }>("/api/planning/plan/table", body);
+        const res = await apiPost<{ skipped?: { metric: string; period: string }[]; also_changed?: { metric: string; month: string }[] }>(
+          "/api/planning/plan/table", body);
         (res?.skipped ?? []).forEach((c) => skipped.push(`${c.metric} ${c.period}`));
+        (res?.also_changed ?? []).forEach((c) => alsoChanged.push(`${c.metric} ${c.month}`));
       }
       // The roster only when it changed on this page, with the version it was read at
       // (RC5-5). Notes and the bulk upload list are saved as they are added.
@@ -1955,6 +1959,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       pendingEditsRef.current = {};
       setMessage("Saved.");
       notify("success", bodies.length ? "Plan saved." : "Plan saved (no grid values changed).");
+      if (alsoChanged.length) {
+        notify("warning", `Also changed (a week is shared with the month you edited): ${[...new Set(alsoChanged)].slice(0, 4).join(", ")}.`);
+      }
       if (skipped.length) {
         notify("warning", `Not saved (not a working day; rates are set for working days only): ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`);
       }

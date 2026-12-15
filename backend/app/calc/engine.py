@@ -393,6 +393,19 @@ class Ctx:
             for msg in ly.warnings:
                 if msg not in out:
                     out.append(msg)
+        # Working days per week are read from the plan's first week (review RB6-11): say so
+        # when Settings change them inside the plan.
+        for ch in dict.fromkeys(self.channels):
+            key = "bo_workdays_per_week" if ch == "Back Office" else "workdays_per_week"
+            used = self.workdays(ch)
+            for w in self.span.weeks[1:]:
+                n = min(max(int(to_float(self.settings(w).get(key), 5) or 5), 1), 7)
+                if n != used:
+                    msg = (f"Working days per week change to {n} from the week of {w.isoformat()}; this plan uses "
+                           f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
+                    if msg not in out:
+                        out.append(msg)
+                    break
         return out
 
     def workdays(self, channel: str | None = None) -> int:
@@ -1331,7 +1344,13 @@ def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
         for d, h in spread(ctx, w, "week", extra, workdays).items():
             per_day[d] = per_day.get(d, 0.0) + h
         dem.fw_day.setdefault("Shrinkage", {})[w] = shr * 100
-        dem.fw_day.setdefault("Training", {})[w] = training
+        if ctx.ptype == "Billable Hours Based":
+            # Training on a Billable Hours plan is hours in the week (a flow): kept per day
+            # and summed at any grain, like Billable Hours (review RB6-9).
+            for d, h in spread(ctx, w, "week", training, workdays).items():
+                dem.fw_sum("Training", d, h)
+        else:
+            dem.fw_day.setdefault("Training", {})[w] = training
         for d, h in per_day.items():
             if not h:
                 continue
@@ -2437,7 +2456,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # ---- FW grid -------------------------------------------------------------
     fw: dict[str, dict[str, Any]] = {}
     for metric, bucket in dem.fw_day.items():
-        if ptype == "Volume Based" or metric in ("Billable Hours", "Billable Txns"):
+        if ptype == "Volume Based" or metric in ("Billable Hours", "Billable Txns") or (
+                metric == "Training" and ptype == "Billable Hours Based"):
             fw[metric] = _sum(bucket, ids, grain)   # day-keyed flows
         else:
             fw[metric] = _from_weekly(bucket, ids, grain, how="mean")

@@ -571,7 +571,8 @@ def _negative(metric: str, period: str, value: float) -> str:
 
 
 def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
-                 skipped: list[dict] | None = None) -> dict[tuple[str, str], float | None]:
+                 skipped: list[dict] | None = None,
+                 also_changed: list[dict] | None = None) -> dict[tuple[str, str], float | None]:
     """Week overrides implied by the cells a planner changed at ``grain`` (RC-5):
     {(metric, week): value, or None to clear}. At Day grain a rate typed on a
     non-working day is left out and listed in ``skipped`` (RC5-11); a save where every
@@ -609,13 +610,26 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
         day = compute(inputs, grain="day") if grain == "day" else None
         out: dict[tuple[str, str], float | None] = {}
         for metric, cells in typed.items():
-            kind = grain_edit.kind_of(base, metric)
+            kind = grain_edit.kind_of(base, metric, plan.get("plan_type"))
             row_w = next((r for r in week["tables"].get(base, []) if r.get("metric") == metric), {})
             cur_w = {w: to_float(row_w.get(w.isoformat())) for w in cal.weeks}
             vals = {k: v for k, v in cells.items() if v is not None}
             if grain == "month":
+                in_month = None
+                if kind == grain_edit.COUNT:
+                    # The part of each week inside each month as the plan's day view has it.
+                    day_res = day if day is not None else compute(inputs, grain="day")
+                    day = day_res
+                    row_dd = next((r for r in day_res["tables"].get(base, []) if r.get("metric") == metric), {})
+                    in_month = {}
+                    for d in cal.days:
+                        v = to_float(row_dd.get(d.isoformat()))
+                        if v:
+                            k = (d - dt.timedelta(days=d.weekday()), d.replace(day=1))
+                            in_month[k] = in_month.get(k, 0.0) + v
                 res = grain_edit.month_to_weeks(kind, cal, vals, cur_w,
-                                                book_on_monday=(base, metric) in grain_edit.BOOK_ON_MONDAY)
+                                                book_on_monday=(base, metric) in grain_edit.BOOK_ON_MONDAY,
+                                                in_month=in_month)
             else:
                 row_d = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
                 cur_d = {d: to_float(row_d.get(d.isoformat())) for d in cal.days}
@@ -625,6 +639,13 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                     skipped.extend({"metric": metric, "period": d.isoformat(), "reason": "not a working day"} for d in bad)
             for w, v in res.items():
                 out[(metric, w.isoformat())] = v
+            if grain == "month" and kind != grain_edit.COUNT and also_changed is not None:
+                # A week shared by two months takes a working-day-weighted mix, so the month
+                # not typed can move a little too (review RB6-5): report it.
+                typed_months = {k.replace(day=1) for k in vals}
+                touched = {(w + dt.timedelta(days=i)).replace(day=1) for w in res for i in range(7)} - typed_months
+                for m in sorted(touched):
+                    also_changed.append({"metric": metric, "month": m.isoformat()[:7]})
         if not out and skipped:
             s = skipped[0]
             raise grain_edit.GrainEditError(f"{s['period']} is not a working day: rates are set for working days only")
@@ -698,10 +719,11 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
         raise HTTPException(422, "grain must be week, month or day")
     if base in GRID_KEYS and name == base:
         skipped: list[dict] = []
+        also_changed: list[dict] = []
         if "cells" in payload:
             if not INPUT_METRICS.get(base):
                 raise HTTPException(422, "This grid has no inputs to save")
-            cells = _grain_cells(db, plan, base, grain, payload.get("cells"), skipped)
+            cells = _grain_cells(db, plan, base, grain, payload.get("cells"), skipped, also_changed)
         else:
             if grain != "week":
                 raise HTTPException(422, "Grid values can only be saved as rows at week grain; "
@@ -717,7 +739,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
             at = f" at {grain} level" if grain != "week" else ""
             db.activity(f"edited {GRID_LABELS.get(base, base)} grid{at} ({len(changes)} cell{'s' if len(changes) != 1 else ''})",
                         "grid", pid, {"table": base, "count": len(changes), "grain": grain, "changes": changes[:200]})
-        return {"status": "saved", "grain": grain, "changed": len(changes), "skipped": skipped,
+        return {"status": "saved", "grain": grain, "changed": len(changes), "skipped": skipped, "also_changed": also_changed,
                 "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
     if name in APPEND_TABLES:
         # Notes and the bulk upload log are append-only, with the author and time set by
@@ -1877,8 +1899,11 @@ def combine_plan_results(results: list[dict]) -> dict:
         lookup = [{r["metric"]: r for r in rows_of(res, table)} for res in results]
         fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
         combined = []
+        all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
         for m in order:
             kind = _combine_kind(table, m)
+            if m == "Training" and all_billable_hours:
+                kind = "sum"   # hours, not a % (RB6-9)
             periods = sorted({k for lk in lookup for k, v in (lk.get(m) or {}).items() if k != "metric" and isinstance(v, (int, float))})
             row: dict[str, Any] = {"metric": m}
             for p in periods:

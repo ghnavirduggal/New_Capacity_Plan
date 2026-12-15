@@ -146,7 +146,7 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     wf = workforce_preview(rows, {}, len(eng_periods) or None)
     shortfall = wf["org_hiring"]["estimated_shortfall_fte"]
     surplus = wf["org_hiring"]["estimated_surplus_fte"]
-    return {
+    out = {
         "kpis": {"required_fte": round(avg_req, 2), "supply_fte": round(avg_sup, 2), "gap_fte": round(avg_req - avg_sup, 2)},
         "insights": {
             "coverage_pct": round(avg_sup / avg_req * 100, 1) if avg_req else None,
@@ -178,6 +178,16 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
                     for x, r_, s_ in zip(xs, req_s, sup_s)],
         "workforce": wf,
     }
+    if grain == "D" and db is not None:
+        # Averages at Day grain mixed non-working days into the requirement but not the
+        # supply (review RB6-3: an exactly staffed back office showed 140 % coverage). The
+        # range figures come from the week figures for the same dates; the line, the table
+        # and the top days stay daily.
+        wk = ops_summary(db, {**f, "grain": "W"})
+        for k in ("kpis", "bar", "pie", "site", "waterfall", "workforce"):
+            out[k] = wk[k]
+        out["insights"]["coverage_pct"] = wk["insights"]["coverage_pct"]
+    return out
 
 
 @router.get("/api/forecast/ops/options")

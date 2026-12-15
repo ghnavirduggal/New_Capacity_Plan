@@ -203,3 +203,16 @@ def test_day_edit_weekend_rate_is_skipped_and_valid_cells_saved(env):
     meta = c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "day"}).json()["data"]["meta"]
     assert {"2027-03-06", "2027-03-07"} <= set(meta["non_working_days"]) and "2027-03-05" not in meta["non_working_days"]
     assert "Seats Available (#)" in meta["rate_metrics"]["seat"] and "Overtime Hours (#)" not in meta["rate_metrics"]["fw"]
+
+
+def test_month_level_edit_reports_the_neighbour_month(env):
+    """Review RB6-5: a level typed for March is mixed into the week it shares with April, so
+    April moves slightly; the save says so (and a count, which keeps April, does not)."""
+    c = env.c
+    pid = make_plan(c, name="rb6-5 neighbour", start="2027-03-01", weeks=6)
+    r = _cells(c, pid, "seat", "month", ("Seats Available (#)", "2027-03-01", 120))
+    assert r.status_code == 200, r.text
+    assert {"metric": "Seats Available (#)", "month": "2027-04"} in r.json()["also_changed"]
+    r = _cells(c, pid, "fw", "month", ("Overtime Hours (#)", "2027-03-01", 230))
+    assert r.status_code == 200, r.text and r.json()["also_changed"] == []
+    assert r.json()["also_changed"] == []
