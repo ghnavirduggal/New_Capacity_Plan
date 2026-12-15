@@ -95,6 +95,20 @@ def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
     return set(closed), {d for d, c in closed.items() if not c}
 
 
+def _holidays_by_key(db: Db, keys: list[str]) -> list[list]:
+    """Holidays per scope key, matched ignoring case and outer spaces like settings
+    (review RB6-6: holidays saved as "retail|cards|back office" were ignored by a
+    "Retail" plan); an exact key wins."""
+    out = [ds_get(db, "holidays", k) for k in keys]
+    if len(keys) > 1 and not all(out):
+        wanted = {norm_key(k): i for i, k in enumerate(keys)}
+        for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = 'holidays'"):
+            i = wanted.get(norm_key(row["scope_key"]))
+            if i is not None and not out[i] and isinstance(row["rows"], list):
+                out[i] = row["rows"]
+    return out
+
+
 def make_settings_resolver(db: Db, keys: list[str]):
     """Return f(date) -> merged settings effective on that date."""
     return resolver_from_versions(keys, settings_versions(db, keys))
@@ -275,7 +289,7 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
                 budget.extend(rows)
                 break
     attrition = scoped_rows(db, "attrition_weekly", plan) or ds_get(db, "attrition_weekly", "global")
-    holidays, open_holidays = holiday_sets([ds_get(db, "holidays", k) for k in keys])
+    holidays, open_holidays = holiday_sets(_holidays_by_key(db, keys))
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
     if isinstance(classes, list) and classes:

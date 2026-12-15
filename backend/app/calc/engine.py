@@ -475,6 +475,9 @@ def spread(ctx: Ctx, start: dt.date, grain: str, value: float, workdays: int) ->
 @dataclass
 class Demand:
     prod_hours: dict[dt.date, float] = field(default_factory=dict)       # productive hours @ forecast
+    # Outbound (Erlang dialler): agent hours spent on unconnected dials, part of prod_hours
+    # but not of the capacity that answers connected calls (review RB6-2).
+    ob_dial_hours: dict[dt.date, float] = field(default_factory=dict)
     total_hours: dict[dt.date, float] = field(default_factory=dict)      # incl. shrinkage
     actual_total_hours: dict[dt.date, float] = field(default_factory=dict)
     tactical_total_hours: dict[dt.date, float] = field(default_factory=dict)
@@ -1075,7 +1078,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
                     hours = res.agents * ivl_min / 60.0
                     if kind == "ob":
-                        hours += vol * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
+                        dial_h = vol * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
+                        hours += dial_h
+                        if which == "forecast" and start in span_days:
+                            dem.add(dem.ob_dial_hours, start, dial_h)
                     if which == "forecast":
                         slot = dem.interval.setdefault(start, {}).setdefault(ivl, {})
                         slot["Forecast"] = slot.get("Forecast", 0.0) + vol
@@ -1124,7 +1130,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             occ = frac(sd.get("util_ob"), 0.85)
                             ab = min(max(_rate(sd.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
                             h, o, _sl = _erlang_day(v * cr, a_, ivl_min, open_h, 1.0 - ab, OB_ANSWER_SECONDS, occ)
-                            h += v * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
+                            dial_h = v * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
+                            h += dial_h
+                            if which == "forecast" and d_ in span_days:
+                                dem.add(dem.ob_dial_hours, d_, dial_h)
                         per_day[d_] = h
                         occ_day[d_] = o
                     occ_used = frac(s.get("util_bo" if kind == "bo" else "util_ob"), 0.85)
@@ -1167,6 +1176,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     work_sec = (cr * eff_aht + (1 - cr) * attempt_sec) if kind == "ob" else eff_aht
                     hours = vol * work_sec / 3600.0 / util
                     per_day = {d_: h * vm(d_) * am(d_) for d_, h in spread(ctx, start, g, hours, workdays).items()}
+                    if g == "month":
+                        # Each day's own occupancy / utilisation setting (RB6-1).
+                        per_day = {d_: h * util / max(frac(ctx.settings(d_).get(util_key), 0.85), 0.05)
+                                   for d_, h in per_day.items()}
                     occ_used = util
                 if which == "tactical" and typed_tac:
                     per_day = {d_: h for d_, h in per_day.items() if monday(d_) not in typed_tac}
@@ -1177,7 +1190,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         held[which][day] = held[which].get(day, 0.0) + h
                     if day not in span_days:
                         continue
-                    total = h / (1 - shr)
+                    # A monthly row spans several weeks: each day uses its own week's
+                    # shrinkage (typed, leave calendar, what-if), not the 1st's (RB6-1).
+                    total = h / (1 - (ctx.shrink(day, channel) if g == "month" else shr))
                     w_ = vol_days.get(day, 0.0)
                     if which == "forecast":
                         if not bo_reroute:
@@ -1423,6 +1438,7 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
                 total = None
         if prod is None and total is None:
             continue
+        derived = "prod" if prod is None else ("total" if total is None else None)
         if prod is None:
             prod = total * (1 - shr)
         if total is None:
@@ -1459,10 +1475,19 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
         m = (lambda _d: 1.0) if grain == "interval" else mult  # noqa: E731  (interval: applied above)
         if keep is not None and grain != "interval":
             m = lambda _d: mult(_d) * keep(_d)  # noqa: E731
-        for day, h in spread(ctx, start, g, prod * factor, workdays).items():
+        prod_days = spread(ctx, start, g, prod * factor, workdays)
+        total_days = spread(ctx, start, g, total * factor, workdays)
+        if g == "month" and derived:
+            # The figure the team did not give is derived day by day with that day's
+            # shrinkage, not the 1st's (RB6-1).
+            if derived == "total":
+                total_days = {d_: h / (1 - ctx.shrink(d_, channel)) for d_, h in prod_days.items()}
+            else:
+                prod_days = {d_: h * (1 - ctx.shrink(d_, channel)) for d_, h in total_days.items()}
+        for day, h in prod_days.items():
             if day in span_days:
                 dem.add(dem.prod_hours, day, h * m(day))
-        for day, h in spread(ctx, start, g, total * factor, workdays).items():
+        for day, h in total_days.items():
             if day in span_days:
                 dem.add(dem.total_hours, day, h * m(day))
         if ctx.defl_active:
@@ -1737,7 +1762,8 @@ class _DayBuckets:
                 bucket[d] = bucket.get(d, 0.0) + vals[i] if d in bucket else vals[i]
 
 
-def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: dict, survival: dict[dt.date, float]) -> None:
+def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: dict, survival: dict[dt.date, float],
+                 pre_plan: dict[dt.date, float] | None = None) -> None:
     """The plan roster's contribution to supply with flat attrition (tenure bands off):
     the same rules as the reference loop in _build_supply, with every per-agent constant
     (phase boundaries, SDA window, attrition base) worked out once per agent instead of on
@@ -1787,7 +1813,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
         if inactive_status or not n:
             continue
-        flat_base = survival.get(prod_s) if prod_s else None
+        flat_base = (survival.get(prod_s) or (pre_plan or {}).get(prod_s)) if prod_s else None
         first_day = tr_s or ne_s or prod_s
         start = lo(first_day) if first_day else 0
         stop = lo(term) if term else n                   # d >= term is excluded
@@ -1890,12 +1916,18 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     # For a plan that starts in the future, the roster also erodes over the weeks
     # between today and the plan start.
     survival: dict[dt.date, float] = {}
+    # Days between today and the plan start, too (review RB6-7): a class or joiner whose
+    # production starts there erodes from that production start, not from today, so its
+    # supply does not depend on the date the plan happens to start.
+    pre_plan: dict[dt.date, float] = {}
     f = 1.0
     if days:
-        w = monday(today) + dt.timedelta(weeks=1)
-        while w < days[0]:
-            f *= max(1.0 - model.flat_rate(w) / 100.0, 0.0)
-            w += dt.timedelta(weeks=1)
+        d = today + dt.timedelta(days=1)
+        while d < days[0]:
+            if d.weekday() == 0:
+                f *= max(1.0 - model.flat_rate(d) / 100.0, 0.0)
+            pre_plan[d] = f
+            d += dt.timedelta(days=1)
     for d in days:
         w = monday(d)
         if d > today and d.weekday() == 0:
@@ -1936,7 +1968,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
 
     # --- plan roster -------------------------------------------------------
     if not tenure and not USE_REFERENCE_ROSTER_LOOP:
-        _roster_flat(ctx, sup, roster, class_by_ref, survival)
+        _roster_flat(ctx, sup, roster, class_by_ref, survival, pre_plan)
     else:
         # Reference loop (tenure bands need each cohort's own curve and leavers).
         for row in roster:
@@ -1976,7 +2008,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
             else:
                 # Flat: an agent who joins during the plan (production start inside it) erodes
                 # from that production start, like a class (review RB-7), not from the plan start.
-                flat_base = survival.get(prod_s) if prod_s else None
+                flat_base = (survival.get(prod_s) or pre_plan.get(prod_s)) if prod_s else None
                 if flat_base:
                     surv = (lambda d, b=flat_base: survival[d] / b if d >= prod_s else 1.0)  # type: ignore[misc]
                 else:
@@ -2079,7 +2111,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                         leave(d, base / base_k)
                     prod_fte = base * surv(d) / base_k
                 else:
-                    prod_fte = base * survival[d] / max(survival.get(prod_s, 1.0), 1e-9)
+                    prod_fte = base * survival[d] / max(survival.get(prod_s) or pre_plan.get(prod_s) or 1.0, 1e-9)
                 add(sup.production, d, prod_fte)
                 add(sup.hc_no_attr, d, base)
                 loss = _sda_loss(ctx, d, prod_s)
@@ -3009,6 +3041,9 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         tot = sum(need.values())
         for d in wk:
             agent_h[d] = hours * need[d] / tot if tot > 0 else 0.0
+            if kind == "ob":
+                # Time on unconnected dials answers no connected call (RB6-2).
+                agent_h[d] = max(agent_h[d] - dem.ob_dial_hours.get(d, 0.0), 0.0)
     num_sl = {p: 0.0 for p in ids}
     num_asa = {p: 0.0 for p in ids}
     num_tgt = {p: 0.0 for p in ids}
@@ -3059,7 +3094,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
             n_ivl = max(open_h * 60.0 / ivl_min, 1.0)
             traffic = vol / n_ivl * aht / (ivl_min * 60.0)
             points.append((vol, agent_h.get(d, 0.0) / max(open_h, 1e-9), traffic, aht,
-                           dem.prod_hours.get(d, 0.0) / max(open_h, 1e-9)))
+                           max(dem.prod_hours.get(d, 0.0) - dem.ob_dial_hours.get(d, 0.0), 0.0) / max(open_h, 1e-9)))
         for contacts, agents, traffic, aht, agents_req in points:
             if contacts <= 0:
                 continue
