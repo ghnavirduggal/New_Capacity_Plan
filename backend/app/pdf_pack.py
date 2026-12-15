@@ -185,7 +185,7 @@ def build_pack(pack: dict) -> bytes:
         story.append(Spacer(1, 6))
         story.append(Paragraph(line, st["base"]))
     story.append(Spacer(1, 4))
-    story.append(Paragraph(generated + ". Figures are the plan of record (personal what-ifs are never included).", st["small"]))
+    story.append(Paragraph(generated + ". Figures are this plan's saved values (personal what-ifs are never included).", st["small"]))
 
     # ---- KPIs ---------------------------------------------------------------
     k = pack.get("kpis") or {}

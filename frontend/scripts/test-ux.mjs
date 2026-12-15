@@ -86,3 +86,16 @@ test("Settings saves send only what changed, with its group (RC6-1)", async () =
   assert.deepEqual(settingsSaveBody(loaded, loaded, ["tl_agent_ratio"]), { tl_agent_ratio: null });
   assert.deepEqual(Object.keys(settingsSaveBody(loaded, null)).sort(), Object.keys(loaded).sort());   // nothing loaded: all
 });
+
+test("CSV exports neutralise and quote header cells too (RA6-5)", async () => {
+  const { toCsv } = await import("../lib/csv.ts");
+  const csv = toCsv([{ '=HYPERLINK("https://x.example","y")': "v", "Team, North": "a" }]);
+  const header = csv.split("\n")[0];
+  assert.ok(header.startsWith(`"'=HYPERLINK(""https://x.example"",""y"")"`), header);
+  assert.ok(header.endsWith(`"Team, North"`), header);
+  const fs = await import("node:fs");
+  for (const f of ["app/plan/plan-detail-client.tsx", "app/budget/page.tsx", "app/settings/settings-client.tsx",
+                   "app/shrinkage/shrinkage-client.tsx"]) {
+    assert.ok(!/function toCsv\(/.test(fs.readFileSync(f, "utf8")), `${f} defines its own toCsv`);
+  }
+});

@@ -2,7 +2,7 @@
 
 import type { ReactNode } from "react";
 import Modal from "./Modal";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
@@ -42,6 +42,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   const [localPhoto, setLocalPhoto] = useState<string>("");
   const [localName, setLocalName] = useState<string>("");
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const userButtonRef = useRef<HTMLButtonElement>(null);
   const [theme, setThemeState] = useState<ThemeChoice>("light");
   useEffect(() => {
     const t = getTheme();
@@ -257,14 +258,22 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </div>
           </div>
           <AlertBell />
-          <div className="topbar-user-wrap">
+          <div className="topbar-user-wrap" onKeyDown={(event) => {
+            // Escape closes the user menu and returns to its button (review RC6-6).
+            if (event.key === "Escape" && menuOpen) {
+              event.stopPropagation();
+              setMenuOpen(false);
+              userButtonRef.current?.focus();
+            }
+          }}>
             <button
+              ref={userButtonRef}
               type="button"
               className="topbar-user"
               title={resolvedEmail || effectiveName}
               onClick={() => setMenuOpen((v) => !v)}
-              aria-haspopup="menu"
               aria-expanded={menuOpen}
+              aria-controls="user-menu"
             >
               {effectivePhoto ? (
                 <img src={effectivePhoto} alt={effectiveName} className="avatar" referrerPolicy="no-referrer" />
@@ -282,11 +291,12 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             {menuOpen ? (
               <>
                 <div className="user-menu-backdrop" onClick={() => setMenuOpen(false)} />
-                <div className="user-menu" role="menu">
-                  <button type="button" className="user-menu-item" role="menuitem" onClick={openProfile}>
+                {/* A plain list of actions (no role="menu": that promises arrow-key navigation). */}
+                <div className="user-menu" id="user-menu">
+                  <button type="button" className="user-menu-item" onClick={openProfile} autoFocus>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Profile
                   </button>
-                  <Link className="user-menu-item" role="menuitem" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
+                  <Link className="user-menu-item" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Notifications
                   </Link>
                   <div className="user-menu-theme" role="group" aria-label="Theme">
@@ -299,7 +309,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                       ))}
                     </div>
                   </div>
-                  <button type="button" className="user-menu-item user-menu-item--danger" role="menuitem" onClick={signOut}>
+                  <button type="button" className="user-menu-item user-menu-item--danger" onClick={signOut}>
                     <span className="user-menu-icon"><Icon name="logout" size={16} /></span> Sign out
                   </button>
                 </div>
@@ -309,7 +319,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
         </div>
 
         {profileOpen ? (
-          <Modal onClose={() => setProfileOpen(false)} className="ws-modal ws-modal-sm">
+          <Modal onClose={() => setProfileOpen(false)} className="ws-modal ws-modal-sm" returnFocusTo={userButtonRef}>
             <div className="ws-modal-header">
               <h3>My Profile</h3>
               <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setProfileOpen(false)}>

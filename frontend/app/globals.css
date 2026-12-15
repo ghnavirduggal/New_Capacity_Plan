@@ -6192,7 +6192,8 @@ html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-a
 .wsx-av { width: 22px; height: 22px; border-radius: 50%; color: #fff; font-size: 10px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .wsx-gap b { font-weight: 700; }
 .wsx-gap.muted { font-style: italic; }
-.wsx-worst { font-size: 0.92em; opacity: 0.9; white-space: nowrap; }
+/* No opacity: it dropped the grey text below 4.5:1 on white (review RC6-3). */
+.wsx-worst { font-size: 0.92em; white-space: nowrap; }
 .wsx-empty { border: 1px dashed var(--border-strong); border-radius: 12px; padding: 16px; text-align: center; font-size: 13px; color: var(--muted); display: flex; flex-direction: column; gap: 6px; align-items: center; }
 .wsx-empty .btn-link { border: 0; background: none; color: var(--primary-700); font-weight: 700; cursor: pointer; }
 .wsx-list-wrap { overflow-x: auto; }

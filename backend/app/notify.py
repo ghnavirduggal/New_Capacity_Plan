@@ -55,9 +55,13 @@ def default_prefs() -> dict:
 def merged_prefs(stored: Any) -> dict:
     p = default_prefs()
     s = stored if isinstance(stored, dict) else {}
+    # Malformed parts are ignored like mode / digest_hour (review RC6-8: a list or string
+    # here made the save fail with 500).
+    events = s.get("events") if isinstance(s.get("events"), dict) else {}
     for e in EVENTS:
+        per = events.get(e) if isinstance(events.get(e), dict) else {}
         for c in CHANNELS:
-            v = ((s.get("events") or {}).get(e) or {}).get(c)
+            v = per.get(c)
             if isinstance(v, bool):
                 p["events"][e][c] = v
     if s.get("mode") in ("immediate", "digest"):

@@ -1,6 +1,6 @@
 "use client";
 
-import { neutralizeCsv } from "../../lib/csv";
+import { toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
@@ -162,19 +162,8 @@ function downloadCsv(filename: string, rows: Array<Record<string, any>>, columns
         }, new Set<string>())
       );
   if (!headers.length) return;
-  const csv = [headers.join(",")]
-    .concat(
-      rows.map((row) =>
-        headers
-          .map((header) => {
-            const raw = row?.[header] ?? "";
-            const text = neutralizeCsv(String(raw)).replace(/"/g, '""');
-            return text.includes(",") ? `"${text}"` : text;
-          })
-          .join(",")
-      )
-    )
-    .join("\n");
+  // Header cells neutralised and quoted like values (review RA6-5).
+  const csv = sharedToCsv(rows, headers);
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
