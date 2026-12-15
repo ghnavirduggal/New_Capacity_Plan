@@ -6350,3 +6350,4 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 .defl-form .defl-wide { grid-column: 1 / -1; }
 .defl-errors { margin: 8px 0 0; padding-left: 18px; color: #b91c1c; }
 html[data-theme="dark"] .defl-errors { color: #fca5a5; }
+.roster-pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
