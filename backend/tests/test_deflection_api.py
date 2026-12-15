@@ -90,7 +90,9 @@ def test_initiatives_permissions_and_plan_numbers(client, plans):  # noqa: F811
     w = WEEKS[2]
     assert row(voice, "Deflected Volume (#)", "fw")[w] == pytest.approx(2000)
     saved = row(voice, "FTE Saved by Deflection")[w]
-    assert saved == pytest.approx(2000 * 300 / 3600 / 0.85 / 0.7 / 40, abs=0.05)
+    # Weekly volume is sized with the queue model per day (RB5-7): removing a fifth of the calls
+    # saves a little less than a fifth of the FTE (economies of scale), so below workload ÷ occupancy.
+    assert 0 < saved < 2000 * 300 / 3600 / 0.85 / 0.7 / 40
     req0 = row(before_voice, "FTE Required @ Forecast Volume")[w]
     assert row(voice, "FTE Required @ Forecast Volume")[w] == pytest.approx(req0 - saved, abs=0.02)
     # Channel shift into the chat plan: 30% of 2,000 = 600 chats.

@@ -354,11 +354,14 @@ an ordinary effective-dated setting under the existing `datasets` RLS. Engine re
 **Projected Service Level** (one row; Volume Based Voice/Chat, Outbound on the Erlang model): productive agent-hours per
 week from projected supply are scheduled to the forecast's shape (days by required hours, intervals by required agents)
 and Erlang C gives SL and ASA per interval (or per day for daily/weekly/monthly volume); periods are contact-weighted.
+Fractional agents are interpolated between the whole-agent results (RB5-6). Daily/weekly/monthly Voice and Chat volume
+is also *sized* with the queue model per interval of the open day (`daily_volume_sizing` = `erlang`, default; `linear`
+keeps workload ÷ occupancy for long-range capacity, RB5-7), so the requirement and this row use one model.
 Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pts). Outbound linear and multi-channel
 plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
 requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
-utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to its
-linear requirement shows capacity = forecast. The Home Service Level / Handling Capacity cards, roll-ups and
+utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to a
+workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards, roll-ups and
 `/api/planning/calc/consolidated` read these rows.
 
 **Queue model: Erlang C or Erlang A** (Voice and Chat; `app/erlang.py`). Settings keys (same effective-dated,

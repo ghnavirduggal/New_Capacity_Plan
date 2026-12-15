@@ -94,6 +94,8 @@ type SettingsState = {
   obCapacityModel: "linear" | "erlang";
   // Voice / Chat queue model: Erlang C (default) or Erlang A (callers hang up after a mean patience).
   voiceQueueModel: QueueModel;
+  // Voice/Chat volume given per day, week or month: Erlang per day (default) or workload ÷ occupancy (RB5-7).
+  dailySizing: "erlang" | "linear";
   voicePatienceSec: number;
   voiceMaxAbandonPct: number; // 0 = no abandon target
   chatQueueModel: QueueModel;
@@ -181,6 +183,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   boOpeningBacklog: 0,
   obCapacityModel: "linear",
   voiceQueueModel: "erlang_c",
+  dailySizing: "erlang",
   voicePatienceSec: 120,
   voiceMaxAbandonPct: 0,
   chatQueueModel: "erlang_c",
@@ -671,6 +674,7 @@ export default function SettingsClient({
       boOpeningBacklog: Number(data.bo_opening_backlog ?? DEFAULT_SETTINGS.boOpeningBacklog) || 0,
       obCapacityModel: String(data.ob_capacity_model || "").toLowerCase() === "erlang" ? "erlang" : "linear",
       voiceQueueModel: String(data.queue_model_voice || "").toLowerCase() === "erlang_a" ? "erlang_a" : "erlang_c",
+      dailySizing: String(data.daily_volume_sizing || "").toLowerCase() === "linear" ? "linear" : "erlang",
       voicePatienceSec: Number(data.patience_sec_voice ?? DEFAULT_SETTINGS.voicePatienceSec) || DEFAULT_SETTINGS.voicePatienceSec,
       voiceMaxAbandonPct: data.max_abandon_rate_voice == null ? 0 : pct2(Number(data.max_abandon_rate_voice) * 100),
       chatQueueModel: String(data.queue_model_chat || "").toLowerCase() === "erlang_a" ? "erlang_a" : "erlang_c",
@@ -757,6 +761,7 @@ export default function SettingsClient({
       bo_opening_backlog: settings.boOpeningBacklog > 0 ? settings.boOpeningBacklog : null,
       ob_capacity_model: settings.obCapacityModel,
       queue_model_voice: settings.voiceQueueModel,
+      daily_volume_sizing: settings.dailySizing,
       patience_sec_voice: settings.voicePatienceSec,
       // 0 means "no abandon target" (stored as empty).
       max_abandon_rate_voice: settings.voiceMaxAbandonPct > 0 ? settings.voiceMaxAbandonPct / 100 : null,
@@ -987,6 +992,21 @@ export default function SettingsClient({
             {isA
               ? `${label}: staffing assumes customers hang up after the patience below, so usually fewer agents meet the SL target; plans show Projected Abandon %.`
               : "Erlang C (default): customers wait as long as it takes. Choose Erlang A to include customers hanging up."}
+          </div>
+        </div>
+        <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px" }}>
+          <div className="label" style={{ margin: 0 }} id={`daily-sizing-label-${ch}`}>Daily, weekly or monthly volume<span className="forecast-muted"> · Voice and Chat</span></div>
+          <div className="seg" role="group" aria-labelledby={`daily-sizing-label-${ch}`}>
+            {([["erlang", "Queue model per day"], ["linear", "Workload ÷ occupancy"]] as const).map(([value, text]) => (
+              <button key={value} type="button" className={settings.dailySizing === value ? "active" : ""}
+                aria-pressed={settings.dailySizing === value}
+                onClick={() => setSettings({ ...settings, dailySizing: value })}>{text}</button>
+            ))}
+          </div>
+          <div className="forecast-muted" style={{ fontSize: 12 }}>
+            {settings.dailySizing === "erlang"
+              ? "Default: volume without intervals is spread evenly over the open hours and sized with the queue model above, like interval volume (a lower bound: upload interval volume for intraday peaks)."
+              : "Workload ÷ occupancy: hours of work divided by the occupancy cap, for long-range capacity. Small queues will usually miss their service level at this staffing."}
           </div>
         </div>
         {isA ? (
