@@ -10,7 +10,7 @@ import NotificationPrefs from "./NotificationPrefs";
 import PeopleSettings from "./PeopleSettings";
 import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
-import { neutralizeCsv } from "../../lib/csv";
+import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { rangeProblem } from "../../lib/settings-range";
 import { settingsSaveBody } from "../../lib/settings-payload";
@@ -294,23 +294,8 @@ function ensureLength(values: number[], length: number, fallback: number) {
   return next.slice(0, length);
 }
 
-function toCsv(rows: Array<Record<string, any>>, columnsOverride?: string[]) {
-  const columnsSet = rows.reduce<Set<string>>((set, row) => {
-    Object.keys(row || {}).forEach((key) => set.add(key));
-    return set;
-  }, new Set<string>());
-  const columns =
-    columnsOverride && columnsOverride.length ? columnsOverride : Array.from(columnsSet);
-  if (!columns.length) return "";
-  const escape = (val: any) => {
-    if (val === null || val === undefined) return "";
-    const str = neutralizeCsv(String(val)).replace(/"/g, '""');
-    return /[",\n]/.test(str) ? `"${str}"` : str;
-  };
-  const header = columns.join(",");
-  const body = rows.map((row) => columns.map((col) => escape(row[col])).join(",")).join("\n");
-  return body ? `${header}\n${body}` : `${header}\n`;
-}
+// Header cells are neutralised and quoted like values (review RA6-5): one shared helper.
+const toCsv = sharedToCsv;
 
 function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
   const csv = toCsv(rows, columnsOverride);

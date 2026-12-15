@@ -1,6 +1,6 @@
 "use client";
 
-import { neutralizeCsv } from "../../lib/csv";
+import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
 import AppShell from "../_components/AppShell";
 import DataTable from "../_components/DataTable";
@@ -203,22 +203,8 @@ function parseCsv(text: string): Record<string, any>[] {
   });
 }
 
-function toCsv(rows: Array<Record<string, any>>) {
-  if (!rows.length) return "";
-  const columnsSet = rows.reduce<Set<string>>((set, row) => {
-    Object.keys(row || {}).forEach((key) => set.add(key));
-    return set;
-  }, new Set<string>());
-  const columns = Array.from(columnsSet);
-  const escape = (val: any) => {
-    if (val === null || val === undefined) return "";
-    const str = neutralizeCsv(String(val)).replace(/"/g, '""');
-    return /[",\n]/.test(str) ? `"${str}"` : str;
-  };
-  const header = columns.join(",");
-  const body = rows.map((row) => columns.map((col) => escape(row[col])).join(",")).join("\n");
-  return `${header}\n${body}`;
-}
+// Header cells are neutralised and quoted like values (review RA6-5): one shared helper.
+const toCsv = sharedToCsv;
 
 function downloadCsv(filename: string, rows: Array<Record<string, any>>) {
   const csv = toCsv(rows);
