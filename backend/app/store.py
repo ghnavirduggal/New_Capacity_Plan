@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import math
 import re
 from typing import Any, Iterable
@@ -294,6 +295,36 @@ def save_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
         "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
         " ON CONFLICT (plan_id, name) DO UPDATE SET rows = EXCLUDED.rows",
         (int(plan_id), name, jsonb(clean(rows))),
+    )
+
+
+_VERSION_SQL = ("SELECT updated_at::text AS at, updated_by,"
+                " to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS at_utc"
+                " FROM app.plan_tables WHERE plan_id=%s AND name=%s")
+_VERSION_SQL_LOCK = _VERSION_SQL + " FOR UPDATE"
+
+
+def table_version(db: Db, plan_id: int, name: str, lock: bool = False) -> tuple[str, dict | None]:
+    """Optimistic-concurrency token of a stored plan table ("" while it has never been saved)
+    and who saved it last, when (review RC5-5). ``lock`` holds the row until the transaction
+    ends, so two saves of the same table cannot both pass the check."""
+    row = db.one(_VERSION_SQL_LOCK if lock else _VERSION_SQL, (int(plan_id), name))
+    if not row:
+        return "", None
+    return hashlib.sha256(row["at"].encode()).hexdigest()[:16], row
+
+
+def append_table_row(db: Db, plan_id: int, name: str, row: dict) -> None:
+    """Add one row to a list table in a single statement, so concurrent appends never
+    overwrite each other (notes, bulk-upload log)."""
+    if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
+        raise HTTPException(422, "invalid table name")
+    db.run(
+        "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
+        " ON CONFLICT (plan_id, name) DO UPDATE SET rows ="
+        " CASE WHEN jsonb_typeof(app.plan_tables.rows) = 'array' THEN app.plan_tables.rows ELSE '[]'::jsonb END"
+        " || EXCLUDED.rows",
+        (int(plan_id), name, jsonb([clean(row)])),
     )
 
 
