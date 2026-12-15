@@ -39,7 +39,11 @@ type PlanRecord = {
   updated_at?: string;
 };
 
-type PlanSummary = { approval?: string; gap?: number | null; required?: number | null; weeks?: number };
+type PlanSummary = {
+  approval?: string; gap?: number | null; required?: number | null; weeks?: number;
+  // Week by week (RB5-11): the worst week and how many of the next weeks are short.
+  worst?: number | null; weeks_short?: number; short?: boolean;
+};
 type WorkspaceSummary = {
   plans: Record<string, PlanSummary>;
   business_areas: Record<string, { plans: number; short: number; pending: number }>;
@@ -357,7 +361,13 @@ export default function PlanningClient() {
   }, [plans, dimFilterKey]);
 
   const sumOf = useCallback((p: PlanRecord): PlanSummary => summary.plans[String(p.id)] ?? {}, [summary]);
-  const isShort = useCallback((p: PlanRecord) => typeof sumOf(p).gap === "number" && (sumOf(p).gap as number) < 0, [sumOf]);
+  // Short when ANY of the next weeks is short (a later surplus cannot cover it), not only
+  // when the net average is negative (RB5-11). Older summaries without "short" use the average.
+  const isShort = useCallback((p: PlanRecord) => {
+    const sm = sumOf(p);
+    if (typeof sm.short === "boolean") return sm.short;
+    return typeof sm.gap === "number" && sm.gap < 0;
+  }, [sumOf]);
   const isPending = useCallback((p: PlanRecord) => sumOf(p).approval === "submitted", [sumOf]);
 
   const visiblePlans = useMemo(() => {
@@ -669,8 +679,12 @@ export default function PlanningClient() {
           <span className="wsx-upd">{plan.updated_at ? `Updated ${ago(plan.updated_at)}` : owner}</span>
           <span className="wsx-sp" />
           {typeof sm.gap === "number" ? (
-            <span className="wsx-gap" title="Average FTE over/under for the next 4 weeks, from the last saved calculation">
+            <span className="wsx-gap" title={"Average FTE over/under for the next 4 weeks, from the last saved calculation"
+              + (sm.weeks_short ? `; ${sm.weeks_short} of them short, the worst by ${fmtGap(sm.worst ?? 0)} FTE` : "")}>
               Gap <b className={sm.gap < 0 ? "neg" : "pos"}>{fmtGap(sm.gap)} FTE</b>
+              {sm.weeks_short && typeof sm.worst === "number" ? (
+                <span className="wsx-worst"> · {sm.weeks_short} wk short, worst <b className="neg">{fmtGap(sm.worst)}</b></span>
+              ) : null}
             </span>
           ) : (
             <span className="wsx-gap muted" title="Open the plan to calculate it">Not calculated</span>
