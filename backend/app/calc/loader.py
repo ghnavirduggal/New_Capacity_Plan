@@ -95,6 +95,27 @@ def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
     return set(closed), {d for d, c in closed.items() if not c}
 
 
+def settings_provenance(keys: list[str], versions: dict[str, list[dict]], d: dt.date) -> tuple[dict, dict[str, str]]:
+    """The most specific scope's own settings in force on ``d`` and, per key of the merged
+    result, which scope it comes from (review RC6-1: the Settings form could not tell a
+    value set at a team from one inherited from Global, so it saved everything)."""
+    source: dict[str, str] = {}
+    own: dict[str, Any] = {}
+    for k in keys:
+        chosen = None
+        for v in versions.get(k, []):
+            if (to_date(v.get("effective_date")) or dt.date.min) <= d:
+                chosen = v
+        if chosen is None and k == "global" and versions.get(k):
+            chosen = versions[k][0]
+        vals = {kk: vv for kk, vv in ((chosen or {}).get("settings") or {}).items() if vv not in (None, "")}
+        for kk in vals:
+            source[kk] = "global" if k == "global" else ("location" if k.startswith("location|") else "scope" if k == keys[-1] else "team")
+        if k == keys[-1]:
+            own = vals
+    return own, source
+
+
 def make_settings_resolver(db: Db, keys: list[str]):
     """Return f(date) -> merged settings effective on that date."""
     return resolver_from_versions(keys, settings_versions(db, keys))
