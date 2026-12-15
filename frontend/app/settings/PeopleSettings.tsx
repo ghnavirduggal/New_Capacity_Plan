@@ -52,8 +52,15 @@ export default function PeopleSettings() {
   const setActive = async (p: Person, active: boolean) => {
     setBusy(true);
     try {
-      await apiPost(`/api/admin/users/${active ? "reactivate" : "deactivate"}`, { id: p.id });
+      const res = await apiPost<{ active_api_keys?: { id: string; name: string }[] }>(
+        `/api/admin/users/${active ? "reactivate" : "deactivate"}`, { id: p.id });
       notify("success", active ? `${p.name} can sign in again; their roles return at their next sign-in.` : `${p.name} was deactivated.`);
+      const keys = res?.active_api_keys ?? [];
+      if (keys.length) {
+        // API keys keep working (integrations must not stop silently): ask for a review (RA6-6).
+        notify("warning", `${keys.length} API key${keys.length === 1 ? "" : "s"} created by ${p.name} still work: `
+          + `${keys.map((k) => k.name).slice(0, 3).join(", ")}${keys.length > 3 ? "…" : ""}. Review them in Settings › Feeds & API keys.`);
+      }
       setConfirm(null);
       await load();
     } catch (e: any) {

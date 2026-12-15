@@ -94,6 +94,11 @@ export default function ViewerColumnsSettings() {
       </div>
       {canEdit ? (
         <>
+          <p className="uploads-warn settings-readonly-note" role="note">
+            A column added here is shown to every viewer and recruiter of the organisation. Add only columns that hold no
+            personal details: identifiers, logins, contact details, names, pay and special-category data (health, union
+            membership, criminal records and the like) are always refused.
+          </p>
           <div className="hub-actions" style={{ marginTop: 10, alignItems: "flex-end" }}>
             <label style={{ display: "grid", gap: 4 }}>
               <span className="label">Add column (exact header, comma separated for several)</span>

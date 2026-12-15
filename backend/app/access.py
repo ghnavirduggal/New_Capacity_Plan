@@ -37,6 +37,11 @@ PII_EXACT = {
 PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supervisor", "lead", "reportsto", "tlname",
              "phone", "mobile", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal", "emergency",
              "contactno", "contactnumber", "nextofkin")
+# PII_PARTS longer than a word, refused wherever they appear (the short ones, "brid",
+# "manager", "mgr", "lead", are matched as whole words: review RA6-4).
+PII_PARTS_LONG = ("email", "fullname", "managerbrid", "managername", "linemanager", "supervisor", "reportsto", "tlname",
+                  "teamlead", "teamleader", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal",
+                  "emergency", "contactno", "contactnumber", "nextofkin", "phoneno", "phonenumber", "mobileno")
 PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor", "age", "mail", "agegroup", "ageband"}
 
 # Fields shown to readers without planner rights (normalised names): the ones the
@@ -101,7 +106,7 @@ def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
         if not k or k in seen:
             continue
         seen.add(k)
-        (refused if is_pii_column(k) else ok).append(name)
+        (refused if is_pii_column(name) else ok).append(name)   # words of the header as typed (RA6-4)
     return ok, refused
 
 
@@ -127,19 +132,51 @@ def _norm(key: Any) -> str:
 # Identifiers and special-category data can never be made visible to viewers (review
 # RA5-2): employee / payroll / personnel numbers, logins, national ids, passports, pay,
 # and protected characteristics. Built-in fields (cost centre id, class reference) stay.
-ID_SUFFIXES = ("id", "no", "nr", "number", "num", "ref", "code")
-SENSITIVE_PARTS = ("payroll", "personnel", "login", "username", "userid", "windows", "national", "passport", "ssn",
-                   "taxid", "nino", "salary", "wage", "pay", "gender", "sex", "ethnic", "race", "religio", "disab",
-                   "health", "medical", "sickness", "marital", "orientation", "pronoun", "visa", "iban", "bank")
+#
+# Matched on WORDS of the header (review RA6-4): substrings refused "Sussex Site" (sex),
+# "Hybrid Pattern" (brid), "Shift Code" and "Grid", and missed "Emp #", "UPN", "Tel",
+# "Known As", union membership and criminal records.
+ID_SUFFIXES = ("id", "no", "nr", "number", "num", "ref", "code", "#")
+PERSON_WORDS = {"emp", "employee", "staff", "agent", "person", "personnel", "user", "payroll", "hr", "worker",
+                "associate", "colleague", "badge", "clock", "pin"}
+# Long, unambiguous parts: refused wherever they appear in the joined header.
+SENSITIVE_PARTS = ("payroll", "personnel", "login", "username", "userid", "national", "passport", "taxid", "salary",
+                   "ethnic", "religio", "disab", "medical", "sickness", "marital", "orientation", "pronoun", "iban",
+                   "principalname", "samaccount", "criminal", "conviction", "righttowork", "workpermit", "immigration",
+                   "citizenship", "maternity", "paternity", "pregnan", "disciplinary", "grievance", "pension",
+                   "compensation", "telephone", "landline", "knownas", "forename", "givenname", "preferredname",
+                   "displayname", "staffname", "nickname", "licenceplate", "licenseplate", "numberplate", "carreg",
+                   "tradeunion", "unionmember", "bankaccount", "sortcode", "dateofbirth")
+# Short words: refused only as a whole word of the header.
+SENSITIVE_WORDS = {"upn", "sam", "ssn", "nino", "nin", "dob", "age", "gender", "sex", "race", "religion", "ethnicity",
+                   "pay", "wage", "wages", "bonus", "salary", "visa", "bank", "iban", "tel", "ext", "extension", "phone",
+                   "mobile", "email", "mail", "boss", "manager", "mgr", "supervisor", "brid", "union", "dbs", "sick",
+                   "health", "medical", "vehicle", "windows", "nationality", "birthday"}
+ACCOUNT_WORDS = {"domain", "ad", "network", "windows", "genesys", "avaya", "login", "user", "system", "dialler", "dialer"}
+
+
+def _words(key: Any) -> list[str]:
+    raw = str(key or "")
+    raw = re.sub(r"([a-z])([A-Z])", r"\1 \2", raw).replace("#", " # ")
+    return [w for w in re.split(r"[^A-Za-z0-9#]+", raw.lower()) if w]
 
 
 def is_pii_column(key: Any) -> bool:
     k = _norm(key)
-    if k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS):
+    if k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS_LONG):
         return True
     if k in ROSTER_SAFE_FIELDS:
         return False
-    return any(p in k for p in SENSITIVE_PARTS) or k.endswith(ID_SUFFIXES)
+    words = _words(key)
+    joins = {a + b for a, b in zip(words, words[1:])}
+    if any(p in k for p in SENSITIVE_PARTS) or set(words) & SENSITIVE_WORDS or joins & (PII_EXACT | PII_EXTRA_EXACT):
+        return True
+    if "account" in words and set(words) & ACCOUNT_WORDS:
+        return True
+    # An identifier of a person: "Emp #", "Staff No", "Badge ID", "HR Ref" (not "Shift Code").
+    if words and words[-1] in ID_SUFFIXES and (set(words[:-1]) & PERSON_WORDS or len(words) == 1):
+        return True
+    return k in {"employeeno", "employeenumber", "empno", "staffno", "staffnumber", "agentno", "payrollno"}
 
 
 class Access:

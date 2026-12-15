@@ -16,7 +16,8 @@ import { useMe } from "../../lib/me";
 type Kind = { key: string; label: string; scope: "hier" | "ba_optional" | "org" | "plans"; help: string };
 type Catalogue = { kinds: Kind[]; formats: string[]; auth_types: string[]; secrets_configured: boolean };
 type ApiKey = { id: string; name: string; hint: string; kinds: string[]; business_areas: string[]; created_at: string;
-  expires_at: string | null; last_used_at: string | null; revoked_at: string | null; status: string; created_by: string };
+  expires_at: string | null; last_used_at: string | null; revoked_at: string | null; status: string; created_by: string;
+  creator_inactive?: boolean };
 type Feed = { id: number; name: string; url: string; format: string; kind: string; scope: Record<string, string>;
   options: Record<string, any>; mapping: Record<string, string>; auth_type: string; credentials_set: boolean;
   schedule_cron: string | null; every_hours: number | null; enabled: boolean; next_run_at: string | null;
@@ -113,7 +114,8 @@ export default function FeedsSettings() {
     try {
       const bas = newKey.bas.trim() === "*" || !newKey.bas.trim() ? ["*"] : newKey.bas.split(",").map((b) => b.trim()).filter(Boolean);
       const r = await apiPost<{ secret: string }>("/api/integrations/keys", { name: newKey.name, kinds: newKey.kinds, business_areas: bas,
-        expires_days: newKey.expires ? Number(newKey.expires) : null });
+        // Left empty: the key never expires (the API's default is a year, RA6-6).
+        expires_days: newKey.expires ? Number(newKey.expires) : "never" });
       setShownSecret(r.secret);
       setNewKey({ name: "", kinds: [], bas: "", expires: "365" });
       await load();
@@ -202,7 +204,14 @@ export default function FeedsSettings() {
                 <td>{k.business_areas.includes("*") ? "All" : k.business_areas.join(", ")}</td>
                 <td>{when(k.last_used_at)}</td>
                 <td>{k.expires_at ? new Date(k.expires_at).toLocaleDateString() : "Never"}</td>
-                <td><span className={`rag rag--${k.status === "active" ? "green" : "red"}`}>{k.status}</span></td>
+                <td>
+                  <span className={`rag rag--${k.status === "active" ? "green" : "red"}`}>{k.status}</span>
+                  {k.status === "active" && k.creator_inactive ? (
+                    <span className="forecast-muted" title={`${k.created_by || "Its creator"} no longer has access: review or revoke this key`}>
+                      {" "}· creator inactive
+                    </span>
+                  ) : null}
+                </td>
                 <td className="hub-actions">
                   <button type="button" className="link-button" onClick={() => void showRuns(`Loads with key "${k.name}"`, `key_id=${k.id}`)}>History</button>
                   {k.status === "active" ? <button type="button" className="link-button" onClick={() => void revoke(k)}>Revoke</button> : null}

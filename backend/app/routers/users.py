@@ -132,7 +132,14 @@ def _set_active(db: Db, uid: str, active: bool) -> dict:
     row = db.one("SELECT app.set_user_active(%s::uuid, %s) AS ok", (uid, active))
     if not row or row["ok"] is None:
         raise HTTPException(404, "User not found")
-    return {"status": "active" if active else "deactivated", "id": uid}
+    out: dict = {"status": "active" if active else "deactivated", "id": uid}
+    if not active:
+        # API keys are service credentials and keep working when their creator leaves (an
+        # integration must not stop silently); say which ones to review (review RA6-6).
+        keys = db.all("SELECT id::text AS id, name FROM app.api_keys WHERE created_by = %s::uuid AND revoked_at IS NULL"
+                      " AND (expires_at IS NULL OR expires_at > now()) ORDER BY name", (uid,))
+        out["active_api_keys"] = [{"id": k["id"], "name": k["name"]} for k in keys]
+    return out
 
 
 @router.post("/api/admin/users/deactivate")
