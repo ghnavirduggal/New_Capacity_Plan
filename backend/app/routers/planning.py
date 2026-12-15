@@ -719,6 +719,10 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
                         "grid", pid, {"table": base, "count": len(changes), "grain": grain, "changes": changes[:200]})
         return {"status": "saved", "grain": grain, "changed": len(changes), "skipped": skipped,
                 "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
+    if name in APPEND_TABLES:
+        # Notes and the bulk upload log are append-only, with the author and time set by
+        # the server (review RA6-2: a planner could replace colleagues' notes here).
+        raise HTTPException(422, f"The {TABLE_NOUNS[name]} can only be added to (append), not replaced.")
     rows = as_rows(payload.get("rows"), 50000)
     if name in NON_GRAIN:
         if "base_version" in payload:
@@ -743,6 +747,9 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
 
 TABLE_NOUNS = {"emp": "roster", "bulk_files": "bulk upload list", "notes": "notes", "nh_classes": "new hire classes"}
 APPEND_TABLES = {"notes": 2000, "bulk_files": 500}     # name -> longest text kept per field
+# The fields a client may send per appended row; the author ("user") and time ("when") are
+# always set by the server (review RA6-2).
+APPEND_FIELDS = {"notes": ("note",), "bulk_files": ("file_name", "ext", "size_kb", "is_valid", "status")}
 
 
 def _check_table_version(db: Db, pid: int, name: str, sent: Any) -> None:
@@ -771,14 +778,18 @@ def append_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
     if not isinstance(row, dict) or not row or len(row) > 20:
         raise HTTPException(422, "row must be an object with at most 20 fields")
     cap = APPEND_TABLES[name]
-    row = {str(k)[:40]: (v[:cap] if isinstance(v, str) else v) for k, v in row.items()
-           if v is None or isinstance(v, (str, int, float, bool))}
+    row = {k: (text(row[k], cap) if isinstance(row[k], str) else row[k]) for k in APPEND_FIELDS[name]
+           if k in row and (row[k] is None or isinstance(row[k], (str, int, float, bool)))}
     if name == "notes" and not str(row.get("note") or "").strip():
         raise HTTPException(422, "The note is empty.")
+    row["user"] = str(db.user_id)
+    row["when"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     current = load_table(db, pid, name)
     if isinstance(current, list) and len(current) >= 5000:
         raise HTTPException(422, "This list is full (5,000 entries).")
     append_table_row(db, pid, name, row)
+    if name == "notes":
+        db.activity("added a note", "notes", pid, {"note": row["note"][:200]})
     rows = load_table(db, pid, name)
     return {"status": "saved", "rows": rows if isinstance(rows, list) else [], "version": table_version(db, pid, name)[0]}
 
@@ -2214,11 +2225,17 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 # Export
 # ---------------------------------------------------------------------------
 
+from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE  # noqa: E402
+
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
 def _safe_cell(v: Any) -> Any:
-    """Neutralise spreadsheet formula injection (CWE-1236), also after leading spaces."""
+    """Neutralise spreadsheet formula injection (CWE-1236), also after leading spaces, and
+    drop characters an .xlsx cannot hold (RA6-7: one stored control character made the
+    whole export fail)."""
+    if isinstance(v, str):
+        v = ILLEGAL_CHARACTERS_RE.sub("", v)
     if isinstance(v, str) and (v[:1] in _FORMULA_START or v.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")):
         return "'" + v
     return v

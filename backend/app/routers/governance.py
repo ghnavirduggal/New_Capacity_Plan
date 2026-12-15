@@ -332,7 +332,10 @@ def _notes(db: Db, plan: dict) -> list[dict]:
     keys = [str(r.get("user") or "") for r in rows]
     uuids = [k for k in keys if len(k) == 36 and k.count("-") == 4]
     names = user_names(db, uuids) if uuids else {}
-    return [{"when": str(r.get("when") or ""), "user": _colleague(names.get(str(r.get("user") or ""), str(r.get("user") or ""))),
+    # Only a stored user id names an author; free text (notes written before RA6-2, when the
+    # client set the author) is shown as unverified, never as the title it claims.
+    return [{"when": str(r.get("when") or ""),
+             "user": _colleague(names[str(r.get("user"))]) if str(r.get("user") or "") in names else "Unverified author",
              "note": str(r.get("note") or "")[:1000]} for r in rows][-20:]
 
 
