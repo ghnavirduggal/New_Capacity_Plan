@@ -106,7 +106,10 @@ def scope_key(ba: Any = "", sba: Any = "", channel: Any = "", site: Any = "") ->
 
 
 def norm_key(key: str) -> str:
-    return "|".join(p.strip().lower() for p in str(key or "").split("|"))
+    # Kept for existing callers: the one scope-matching rule lives in app.scope.
+    from .scope import scope_norm
+
+    return scope_norm(key)
 
 
 # ---------------------------------------------------------------------------
@@ -275,10 +278,12 @@ def list_plans(
 ) -> list[dict]:
     where = ["deleted_at IS NULL"]
     params: list[Any] = []
+    from .scope import name_key, sql_name
+
     for col, val in (("business_area", ba), ("sub_business_area", sba), ("location", location), ("site", site)):
         if val:
-            where.append(f"lower({col}) = lower(%s)")
-            params.append(text(val))
+            where.append(f"{sql_name(col)} = %s")
+            params.append(name_key(text(val)))
     if channel:
         where.append("lower(channel) LIKE lower(%s)")
         params.append(f"%{text(channel)}%")
@@ -289,7 +294,7 @@ def list_plans(
         where.append("status = 'current'")
     elif status_l == "active":
         # The Planning Workspace "Active" tab: current plans and their alternatives/drafts.
-        where.append("status IN ('current', 'draft')")
+        where.append("status IN ('current', 'draft')")  # guard: active plans (workspace listing)
     elif status_l == "history":
         where.append("status = 'history'")
     params.append(max(1, min(int(limit), 5000)))
@@ -300,6 +305,13 @@ def list_plans(
         tuple(params),
     )
     return plans_out(db, rows)
+
+
+def plans_of_record(db: Db, **filters: Any) -> list[dict]:
+    """The current plan of each scope (never a Save-As alternative): what every total,
+    roll-up, dashboard, alert and optimiser run adds up (review RB6-10). Filters as
+    list_plans (ba, sba, channel, location, site, limit)."""
+    return list_plans(db, status="current", **filters)
 
 
 def load_table(db: Db, plan_id: int, name: str) -> Any:

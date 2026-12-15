@@ -99,3 +99,17 @@ test("CSV exports neutralise and quote header cells too (RA6-5)", async () => {
     assert.ok(!/function toCsv\(/.test(fs.readFileSync(f, "utf8")), `${f} defines its own toCsv`);
   }
 });
+
+test("Settings bounds come from the API rule table (one source of truth)", async () => {
+  const { boundsFor, rangeProblem } = await import("../lib/settings-range.ts");
+  const shr = boundsFor({ kind: "frac", min: 0, max: 0.99 }, { min: 0, max: 95 });
+  assert.deepEqual([shr.min, shr.max], [0, 99]);                           // fraction shown as %
+  assert.equal(rangeProblem(150, "Shrinkage %", shr.min, shr.max, shr), "Shrinkage % must be at most 99.");
+  const sl = boundsFor({ kind: "frac_open", min: 0, max: 1, min_exclusive: true, max_exclusive: true });
+  assert.equal(rangeProblem(0, "Service level %", sl.min, sl.max, sl), "Service level % must be more than 0.");
+  assert.equal(rangeProblem(100, "Service level %", sl.min, sl.max, sl), "Service level % must be less than 100.");
+  const iv = boundsFor({ kind: "choice", choices: [5, 10, 15, 30, 60] });
+  assert.equal(rangeProblem(45, "Interval minutes", iv.min, iv.max, iv), "Interval minutes must be one of 5, 10, 15, 30, 60.");
+  assert.equal(rangeProblem(30, "Interval minutes", iv.min, iv.max, iv), null);
+  assert.deepEqual(boundsFor(undefined, { min: 1, max: 7 }), { min: 1, max: 7 });     // rules not loaded yet
+});

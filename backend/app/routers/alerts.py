@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from psycopg.types.json import Jsonb
 
+from ..scope import name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.util import monday, to_date, to_float
@@ -149,14 +150,14 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
     snoozed alert."""
     from ..dq import latest_status
 
-    want = {str(b).strip().lower() for b in (f.get("ba") or []) if str(b).strip()} if isinstance(f.get("ba"), list) else set()
+    want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
     out = []
     for d in latest_status(db):
         if d["status"] == "ok":
             continue
         org = d["scope_key"] == "global" or d["scope_key"].startswith("location|")
         ba = "" if org else d["scope_key"].split("|", 1)[0]
-        if want and ba and ba.lower() not in want:
+        if want and ba and name_key(ba) not in want:
             continue
         where = "organisation" if org else d["scope_key"].replace("|", " › ")
         # Counts only: alerts (and the e-mails / Teams messages made from them) go to

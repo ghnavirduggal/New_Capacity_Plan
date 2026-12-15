@@ -37,6 +37,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from ..scope import name_key
 from ..erlang import MAX_AGENTS, average_speed_of_answer, erlang_a, required_agents, required_agents_a, service_level
 from . import deflection as dfl
 from .cost import CostSeries, plan_cost
@@ -2820,14 +2821,14 @@ def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str, how: 
 def shrinkage_rows_for(plan: dict, channels: list[str], rows: list[dict]) -> list[dict]:
     """Uploaded weekly shrinkage rows for this plan's BA / SBA / channel.
     Rows without a sub business area or channel (older uploads) match any."""
-    ba = str(plan.get("business_area") or "").strip().lower()
-    sba = str(plan.get("sub_business_area") or "").strip().lower()
+    ba = name_key(plan.get("business_area"))
+    sba = name_key(plan.get("sub_business_area"))
     out = []
     for row in rows:
-        program = str(pick(row, "program", "business_area", "ba") or "").strip().lower()
+        program = name_key(pick(row, "program", "business_area", "ba"))
         if program and program not in {ba, sba, f"{ba}|{sba}", "all"} and ba and program not in ba:
             continue
-        row_sba = str(row.get("sub_business_area") or "").strip().lower()
+        row_sba = name_key(row.get("sub_business_area"))
         if row_sba and row_sba != "all" and sba and row_sba != sba:
             continue
         row_ch = str(row.get("channel") or "").strip()

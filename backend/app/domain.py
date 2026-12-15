@@ -14,6 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .scope import name_key
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -462,7 +463,7 @@ def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | 
     # with any non-leave entry), else unknown.
     active: dict[str, set] = defaultdict(set)
     for r in roster_wide:
-        if scope_ba and str(pick(r, "business area") or "").strip().lower() not in ("", scope_ba.lower()):
+        if scope_ba and name_key(pick(r, "business area")) not in ("", name_key(scope_ba)):
             continue
         brid = str(pick(r, "brid") or "").strip()
         for k, v in r.items():
