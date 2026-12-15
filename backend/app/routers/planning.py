@@ -37,6 +37,8 @@ from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
 from ..store import (
+    append_table_row,
+    table_version,
     COLLEAGUE,
     people,
     person,
@@ -520,12 +522,15 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
     get_plan(db, plan_id)
     rows = load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
+    # Lists people edit on the page carry a version: a save made from an older copy is
+    # refused instead of deleting a colleague's changes (RC5-5).
+    extra_out = {"version": table_version(db, plan_id, name)[0]} if name in NON_GRAIN else {}
     if name == "emp" and rows and not _can_write_plan(db, plan_id):
         # Viewers see only allow-listed roster columns (access.is_visible_column), RA-13.
         extra = tenant_visible_columns(db)
         masked = [mask_row(r, extra) if isinstance(r, dict) else r for r in rows]
-        return {"rows": masked, "pii_hidden": masked != rows}
-    return {"rows": rows}
+        return {"rows": masked, "pii_hidden": masked != rows, **extra_out}
+    return {"rows": rows, **extra_out}
 
 
 def _plan_calendar(db: Db, plan: dict) -> tuple[grain_edit.Calendar, Any]:
@@ -706,6 +711,8 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
                 "weeks": [{"metric": m, "week": w, "value": v} for (m, w), v in sorted(cells.items())]}
     rows = as_rows(payload.get("rows"), 50000)
     if name in NON_GRAIN:
+        if "base_version" in payload:
+            _check_table_version(db, pid, name, payload.get("base_version"))
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
@@ -714,6 +721,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
             _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
             _log_rows(db, pid, name, before, rows)
+        return {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
     elif base in GRID_KEYS or base == "upper":
         # Calculated snapshots (other grains, calculation-only grids) are written by
         # /detail/compute only; a posted snapshot is never stored (RC-5).
@@ -721,6 +729,48 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pl
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}
+
+
+TABLE_NOUNS = {"emp": "roster", "bulk_files": "bulk upload list", "notes": "notes", "nh_classes": "new hire classes"}
+APPEND_TABLES = {"notes": 2000, "bulk_files": 500}     # name -> longest text kept per field
+
+
+def _check_table_version(db: Db, pid: int, name: str, sent: Any) -> None:
+    """Optimistic check (RC5-5): the copy the client edited must still be the stored one."""
+    current, row = table_version(db, pid, name, lock=True)
+    if str(sent or "") == current:
+        return
+    who = (user_names(db, [row.get("updated_by")]).get(str(row.get("updated_by"))) or "someone else") if row else "someone else"
+    when = f" at {row['at_utc']} UTC" if row else ""
+    raise HTTPException(409, f"The {TABLE_NOUNS.get(name, name)} was changed by {who}{when} since you opened this plan. "
+                             "Reload to see their changes, then make yours again.")
+
+
+@router.post("/api/planning/plan/table/append")
+def append_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    """Add one note or bulk-upload log line without re-sending the list, so two people
+    adding at the same time both keep theirs (RC5-5)."""
+    pid = _pid(payload)
+    plan = get_plan(db, pid)
+    if plan["status"] == "history":
+        raise HTTPException(409, "Plan is locked (history).")
+    name = str(payload.get("name") or "")
+    if name not in APPEND_TABLES:
+        raise HTTPException(422, "Only notes and the bulk upload list can be appended to.")
+    row = payload.get("row")
+    if not isinstance(row, dict) or not row or len(row) > 20:
+        raise HTTPException(422, "row must be an object with at most 20 fields")
+    cap = APPEND_TABLES[name]
+    row = {str(k)[:40]: (v[:cap] if isinstance(v, str) else v) for k, v in row.items()
+           if v is None or isinstance(v, (str, int, float, bool))}
+    if name == "notes" and not str(row.get("note") or "").strip():
+        raise HTTPException(422, "The note is empty.")
+    current = load_table(db, pid, name)
+    if isinstance(current, list) and len(current) >= 5000:
+        raise HTTPException(422, "This list is full (5,000 entries).")
+    append_table_row(db, pid, name, row)
+    rows = load_table(db, pid, name)
+    return {"status": "saved", "rows": rows if isinstance(rows, list) else [], "version": table_version(db, pid, name)[0]}
 
 
 GRID_LABELS = {"fw": "Forecast & Workload", "hc": "Headcount", "attr": "Attrition", "shr": "Shrinkage", "ratio": "Ratios",
@@ -733,6 +783,8 @@ def _log_rows(db: Db, pid: int, name: str, before: Any, after: Any) -> None:
     kind = "emp" if name == "emp" else "classes"
     diff = row_changes(before if isinstance(before, list) else [], after if isinstance(after, list) else [], kind)
     noun = "roster" if kind == "emp" else "new hire classes"
+    if not any(diff.get(k) for k in ("added", "removed", "changed")):
+        return  # nothing changed: no History line on every plan Save (RC5-5)
     db.activity(rows_summary(diff, noun), "emp" if kind == "emp" else "newhire", pid, {"diff": diff})
 
 

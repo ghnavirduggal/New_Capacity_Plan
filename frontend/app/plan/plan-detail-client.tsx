@@ -1149,6 +1149,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterUndoRef.current = [...rosterUndoRef.current, (tables.emp ?? []).map((row) => ({ ...row }))].slice(-10);
     setRosterUndoCount(rosterUndoRef.current.length);
   };
+  // RC5-5: the version of each list the page last read or saved, and the roster as it was
+  // then. A roster save sends that version; the server refuses it (409) when a colleague
+  // saved in between, instead of deleting their changes.
+  const tableVersionRef = useRef<Record<string, string>>({});
+  const syncedRosterRef = useRef<string>("[]");
+  const noteSync = (name: string, rows: Array<Record<string, any>>, version?: string) => {
+    if (version !== undefined) tableVersionRef.current[name] = version;
+    if (name === "emp") syncedRosterRef.current = JSON.stringify(rows ?? []);
+  };
   const markLocalEdit = (...names: string[]) => {
     const now = Date.now();
     names.forEach((n) => { localEditAtRef.current[n] = now; });
@@ -1374,10 +1383,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const entries = await Promise.all(
       PERSIST_TABLE_KEYS.map(async (table) => {
         try {
-          const res = await apiGet<{ rows?: Array<Record<string, any>>; pii_hidden?: boolean }>(
+          const res = await apiGet<{ rows?: Array<Record<string, any>>; pii_hidden?: boolean; version?: string }>(
             `/api/planning/plan/table?plan_id=${planId}&name=${table}`
           );
           if (table === "emp") setRosterPiiHidden(Boolean(res.pii_hidden));
+          if (NON_GRAIN_TABLES.has(table)) noteSync(table, res.rows ?? [], res.version);
           return [table, res.rows ?? []] as const;
         } catch {
           return [table, []] as const;
@@ -1410,18 +1420,20 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         PERSIST_TABLE_KEYS.map(async (table) => {
           try {
             const effectiveName = NON_GRAIN_TABLES.has(table) ? table : `${table}${suffix}`;
-            const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
+            const res = await apiGet<{ rows?: Array<Record<string, any>>; version?: string }>(
               `/api/planning/plan/table?plan_id=${planId}&name=${effectiveName}`
             );
-            return [table, res.rows ?? []] as const;
+            return [table, res.rows ?? [], res.version] as const;
           } catch {
-            return [table, []] as const;
+            return [table, [], undefined] as const;
           }
         })
       );
       const next: Record<string, Array<Record<string, any>>> = {};
-      entries.forEach(([key, rows]) => {
+      const versions: Record<string, string | undefined> = {};
+      entries.forEach(([key, rows, version]) => {
         next[key] = [...rows];
+        versions[key] = version;
       });
       if (tablesReqRef.current === reqId) {
         setTables((prev) => {
@@ -1448,6 +1460,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             } else if (lastBulkSavedRowsRef.current.length > 0) {
               merged.bulk_files = lastBulkSavedRowsRef.current;
             }
+          }
+          // Remember the version only of lists taken from the server (not ones kept from screen).
+          for (const name of ["emp", "bulk_files", "notes"]) {
+            if (merged[name] === next[name]) noteSync(name, next[name] ?? [], versions[name]);
           }
           return merged;
         });
@@ -1857,6 +1873,28 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [computePlanTables, loadPlan, loadRollupTables, notify, rollupBa, setLoading]);
 
+  /** A colleague saved the roster after this page read it: offer to load their version. */
+  const resolveRosterConflict = useCallback(async (message: string) => {
+    const reload = window.confirm(
+      `${message}\n\nLoad the latest roster now? Your unsaved roster changes on this page will be discarded.`
+    );
+    if (!reload || !planId) {
+      notify("warning", "Roster not saved: it was changed by someone else. Reload the plan to see their changes.");
+      return;
+    }
+    try {
+      const res = await apiGet<{ rows?: Array<Record<string, any>>; version?: string }>(
+        `/api/planning/plan/table?plan_id=${planId}&name=emp`
+      );
+      const rows = res.rows ?? [];
+      noteSync("emp", rows, res.version);
+      setTables((prev) => ({ ...prev, emp: rows }));
+      notify("success", "Loaded the latest roster. Make your roster changes again and save.");
+    } catch (error: any) {
+      notify("error", error?.message || "Could not load the roster.");
+    }
+  }, [notify, planId]);
+
   const saveAll = useCallback(async (): Promise<boolean> => {
     if (!planId || isRollup) return false;
     setLoading(true);
@@ -1870,15 +1908,28 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         const res = await apiPost<{ skipped?: { metric: string; period: string }[] }>("/api/planning/plan/table", body);
         (res?.skipped ?? []).forEach((c) => skipped.push(`${c.metric} ${c.period}`));
       }
-      await Promise.all(
-        ["emp", "bulk_files", "notes"].map((table) =>
-          apiPost("/api/planning/plan/table", {
+      // The roster only when it changed on this page, with the version it was read at
+      // (RC5-5). Notes and the bulk upload list are saved as they are added.
+      const roster = tables.emp ?? [];
+      if (JSON.stringify(roster) !== syncedRosterRef.current) {
+        try {
+          const res = await apiPost<{ version?: string }>("/api/planning/plan/table", {
             plan_id: planId,
-            name: table,
-            rows: tables[table] ?? []
-          })
-        )
-      );
+            name: "emp",
+            rows: roster,
+            base_version: tableVersionRef.current.emp ?? ""
+          });
+          noteSync("emp", roster, res?.version);
+        } catch (error: any) {
+          if (error?.status !== 409) throw error;
+          // Grid values above were saved; only the roster was refused.
+          dirtyEditableKeysRef.current.clear();
+          setPendingEdits({});
+          pendingEditsRef.current = {};
+          await resolveRosterConflict(error.message);
+          return false;
+        }
+      }
       dirtyEditableKeysRef.current.clear();
       setPendingEdits({});
       pendingEditsRef.current = {};
@@ -1895,7 +1946,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     } finally {
       setLoading(false);
     }
-  }, [computePlanTables, grain, isRollup, notify, planId, setLoading, tables]);
+  }, [computePlanTables, grain, isRollup, notify, planId, resolveRosterConflict, setLoading, tables]);
 
   const discardEdits = useCallback(() => {
     dirtyEditableKeysRef.current.clear();
@@ -2934,24 +2985,28 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterSavingRef.current = true;
     const rowsToSave = rowsOverride ?? tables.emp ?? [];
     try {
-      await apiPost("/api/planning/plan/table", {
+      const saved = await apiPost<{ version?: string }>("/api/planning/plan/table", {
         plan_id: planId,
         name: "emp",
         rows: rowsToSave,
         // Removing the last employee is a deliberate empty save.
-        allow_empty: rowsOverride !== undefined
+        allow_empty: rowsOverride !== undefined,
+        base_version: tableVersionRef.current.emp ?? ""
       });
       let savedRows = rowsToSave;
+      let savedVersion = saved?.version;
       try {
-        const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
+        const res = await apiGet<{ rows?: Array<Record<string, any>>; version?: string }>(
           `/api/planning/plan/table?plan_id=${planId}&name=emp`
         );
         if (Array.isArray(res.rows) && res.rows.length) {
           savedRows = res.rows;
+          savedVersion = res.version ?? savedVersion;
         }
       } catch {
         // Keep optimistic rows if fetch fails
       }
+      noteSync("emp", savedRows, savedVersion);
       lastRosterSavedRowsRef.current = savedRows;
       markLocalEdit("emp");
       setTables((prev) => ({ ...prev, emp: savedRows }));
@@ -2959,7 +3014,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setMessage("Roster saved.");
       void computePlanTables();
     } catch (error: any) {
-      notify("error", error?.message || "Could not save roster.");
+      if (error?.status === 409) await resolveRosterConflict(error.message);
+      else notify("error", error?.message || "Could not save roster.");
     } finally {
       rosterSavingRef.current = false;
       setLoading(false);
@@ -3003,7 +3059,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         is_valid: validUpload ? "Yes" : "No",
         status: validUpload ? `Uploaded (${rosterRows.length} rows)` : invalidStatus
       };
-      const nextBulkRows = [...(tables.bulk_files ?? []), bulkEntry];
+      let nextBulkRows = [...(tables.bulk_files ?? []), bulkEntry];
       lastBulkSavedRowsRef.current = nextBulkRows;
       lastBulkSaveAtRef.current = Date.now();
       let bulkSaveFailed = false;
@@ -3012,11 +3068,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (planId) {
         bulkSavingRef.current = true;
         try {
-          await apiPost("/api/planning/plan/table", {
-            plan_id: planId,
-            name: "bulk_files",
-            rows: nextBulkRows
-          });
+          // Appended on the server, so a colleague's upload log line is never lost (RC5-5).
+          const res = await apiPost<{ rows?: Array<Record<string, any>>; version?: string }>(
+            "/api/planning/plan/table/append",
+            { plan_id: planId, name: "bulk_files", row: bulkEntry }
+          );
+          if (Array.isArray(res?.rows)) nextBulkRows = res.rows;
+          noteSync("bulk_files", nextBulkRows, res?.version);
           lastBulkSavedRowsRef.current = nextBulkRows;
           lastBulkSaveAtRef.current = Date.now();
         } catch {
@@ -3091,12 +3149,19 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     setNoteText("");
     if (!planId) return;
     try {
-      await apiPost("/api/planning/plan/table", {
-        plan_id: planId,
-        name: "notes",
-        rows: nextNotes
-      });
+      // Appended on the server: two people adding notes at once both keep theirs (RC5-5).
+      const res = await apiPost<{ rows?: Array<Record<string, any>>; version?: string }>(
+        "/api/planning/plan/table/append",
+        { plan_id: planId, name: "notes", row: nextNote }
+      );
+      if (Array.isArray(res?.rows)) {
+        const rows = res.rows;
+        noteSync("notes", rows, res.version);
+        setTables((prev) => ({ ...prev, notes: rows }));
+      }
     } catch (error: any) {
+      setTables((prev) => ({ ...prev, notes: (prev.notes ?? []).filter((n) => n !== nextNote) }));
+      setNoteText(nextNote.note);
       notify("error", error?.message || "Could not save note.");
     }
   };
