@@ -1365,7 +1365,10 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             "sup": sup, "ot_hours": ot_hours, "weeks": weeks, "lead": lead, "attr_source": attr_source,
             "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs,
             "throughput": throughput, "ramp_weeks": ramp_weeks, "existing": existing, "wk_dates": wk_dates,
-            "settings_now": s_now}
+            "settings_now": s_now,
+            # Hours one FTE can work each week (paid hours less closed holidays): overtime and
+            # agency are bought in worked hours (review RB5-9).
+            "avail": {w: ctx.avail_hours(w, "week") for w in weeks}}
 
 
 def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
@@ -1392,7 +1395,8 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         sum(model.rate(w, today_w) for w in wk_dates) / len(wk_dates)
     return {"weeks": weeks, "req": req, "sup": sup, "shortfall": shortfall, "classes": classes,
             "residual": residual, "too_soon": too_soon, "out": out, "limits": limits, "lead": lead,
-            "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr, "ot_hours": ot_hours}
+            "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr, "ot_hours": ot_hours,
+            "avail": hc["avail"]}
 
 
 @router.post("/api/planning/plan/close-gap")
@@ -1415,7 +1419,7 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
               "classes": h["classes"], "too_soon": h["too_soon"]}
     out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
-                    h["tw"], h["nw"], h["ot_hours"])
+                    h["tw"], h["nw"], h["ot_hours"], avail_hours=h.get("avail"))
     return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
 
 

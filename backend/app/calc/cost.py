@@ -329,7 +329,8 @@ def to_reporting(cost: dict | None) -> dict | None:
 
 def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], supply: dict[str, float],
               ft_hours: float, today: dt.date, hiring: dict, training_weeks: int, nesting_weeks: int,
-              planned_ot_hours: dict[str, float] | None = None, unmet_penalty: float | None = None) -> dict:
+              planned_ot_hours: dict[str, float] | None = None, unmet_penalty: float | None = None,
+              avail_hours: dict[str, float] | None = None) -> dict:
     """Cost of closing the plan's shortfall from this week on, four ways.
 
     ``unmet_penalty`` (plan currency per FTE-week; None = cover what can be covered) lets
@@ -390,17 +391,23 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
                         "salary_in_production": r(salary_prod, 2), "lead_weeks": lead,
                         "note": "New hires stay on the payroll to the end of the plan, so their salary after the gap counts too."})
 
+    # Overtime and agency are bought in WORKED hours: an FTE short in a week with a closed
+    # holiday is the hours of its working days, not the full paid week (review RB5-9).
+    # Salaried levers (hiring) keep paid hours.
+    def ah(w: str) -> float:
+        return (avail_hours or {}).get(w) or ft_hours
+
     # (b) overtime ---------------------------------------------------------------
     # Total overtime (already planned + suggested) stays within the maximum % of the
-    # contracted (non-overtime) supply hours (review R2-12).
+    # contracted (non-overtime) worked hours of the supply (review R2-12, RB5-9).
     ot_cap_h = {}
     for w in future:
         planned_h = max(planned_ot_hours.get(w, 0.0), 0.0)
-        contracted_h = max(supply.get(w, 0.0) * ft_hours - planned_h, 0.0)
+        contracted_h = max(supply.get(w, 0.0) * ah(w) - planned_h, 0.0)
         ot_cap_h[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0)
-    ot_h = {w: min(gap[w] * ft_hours, ot_cap_h[w]) for w in future}
+    ot_h = {w: min(gap[w] * ah(w), ot_cap_h[w]) for w in future}
     ot_cost = sum(ot_h[w] * (rt[w].overtime_hourly or 0.0) for w in future)
-    ot_opt = _option("overtime", "Overtime", ot_cost, {w: ot_h[w] / ft_hours for w in future}, gap,
+    ot_opt = _option("overtime", "Overtime", ot_cost, {w: ot_h[w] / ah(w) for w in future}, gap,
                      {"hours": r(sum(ot_h.values()), 1), "max_overtime_pct": rt[future[0]].max_ot_pct,
                       "hourly_rate": r(rt[future[0]].overtime_hourly, 2),
                       "planned_overtime_hours": r(sum(max(planned_ot_hours.get(w, 0.0), 0.0) for w in future), 1),
@@ -411,9 +418,9 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     ag_ok = all(rt[w].agency_hourly is not None for w in future if gap[w] > 0)
     ag_from = {w: this_w + dt.timedelta(weeks=rt[w].agency_lead_weeks) for w in future}
     ag_cov = {w: (gap[w] if ag_ok and dt.date.fromisoformat(w) >= ag_from[w] else 0.0) for w in future}
-    ag_cost = sum(ag_cov[w] * ft_hours * (rt[w].agency_hourly or 0.0) for w in future)
+    ag_cost = sum(ag_cov[w] * ah(w) * (rt[w].agency_hourly or 0.0) for w in future)
     ag_opt = _option("agency", "Agency / outsourced", ag_cost, ag_cov, gap,
-                     {"hours": r(sum(ag_cov.values()) * ft_hours, 1), "hourly_rate": r(rt[future[0]].agency_hourly, 2),
+                     {"hours": r(sum(ag_cov[w] * ah(w) for w in future), 1), "hourly_rate": r(rt[future[0]].agency_hourly, 2),
                       "lead_weeks": rt[future[0]].agency_lead_weeks})
     if not ag_ok:
         ag_opt.update({"available": False, "reason": "No agency rate is set (Settings › Cost)."})
@@ -422,9 +429,9 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     # then fill what is left each week with the cheaper of overtime (to its cap) and agency.
     temp_unit = []
     if any(rt[w].overtime_hourly for w in future):
-        temp_unit.append(("overtime", ft_hours * (rt[future[0]].overtime_hourly or 0.0)))
+        temp_unit.append(("overtime", ah(future[0]) * (rt[future[0]].overtime_hourly or 0.0)))
     if ag_ok:
-        temp_unit.append(("agency", ft_hours * (rt[future[0]].agency_hourly or 0.0)))
+        temp_unit.append(("agency", ah(future[0]) * (rt[future[0]].agency_hourly or 0.0)))
     temp_unit.sort(key=lambda t: t[1])
     hire_fw = sum(hire_cov.values())
     use_hire = hire_fw > 0 and (not temp_unit or hire_cost / hire_fw < temp_unit[0][1])
@@ -441,11 +448,11 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         for kind, _unit in temp_unit:
             if left <= 1e-9:
                 break
-            rate = ft_hours * ((rt[w].overtime_hourly if kind == "overtime" else rt[w].agency_hourly) or 0.0)
+            rate = ah(w) * ((rt[w].overtime_hourly if kind == "overtime" else rt[w].agency_hourly) or 0.0)
             if unmet_penalty is not None and rate > unmet_penalty:
                 continue   # leaving the week short is cheaper
             if kind == "overtime":
-                take = min(left, ot_cap_h[w] / ft_hours)
+                take = min(left, ot_cap_h[w] / ah(w))
                 cost = take * rate
             else:
                 take = left if dt.date.fromisoformat(w) >= ag_from[w] else 0.0

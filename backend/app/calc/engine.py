@@ -2201,17 +2201,32 @@ def _grid(spec: list[str], data: dict[str, dict[str, Any]], ids: list[str]) -> l
     return [_row(m, data.get(m, {}), ids) for m in spec]
 
 
-def _week_override_series(ctx: Ctx, table: str, metric: str, ids: list[str], grain: str) -> dict[str, float]:
-    """Week-level overrides expressed at the requested grain (mean of weeks touched)."""
-    vals: dict[str, list[float]] = {}
-    for w in ctx.span.weeks:
-        v = ctx.override(table, metric, w)
+def _level_with_overrides(ctx: Ctx, ids: list[str], grain: str,
+                          base: Callable[[dt.date, str], float | None], *layers: tuple[str, str]) -> dict[str, float]:
+    """A level (headcount, ratio, seats) at the requested grain: the mean over each period's
+    days of the typed week value for that day's week (first of ``layers`` that has one) or
+    else ``base(day, period)``. Days with neither are left out. A typed week therefore
+    counts for its own days only: one typed week no longer becomes the whole month
+    (review RB5-8). At week grain this is the typed value itself."""
+    tot: dict[str, float] = {}
+    cnt: dict[str, int] = {}
+    for d in ctx.span.days:
+        p = period_of(d, grain)
+        if p not in ids:
+            continue
+        w = monday(d)
+        v = None
+        for table, metric in layers:
+            v = ctx.override(table, metric, w)
+            if v is not None:
+                break
+        if v is None:
+            v = base(d, p)
         if v is None:
             continue
-        for i in range(7):
-            p = period_of(w + dt.timedelta(days=i), grain)
-            vals.setdefault(p, []).append(v)
-    return {p: sum(v) / len(v) for p, v in vals.items() if p in ids}
+        tot[p] = tot.get(p, 0.0) + v
+        cnt[p] = cnt.get(p, 0) + 1
+    return {p: tot[p] / cnt[p] for p in tot}
 
 
 # ---------------------------------------------------------------------------
@@ -2269,8 +2284,6 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     planned_hc = {p: production[p] + nesting[p] for p in ids}
 
     # ---- budget ------------------------------------------------------------
-    budget_hc: dict[str, float] = {}
-    bud_vals: dict[str, list[float]] = {}
     # A multi-channel (Blended) plan gets one budget row per channel for a week: the plan's
     # budget is their SUM (review RB-16); the mean then only runs over the days of a period.
     bud_week: dict[dt.date, float] = {}
@@ -2279,14 +2292,11 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         hc = to_float(pick(brow, "budget_headcount", "budget_fte", "headcount"))
         if w and hc is not None:
             bud_week[monday(w)] = bud_week.get(monday(w), 0.0) + hc
-    for w, hc in bud_week.items():
-        for i in range(7):
-            p = period_of(w + dt.timedelta(days=i), grain)
-            bud_vals.setdefault(p, []).append(hc)
-    budget_hc = {p: sum(v) / len(v) for p, v in bud_vals.items() if p in ids}
-    budget_hc.update(_week_override_series(ctx, "hc", "Budgeted HC (#)", ids, grain))
-    budget_fte = dict(budget_hc)
-    budget_fte.update(_week_override_series(ctx, "bva", "Budgeted FTE (#)", ids, grain))
+    def bud_base(d: dt.date, _p: str) -> float | None:
+        return bud_week.get(monday(d))
+
+    budget_hc = _level_with_overrides(ctx, ids, grain, bud_base, ("hc", "Budgeted HC (#)"))
+    budget_fte = _level_with_overrides(ctx, ids, grain, bud_base, ("bva", "Budgeted FTE (#)"), ("hc", "Budgeted HC (#)"))
 
     # ---- FW grid -------------------------------------------------------------
     fw: dict[str, dict[str, Any]] = {}
@@ -2403,8 +2413,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # Roster agents in production, averaged over the days elapsed so far in the
     # period in progress (actuals only exist up to today).
     actual_hc = _mean_upto(sup.actual_hc, ctx, ids, grain, ctx.today)
-    sme = _mean(sup.sme, ctx, ids, grain)
-    sme.update(_week_override_series(ctx, "hc", "SME Billable HC (#)", ids, grain))
+    sme = _level_with_overrides(ctx, ids, grain, lambda d, _p: sup.sme.get(d, 0.0), ("hc", "SME Billable HC (#)"))
     hc_rows = _grid(TABLE_SPEC["hc"], {
         "Budgeted HC (#)": budget_hc,
         "Planned/Tactical HC (#)": planned_hc,
@@ -2481,8 +2490,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
 
     # ---- ratios / seats / budget vs actual ------------------------------------------------
     tl = _mean(sup.tl_count, ctx, ids, grain)
-    planned_ratio = {p: float(to_float(ctx.settings(_pdate(p)).get("tl_agent_ratio"), 15.0) or 15.0) for p in ids}
-    planned_ratio.update(_week_override_series(ctx, "ratio", "Planned TL/Agent Ratio", ids, grain))
+    base_ratio = {p: float(to_float(ctx.settings(_pdate(p)).get("tl_agent_ratio"), 15.0) or 15.0) for p in ids}
+    planned_ratio = {**base_ratio, **_level_with_overrides(ctx, ids, grain, lambda _d, p: base_ratio[p],
+                                                           ("ratio", "Planned TL/Agent Ratio"))}
     actual_ratio = {p: (planned_hc[p] / tl[p]) if tl[p] else None for p in ids}
     ratio_rows = _grid(TABLE_SPEC["ratio"], {
         "Planned TL/Agent Ratio": planned_ratio,
@@ -2490,7 +2500,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Variance": {p: (actual_ratio[p] - planned_ratio[p]) if actual_ratio[p] is not None else None for p in ids},
     }, ids)
     seats_req = {p: planned_hc[p] + training[p] + (tl[p] or planned_hc[p] / max(planned_ratio[p], 1.0)) for p in ids}
-    seats_av = _week_override_series(ctx, "seat", "Seats Available (#)", ids, grain)
+    # Seats have no base value: the mean over the days of the weeks that were typed.
+    seats_av = _level_with_overrides(ctx, ids, grain, lambda _d, _p: None, ("seat", "Seats Available (#)"))
     seat_rows = _grid(TABLE_SPEC["seat"], {
         "Seats Required (#)": seats_req,
         "Seats Available (#)": seats_av,
