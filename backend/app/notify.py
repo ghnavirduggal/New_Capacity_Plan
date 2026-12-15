@@ -186,13 +186,19 @@ class DeliveryError(Exception):
     pass
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
 def send_email(settings, to: str, subject: str, body: str, link: str) -> None:
     if not settings.smtp_host or not settings.smtp_from:
         raise DeliveryError("e-mail is not configured (SMTP_HOST / SMTP_FROM)")
     if not to or "@" not in to:
         raise DeliveryError("recipient has no e-mail address")
+    if _CONTROL.search(to):
+        raise DeliveryError("recipient e-mail address is not valid")
     msg = EmailMessage()
-    msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, to, subject.replace("\n", " ")[:300]
+    # Headers refuse control characters (a \r used to raise outside DeliveryError, RA5-4).
+    msg["From"], msg["To"], msg["Subject"] = settings.smtp_from, to, " ".join(_CONTROL.sub(" ", subject).split())[:300]
     msg.set_content(body + (f"\n\nOpen: {link}" if link else "") + "\n\nYou can change these e-mails in CAP-CONNECT"
                     " (Settings › My notifications).")
     ctx = ssl.create_default_context()
@@ -292,6 +298,15 @@ def deliver_pending(pool, settings, now: dt.datetime | None = None, limit: int =
                     status, nxt = "pending", now + dt.timedelta(minutes=2 ** m["attempts"])
                     counts["retry"] += 1
                 log.info("message %s %s: %s", m["id"], status, err)
+            except Exception as exc:  # noqa: BLE001 - one bad message must not stop the batch (RA5-4)
+                log.exception("message %s: unexpected error", m["id"])
+                err = f"internal error: {type(exc).__name__}"
+                if m["attempts"] >= MAX_ATTEMPTS:
+                    status = "failed"
+                    counts["failed"] += 1
+                else:
+                    status, nxt = "pending", now + dt.timedelta(minutes=2 ** m["attempts"])
+                    counts["retry"] += 1
         with pool.connection() as conn:
             conn.execute("SELECT app.worker_finish_outbox(%s, %s, %s, %s)", (m["id"], status, err, nxt))
     return counts
