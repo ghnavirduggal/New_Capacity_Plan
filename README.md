@@ -109,6 +109,11 @@ The suite covers:
   day views add up the same, a roll-up is the sum of its plans, a month edit reads back as typed,
   supply does not depend on the plan's start date, and accepted Settings never give a negative or
   infinite requirement. CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` searches more;
+* **shared-rule guards** (`tests/test_guards.py`): scope names, plan-of-record totals and settings
+  ranges go through their one implementation (ARCHITECTURE "Shared rules");
+* **feature specs** (`tests/test_specs.py`): every spec in `docs/specs` has the template's sections,
+  and a built spec has its review filled in. New pages, endpoints and calculations start with a
+  spec: see [`docs/specs/README.md`](docs/specs/README.md);
 * **API fuzzing** (`tests/test_api_fuzz.py`): every endpoint in the OpenAPI description gets
   malformed bodies (wrong types for the fields its code reads, one level down too), junk path and
   query values, as an admin and as a viewer, and must answer 4xx, never 5xx. New endpoints are
