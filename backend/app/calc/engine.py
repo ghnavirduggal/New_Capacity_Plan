@@ -870,19 +870,25 @@ def _merge_shift_rows(ctx: Ctx, rows: list[dict], shift: dict[tuple[dt.date, str
                 add(i, v * f, vg * f, sg * f)
         elif day in by_day:
             add(by_day[day], v, vg, sg)
-        elif monday(day) in by_week:
-            add(by_week[monday(day)], v, vg, sg)
-        elif month_start(day) in by_month:
-            add(by_month[month_start(day)], v, vg, sg)
         else:
-            e = extra.setdefault(day, [0.0, 0.0, 0.0])
+            # A week or month row is spread over all its working days, so adding to it would
+            # move contacts into days before the shift started, past days included (review
+            # RB5-3). Those days get their own day row instead (rows of different grains add
+            # up), with the covering row's AHT so the handling time is unchanged.
+            cover = by_week.get(monday(day), by_month.get(month_start(day)))
+            e = extra.setdefault(day, [0.0, 0.0, 0.0, None])
             e[0] += v
             e[1] += vg
             e[2] += sg
-    for day, (v, vg, sg) in sorted(extra.items()):
+            if cover is not None and e[3] is None:
+                e[3] = to_float(pick(rows[cover], *AHT_KEYS))
+    for day, (v, vg, sg, own) in sorted(extra.items()):
         row: dict[str, Any] = {"date": day.isoformat(), "volume": v, "_grain": "day", "_shift_in": v}
+        base = own if own is not None else default_aht(ctx.settings(day), channel)
         if vg > 0:
-            row["aht_sec"] = ((v - vg) * default_aht(ctx.settings(day), channel) + sg) / v
+            row["aht_sec"] = ((v - vg) * base + sg) / v
+        elif own is not None:
+            row["aht_sec"] = own
         out.append(row)
     return out
 
@@ -1418,8 +1424,10 @@ def _role(row: dict) -> str:
 def _fte_weight(ctx: Ctx, row: dict, emp_type: Any = None) -> float:
     status = str(emp_type or pick(row, "ftpt_status", "emp_type", "ft_pt") or "").strip().lower()
     hours = to_float(pick(row, "ftpt_hours", "weekly_hours", "hours"))
-    if hours and hours > 0:
-        return min(hours / ctx.ft_hours, 1.5)
+    if hours is not None:
+        # A typed 0 (a zero-hours contract, or someone not scheduled) is 0 FTE, not a
+        # full-timer; a blank falls back to FT / PT below (review round 5).
+        return min(max(hours, 0.0) / ctx.ft_hours, 1.5)
     if status.startswith("p"):
         return ctx.pt_hours / ctx.ft_hours
     return 1.0

@@ -31,7 +31,7 @@ from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import monday, month_start, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -120,10 +120,17 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
     start = monday(today).isoformat()
     keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
     if not keys:
-        return {"gap": None, "required": None, "weeks": 0}
+        return {"gap": None, "required": None, "weeks": 0, "worst": None, "weeks_short": 0, "short": False}
+    # Week by week (review RB5-11): a surplus in a later week cannot cover a short week, so
+    # "short" means ANY of these weeks is short; the net average alone hid -8, -8, +9, +9.
+    short_keys = [k for k in keys if gap[k] < -SHORT_TOLERANCE_FTE]
     return {"gap": round(sum(gap[k] for k in keys) / len(keys), 1),
             "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 1) if req else None,
-            "weeks": len(keys), "from": keys[0], "to": keys[-1]}
+            "weeks": len(keys), "from": keys[0], "to": keys[-1],
+            "worst": round(min(gap[k] for k in keys), 1), "weeks_short": len(short_keys), "short": bool(short_keys)}
+
+
+SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal) on
 
 
 @router.get("/api/planning/workspace-summary")
@@ -150,7 +157,7 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) 
         ba = text(p.get("business_area")) or "Unassigned"
         b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
         b["plans"] += 1
-        b["short"] += 1 if (g["gap"] is not None and g["gap"] < 0) else 0
+        b["short"] += 1 if g["short"] else 0
         b["pending"] += 1 if st == "submitted" else 0
     return {"plans": out, "business_areas": by_ba, "as_of": today.isoformat()}
 
@@ -1121,7 +1128,15 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     cv, src = _cv(db, payload)
     inputs = load_inputs(db, plan)
     base_upper = compute(inputs, "week")["upper"]
-    base = _series(base_upper, REQ_METRICS)
+    base_all = _series(base_upper, REQ_METRICS)
+    # Current and future weeks only (review RB5-10): the demand what-if applies from this
+    # week on, and past weeks can no longer be staffed (as Monte Carlo and close-the-gap).
+    # A plan wholly in the past keeps all its weeks.
+    this_w = monday(engine.TODAY()).isoformat()
+    live = [w for w in base_all if w >= this_w]
+    keep = set(live) if live else set(base_all)
+    from_week = min(keep) if keep else None
+    base = {w: v for w, v in base_all.items() if w in keep}
     z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
     out = []
     for p in (list_param(payload, "percentiles") or ["p50", "p75", "p90"])[:6]:
@@ -1131,11 +1146,11 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         # P50 (multiplier exactly 1) is the plan itself: reuse it (RC-3; same numbers, tested).
         upper = base_upper if mult == 1 else compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"]
         req = _series(upper, REQ_METRICS)
-        vals = list(req.values())
+        vals = [v for w, v in req.items() if w in keep]
         out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
     bvals = list(base.values())
-    return {"cv": cv, "cv_source": src, "percentiles": out,
+    return {"cv": cv, "cv_source": src, "percentiles": out, "from_week": from_week, "past_plan": not live,
             "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
 
 
@@ -2027,8 +2042,16 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if policy is not None and not isinstance(policy, dict):
         raise HTTPException(422, "policy must be an object")
     plans = _plans_for(db, payload)
-    rows = portfolio(db, plans, _norm_grain(payload.get("grain")), to_date(payload.get("start_date")), to_date(payload.get("end_date")))
-    return {"status": "ready", "workforce": workforce_preview(rows, policy or {})}
+    grain = _norm_grain(payload.get("grain"))
+    # Current and future periods only (review RB5-2): past weeks can no longer be staffed,
+    # so they must not add to the shortfall, the hiring saved or the moves (as Monte Carlo,
+    # close-the-gap and the optimiser).
+    today = engine.TODAY()
+    floor = {"month": month_start(today), "day": today}.get(grain, monday(today))
+    start = to_date(payload.get("start_date"))
+    start = floor if start is None or start < floor else start
+    rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")))
+    return {"status": "ready", "first_period": start.isoformat(), "workforce": workforce_preview(rows, policy or {})}
 
 
 @router.post("/api/planning/plan/scope-balance-by-dimension")
