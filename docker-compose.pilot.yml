@@ -1,0 +1,71 @@
+# Pilot deployment (review RA6-8): sign-in ON, TLS from Caddy, your own passwords.
+#
+#   cp deploy/pilot.env.example .env      # fill in every value
+#   docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build
+#
+# Compose refuses to start until every ${VAR:?...} below is set. Needs Docker Compose
+# 2.24+ (for !override). The host name in CAP_HOST must resolve to this machine and ports
+# 80/443 must be reachable from the internet for Caddy to obtain a certificate.
+# The database volume of a local stack keeps its old passwords: start a pilot on a fresh
+# volume (docker compose down -v) or change the passwords in PostgreSQL first.
+services:
+  db:
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+
+  migrate:
+    command: !override
+      - python
+      - -m
+      - scripts.init_db
+      - --admin-dsn
+      - host=db user=postgres password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD} dbname=postgres
+      - --db
+      - capacity
+      - --tenant-key
+      - ${TENANT_KEY:-default}
+      - --tenant-name
+      - ${TENANT_NAME:-Pilot organisation}
+      - --app-password
+      - ${CAPACITY_APP_PASSWORD:?set CAPACITY_APP_PASSWORD}
+
+  api:
+    environment:
+      APP_ENV: production
+      AUTH_DISABLED: "false"
+      OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?set OIDC_AUDIENCE}
+      DATABASE_URL: host=db dbname=capacity user=capacity_app password=${CAPACITY_APP_PASSWORD:?set CAPACITY_APP_PASSWORD}
+      TENANT_KEY: ${TENANT_KEY:-default}
+      ALLOWED_HOSTS: api
+
+  worker:
+    environment:
+      APP_ENV: production
+      DATABASE_URL: host=db dbname=capacity user=capacity_app password=${CAPACITY_APP_PASSWORD:?set CAPACITY_APP_PASSWORD}
+
+  web:
+    build:
+      args:
+        NEXT_PUBLIC_AUTH_DISABLED: "false"
+        NEXT_PUBLIC_OIDC_AUTHORITY: ${OIDC_ISSUER:?set OIDC_ISSUER}
+        NEXT_PUBLIC_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
+        NEXT_PUBLIC_OIDC_SCOPE: ${OIDC_SCOPE:-openid profile email}
+
+  proxy:
+    environment:
+      CAP_HOST: ${CAP_HOST:?set CAP_HOST to the pilot host name}
+    # Caddy listens on 80 (certificate challenge, redirect to HTTPS) and 443 itself, so
+    # its redirects and certificates name the standard ports; binding them needs this
+    # one capability (everything else stays dropped).
+    cap_add: [NET_BIND_SERVICE]
+    ports: !override
+      - "80:80"
+      - "443:443"
+    volumes: !override
+      - ./deploy/Caddyfile.pilot:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    tmpfs: !override [/config]
+
+volumes:
+  caddy_data: {}
