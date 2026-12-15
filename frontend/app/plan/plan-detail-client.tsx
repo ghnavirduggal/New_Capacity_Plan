@@ -2270,7 +2270,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (url.pathname === window.location.pathname && url.search === window.location.search) return;
       event.preventDefault();
       event.stopPropagation();
-      confirmLeave(() => router.push(url.pathname + url.search + url.hash));
+      // Replace the Back guard's extra history entry (below) rather than stacking on it.
+      const target = url.pathname + url.search + url.hash;
+      confirmLeave(() => (window.history.state?.capGuard ? router.replace(target) : router.push(target)));
     };
     window.addEventListener("beforeunload", onUnload);
     document.addEventListener("click", onClick, true);
@@ -2279,6 +2281,42 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       document.removeEventListener("click", onClick, true);
     };
   }, [confirmLeave, pendingCount, router]);
+
+  // Browser Back inside the app (review RC5-8). The Next router handles Back without
+  // unloading the page, so beforeunload never fires and the edits were lost. While cells
+  // are unsaved, keep one extra history entry for this same page: Back pops it, and we ask
+  // Save / Discard / Cancel first (App Router has no navigation-blocking API).
+  const hasPending = pendingCount > 0;
+  useEffect(() => {
+    if (!hasPending) return;
+    let armed = true;
+    const arm = () => window.history.pushState({ ...(window.history.state || {}), capGuard: true }, "", window.location.href);
+    if (!window.history.state?.capGuard) arm();
+    const onPop = (event: PopStateEvent) => {
+      if (!armed) return;
+      // Back left the guard entry: stay on the plan (the router does not see this event),
+      // put the guard back and ask. Leaving goes back past the plan's own entry too.
+      event.stopImmediatePropagation();
+      arm();
+      confirmLeave(() => {
+        armed = false;
+        window.history.go(-2);
+      });
+    };
+    window.addEventListener("popstate", onPop, true);
+    return () => {
+      window.removeEventListener("popstate", onPop, true);
+      // Saved or discarded while still on the plan: drop the guard entry quietly.
+      if (armed && window.history.state?.capGuard) {
+        const swallow = (event: PopStateEvent) => {
+          event.stopImmediatePropagation();
+          window.removeEventListener("popstate", swallow, true);
+        };
+        window.addEventListener("popstate", swallow, true);
+        window.history.back();
+      }
+    };
+  }, [confirmLeave, hasPending]);
 
   const handleFilteredChange = (rows: Array<Record<string, any>>) => {
     if (EDITABLE_TABLES.has(activeConfig.key)) {

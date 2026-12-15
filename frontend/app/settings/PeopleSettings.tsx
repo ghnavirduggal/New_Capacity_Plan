@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
@@ -108,22 +109,20 @@ export default function PeopleSettings() {
       </div>
 
       {confirm ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal ws-modal-sm" role="dialog" aria-modal="true" aria-labelledby="deactivate-title">
-            <div className="ws-modal-header"><h3 id="deactivate-title">Deactivate {confirm.name}?</h3></div>
-            <div className="ws-modal-body">
-              <p>
-                They lose access at once: their roles, notification settings (including a personal Teams webhook) and any messages waiting
-                to be sent are removed, and sign-in is refused until a tenant administrator reactivates them. Their past changes, plans
-                and audit history are kept.
-              </p>
-            </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-light" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
-              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void setActive(confirm, false)}>Deactivate</button>
-            </div>
+        <Modal onClose={() => setConfirm(null)} className="ws-modal ws-modal-sm" role="alertdialog" labelledBy="deactivate-title">
+          <div className="ws-modal-header"><h3 id="deactivate-title">Deactivate {confirm.name}?</h3></div>
+          <div className="ws-modal-body">
+            <p>
+              They lose access at once: their roles, notification settings (including a personal Teams webhook) and any messages waiting
+              to be sent are removed, and sign-in is refused until a tenant administrator reactivates them. Their past changes, plans
+              and audit history are kept.
+            </p>
           </div>
-        </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-light" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void setActive(confirm, false)}>Deactivate</button>
+          </div>
+        </Modal>
       ) : null}
     </div>
   );

@@ -12,6 +12,7 @@ import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState } from "react";
+import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
@@ -1648,50 +1649,49 @@ export default function SettingsClient({
       </>) : null}
 
       {saveUploadModalOpen ? (
-        <div className="ws-modal-backdrop">
-          <div className="ws-modal ws-modal-sm">
-            <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
-              <h3>Save Upload</h3>
-              <button
-                type="button"
-                className="btn btn-light closeOptions"
-                onClick={() => {
-                  setSaveUploadModalOpen(false);
-                  setSaveUploadPending(null);
-                }}
-              >
-                <svg width="16" height="16" viewBox="0 0 16 16">
-                  <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                  <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                </svg>
-              </button>
-            </div>
-            <div className="ws-modal-body">
-              <p style={{ margin: 0 }}>
-                Save upload for scope <strong>{saveUploadScopeLabel}</strong>: replace existing rows for matching
-                date/interval, or append this upload on top?
-              </p>
-            </div>
-            <div className="ws-modal-footer">
-              <button type="button" className="btn btn-primary" onClick={() => void handleSaveUploadChoice("replace")}>
-                Replace Existing
-              </button>
-              <button type="button" className="btn btn-light" onClick={() => void handleSaveUploadChoice("append")}>
-                Append to Existing
-              </button>
-              <button
-                type="button"
-                className="btn btn-light"
-                onClick={() => {
-                  setSaveUploadModalOpen(false);
-                  setSaveUploadPending(null);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
+        <Modal onClose={() => { setSaveUploadModalOpen(false); setSaveUploadPending(null); }} className="ws-modal ws-modal-sm">
+          <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
+            <h3>Save Upload</h3>
+            <button
+              type="button"
+              className="btn btn-light closeOptions"
+              aria-label="Close"
+              onClick={() => {
+                setSaveUploadModalOpen(false);
+                setSaveUploadPending(null);
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16">
+                <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+                <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+              </svg>
+            </button>
           </div>
-        </div>
+          <div className="ws-modal-body">
+            <p style={{ margin: 0 }}>
+              Save upload for scope <strong>{saveUploadScopeLabel}</strong>: replace existing rows for matching
+              date/interval, or append this upload on top?
+            </p>
+          </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-primary" onClick={() => void handleSaveUploadChoice("replace")}>
+              Replace Existing
+            </button>
+            <button type="button" className="btn btn-light" onClick={() => void handleSaveUploadChoice("append")}>
+              Append to Existing
+            </button>
+            <button
+              type="button"
+              className="btn btn-light"
+              onClick={() => {
+                setSaveUploadModalOpen(false);
+                setSaveUploadPending(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </Modal>
       ) : null}
       </div>
     </div>
