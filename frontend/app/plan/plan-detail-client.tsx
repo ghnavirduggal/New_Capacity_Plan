@@ -1114,6 +1114,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [xskillPreview, setXskillPreview] = useState<WorkforcePreview | null>(null);
   const [optimizedRebalance, setOptimizedRebalance] = useState<OptimizedRebalance | null>(null);
   const [optimizeBusy, setOptimizeBusy] = useState(false);
+  // Lending follows the cost optimiser's rule (RB5-2): same channel and site, or a named
+  // cross-skill group; this lets same-channel teams at other sites lend too.
+  const [xskillCrossSite, setXskillCrossSite] = useState(false);
   const [xskillLoading, setXskillLoading] = useState(false);
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [noteText, setNoteText] = useState("");
@@ -1759,7 +1762,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             max_lend_pct: enabled
               ? (Number.isFinite(lend) ? lend : WHATIF_DEFAULT.xskillMaxLendPct) / 100
               : 0,
-            lock_critical_teams: (lockTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean)
+            lock_critical_teams: (lockTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean),
+            cross_site: xskillCrossSite
           }
         };
         if (planId) {
@@ -1784,7 +1788,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setXskillLoading(false);
       }
     },
-    [grain, notify, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct]
+    [grain, notify, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct, xskillCrossSite]
   );
 
   // Opt-in cross-skill optimiser: min-cost transportation that prefers in-BA/
@@ -1806,7 +1810,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           max_lend_pct: whatIf.rebalanceEnabled
             ? (Number.isFinite(lend) ? lend : WHATIF_DEFAULT.xskillMaxLendPct) / 100
             : 0,
-          lock_critical_teams: (whatIf.lockCriticalTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean)
+          lock_critical_teams: (whatIf.lockCriticalTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean),
+          cross_site: xskillCrossSite
         }
       };
       if (planId) payload.plan_id = planId;
@@ -4867,10 +4872,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div className="plan-options-optimizer">
                 <h5>Cross-Skill Optimiser</h5>
                 <p className="plan-scenarios-hint">
-                  Week-by-week borrow/lend moves (a surplus in one week never covers another week&apos;s shortfall),
-                  preferring donors in the same business area, then channel. Uses the Cross-Skill Efficiency and Max Lend
-                  dials above. Lend FTE is the average over the plan&apos;s weeks; Peak is the largest weekly lend.
+                  Week-by-week borrow/lend moves from this week on (a surplus in one week never covers another week&apos;s
+                  shortfall). Teams lend only as the cost optimiser allows: the same channel at the same site, or teams
+                  sharing a Cross-skill group (Settings). Uses the Cross-Skill Efficiency and Max Lend dials above. Lend FTE
+                  is the average over the weeks; Peak is the largest weekly lend.
                 </p>
+                <label className="plan-check">
+                  <input type="checkbox" checked={xskillCrossSite} onChange={(event) => setXskillCrossSite(event.target.checked)} />
+                  {" "}Allow lending to the same channel at other sites
+                </label>
                 <div className="plan-whatif-actions">
                   <button type="button" className="btn btn-primary" onClick={handleOptimizeRebalance} disabled={optimizeBusy}>
                     {optimizeBusy ? "Optimising…" : "Optimise transfers"}

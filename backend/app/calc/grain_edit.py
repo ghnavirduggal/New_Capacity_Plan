@@ -102,24 +102,70 @@ def _r(v: float) -> float:
     return round(v + 0.0, DIGITS)
 
 
+# Counts booked on a week's Monday by the engine (leavers): a week belongs wholly to the
+# month of its Monday, at Month grain as in the supply calculation (review RB5-1).
+BOOK_ON_MONDAY = {("attr", "Planned Attrition HC (#)"), ("attr", "Planned Attrition %")}
+
+
+def _count_exact(cal: Calendar, edits: dict[dt.date, float], current_week: dict[dt.date, float | None],
+                 wd: dict[tuple[dt.date, dt.date], int]) -> dict[dt.date, float] | None:
+    """Month totals that read back exactly (see month_to_weeks), or None if a month cannot."""
+    week_wd = {w: sum(c for (ww, _m), c in wd.items() if ww == w) for w in cal.weeks}
+    months_of = {w: {m for (ww, m) in wd if ww == w} for w in cal.weeks}
+    frozen = {w for w in cal.weeks if months_of[w] & set(edits) and months_of[w] - set(edits)}
+    rate: dict[dt.date, float] = {}
+    for m, total in edits.items():
+        fixed = sum((current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w] for w in frozen if (w, m) in wd)
+        free_days = sum(c for (w, mm), c in wd.items() if mm == m and w not in frozen)
+        rest = total - fixed
+        if free_days == 0 or rest < -1e-9:
+            return None
+        rate[m] = max(rest, 0.0) / free_days
+    # Each month's part of each free week (working days x the month's daily rate), rounded,
+    # with the rounding residue on the month's largest part so the parts add up exactly.
+    parts: dict[tuple[dt.date, dt.date], float] = {}
+    for m, total in edits.items():
+        fixed = sum((current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w] for w in frozen if (w, m) in wd)
+        mine = [w for w in cal.weeks if (w, m) in wd and w not in frozen]
+        for w in mine:
+            parts[(w, m)] = _r(rate[m] * wd[(w, m)])
+        if mine:
+            big = max(mine, key=lambda w: (wd[(w, m)], w))
+            parts[(big, m)] = _r(parts[(big, m)] + (max(total - fixed, 0.0) - sum(parts[(w, m)] for w in mine)))
+    out: dict[dt.date, float] = {}
+    for (w, _m), v in parts.items():
+        out[w] = _r(out.get(w, 0.0) + v)
+    return out
+
+
 def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
-                   current_week: dict[dt.date, float | None]) -> dict[dt.date, float]:
+                   current_week: dict[dt.date, float | None], book_on_monday: bool = False) -> dict[dt.date, float]:
     """Weekly values after typing ``edits`` (month start -> value) at Month grain.
-    Returns only the weeks that change. ``current_week`` holds each week's value now."""
+    Returns only the weeks that change. ``current_week`` holds each week's value now.
+
+    Counts read back as typed (review RB5-1): a week that also falls in a month that was
+    NOT edited keeps its value (so that month does not move) and its share in the edited
+    month is taken off the total; the rest is split over the other weeks by working days.
+    When a month has no such other week, or the total is below the kept shares, the older
+    split (each week's working-day share of the total) is used for it."""
     for m in edits:
         if m not in cal.months():
             raise GrainEditError(f"{m.isoformat()} is not a month of this plan")
-    # Working days of each (week, month) pair, and of each month within the plan.
+    # Working days of each (week, month) pair, and of each month within the plan. Weeks
+    # booked on their Monday count wholly in the Monday's month.
     wd: dict[tuple[dt.date, dt.date], int] = {}
     month_wd: dict[dt.date, int] = {}
     for w in cal.weeks:
         for d in cal.week_days(w):
             if cal.is_work(d):
-                key = (w, month_start(d))
+                key = (w, month_start(w) if book_on_monday else month_start(d))
                 wd[key] = wd.get(key, 0) + 1
-                month_wd[month_start(d)] = month_wd.get(month_start(d), 0) + 1
+                month_wd[key[1]] = month_wd.get(key[1], 0) + 1
     out: dict[dt.date, float] = {}
     if kind == COUNT:
+        exact = _count_exact(cal, edits, current_week, wd)
+        if exact is not None:
+            return exact
         shares: dict[dt.date, float] = {}
         for m, total in edits.items():
             n = month_wd.get(m, 0)

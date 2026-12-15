@@ -46,16 +46,34 @@ def test_every_editable_metric_is_classified_once():
     assert METRIC_KIND[("shr", "Planned Shrinkage %")] == LEVEL
 
 
-def test_month_total_is_split_by_working_days_and_adds_back_exactly():
-    # March overtime 220 h over 22 working days = 10 h per working day:
-    #   W1..W3: 5 days -> 50; W4: 4 days (Good Friday closed) -> 40; W5: 3 March days -> 30
-    #   50 + 50 + 50 + 40 + 30 = 220. W5 keeps April's part of its current 100 h:
-    #   100 x 2/5 = 40, so W5 = 30 + 40 = 70. W6 (all April) is untouched.
+def test_month_total_reads_back_and_the_untouched_month_does_not_move():
+    # March overtime 220 h; W5 (3 March + 2 April working days) is at 100 h and April is not
+    # edited, so W5 keeps its 100 h (April keeps its 40 h) and its March part, 100 x 3/5 = 60,
+    # is taken off: 160 h over the 19 working days of W1..W4 (Good Friday closed) = 8.42 h/day
+    # (review RB5-1: the old split rewrote W5 and moved 12 h of the typed March into April).
     cur = {W1: 0.0, W2: 0.0, W3: 0.0, W4: 0.0, W5: 100.0, W6: 100.0}
     out = month_to_weeks(COUNT, CAL, {MAR: 220.0}, cur)
-    assert out == {W1: 50.0, W2: 50.0, W3: 50.0, W4: 40.0, W5: 70.0}
-    in_march = out[W1] + out[W2] + out[W3] + out[W4] + (out[W5] - 40.0)
-    assert in_march == pytest.approx(220.0, abs=1e-9)
+    assert W5 not in out and W6 not in out
+    assert out[W1] == out[W2] == pytest.approx(160 / 19 * 5, abs=1e-4)
+    assert out[W4] == pytest.approx(160 / 19 * 4, abs=1e-4)
+    # As the month view shows it: each week spread evenly over its working days.
+    shown = out[W1] + out[W2] + out[W3] + out[W4] + cur[W5] * 3 / 5
+    assert shown == pytest.approx(220.0, abs=1e-6)
+
+
+def test_month_without_a_free_week_falls_back_to_the_split():
+    # A typed total below the kept part of the straddling week cannot read back exactly:
+    # the working-day split is used (W5 gets March's share plus its April part).
+    cur = {W1: 0.0, W2: 0.0, W3: 0.0, W4: 0.0, W5: 100.0, W6: 100.0}
+    out = month_to_weeks(COUNT, CAL, {MAR: 22.0}, cur)
+    assert W5 in out and sum(v for w, v in out.items() if w != W5) + (out[W5] - 40.0) == pytest.approx(22.0, abs=1e-6)
+
+
+def test_attrition_weeks_belong_to_their_mondays_month():
+    # Leavers are booked on Mondays: W5 (Monday 29 March) is wholly March for attrition, so
+    # typing April cannot touch it.
+    out = month_to_weeks(COUNT, CAL, {APR: 5.0}, {W5: 1.0, W6: 0.0}, book_on_monday=True)
+    assert W5 not in out and out[W6] == pytest.approx(5.0)
 
 
 def test_two_months_edited_together_fill_the_straddling_week_from_both():
