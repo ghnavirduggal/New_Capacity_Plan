@@ -401,6 +401,13 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
         raise HTTPException(422, ORIGIN_CHANGED_MSG.format(what="the credentials"))
     elif not creds_enc or (existing and existing["auth_type"] != auth_type):
         raise HTTPException(422, "credentials are required for this authentication type")
+    elif creds_enc:
+        # Kept credentials move to the current key on every save (RA5-6), so re-saving a
+        # feed after a key rotation is enough; no need to type them again.
+        try:
+            creds_enc = vault_from(settings).reencrypt(creds_enc, feeds.CRED_PURPOSE, db.tenant_id)
+        except SecretsUnavailable as exc:
+            raise HTTPException(422, f"The saved credentials cannot be read ({exc}); enter them again.") from None
     sched_cron = text(payload.get("schedule_cron"), 120) or None
     every = payload.get("every_hours")
     every = None if every in (None, "") or sched_cron else every
@@ -586,6 +593,17 @@ def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get
             except SecretsUnavailable as exc:
                 raise HTTPException(422, str(exc)) from None
         enc_sql = ", teams_webhook_enc = EXCLUDED.teams_webhook_enc"
+    else:
+        # A saved webhook moves to the current key whenever its owner saves (RA5-6).
+        row = db.one("SELECT teams_webhook_enc FROM app.notification_prefs WHERE user_id = app.current_user_id()")
+        stored = row["teams_webhook_enc"] if row else None
+        vault = vault_from(settings)
+        if stored and vault.available and not vault.is_current(stored):
+            try:
+                enc_val = vault.reencrypt(stored, notify.TEAMS_PURPOSE, db.tenant_id)
+                enc_sql = ", teams_webhook_enc = EXCLUDED.teams_webhook_enc"
+            except SecretsUnavailable:
+                pass  # unreadable: left as is; delivery reports it and the user can paste it again
     db.run("INSERT INTO app.notification_prefs (prefs, teams_webhook_enc) VALUES (%s, %s)"
            f" ON CONFLICT (user_id) DO UPDATE SET prefs = EXCLUDED.prefs{enc_sql}",  # nosec B608 - constant fragment
            (jsonb(prefs), enc_val))

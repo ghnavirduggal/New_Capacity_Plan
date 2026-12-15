@@ -106,5 +106,23 @@ class Vault:
             raise SecretsUnavailable("stored secret could not be decrypted") from None
 
 
+    def is_current(self, token: str) -> bool:
+        """True when ``token`` was encrypted with the current key."""
+        parts = (token or "").split(":", 2)
+        return self.current is not None and len(parts) == 3 and hmac.compare_digest(parts[1], _kid(self.current))
+
+    def reencrypt(self, token: str, purpose: str, tenant_id: str) -> str:
+        """The same secret under the current key (review RA5-6). Unchanged if it already is."""
+        if self.is_current(token):
+            return token
+        return self.encrypt(self.decrypt(token, purpose, tenant_id), purpose, tenant_id)
+
+
+def key_id(token: str) -> str:
+    """Short id of the key a stored value was encrypted with ("" if not recognised)."""
+    parts = (token or "").split(":", 2)
+    return parts[1] if len(parts) == 3 and parts[0] == "v1" else ""
+
+
 def vault_from(settings) -> Vault:
     return Vault(getattr(settings, "secrets_key", None), getattr(settings, "secrets_key_old", None))

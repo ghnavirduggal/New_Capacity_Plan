@@ -163,7 +163,7 @@ notifications). Calculated numbers do not change.
 | Variable | Used by | Purpose |
 |---|---|---|
 | `CAPACITY_SECRETS_KEY` | API + worker | 32 random bytes, base64 (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Encrypts feed credentials, feed URL query strings (e.g. SAS tokens) and Teams webhook URLs (AES-256-GCM). Required for those features; keep it in your secrets manager |
-| `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only); re-save the feeds/webhooks, then remove it |
+| `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only). To rotate: set the new key as `CAPACITY_SECRETS_KEY` and the old one here, restart, run `python -m scripts.rotate_secrets --admin-dsn "<superuser DSN>"` with the same two variables (moves every feed credential, feed URL query and Teams webhook to the new key; `--dry-run` only counts), and once it reports `0 still on an old key` remove this variable and restart |
 | `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
 | `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login (needs `SMTP_TLS=starttls` or `ssl` outside development) |
