@@ -10,6 +10,16 @@ risk band) reuse a calculation instead of repeating it.
 
 Inputs whose settings are not backed by stored versions (``settings_fp`` unset, e.g. a
 hand-built resolver in tests) are never cached. Callers get their own deep copy.
+
+Under load (review RC5-2 / RC5-3):
+- the cache is sized in bytes (``CALC_CACHE_MB``, default 256), not entries, so a tenant's
+  week and day results for every plan fit together;
+- single-flight: when several requests miss on the same key at once, one computes and the
+  others wait for its result instead of repeating the work;
+- before computing, the request gives its pooled database connection back if it has only
+  read (see ``db.release_request_connections``), so a slow calculation never starves the pool;
+- at most ``CALC_CONCURRENCY`` (default 2) calculations run at once; a request that cannot
+  start one within ``CALC_WAIT_SECONDS`` (default 60) gets ``Busy`` (HTTP 503, retry later).
 """
 
 from __future__ import annotations
@@ -18,16 +28,56 @@ import copy
 import dataclasses
 import hashlib
 import json
+import os
 import threading
 from collections import OrderedDict
 from typing import Any
 
 from . import engine
 
-MAX_ENTRIES = 48
+def _env_num(name: str, default: float, low: float) -> float:
+    try:
+        return max(low, float(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+MAX_BYTES = int(_env_num("CALC_CACHE_MB", 256, 1) * 1024 * 1024)
+CONCURRENCY = int(_env_num("CALC_CONCURRENCY", 2, 1))
+WAIT_SECONDS = _env_num("CALC_WAIT_SECONDS", 60, 1)
+
 _lock = threading.Lock()
-_store: OrderedDict[str, dict] = OrderedDict()
-stats = {"hits": 0, "misses": 0, "uncached": 0}
+_store: OrderedDict[str, tuple[dict, int]] = OrderedDict()  # key -> (result, approx bytes)
+_bytes = 0
+_inflight: dict[str, threading.Event] = {}
+_slots = threading.BoundedSemaphore(CONCURRENCY)
+stats = {"hits": 0, "misses": 0, "uncached": 0, "shared": 0, "busy": 0}
+
+
+class Busy(Exception):
+    """No calculation slot became free in time (mapped to HTTP 503 with Retry-After)."""
+
+
+def _size(result: dict) -> int:
+    # Python objects take roughly twice their JSON text; good enough for a budget.
+    return 2 * len(json.dumps(result, default=str, separators=(",", ":")))
+
+
+def _release_connection() -> None:
+    from .. import db  # late import: the engine itself never touches the database
+
+    db.release_request_connections()
+
+
+def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:
+    _release_connection()
+    if not _slots.acquire(timeout=WAIT_SECONDS):
+        stats["busy"] += 1
+        raise Busy()
+    try:
+        return engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
+    finally:
+        _slots.release()
 
 
 def settings_fingerprint(keys: list[str], versions: dict) -> str:
@@ -68,28 +118,71 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
     fp = fingerprint(inputs) if grain != "interval" else None
     if fp is None:
         stats["uncached"] += 1
-        return engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
+        return _run(inputs, grain, whatif, interval_date)
     key = hashlib.sha256(json.dumps([fp, grain, whatif or None, interval_date, engine.TODAY().isoformat()],
                                     sort_keys=True, default=str).encode()).hexdigest()
     with _lock:
-        hit = _store.get(key)
-        if hit is not None:
-            _store.move_to_end(key)
-            stats["hits"] += 1
+        hit = _get(key)
+        event = None if hit is not None else _inflight.get(key)
+        leader = hit is None and event is None
+        if leader:
+            event = _inflight[key] = threading.Event()
     if hit is not None:
         return copy.deepcopy(hit)
+    if not leader:
+        # Someone is computing this exact result: wait for it rather than repeat the work.
+        _release_connection()
+        event.wait(WAIT_SECONDS)
+        hit = _lookup(key)
+        if hit is not None:
+            stats["shared"] += 1
+            return copy.deepcopy(hit)
     stats["misses"] += 1
-    result = engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
+    try:
+        result = _run(inputs, grain, whatif, interval_date)
+        _put(key, copy.deepcopy(result))
+        return result
+    finally:
+        if leader:
+            with _lock:
+                _inflight.pop(key, None)
+            event.set()
+
+
+def _get(key: str) -> dict | None:
+    """Caller holds _lock."""
+    entry = _store.get(key)
+    if entry is None:
+        return None
+    _store.move_to_end(key)
+    stats["hits"] += 1
+    return entry[0]
+
+
+def _lookup(key: str) -> dict | None:
     with _lock:
-        _store[key] = copy.deepcopy(result)
-        _store.move_to_end(key)
-        while len(_store) > MAX_ENTRIES:
-            _store.popitem(last=False)
-    return result
+        return _get(key)
+
+
+def _put(key: str, result: dict) -> None:
+    global _bytes
+    size = _size(result)
+    if size > MAX_BYTES:
+        return
+    with _lock:
+        old = _store.pop(key, None)
+        if old is not None:
+            _bytes -= old[1]
+        _store[key] = (result, size)
+        _bytes += size
+        while _bytes > MAX_BYTES and _store:
+            _bytes -= _store.popitem(last=False)[1][1]
 
 
 def clear() -> None:
+    global _bytes
     with _lock:
         _store.clear()
+        _bytes = 0
         for k in stats:
             stats[k] = 0

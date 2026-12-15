@@ -576,6 +576,7 @@ API (`backend`):
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
 | `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `DB_POOL_MAX` | limits |
+| `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (60) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry" |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,

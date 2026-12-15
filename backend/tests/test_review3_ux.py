@@ -230,7 +230,7 @@ def test_drift_reuses_unchanged_steps_and_gives_the_same_answer(env, monkeypatch
     fast2 = _drift_core(c, pid, bid)
     assert calls["n"] <= 3, calls
     # Same answers without the cache.
-    monkeypatch.setattr(cache, "MAX_ENTRIES", 0)
+    monkeypatch.setattr(cache, "MAX_BYTES", 0)
     cache.clear()
     calls["n"] = 0
     slow2 = _drift_core(c, pid, bid)
