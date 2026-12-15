@@ -48,7 +48,10 @@ def as_rows(rows: Any, limit: int = MAX_ROWS) -> list[dict]:
     for r in rows:
         if not isinstance(r, dict):
             raise HTTPException(422, "rows must be a list of objects")
-        out.append({str(k)[:200]: clean(v) for k, v in r.items()})
+        # Control characters are never stored in table rows either (RA6-7); tabs and line
+        # breaks in values are kept.
+        out.append({_CONTROL_ALL.sub("", str(k))[:200]: (_CONTROL.sub("", v) if isinstance(v, str) else v)
+                    for k, v in ((k, clean(v)) for k, v in r.items())})
     return out
 
 

@@ -268,12 +268,14 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     captured = {}
     real = pp.build_pack
     monkeypatch.setattr(pp, "build_pack", lambda pack: (captured.update(pack), real(pack))[1])
-    client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": plan, "name": "notes", "rows": [
-        {"when": TODAY.isoformat(), "user": "someone@example.test", "note": "check week 2"}]})
+    # Notes are appended with the server-stamped author (RA6-2); a client-sent e-mail is ignored.
+    client.post("/api/planning/plan/table/append", headers=PLANNER, json={"plan_id": plan, "name": "notes", "row":
+        {"when": TODAY.isoformat(), "user": "someone@example.test", "note": "check week 2"}})
     assert client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan}).status_code == 200
     assert captured["approval"]["by"] == "Gov-Admin"
     assert "@" not in str({k: captured[k] for k in ("approval", "notes", "scope", "generated_by")})
-    assert captured["notes"][-1]["user"] == "A colleague"
+    assert captured["notes"][-1]["note"] == "check week 2"
+    assert captured["notes"][-1]["user"] not in ("Unverified author", "someone@example.test")
 
 
 def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811

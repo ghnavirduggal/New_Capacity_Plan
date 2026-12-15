@@ -919,6 +919,8 @@ type PlanDetailClientProps = {
 
 type QueueModelNote = { channel: string; model: string; from_week: string; patience_sec: number; max_abandon_pct: number | null };
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 // Roll-ups add up the plan of record per scope only (RB6-10).
 const alternativesNote = (n: number) =>
   `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
@@ -3192,11 +3194,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleSaveNote = async () => {
     if (!noteText.trim()) return;
+    // The server stamps the author and time (RA6-2); these are only for the optimistic row.
     const nextNote = {
-      when: new Date().toISOString().slice(0, 10),
-      // Stamp the note with the actual current user (their identity key), so it
-      // resolves to their profile name on display — not the plan's last editor.
-      user: currentUserKey || planMeta?.updated_by || planMeta?.owner || "local",
+      when: new Date().toISOString(),
+      user: currentUserKey,
       note: noteText.trim()
     };
     const nextNotes = [...(tables.notes ?? []), nextNote];
@@ -3208,7 +3209,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       // Appended on the server: two people adding notes at once both keep theirs (RC5-5).
       const res = await apiPost<{ rows?: Array<Record<string, any>>; version?: string }>(
         "/api/planning/plan/table/append",
-        { plan_id: planId, name: "notes", row: nextNote }
+        { plan_id: planId, name: "notes", row: { note: nextNote.note } }
       );
       if (Array.isArray(res?.rows)) {
         const rows = res.rows;
@@ -3636,8 +3637,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const renderNotes = () => {
-    // Resolve the stored author id to a display name for each note.
-    const notes = (tables.notes ?? []).map((n) => ({ ...n, user: userName(n?.user) }));
+    // Resolve the stored author id to a display name for each note. The server stamps the
+    // author's user id; any other text (older notes, when the browser set the author) is
+    // not trusted as a name (RA6-2).
+    const notes = (tables.notes ?? []).map((n) => ({
+      ...n,
+      user: UUID_RE.test(String(n?.user ?? "")) ? userName(n?.user) : "Unverified author",
+      when: String(n?.when ?? "").slice(0, 10)
+    }));
     return (
       <div className="plan-notes">
         <div className="plan-notes-input">
