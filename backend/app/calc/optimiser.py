@@ -393,6 +393,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
     hiring_parts = {"one_off": 0.0, "trainee_pay": 0.0, "production_pay": 0.0}
     out_plans = []
     unmet_groups = []
+    raw_gap_fw = raw_unmet_fw = 0.0
     loans_pairs: dict[tuple[int, int], dict] = {}
     for (d_id, q_id, w), j in l_of.items():
         v = val(j)
@@ -432,6 +433,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
                             "production_pay_per_starter": round(o.production_pay, 2)})
         weeks_out = []
         unmet_weeks: list[tuple[str, float, list[str]]] = []
+        raw_unmet = [0.0]
         gap_total = 0.0
         for w in p.weeks:
             gap = p.gap.get(w, 0.0)
@@ -449,6 +451,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
             lent_in = sum(val(j) for _d, j in loans_in.get((pid, w), ()))
             borrowed = lent_in * p.efficiency
             unmet = max(gap - h - ot - ag - borrowed, 0.0)
+            raw_unmet[0] += unmet if unmet > 1e-6 else 0.0   # ignore solver round-off
             # Attribute coverage in order: hires, loans, overtime, agency (each capped by what's left).
             left = gap
             for kind, amt in (("hiring", h), ("lending", borrowed), ("overtime", ot), ("agency", ag)):
@@ -481,6 +484,10 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
             g["peak_fte"] = round(g["peak_fte"], 2)
             g["from_week"], g["to_week"] = g["weeks"][0], g["weeks"][-1]
         unmet_groups.extend(groups)
+        # Unrounded totals for the summary (review RB6-12: the unmet cost used per-plan
+        # FTE-weeks rounded to 0.01, off by up to tens of the currency).
+        raw_gap_fw += gap_total
+        raw_unmet_fw += raw_unmet[0]
         out_plans.append({"plan_id": pid, "plan_name": p.name, "gap_fte_weeks": round(gap_total, 2),
                           "unmet_fte_weeks": round(sum(x for _, x, _ in unmet_weeks), 2),
                           "cost": {k: round(v, 2) for k, v in pc.items()},
@@ -497,8 +504,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
         m["effective_fte_weeks"] = round(m["effective_fte_weeks"], 2)
         m["peak_fte"] = round(m["peak_fte"], 2)
         loans.append(m)
-    gap_fw = sum(p["gap_fte_weeks"] for p in out_plans)
-    unmet_fw = sum(p["unmet_fte_weeks"] for p in out_plans)
+    gap_fw, unmet_fw = raw_gap_fw, raw_unmet_fw
     total = sum(totals.values())
     return {"status": "ok", "solver": solver,
             "summary": {"total_cost": round(total, 2), "cost_by_lever": {k: round(v, 2) for k, v in totals.items()},

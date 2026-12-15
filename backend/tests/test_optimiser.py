@@ -411,3 +411,14 @@ def test_comparison_is_like_for_like():
     # Priced mode: penalty-inclusive totals on both sides.
     c = _comparison({"penalty": 1100.0}, {"total_cost": 0.0, "unmet_fte_weeks": 58.8}, 0.0, 120.0, True)
     assert c["saving"] == pytest.approx(67320.0) and c["like_for_like"]
+
+
+def test_unmet_cost_uses_unrounded_fte_weeks():
+    """Review RB6-12: the unmet cost used per-plan FTE-weeks rounded to 0.01 (off by up to
+    ~30 in the currency); it is now penalty x the exact uncovered FTE-weeks."""
+    gaps = [0.004, 1.236, 0.333, 2.006, 0.004, 0.777]
+    plans = [plan(1, gaps), plan(2, [g / 3 for g in gaps])]
+    res = solve(plans, unmet_penalty=1000.0, levers=Levers(hiring=False, overtime=False, agency=False, lending=False))
+    exact = sum(gaps) * (1 + 1 / 3)
+    assert res["summary"]["unmet_cost"] == pytest.approx(1000.0 * exact, abs=0.01)
+    assert res["summary"]["unmet_fte_weeks"] == pytest.approx(exact, abs=0.005)

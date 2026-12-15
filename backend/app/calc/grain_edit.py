@@ -64,7 +64,10 @@ class GrainEditError(ValueError):
     """An edit that cannot be applied (reported to the caller as a 422)."""
 
 
-def kind_of(table: str, metric: str) -> str:
+def kind_of(table: str, metric: str, plan_type: str | None = None) -> str:
+    # Training is hours in the week on a Billable Hours plan (a total), a % elsewhere (RB6-9).
+    if (table, metric) == ("fw", "Training") and plan_type == "Billable Hours Based":
+        return COUNT
     try:
         return METRIC_KIND[(table, metric)]
     except KeyError:
@@ -108,14 +111,24 @@ BOOK_ON_MONDAY = {("attr", "Planned Attrition HC (#)"), ("attr", "Planned Attrit
 
 
 def _count_exact(cal: Calendar, edits: dict[dt.date, float], current_week: dict[dt.date, float | None],
-                 wd: dict[tuple[dt.date, dt.date], int]) -> dict[dt.date, float] | None:
+                 wd: dict[tuple[dt.date, dt.date], int],
+                 in_month: dict[tuple[dt.date, dt.date], float] | None = None) -> dict[dt.date, float] | None:
     """Month totals that read back exactly (see month_to_weeks), or None if a month cannot."""
     week_wd = {w: sum(c for (ww, _m), c in wd.items() if ww == w) for w in cal.weeks}
     months_of = {w: {m for (ww, m) in wd if ww == w} for w in cal.weeks}
     frozen = {w for w in cal.weeks if months_of[w] & set(edits) and months_of[w] - set(edits)}
+
+    def _kept(w: dt.date, m: dt.date) -> float:
+        # The part of a kept week that falls in month m: as the plan shows it (``in_month``,
+        # from the day view: a tactical forecast keeps its daily shape, review RB6-4), else
+        # by working days.
+        if in_month is not None and any(ww == w for ww, _m in in_month):
+            return in_month.get((w, m), 0.0)
+        return (current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w]
+
     rate: dict[dt.date, float] = {}
     for m, total in edits.items():
-        fixed = sum((current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w] for w in frozen if (w, m) in wd)
+        fixed = sum(_kept(w, m) for w in frozen if (w, m) in wd)
         free_days = sum(c for (w, mm), c in wd.items() if mm == m and w not in frozen)
         rest = total - fixed
         if free_days == 0 or rest < -1e-9:
@@ -125,7 +138,7 @@ def _count_exact(cal: Calendar, edits: dict[dt.date, float], current_week: dict[
     # with the rounding residue on the month's largest part so the parts add up exactly.
     parts: dict[tuple[dt.date, dt.date], float] = {}
     for m, total in edits.items():
-        fixed = sum((current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w] for w in frozen if (w, m) in wd)
+        fixed = sum(_kept(w, m) for w in frozen if (w, m) in wd)
         mine = [w for w in cal.weeks if (w, m) in wd and w not in frozen]
         for w in mine:
             parts[(w, m)] = _r(rate[m] * wd[(w, m)])
@@ -139,7 +152,8 @@ def _count_exact(cal: Calendar, edits: dict[dt.date, float], current_week: dict[
 
 
 def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
-                   current_week: dict[dt.date, float | None], book_on_monday: bool = False) -> dict[dt.date, float]:
+                   current_week: dict[dt.date, float | None], book_on_monday: bool = False,
+                   in_month: dict[tuple[dt.date, dt.date], float] | None = None) -> dict[dt.date, float]:
     """Weekly values after typing ``edits`` (month start -> value) at Month grain.
     Returns only the weeks that change. ``current_week`` holds each week's value now.
 
@@ -163,7 +177,7 @@ def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
                 month_wd[key[1]] = month_wd.get(key[1], 0) + 1
     out: dict[dt.date, float] = {}
     if kind == COUNT:
-        exact = _count_exact(cal, edits, current_week, wd)
+        exact = _count_exact(cal, edits, current_week, wd, None if book_on_monday else in_month)
         if exact is not None:
             return exact
         shares: dict[dt.date, float] = {}
