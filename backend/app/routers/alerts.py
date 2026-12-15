@@ -103,8 +103,11 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
                                  f" (threshold {t['alert_shortfall_fte']:g})", round(worst[0]), value=round(worst[0], 2),
                                  threshold=t["alert_shortfall_fte"], week=worst[1]))
         budget = _row(res["tables"].get("bva", []), "Budgeted FTE (#)")
-        var = _row(res["upper"], "FTE Over/Under vs Budgeted")
-        pcts = [(var[w] / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in var]
+        # Projected supply against Budgeted FTE, as the alert says (review RB6-8): the
+        # "FTE Over/Under vs Budgeted" row of a Volume plan compares the budget REQUIREMENT
+        # (budget volume x AHT), so supply equal to the budget used to show as 75% above.
+        supply = _row(res["upper"], "Projected Supply HC")
+        pcts = [((supply[w] - budget[w]) / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in supply]
         if pcts:
             pct, wk = max(pcts, key=lambda x: abs(x[0]))
             if abs(pct) > t["alert_budget_variance_pct"]:
