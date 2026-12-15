@@ -8,7 +8,7 @@ import math
 from collections import OrderedDict
 from datetime import date, datetime, timedelta
 
-from .erlang import required_agents
+from .erlang import MAX_AGENTS, required_agents
 from .schemas import (
     DailyResult,
     IntervalInput,
@@ -30,10 +30,28 @@ def _weighted(values: list[tuple[float, float]]) -> float:
     return sum(v * w for v, w in values) / total
 
 
+# Upper bound on the agent-steps one staffing request may cost (review RA5-1): about a
+# second of CPU. A 91-day plan of 15-minute intervals averaging 500 agents is ~4.4 million.
+WORK_BUDGET = 6_000_000
+
+
+def _check_work(request: PlanRequest, interval_seconds: int) -> None:
+    s = request.settings
+    work = 0
+    for item in request.intervals:
+        a = item.calls * (item.aht_seconds or s.aht_seconds) / interval_seconds
+        work += min(MAX_AGENTS, math.ceil(a / s.max_occupancy) + 1)
+    if work > WORK_BUDGET:
+        raise ValueError("This forecast is too large to calculate in one request "
+                         f"(about {work:,} agent-intervals; the limit is {WORK_BUDGET:,}). "
+                         "Split it into shorter periods.")
+
+
 def build_plan(request: PlanRequest) -> PlanResponse:
     s: PlanSettings = request.settings
     interval_seconds = s.interval_minutes * 60
     interval_hours = s.interval_minutes / 60
+    _check_work(request, interval_seconds)
 
     results: list[IntervalResult] = []
     for item in sorted(request.intervals, key=lambda i: i.start):

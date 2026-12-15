@@ -103,18 +103,31 @@ def required_agents(
 
     # Start at the smallest stable size that also respects the occupancy cap.
     n = max(min_agents, math.floor(a) + 1, math.ceil(a / max_occupancy - 1e-9))
-    while n <= MAX_AGENTS:
-        sl = service_level(n, a, aht_seconds, sl_seconds)
+    if n > MAX_AGENTS:
+        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+    # Walk up one agent at a time, advancing the Erlang B recursion by one step each time
+    # (review RA5-1): the same numbers as service_level / erlang_c / average_speed_of_answer
+    # (same operations in the same order), in O(n) total instead of a fresh O(n) recursion
+    # at every step (O(n^2), ~2 min of CPU for one worst-case request before).
+    b = 1.0
+    for k in range(1, n + 1):
+        b = a * b / (k + a * b)
+    while True:
+        pw = n * b / (n - a * (1 - b))           # Erlang C(n); n > a here
+        sl = max(0.0, 1.0 - pw * math.exp(-(n - a) * sl_seconds / aht_seconds))
         if sl >= sl_target:
             return StaffingResult(
                 agents=n,
                 traffic=a,
                 service_level=sl,
-                asa_seconds=average_speed_of_answer(n, a, aht_seconds),
+                asa_seconds=pw * aht_seconds / (n - a),
                 occupancy=a / n,
-                prob_wait=erlang_c(n, a),
+                prob_wait=pw,
             )
         n += 1
+        if n > MAX_AGENTS:
+            break
+        b = a * b / (n + a * b)
     raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
 
 

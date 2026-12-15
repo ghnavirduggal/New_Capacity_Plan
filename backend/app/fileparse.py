@@ -19,6 +19,12 @@ from .store import MAX_ROWS, as_rows
 FORMATS = ("csv", "json", "xlsx")
 MAX_COLUMNS = 1000
 MAX_CELLS = 2_000_000
+# Uncompressed size limits per .xlsx part (review RA5-7). openpyxl reads the whole
+# shared-string table into memory before the first row, so a 7 MB file whose strings
+# expand to 200 MB used to cost ~1.5 GB of RAM and a minute of CPU.
+XLSX_MAX_TOTAL = 100 * 1024 * 1024
+XLSX_MAX_SHARED_STRINGS = 32 * 1024 * 1024
+XLSX_MAX_SHEET = 64 * 1024 * 1024
 
 
 def _too_big(what: str) -> HTTPException:
@@ -36,6 +42,42 @@ def _check_cells(rows: list[dict]) -> list[dict]:
         if cells > MAX_CELLS:
             raise _too_big("more than the cell limit")
     return rows
+
+
+def _expands_too_much() -> HTTPException:
+    return HTTPException(413, "Spreadsheet expands too much when unpacked (possible zip bomb); "
+                              "save it as CSV or split it into smaller files")
+
+
+def _check_xlsx_parts(zf: zipfile.ZipFile) -> None:
+    """Refuse a workbook whose parts unpack too large, and count shared strings by
+    streaming through them (stops at the limit) before openpyxl loads them all."""
+    infos = zf.infolist()
+    if sum(i.file_size for i in infos) > XLSX_MAX_TOTAL:
+        raise _expands_too_much()
+    shared = None
+    for i in infos:
+        name = i.filename.lower()
+        if i.file_size > 100 * i.compress_size + 1024 * 1024:
+            raise _expands_too_much()
+        if name.endswith("sharedstrings.xml"):
+            if i.file_size > XLSX_MAX_SHARED_STRINGS:
+                raise _expands_too_much()
+            shared = i
+        elif "/worksheets/" in name and i.file_size > XLSX_MAX_SHEET:
+            raise _expands_too_much()
+    if shared is None:
+        return
+    count, tail = 0, b""
+    with zf.open(shared) as fh:   # the declared size is checked by zipfile while reading
+        while chunk := fh.read(1024 * 1024):
+            # The 3 bytes kept from the previous chunk catch a tag split across chunks;
+            # a 4-byte tag can never lie wholly inside them, so nothing is counted twice.
+            buf = tail + chunk
+            count += buf.count(b"<si>") + buf.count(b"<si ")
+            tail = buf[-3:]
+            if count > MAX_CELLS:
+                raise _too_big("more shared strings than the cell limit")
 
 
 def parse_table(data: bytes, fmt: str) -> list[dict]:
@@ -71,9 +113,7 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
     if fmt == "xlsx":
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
-                total = sum(i.file_size for i in zf.infolist())
-                if total > 200 * 1024 * 1024 or any(i.file_size > 100 * i.compress_size + 1024 * 1024 for i in zf.infolist()):
-                    raise HTTPException(413, "Spreadsheet expands too much (possible zip bomb)")
+                _check_xlsx_parts(zf)
         except zipfile.BadZipFile:
             raise HTTPException(422, "Not a valid .xlsx file") from None
         from openpyxl import load_workbook

@@ -10,7 +10,7 @@ class PlanSettings(BaseModel):
     """Assumptions applied across the whole plan."""
 
     interval_minutes: Literal[15, 30, 60] = 30
-    aht_seconds: float = Field(300, gt=0, description="Default average handle time")
+    aht_seconds: float = Field(300, gt=0, le=86_400, description="Default average handle time")
     sl_target: float = Field(0.8, gt=0, lt=1, description="Service level target, e.g. 0.8 for 80%")
     sl_seconds: float = Field(20, ge=0, description="Answer-within threshold for the SL target")
     max_occupancy: float = Field(0.85, gt=0, le=1)
@@ -21,8 +21,8 @@ class PlanSettings(BaseModel):
 
 class IntervalInput(BaseModel):
     start: datetime
-    calls: float = Field(ge=0)
-    aht_seconds: float | None = Field(None, gt=0, description="Overrides the default AHT for this interval")
+    calls: float = Field(ge=0, le=1_000_000)
+    aht_seconds: float | None = Field(None, gt=0, le=86_400, description="Overrides the default AHT for this interval")
 
 
 class PlanRequest(BaseModel):
