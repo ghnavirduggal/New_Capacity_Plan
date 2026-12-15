@@ -129,28 +129,59 @@ ALLOWED_SETTINGS = {
 @router.post("/api/forecast/settings")
 def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     key, scope = _scope_from_payload(payload.get("scope") or {})
-    settings = payload.get("settings")
-    if not isinstance(settings, dict):
+    body = payload.get("settings")
+    if not isinstance(body, dict):
         raise HTTPException(422, "settings must be an object")
-    unknown = set(settings) - ALLOWED_SETTINGS
+    if not body:
+        raise HTTPException(422, "Nothing to save: send the settings to change (a key set to null clears it).")
+    unknown = set(body) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
-    problems = validate_supply_settings(settings) + validate_queue_settings(settings)
-    grp = settings.get("cross_skill_group")
-    if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
-        problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
-    if problems:
-        raise HTTPException(422, "; ".join(problems[:10])[:1000])
     # Settings apply per week (the engine reads them on Mondays), so an effective date is
     # snapped to the Monday of its week: a Tuesday date would otherwise leave the current
     # week on the old settings (review RB-17).
     eff = monday(to_date(payload.get("effective_date")) or dt.date.today())
-    versions = [v for v in ds_get(db, "settings", key) if str(v.get("effective_date")) != eff.isoformat()]
-    versions.append({"effective_date": eff.isoformat(), "settings": settings})
+    stored = ds_get(db, "settings", key)
+    # Merge over the version in force for this scope on that date (review RC5-10): keys not
+    # sent keep their value, a key sent as null is cleared (then inherited from a broader
+    # scope or the default). A partial body used to wipe every other setting of the scope.
+    in_force = [v for v in stored if str(v.get("effective_date")) <= eff.isoformat() and isinstance(v.get("settings"), dict)]
+    base = dict(max(in_force, key=lambda v: str(v.get("effective_date")))["settings"]) if in_force else {}
+    merged = {**base, **{k: v for k, v in body.items() if v is not None}}
+    for k, v in body.items():
+        if v is None:
+            merged.pop(k, None)
+    # Checked as a whole, so related limits (e.g. min and max class size) stay consistent.
+    problems = validate_supply_settings(merged) + validate_queue_settings(merged)
+    grp = merged.get("cross_skill_group")
+    if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
+        problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
+    if problems:
+        raise HTTPException(422, "; ".join(problems[:10])[:1000])
+    versions = [v for v in stored if str(v.get("effective_date")) != eff.isoformat()]
+    versions.append({"effective_date": eff.isoformat(), "settings": merged})
     versions.sort(key=lambda v: str(v.get("effective_date")))
     ds_put(db, "settings", key, versions[-200:])
-    db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat()})
-    return {"status": "saved", "settings": settings, "effective_date": eff.isoformat()}
+    db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat(),
+                                                         "changed": sorted(body)[:100]})
+    return {"status": "saved", "settings": merged, "effective_date": eff.isoformat()}
+
+
+@router.post("/api/forecast/settings/delete")
+def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+    """Remove one effective-dated version of a scope's settings (RC5-10); the version
+    before it applies again from that date."""
+    key, _scope = _scope_from_payload(payload.get("scope") or {})
+    eff = to_date(payload.get("effective_date"))
+    if not eff:
+        raise HTTPException(422, "effective_date is required")
+    stored = ds_get(db, "settings", key)
+    kept = [v for v in stored if str(v.get("effective_date")) != monday(eff).isoformat()]
+    if len(kept) == len(stored):
+        raise HTTPException(404, "No settings version on that date for this scope.")
+    ds_put(db, "settings", key, kept)
+    db.activity("deleted settings version", "settings", payload={"scope": key, "effective_date": monday(eff).isoformat()})
+    return {"status": "deleted", "effective_date": monday(eff).isoformat(), "versions": len(kept)}
 
 
 @router.post("/api/forecast/settings/supply-preview")
