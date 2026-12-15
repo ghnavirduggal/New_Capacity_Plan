@@ -1,0 +1,49 @@
+"""Regression tests for review RC5-3 (remainder): a read-only request loads each plan's
+inputs once, and a request that writes always reads them afresh."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from app.calc import cache, loader
+from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fixture (own database)
+
+
+def test_alert_bell_loads_each_plans_inputs_once(env, monkeypatch):
+    # Before: alerts, data flow and hiring cadence each loaded every plan (3 loads a plan).
+    calls = {"n": 0}
+    real = loader._load_inputs
+
+    def counting(db, plan, with_cost=False):
+        calls["n"] += 1
+        return real(db, plan, with_cost)
+
+    monkeypatch.setattr(loader, "_load_inputs", counting)
+    cache.clear()
+    plans = env.c.get("/api/planning/plan", headers=ADMIN).json()
+    n_plans = len(plans.get("plans") if isinstance(plans, dict) else plans)
+    r = env.c.post("/api/alerts/summary", headers=ADMIN, json={})
+    assert r.status_code == 200, r.text
+    assert calls["n"] == n_plans, (calls, n_plans)
+
+
+def test_memory_is_per_request_copy_and_dropped_after_a_write(monkeypatch):
+    calls = {"n": 0}
+
+    def fake(db, plan, with_cost=False):
+        calls["n"] += 1
+        return SimpleNamespace(rows=[1, 2, 3], n=calls["n"])
+
+    monkeypatch.setattr(loader, "_load_inputs", fake)
+    db = SimpleNamespace(_dirty=False)
+    plan = {"id": 7, "end_week": "2027-03-29"}
+    a = loader.load_inputs(db, plan)
+    a.rows.append(99)                                            # a caller changing its copy...
+    b = loader.load_inputs(db, plan)
+    assert calls["n"] == 1 and b.rows == [1, 2, 3]               # ...does not change what others get
+    loader.load_inputs(db, {**plan, "end_week": "2027-04-05"})   # another plan record: its own load
+    assert calls["n"] == 2
+    db._dirty = True                                             # the request wrote something
+    c = loader.load_inputs(db, plan)
+    assert calls["n"] == 3 and c.n == 3                          # read afresh
+    assert loader.load_inputs(SimpleNamespace(), plan).n == 4     # a plain object: never remembered
