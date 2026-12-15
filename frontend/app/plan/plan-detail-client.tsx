@@ -11,6 +11,7 @@ import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanCostCard from "./PlanCostCard";
 import PlanDeflectionCard from "./PlanDeflectionCard";
+import RosterCell from "./RosterCell";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
@@ -202,6 +203,7 @@ const PERSIST_TABLE_KEYS = [
   "notes"
 ];
 const NON_GRAIN_TABLES = new Set(["emp", "bulk_files", "notes"]);
+const ROSTER_PAGE_SIZE = 100;
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
@@ -1133,6 +1135,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [nhForm, setNhForm] = useState<Record<string, any>>(NH_FORM_DEFAULT);
   const [rosterModalOpen, setRosterModalOpen] = useState(false);
   const [rosterSelected, setRosterSelected] = useState<Set<number>>(new Set());
+  // The roster is shown 100 rows at a time (review RC5-6): a 5,000-row roster rendered
+  // 120,000 inputs, 11 s to open and seconds per keystroke.
+  const [rosterPage, setRosterPage] = useState(0);
   const [rosterAction, setRosterAction] = useState<
     "" | "class" | "ftpt" | "loa" | "back" | "term" | "remove" | "tp"
   >("");
@@ -3212,22 +3217,36 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  const latestRosterRef = useRef<Array<Record<string, any>> | null>(null);
   const handleRosterCellChange = (rowIdx: number, colId: string, value: any) => {
-    const rows = [...(tables.emp ?? [])];
-    if (!rows[rowIdx]) return;
+    if (!(tables.emp ?? [])[rowIdx]) return;
     if (!rosterSaveTimeoutRef.current) pushRosterUndo();
-    rows[rowIdx] = { ...rows[rowIdx], [colId]: value };
     markLocalEdit("emp");
-    setTables((prev) => ({ ...prev, emp: rows }));
+    // From the latest state, so two cells handing over values in a row both count (RC5-6).
+    setTables((prev) => {
+      const rows = [...(prev.emp ?? [])];
+      if (!rows[rowIdx]) return prev;
+      rows[rowIdx] = { ...rows[rowIdx], [colId]: value };
+      latestRosterRef.current = rows;
+      return { ...prev, emp: rows };
+    });
     if (rosterSaveTimeoutRef.current) {
       window.clearTimeout(rosterSaveTimeoutRef.current);
     }
     rosterSaveTimeoutRef.current = window.setTimeout(() => {
       rosterSaveTimeoutRef.current = null;
-      pendingRosterSaveRef.current = rows;
+      if (!latestRosterRef.current) return;
+      pendingRosterSaveRef.current = latestRosterRef.current;
       setRosterSaveTick((v) => v + 1);
     }, 600);
   };
+
+  // Stable for the memoised roster cells: always calls the latest handler.
+  const rosterCellRef = useRef(handleRosterCellChange);
+  rosterCellRef.current = handleRosterCellChange;
+  const commitRosterCell = useCallback((rowIdx: number, colId: string, value: string) => {
+    rosterCellRef.current(rowIdx, colId, value);
+  }, []);
 
   const applyRosterAction = () => {
     if (!rosterSelected.size) return;
@@ -3314,6 +3333,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const rosterRows = tables.emp ?? [];
     const bulkRows = tables.bulk_files ?? [];
     const rosterHasSelection = rosterRows.length > 0 && rosterSelected.size > 0;
+    const pageCount = Math.max(1, Math.ceil(rosterRows.length / ROSTER_PAGE_SIZE));
+    const page = Math.min(rosterPage, pageCount - 1);
+    const pageStart = page * ROSTER_PAGE_SIZE;
+    const pageRows = rosterRows.slice(pageStart, pageStart + ROSTER_PAGE_SIZE);
+    const pager = rosterRows.length > ROSTER_PAGE_SIZE ? (
+      <nav className="roster-pager" aria-label="Roster pages">
+        <button type="button" className="btn btn-light" disabled={page === 0} onClick={() => setRosterPage(0)}>First</button>
+        <button type="button" className="btn btn-light" disabled={page === 0} onClick={() => setRosterPage(page - 1)}>Previous</button>
+        <span className="plan-toolbar-meta" aria-live="polite">
+          Rows {(pageStart + 1).toLocaleString()}–{(pageStart + pageRows.length).toLocaleString()} of {rosterRows.length.toLocaleString()}
+          {" "}(page {page + 1} of {pageCount})
+        </span>
+        <button type="button" className="btn btn-light" disabled={page >= pageCount - 1} onClick={() => setRosterPage(page + 1)}>Next</button>
+        <button type="button" className="btn btn-light" disabled={page >= pageCount - 1} onClick={() => setRosterPage(pageCount - 1)}>Last</button>
+      </nav>
+    ) : null;
 
     return (
       <div className="plan-roster">
@@ -3417,6 +3452,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 Workstatus Dataset
               </button>
             </div>
+            {pager}
             <div className="table-wrap">
               {!rosterRows.length ? (
                 <div className="forecast-muted">No roster entries yet.</div>
@@ -3427,7 +3463,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <th>
                         <input
                           type="checkbox"
-                          aria-label="Select all employees"
+                          aria-label={`Select all ${rosterRows.length} employees (every page)`}
                           checked={rosterSelected.size === rosterRows.length && rosterRows.length > 0}
                           onChange={(event) => {
                             if (event.target.checked) {
@@ -3444,7 +3480,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     </tr>
                   </thead>
                   <tbody>
-                    {rosterRows.map((row, idx) => (
+                    {pageRows.map((row, i) => {
+                      const idx = pageStart + i;   // position in the whole roster (selection, edits, save)
+                      return (
                       <tr key={`${idx}-${row?.brid || "row"}`}>
                         <td>
                           <input
@@ -3463,20 +3501,23 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         </td>
                         {ROSTER_COLUMNS.map((col) => (
                           <td key={col.id}>
-                            <input
-                              className="table-input"
-                              aria-label={`${col.label} for ${row?.brid || `employee ${idx + 1}`}`}
-                              value={row?.[col.id] ?? ""}
-                              onChange={(event) => handleRosterCellChange(idx, col.id, event.target.value)}
+                            <RosterCell
+                              rowIdx={idx}
+                              colId={col.id}
+                              value={row?.[col.id]}
+                              label={`${col.label} for ${row?.brid || `employee ${idx + 1}`}`}
+                              onCommit={commitRosterCell}
                             />
                           </td>
                         ))}
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               )}
             </div>
+            {pager}
           </>
         ) : (
           <>
