@@ -75,3 +75,14 @@ test("Settings number fields refuse out-of-range values at save (RC6-5)", async 
   assert.equal(rangeProblem("x", "TL ratio", 1), "TL ratio: enter a number.");
   assert.equal(rangeProblem(7, "Workdays per week", 1, 7), null);
 });
+test("Settings saves send only what changed, with its group (RC6-1)", async () => {
+  const { settingsSaveBody } = await import("../lib/settings-payload.ts");
+  const loaded = { shrinkage_pct: 0.32, planned_attrition_annual_pct: 10, tl_agent_ratio: 12, nesting_weeks: 2,
+    nesting_productivity_pct: [50, 75], nesting_aht_uplift_pct: [0, 0], bo_capacity_model: "linear", bo_tat_days: 5 };
+  assert.deepEqual(settingsSaveBody({ ...loaded, shrinkage_pct: 0.31 }, loaded), { shrinkage_pct: 0.31 });
+  assert.deepEqual(settingsSaveBody({ ...loaded, nesting_productivity_pct: [60, 80] }, loaded),
+    { nesting_weeks: 2, nesting_productivity_pct: [60, 80], nesting_aht_uplift_pct: [0, 0] });
+  assert.deepEqual(settingsSaveBody(loaded, loaded), {});
+  assert.deepEqual(settingsSaveBody(loaded, loaded, ["tl_agent_ratio"]), { tl_agent_ratio: null });
+  assert.deepEqual(Object.keys(settingsSaveBody(loaded, null)).sort(), Object.keys(loaded).sort());   // nothing loaded: all
+});

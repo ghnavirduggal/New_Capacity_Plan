@@ -22,7 +22,8 @@ from fastapi.concurrency import run_in_threadpool
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
-from ..calc.loader import holiday_closed, make_settings_resolver, settings_scope_keys
+from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
+                           settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
@@ -89,9 +90,12 @@ def get_settings(scope_type: str = "global", location: str | None = None, ba: st
                  channel: str | None = None, site: str | None = None, effective_date: str | None = None,
                  db: Db = Depends(get_db)) -> dict:
     keys = _query_scope_key(scope_type, location, ba, sba, channel, site)
-    resolver = make_settings_resolver(db, keys)
+    versions = settings_versions(db, keys)
     d = to_date(effective_date) or dt.date.today()
-    settings = resolver(d)
+    settings = resolver_from_versions(keys, versions)(d)
+    # What this scope sets itself, and where every other value comes from (RC6-1), so the
+    # form saves only what is changed here and shows inherited values as inherited.
+    own, source = settings_provenance(keys, versions, d)
     if ba and sba and channel:
         budget = ds_get(db, "budget", scope_key(ba, sba, channel, site))
         if budget:
@@ -100,7 +104,8 @@ def get_settings(scope_type: str = "global", location: str | None = None, ba: st
                 settings["last_budget_sut_sec"] = last.get("budget_sut_sec")
             else:
                 settings["last_budget_aht_sec"] = last.get("budget_aht_sec")
-    return {"status": "ok", "settings": settings}
+    return {"status": "ok", "settings": settings, "own": own, "source": source,
+            "scope_key": keys[-1]}
 
 
 ALLOWED_SETTINGS = {
