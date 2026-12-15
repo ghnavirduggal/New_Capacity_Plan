@@ -63,3 +63,51 @@ def test_local_stack_stays_local_and_says_how_to_pilot():
     caddy = (ROOT / "deploy" / "Caddyfile").read_text()
     assert "docker-compose.pilot.yml" in readme and "docker-compose.pilot.yml" in caddy
     assert "replace \":8080\" with the host name" not in caddy
+
+
+# nginx in place of Caddy (organisations where Caddy is not allowed): same guarantees.
+NGINX = ROOT / "deploy" / "nginx"
+
+
+def _no_tags(name):
+    text = (ROOT / name).read_text()
+    return text, yaml.safe_load(text.replace("!override", "").replace("!reset", ""))["services"]["proxy"]
+
+
+def test_nginx_replaces_the_client_address_instead_of_trusting_it():
+    proxy = (NGINX / "proxy_web.conf").read_text()
+    assert "proxy_set_header X-Forwarded-For $remote_addr;" in proxy
+    assert "proxy_add_x_forwarded_for" not in proxy           # would keep the client's own entries
+    assert "proxy_pass $web;" in proxy and "set $web http://web:3000;" in proxy
+
+
+def test_nginx_body_cap_matches_the_web_tier_and_streams():
+    web_cap = int(_compose("docker-compose.yml")["web"]["environment"]["MAX_BODY_BYTES"])
+    for site in ("local", "pilot"):
+        conf = (NGINX / site / "cap.conf.template").read_text()
+        assert "client_max_body_size 25m;" in conf and 25 * 1024 * 1024 == web_cap, site
+    proxy = (NGINX / "proxy_web.conf").read_text()
+    # /tmp is memory inside the container's limit: uploads and downloads are not spooled there.
+    assert "proxy_request_buffering off;" in proxy and "proxy_max_temp_file_size 0;" in proxy
+
+
+def test_nginx_pilot_is_tls_only_for_the_pilot_host():
+    conf = (NGINX / "pilot" / "cap.conf.template").read_text()
+    assert "return 301 https://${CAP_HOST}$request_uri;" in conf
+    assert "ssl_reject_handshake on;" in conf and "server_name ${CAP_HOST};" in conf
+    assert "ssl_protocols TLSv1.2 TLSv1.3;" in conf
+    text, proxy = _no_tags("docker-compose.pilot-nginx.yml")
+    assert proxy["ports"] == ["80:8080", "443:8443"] and "ports: !override" in text
+    assert "cap_add: !reset []" in text                         # no privileged ports inside
+    assert "./deploy/certs:/etc/nginx/certs:ro" in proxy["volumes"]
+    assert "deploy/certs/" in (ROOT / ".gitignore").read_text()  # the key is never committed
+
+
+def test_nginx_local_stays_local_and_images_are_pinned():
+    text, proxy = _no_tags("docker-compose.nginx.yml")
+    assert "ports" not in proxy                                  # keeps 127.0.0.1:3000 from the base file
+    assert "8443" not in (NGINX / "local" / "cap.conf.template").read_text()
+    for name in ("docker-compose.nginx.yml", "docker-compose.pilot-nginx.yml"):
+        text, proxy = _no_tags(name)
+        assert "@sha256:" in proxy["image"], name
+        assert proxy["tmpfs"] == ["/tmp", "/etc/nginx/conf.d"], name

@@ -246,6 +246,48 @@ required value is set. `CAP_HOST` must resolve to the machine and ports 80/443 m
 the certificate. Start a pilot on a fresh database volume (`docker compose down -v`): an existing
 local volume keeps the local passwords.
 
+### Front door without Caddy (nginx)
+
+Where Caddy is not allowed, nginx can be the front door instead. It uses the official unprivileged
+image (`nginxinc/nginx-unprivileged`, stable, pinned by digest) and makes the same guarantees, which
+`tests/test_pilot_config.py` checks:
+
+* it **replaces** any `X-Forwarded-For` sent by the client with the address that really connected,
+  so `TRUSTED_PROXY_HOPS=1` stays correct;
+* it refuses bodies over 25 MB (`MAX_BODY_BYTES`) and streams uploads and downloads instead of
+  buffering them in memory;
+* it runs as a non-root user with a read-only file system and no capabilities.
+
+Local stack:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build
+```
+
+Pilot: nginx does not obtain certificates. Use one from your organisation's CA for `CAP_HOST`,
+with the full chain (your certificate, then the intermediates):
+
+```bash
+cp deploy/pilot.env.example .env                  # fill in every value
+mkdir -p deploy/certs                             # ignored by git
+cp fullchain.pem deploy/certs/tls.crt
+cp private.key   deploy/certs/tls.key
+sudo chown 101 deploy/certs/tls.key && chmod 400 deploy/certs/tls.key   # nginx runs as user 101
+docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml up -d --build
+```
+
+Port 80 only redirects to `https://CAP_HOST`. On 443, a TLS handshake for any other host name is
+refused. Replace the certificate before it expires, then restart the proxy:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml restart proxy
+```
+
+If Docker Hub is blocked, set `NGINX_IMAGE` in `.env` to your registry's mirror of the same image.
+If your organisation already runs a load balancer or reverse proxy (F5, Azure Application Gateway,
+AWS ALB, IIS with ARR), you can use that instead. It must set or append the client address to
+`X-Forwarded-For`, and clients must not be able to reach the web container around it.
+
 **Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
 with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,
 `/tmp`); in Docker give it a size limit (the compose file uses a 128 MB tmpfs).
