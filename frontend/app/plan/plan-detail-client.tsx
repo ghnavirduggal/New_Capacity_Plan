@@ -204,6 +204,10 @@ const PERSIST_TABLE_KEYS = [
 ];
 const NON_GRAIN_TABLES = new Set(["emp", "bulk_files", "notes"]);
 const ROSTER_PAGE_SIZE = 100;
+// Lifecycle words (RC5-12): "Draft" is used for approval only.
+const LIFECYCLE_LABEL: Record<string, string> = {
+  current: "Current plan", draft: "Alternative (not current)", history: "History (locked)", rollup: "Roll-up"
+};
 
 const DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
@@ -3694,7 +3698,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </Link>
             <div>
               <div className="plan-title">{planName}</div>
-              <div className="plan-subtitle">{planStatus}</div>
+              <div className="plan-subtitle">{LIFECYCLE_LABEL[planStatus] ?? planStatus}</div>
             </div>
           </div>
           <div className="plan-header-actions">

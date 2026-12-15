@@ -385,7 +385,10 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingRe
         "scope": [("Business area", plan["business_area"]), ("Sub business area", plan["sub_business_area"]),
                   ("Channel", plan["channel"]), ("Location", plan["location"]), ("Site", plan["site"]),
                   ("Plan type", plan["plan_type"]), ("Weeks", f"{plan['start_week']} to {plan['end_week']}"),
-                  ("Plan status", plan["status"]), ("Owner", _colleague(plan.get("owner")) if plan.get("owner") else "")],
+                  # "Draft" is kept for approval only (review RC5-12): the lifecycle is a plain answer.
+                  ("Plan of record", {"current": "Yes", "history": "No (history, locked)"}.get(plan["status"],
+                                                                                            "No (alternative)")),
+                  ("Owner", _colleague(plan.get("owner")) if plan.get("owner") else "")],
         "approval": {"status": appr.get("status") or "draft",
                      "by": _colleague((approved or {}).get("actor")) if (approved or {}).get("actor") else None,
                      "at": (approved or {}).get("ts"), "note": (approved or {}).get("note")},

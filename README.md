@@ -200,11 +200,14 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 `TRUSTED_PROXY_HOPS` from the right (entries further left were typed by the client and are ignored).
 `1` (default) is right for a deployment with one TLS proxy / load balancer in front that appends the
 client address (nginx `$proxy_add_x_forwarded_for`, Azure Front Door / Application Gateway, AWS ALB);
-use `2` for e.g. CDN + load balancer. It is **not** safe when clients can reach the web server directly,
-as in the shipped `docker-compose.yml` (local use): a client that sends its own `X-Forwarded-For` header
-then chooses the right-most entry, i.e. the address the per-address limit and the audit log see (the
-per-user / API-key limit still applies). Run production behind at least one proxy that appends the client
-address, and do not let clients reach the web server around it.
+use `2` for e.g. CDN + load balancer. It is **not** safe when clients can reach the web server directly:
+a client that sends its own `X-Forwarded-For` header then chooses the right-most entry, i.e. the address
+the per-address limit and the audit log see (the per-user / API-key limit still applies). The shipped
+`docker-compose.yml` therefore puts a small Caddy proxy (`proxy` service, `deploy/Caddyfile`) in front
+and does not publish the web container: Caddy ignores a client's `X-Forwarded-For` and sets the real
+client address, so `1` is correct there too. For a pilot with a domain name, put the host name in
+`deploy/Caddyfile` and publish ports 80/443 to get TLS from Caddy. In production, run behind at least
+one proxy that appends the client address, and do not let clients reach the web server around it.
 
 **Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
 with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,

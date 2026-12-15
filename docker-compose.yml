@@ -78,19 +78,36 @@ services:
     environment:
       BACKEND_URL: http://api:8000
       # Reverse proxies in front of this container that APPEND to X-Forwarded-For.
-      # 1 = use the right-most entry: correct with ONE TLS proxy / load balancer in front
-      # that appends the client address; use 2 for e.g. CDN + load balancer. Without such a
-      # proxy (browsers connecting directly, as in this local file) a client can choose the
-      # address the API rate-limits by. See README "Client address".
+      # 1 = use the right-most entry: the "proxy" service below (or ONE TLS proxy / load
+      # balancer in production) sets the real client address; use 2 for e.g. CDN + load
+      # balancer. See README "Client address".
       TRUSTED_PROXY_HOPS: "1"
       MAX_BODY_BYTES: "26214400"   # same as the API's MAX_BODY_BYTES (25 MB)
-    ports:
-      - "127.0.0.1:3000:3000"
+    # Not published: browsers go through the proxy, so they cannot choose the address the
+    # API rate-limits by with their own X-Forwarded-For header (review RA5-5).
+    expose: ["3000"]
     read_only: true
     tmpfs: [/tmp, /app/.next/cache]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     depends_on: [api]
+    networks: [backend]
+
+  # Front door: the only published port. Sets X-Forwarded-For to the real client address
+  # (a header sent by the client is not trusted). See deploy/Caddyfile.
+  proxy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    ports:
+      - "127.0.0.1:3000:8080"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+    read_only: true
+    tmpfs: [/data, /config]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    pids_limit: 64
+    depends_on: [web]
     networks: [backend]
 
 networks:
