@@ -111,7 +111,7 @@ export default function DeflectionSettings() {
 
   useEffect(() => {
     void load();
-    apiGet<{ plans: Array<Record<string, any>> }>("/api/planning/plan?status=current")
+    apiGet<{ plans: Array<Record<string, any>> }>("/api/planning/plan?status=active")
       .then((r) => {
         const plans = r.plans ?? [];
         const uniq = (k: string) => Array.from(new Set(plans.map((p) => String(p[k] || "").trim()).filter(Boolean))).sort();

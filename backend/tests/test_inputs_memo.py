@@ -18,10 +18,14 @@ def test_alert_bell_loads_each_plans_inputs_once(env, monkeypatch):
         calls["n"] += 1
         return real(db, plan, with_cost)
 
+    # Alerts read the plans of record (RB6-10): make the module's plan current.
+    p = env.c.get(f"/api/planning/plan?plan_id={env.pid}", headers=ADMIN).json()["plan"]
+    assert env.c.post("/api/planning/plan", headers=ADMIN,
+                      json={**p, "id": env.pid, "is_current": True, "confirm_demote": True}).status_code == 200
     monkeypatch.setattr(loader, "_load_inputs", counting)
     cache.clear()
-    plans = env.c.get("/api/planning/plan", headers=ADMIN).json()
-    n_plans = len(plans.get("plans") if isinstance(plans, dict) else plans)
+    n_plans = len(env.c.get("/api/planning/plan?status=current", headers=ADMIN).json()["plans"])
+    assert n_plans >= 1
     r = env.c.post("/api/alerts/summary", headers=ADMIN, json={})
     assert r.status_code == 200, r.text
     assert calls["n"] == n_plans, (calls, n_plans)

@@ -539,7 +539,7 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true;
-    apiGet<{ plans?: PlanRecord[] }>("/api/planning/plan?status=current")
+    apiGet<{ plans?: PlanRecord[] }>("/api/planning/plan?status=active")
       .then((res) => {
         if (!active) return;
         setPlans(res.plans ?? []);

@@ -68,6 +68,11 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
         raise HTTPException(422, "status must be 'current' or 'history'")
     plans = [p for p in list_plans(db, status=status)
              if all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path)]
+    # Save-As alternatives never add into a roll-up (RB6-10); say how many were left out.
+    alternatives = 0
+    if status.strip().lower() == "current":
+        alternatives = sum(1 for p in list_plans(db, status="active")
+                           if p.get("status") == "draft" and all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path))
     rows = portfolio(db, plans, grain)
 
     # Period totals.
@@ -138,6 +143,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
         "series": series,
         "summary": {
             "plans": len(plans),
+            "alternatives_excluded": alternatives,
             "avg_required": round(sum(series["required"]) / n, 2),
             "avg_supply": round(sum(series["supply"]) / n, 2),
             "avg_over_under": round(sum(series["over_under"]) / n, 2),

@@ -919,6 +919,10 @@ type PlanDetailClientProps = {
 
 type QueueModelNote = { channel: string; model: string; from_week: string; patience_sec: number; max_abandon_pct: number | null };
 
+// Roll-ups add up the plan of record per scope only (RB6-10).
+const alternativesNote = (n: number) =>
+  `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
+
 export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientProps) {
   const router = useRouter();
   const { setLoading } = useGlobalLoader();
@@ -1001,7 +1005,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [upperRows, setUpperRows] = useState<Array<Record<string, any>>>([]);
   // "View": this plan, or this plan rolled up with its peers (same SBA / BA / location / site).
   const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
-  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }> } | null>(null);
+  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }>; alternatives?: number } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -2107,13 +2111,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     let active = true;
     setLoading(true);
     apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
-      plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
+      plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost; alternatives_excluded?: number } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain })
       .then((res) => {
         if (!active) return;
         setTables((prev) => ({ ...prev, ...res.data.tables }));
         setUpperRows(res.data.upper);
         setRollupCost(res.data.cost ?? null);
-        setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans });
+        setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans, alternatives: res.data.alternatives_excluded ?? 0 });
       })
       .catch((error: any) => active && notify("error", error?.message || "Could not load the roll-up."))
       .finally(() => active && setLoading(false));
@@ -3848,7 +3852,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 {rollupInfo.plans.map((p, i) => (
                   <span key={p.id}>{i ? ", " : ""}<Link className="link-button" href={`/plan/${p.id}`}>{p.plan_name}</Link></span>
                 ))}
-                . <button type="button" className="link-button" onClick={() => setViewLevel("plan")}>Back to this plan</button>
+                .{rollupInfo.alternatives ? ` ${alternativesNote(rollupInfo.alternatives)}` : ""}{" "}
+                <button type="button" className="link-button" onClick={() => setViewLevel("plan")}>Back to this plan</button>
               </div>
             ) : null}
             <div className="plan-upper-card">

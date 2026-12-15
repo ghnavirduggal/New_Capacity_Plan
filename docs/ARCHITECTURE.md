@@ -280,6 +280,7 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 
 | Where | Rule |
 |---|---|
+| Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded` |
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
@@ -330,7 +331,7 @@ where keep is the hiring solver's own figure (throughput, attrition from product
 equal to `keep` by test), so hires persist and erode. A starter costs cost per hire + trainee pay (training weeks +
 training pass rate × nesting weeks) + salary × keep to the plan end, as close-the-gap prices a class. Trainer capacity /
 classroom seats (the lower) and concurrent classes are shared by the plans at one site, counting the classes of EVERY
-current plan at the site in any business area through `app.site_training_load(sites, from, to)` (migration 015: SECURITY
+current plan at the site in any business area through `app.site_training_load(sites, from, to)` (migrations 015/016: SECURITY
 DEFINER, `search_path` pinned, planners/admins only (42501), always the caller's tenant; returns only site, week,
 trainees and classes in training; an owner-only SELECT policy on `plan_tables` rows named `nh_classes` lets it read them).
 An optional `loan_cost_per_fte_week` prices each FTE-week lent (paid by the borrower, in the Lending line).
