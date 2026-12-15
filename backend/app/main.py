@@ -8,9 +8,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import errors as pg
+from psycopg_pool import PoolTimeout
 
 from .config import Settings, load_settings
-from .db import active_viewer_if_db, create_pool
+from .calc.cache import Busy
+from .db import active_viewer_if_db, create_pool, request_scope
 from .routers import (alerts, cost, data, deflection, governance, hiring, hub, insights, integrations, optimiser, planning, rollup,
                       staffing, users)
 from .security import (
@@ -27,6 +29,20 @@ from .security import (
 )
 
 log = logging.getLogger("capacity")
+
+
+class _RequestDbScope:
+    """Gives each HTTP request its own list of releasable database sessions (see db.request_scope)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        with request_scope():
+            await self.app(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
@@ -71,6 +87,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         )
     app.add_middleware(HealthAwareTrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(RequestContextMiddleware)
+    app.add_middleware(_RequestDbScope)
 
     def _rid(request: Request) -> str:
         return getattr(request.state, "request_id", "-")
@@ -96,6 +113,15 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     @app.exception_handler(pg.DataError)
     async def _db_data(request: Request, exc: Exception):
         return JSONResponse({"detail": "Some values are invalid."}, status_code=422)
+
+    @app.exception_handler(Busy)
+    @app.exception_handler(PoolTimeout)
+    async def _busy(request: Request, exc: Exception):
+        # Every calculation slot or pooled connection stayed taken (review RC5-2): ask the
+        # client to retry instead of failing with a 500.
+        log.warning("busy rid=%s: %s", _rid(request), type(exc).__name__)
+        return JSONResponse({"detail": "The service is busy. Please try again in a few seconds."},
+                            status_code=503, headers={"Retry-After": "5"})
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
