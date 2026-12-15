@@ -6352,3 +6352,8 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 .defl-errors { margin: 8px 0 0; padding-left: 18px; color: #b91c1c; }
 html[data-theme="dark"] .defl-errors { color: #fca5a5; }
 .roster-pager { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+
+/* Initials avatar in the top bar: solid colours that pass WCAG AA in both themes (the
+   translucent fill failed at 3.03:1 in dark and 4.28:1 on some light pages; found by the
+   CI accessibility check). */
+html[data-theme="dark"] .topbar-user .avatar-fallback { background: #1e3a78 !important; color: #e8efff !important; }

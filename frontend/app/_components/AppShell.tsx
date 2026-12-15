@@ -408,7 +408,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
         .topbar-user {display: flex; align-items: center; gap: 0.5rem; background: transparent; border: 1px solid transparent; cursor: pointer; padding: 4px 8px; border-radius: 10px; color: inherit; font: inherit; transition: background 150ms ease, border-color 150ms ease; }
         .topbar-user:hover {background: var(--bg-subtle); border-color: var(--border); }
         .avatar {width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
-        .avatar-fallback {width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #0b5fff20; color: #0b5fff; font-size: 0.8rem; }
+        .avatar-fallback {width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: #dbe6ff; color: #0a3d9e; font-size: 0.8rem; }
         .user-meta {display: flex; flex-direction: column; line-height: 1.1; }
         .user-name {font-weight: 600; }
         .user-email {font-size: 0.8rem; opacity: 0.75; }

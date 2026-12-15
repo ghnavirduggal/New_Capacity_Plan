@@ -136,3 +136,70 @@ jobs:
               image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done
           exit $status
+
+  # The real app in a browser: WCAG 2.1 A/AA (axe-core) on the main pages and a plan page,
+  # light and dark, desktop and phone (review RC6-3: a contrast regression shipped because
+  # nothing looked at the rendered pages).
+  a11y:
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+    services:
+      postgres:
+        image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - name: Checkout (SHA-256 aware)
+        working-directory: ${{ github.workspace }}
+        run: |
+          git clone --no-tags --depth 50 --branch "$SRC_REF" "https://github.com/$SRC_REPO.git" .
+          git checkout --detach "$SRC_SHA"
+          git log -1 --format='Checked out %H (%s)'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: API (sign-in disabled, CI database)
+        working-directory: backend
+        env:
+          APP_ENV: development
+          AUTH_DISABLED: "true"
+          TENANT_KEY: default
+          DATABASE_URL: host=localhost port=5432 dbname=capacity user=capacity_app password=ci-app-only
+        run: |
+          pip install --require-hashes --no-deps -r requirements.txt
+          python -m scripts.init_db --admin-dsn "host=localhost port=5432 user=postgres password=ci-only dbname=postgres" \
+            --db capacity --tenant-key default --tenant-name "CI organisation" --app-password ci-app-only
+          nohup uvicorn app.main:create_app --factory --port 8000 > ../api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf localhost:8000/api/health && break; sleep 1; done
+          python scripts/seed_demo.py --api http://localhost:8000
+      - name: Web (production build, sign-in disabled)
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_AUTH_DISABLED: "true"
+          NEXT_TELEMETRY_DISABLED: "1"
+          BACKEND_URL: http://localhost:8000
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          nohup npm start > ../web.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf -o /dev/null localhost:3000/ && break; sleep 1; done
+      - name: Browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Accessibility (axe, WCAG 2.1 A/AA)
+        working-directory: frontend
+        env:
+          BASE_URL: http://localhost:3000
+          API_URL: http://localhost:8000
+        run: node scripts/a11y.mjs
+      - name: Server logs on failure
+        if: failure()
+        run: tail -n 80 api.log web.log || true

@@ -104,10 +104,22 @@ The suite covers:
 * the calculation engine, with hand-checked numbers for every plan type and grain;
 * API security: tokens, roles, headers and limits;
 * database RLS, connecting as the real runtime role;
-* end-to-end API-plus-database flows.
+* end-to-end API-plus-database flows;
+* **rules checked on generated plans** (`tests/test_properties.py`, Hypothesis): week, month and
+  day views add up the same, a roll-up is the sum of its plans, a month edit reads back as typed,
+  supply does not depend on the plan's start date, and accepted Settings never give a negative or
+  infinite requirement. CI runs a fixed set of examples; `HYPOTHESIS_PROFILE=deep` searches more;
+* **API fuzzing** (`tests/test_api_fuzz.py`): every endpoint in the OpenAPI description gets
+  malformed bodies (wrong types for the fields its code reads, one level down too), junk path and
+  query values, as an admin and as a viewer, and must answer 4xx, never 5xx. New endpoints are
+  covered automatically.
 
 The database tests start a throwaway PostgreSQL if one is installed, or use `RLS_TEST_ADMIN_DSN`.
 The web proxy's guards (client address, body cap) have Node unit tests: `cd frontend && npm test`.
+**Accessibility:** `cd frontend && BASE_URL=http://localhost:3000 node scripts/a11y.mjs` runs axe-core
+(WCAG 2.1 A/AA) on the main pages and a plan page, light and dark, desktop and phone, against a
+running app; CI's `a11y` job builds the app, seeds a demo plan (`backend/scripts/seed_demo.py`) and
+fails on any violation.
 The type check is `cd frontend && npx tsc --noEmit -p .`. There is no linter yet (Next.js 16 dropped
 `next lint`); adding ESLint with a flat config is a planned task.
 
