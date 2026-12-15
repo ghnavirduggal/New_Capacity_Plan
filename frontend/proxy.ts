@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { AUTH_DISABLED_REMOTE_MESSAGE, isLoopbackHost } from "./lib/proxy-guard";
 
 /**
  * Per-request Content-Security-Policy with a nonce, so only scripts emitted by
@@ -6,6 +7,9 @@ import { NextResponse, type NextRequest } from "next/server";
  * through rewrites and are excluded here; the API sets its own headers.
  */
 export function proxy(request: NextRequest) {
+  if (process.env.NEXT_PUBLIC_AUTH_DISABLED === "true" && !isLoopbackHost(request.headers.get("host"))) {
+    return new NextResponse(AUTH_DISABLED_REMOTE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
+  }
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const dev = process.env.NODE_ENV !== "production";
   const idp = process.env.NEXT_PUBLIC_OIDC_AUTHORITY ? new URL(process.env.NEXT_PUBLIC_OIDC_AUTHORITY).origin : "";

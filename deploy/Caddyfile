@@ -6,9 +6,10 @@
 # forwards exactly that address to the API, so the per-address rate limit and the
 # audit log see who really connected.
 #
-# For a pilot with a domain name, replace ":8080" with the host name (e.g.
-# "cap.example.com") and publish ports 80/443: Caddy then obtains and renews a TLS
-# certificate itself. In production, any front that APPENDS to X-Forwarded-For
+# This file serves the LOCAL stack only (sign-in disabled, 127.0.0.1:3000). Do not
+# publish it. For a pilot with a domain name, use docker-compose.pilot.yml, which turns
+# sign-in on and uses deploy/Caddyfile.pilot (TLS for your host name); see README
+# "Pilot deployment". In production, any front that APPENDS to X-Forwarded-For
 # (nginx $proxy_add_x_forwarded_for, Azure Front Door / Application Gateway, AWS ALB)
 # can take this place.
 {

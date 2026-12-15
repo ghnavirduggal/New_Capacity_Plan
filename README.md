@@ -205,9 +205,29 @@ a client that sends its own `X-Forwarded-For` header then chooses the right-most
 the per-address limit and the audit log see (the per-user / API-key limit still applies). The shipped
 `docker-compose.yml` therefore puts a small Caddy proxy (`proxy` service, `deploy/Caddyfile`) in front
 and does not publish the web container: Caddy ignores a client's `X-Forwarded-For` and sets the real
-client address, so `1` is correct there too. For a pilot with a domain name, put the host name in
-`deploy/Caddyfile` and publish ports 80/443 to get TLS from Caddy. In production, run behind at least
-one proxy that appends the client address, and do not let clients reach the web server around it.
+client address, so `1` is correct there too. For a pilot with a domain name, use the pilot override
+below (never publish the local stack). In production, run behind at least one proxy that appends the
+client address, and do not let clients reach the web server around it.
+
+### Pilot deployment
+
+`docker-compose.yml` on its own is the **local** stack: sign-in is disabled (every visitor is a tenant
+admin), its passwords are fixed, and it answers on 127.0.0.1 only. Its web server also refuses any
+request whose host is not `localhost`, and the API refuses to start with `AUTH_DISABLED=true` next to
+an `OIDC_ISSUER`, so it cannot be half-configured. For a pilot on a host name, add the override:
+
+```bash
+cp deploy/pilot.env.example .env   # fill in every value; never commit .env
+docker compose -f docker-compose.yml -f docker-compose.pilot.yml up -d --build
+```
+
+The override (Docker Compose 2.24+) sets `APP_ENV=production` with sign-in on (`OIDC_ISSUER`,
+`OIDC_AUDIENCE`, `OIDC_CLIENT_ID`), builds the web app with sign-in, uses your database passwords,
+and publishes Caddy on ports 80/443 with `deploy/Caddyfile.pilot`, which obtains and renews a TLS
+certificate for `CAP_HOST` (kept in the `caddy_data` volume). Compose refuses to start until every
+required value is set. `CAP_HOST` must resolve to the machine and ports 80/443 must be reachable for
+the certificate. Start a pilot on a fresh database volume (`docker compose down -v`): an existing
+local volume keeps the local passwords.
 
 **Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
 with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,

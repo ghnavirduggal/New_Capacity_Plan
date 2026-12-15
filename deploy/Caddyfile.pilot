@@ -1,0 +1,12 @@
+# Front door for a pilot (docker-compose.pilot.yml, review RA6-8): TLS for {$CAP_HOST}
+# with a certificate Caddy obtains and renews itself (kept in the caddy_data volume).
+# As in the local Caddyfile, a client's X-Forwarded-For is not trusted: Caddy sets the
+# real client address for the web tier (TRUSTED_PROXY_HOPS=1).
+{
+	admin off
+}
+
+{$CAP_HOST} {
+	encode zstd gzip
+	reverse_proxy web:3000
+}

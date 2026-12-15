@@ -63,3 +63,26 @@ export function limitBody(body: ReadableStream<Uint8Array>, limit: number, onToo
     })
   );
 }
+
+/**
+ * True when the Host header names this machine (localhost, 127.x, ::1). A build with
+ * sign-in disabled (NEXT_PUBLIC_AUTH_DISABLED=true) makes every visitor a tenant admin,
+ * so it only answers requests addressed to the local machine: published on a network
+ * by mistake, it refuses everyone else (review RA6-8).
+ */
+export function isLoopbackHost(host: string | null | undefined): boolean {
+  let h = String(host ?? "").trim().toLowerCase();
+  if (!h) return false;
+  if (h.startsWith("[")) {
+    const end = h.indexOf("]");
+    if (end < 0) return false;
+    h = h.slice(1, end);
+  } else if (h.split(":").length === 2) {
+    h = h.split(":")[0];
+  }
+  return h === "localhost" || h === "::1" || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+export const AUTH_DISABLED_REMOTE_MESSAGE =
+  "This CAP-CONNECT build has sign-in disabled and only answers on localhost. " +
+  "Deploy with a production configuration (see README, \"Pilot deployment\").";
