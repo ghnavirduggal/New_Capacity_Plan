@@ -1785,6 +1785,65 @@ def _combine_kind(table: str, metric: str) -> str:
     return "sum"
 
 
+def _people_rates(results: list[dict], out: dict[str, list[dict]]) -> None:
+    """Rates of people across plans (review RB5-4): attrition % is total leavers over total
+    headcount and the TL/agent span is total agents over total team leaders, as each plan
+    defines them, not an average weighted by FTE Required (which let a team staffed far
+    below its requirement barely count). Planned rates are headcount-weighted."""
+    def series(res: dict, table: str, metric: str) -> dict[str, float]:
+        r = next((x for x in res["tables"].get(table, []) if x.get("metric") == metric), None) or {}
+        return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
+
+    hc = [series(r, "hc", "Planned/Tactical HC (#)") for r in results]
+
+    def set_row(table: str, metric: str, values: dict[str, float | None]) -> None:
+        row = next((x for x in out.get(table, []) if x.get("metric") == metric), None)
+        if row is None:
+            return
+        for k in [k for k in row if k != "metric"]:
+            row[k] = None
+        row.update({p: (round(v, 2) if v is not None else None) for p, v in values.items()})
+
+    def hc_weighted(table: str, metric: str) -> dict[str, float]:
+        num: dict[str, float] = {}
+        den: dict[str, float] = {}
+        for i, res in enumerate(results):
+            for p, v in series(res, table, metric).items():
+                w = hc[i].get(p, 0.0)
+                num[p] = num.get(p, 0.0) + v * w
+                den[p] = den.get(p, 0.0) + w
+        return {p: num[p] / den[p] for p in num if den[p]}
+
+    if "attr" in out:
+        leavers: dict[str, float] = {}
+        base: dict[str, float] = {}
+        for i, res in enumerate(results):
+            act_pct = series(res, "attr", "Actual Attrition %")
+            for p, v in series(res, "attr", "Actual Attrition HC (#)").items():
+                if p in act_pct:            # only periods the plan reports an actual rate for
+                    leavers[p] = leavers.get(p, 0.0) + v
+                    base[p] = base.get(p, 0.0) + hc[i].get(p, 0.0)
+        actual = {p: leavers[p] / base[p] * 100.0 for p in leavers if base[p]}
+        planned = hc_weighted("attr", "Planned Attrition %")
+        set_row("attr", "Actual Attrition %", actual)
+        set_row("attr", "Planned Attrition %", planned)
+        set_row("attr", "Variance vs Planned", {p: actual[p] - planned[p] for p in actual if p in planned})
+    if "ratio" in out:
+        agents: dict[str, float] = {}
+        tls: dict[str, float] = {}
+        for i, res in enumerate(results):
+            for p, ratio in series(res, "ratio", "Actual TL/Agent Ratio").items():
+                h = hc[i].get(p, 0.0)
+                if ratio > 0 and h > 0:
+                    agents[p] = agents.get(p, 0.0) + h
+                    tls[p] = tls.get(p, 0.0) + h / ratio
+        actual_r = {p: agents[p] / tls[p] for p in agents if tls[p]}
+        planned_r = hc_weighted("ratio", "Planned TL/Agent Ratio")
+        set_row("ratio", "Actual TL/Agent Ratio", actual_r)
+        set_row("ratio", "Planned TL/Agent Ratio", planned_r)
+        set_row("ratio", "Variance", {p: actual_r[p] - planned_r[p] for p in actual_r if p in planned_r})
+
+
 def combine_plan_results(results: list[dict]) -> dict:
     """Combine computed plans: sum counts, volume-weight AHT, FTE-weight rates."""
     def rows_of(res: dict, table: str) -> list[dict]:
@@ -1835,6 +1894,7 @@ def combine_plan_results(results: list[dict]) -> dict:
                     row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
             combined.append(row)
         out[table] = combined
+    _people_rates(results, out)
     upper = out.pop("upper")
     _add_canonical_totals(results, upper)
     return {"upper": upper, "tables": out}

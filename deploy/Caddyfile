@@ -1,0 +1,22 @@
+# Front door for the local docker-compose stack (review RA5-5).
+#
+# Browsers reach CAP-CONNECT only through this proxy. Caddy does not trust an
+# X-Forwarded-For header sent by the client (no trusted_proxies configured): it sets
+# X-Forwarded-For to the real client address. The web tier (TRUSTED_PROXY_HOPS=1) then
+# forwards exactly that address to the API, so the per-address rate limit and the
+# audit log see who really connected.
+#
+# For a pilot with a domain name, replace ":8080" with the host name (e.g.
+# "cap.example.com") and publish ports 80/443: Caddy then obtains and renews a TLS
+# certificate itself. In production, any front that APPENDS to X-Forwarded-For
+# (nginx $proxy_add_x_forwarded_for, Azure Front Door / Application Gateway, AWS ALB)
+# can take this place.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	encode zstd gzip
+	reverse_proxy web:3000
+}

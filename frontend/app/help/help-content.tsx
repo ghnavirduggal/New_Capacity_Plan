@@ -57,7 +57,7 @@ const sections: Section[] = [
       "1. Load reference data: Default Settings (shrinkage, occupancy, nesting, attrition defaults), Holidays (each closed or open), Headcount hierarchy, Budget, Shrinkage and Attrition uploads.",
       "2. Load demand in Settings › Data uploads: pick FTE demand (FTE shared by the forecasting team) or Volume & AHT/SUT (volume-based plans).",
       "3. Create a plan in the Planning Workspace and pick the plan type (Volume Based, Billable Hours Based, FTE Based, FTE Based Billable Transaction or FTE Demand Based).",
-      "A scope (business area, sub business area, channel, location, site) has one current plan. Making a plan current when the scope already has one asks first, naming that plan and its owner: confirming moves it to History, where it is locked. The workspace lists current plans and drafts (plans not made current, marked Draft) under Active, and locked plans under History (marked Locked); a new plan opens as soon as it is created.",
+      "A scope (business area, sub business area, channel, location, site) has one current plan. Making a plan current when the scope already has one asks first, naming that plan and its owner: confirming moves it to History, where it is locked. The workspace lists current plans and alternatives (plans not made current, marked Alternative; \"Draft\" is only used for approval, meaning not yet submitted) under Active, and locked plans under History (marked Locked); a new plan opens as soon as it is created.",
       "4. In Plan Detail, manage supply: employee roster, new-hire classes (training -> nesting -> production), planned attrition, tactical HC, overtime, seats and ratios.",
       "5. Review requirement vs supply at interval, day, week or month; run what-ifs, scenarios, the hiring solver, risk bands and Monte Carlo; submit the plan for approval."
     ]
@@ -252,7 +252,7 @@ const sections: Section[] = [
       "You only see plans your role allows; a roll-up never includes plans outside your business areas.",
       "Plan Detail: the Upper Summary has a Table / Chart switch (your choice is remembered). The chart shows required vs projected supply, the shortfall band and hiring need; hover, tap, or focus it and use the arrow keys to read each period. Each grid row also shows a small trend line.",
       "The Interval / Day / Week / Month switch in the plan header changes the grain (Interval is for voice and chat only).",
-      "View (plan header): switch from This plan to a roll-up of every current plan in the same sub business area, business area, location or site. The upper and lower grids then show the combined figures (counts summed, AHT volume-weighted, percentages FTE-weighted), read-only, with links to the plans included.",
+      "View (plan header): switch from This plan to a roll-up of every current plan in the same sub business area, business area, location or site. The upper and lower grids then show the combined figures (counts summed, AHT volume-weighted, work rates such as shrinkage, occupancy and service level FTE-weighted; people rates are headcount-based: attrition % = total leavers ÷ total Planned/Tactical HC, TL/Agent ratio = total agents ÷ total team leaders, planned rates headcount-weighted), read-only, with links to the plans included.",
       "Planning Workspace: plan-type chips appear automatically when more than one plan type exists; dimension set-up has moved to Settings › Plan dimensions.",
       "Theme: choose Light, Dark or System from the user menu (top right)."
     ]
