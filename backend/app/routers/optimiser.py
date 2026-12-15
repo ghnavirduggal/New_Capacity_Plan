@@ -31,6 +31,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
+from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.optimiser import ClassOption, Levers, PlanModel, Pool, TooLarge, as_dict, optimise
 from ..calc.util import monday, to_date, to_float
@@ -135,21 +136,7 @@ def _parse_run(payload: dict) -> dict:
             "policy": policy, "filters": filters, "cross_site": cross_site, "loan_cost": float(loan_cost)}
 
 
-def _lending_group(plan: dict, s_now: dict, cross_site: bool) -> tuple[str, str]:
-    """(group key, label). Teams lend only to teams with the same key.
-
-    Default: the same LOB / channel AND the same site. A Cross-skill group setting puts
-    the team in that named group instead, whatever its site or country (teams sharing
-    the group lend to each other). ``cross_site`` (the Optimise page toggle) drops the
-    site from the default, so same-channel teams at other sites may lend too."""
-    named = str(s_now.get("cross_skill_group") or "").strip()
-    channel = str(plan.get("channel") or "").strip()
-    site = str(plan.get("site") or "").strip()
-    if named:
-        return f"group:{named.lower()}", named
-    if cross_site:
-        return f"channel:{channel.lower()}", f"{channel} (channel, any site)"
-    return f"channel:{channel.lower()}|site:{site.lower()}", f"{channel} at {site or 'no site'} (channel and site)"
+_lending_group = lending_group   # shared with Preview Rebalance (app/calc/lending.py, RB5-2)
 
 
 def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date,

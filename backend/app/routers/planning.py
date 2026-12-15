@@ -29,7 +29,8 @@ from ..calc import engine, grain_edit
 from ..calc.cache import cached_compute as compute
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
-from ..calc.loader import load_inputs
+from ..calc.lending import lending_group
+from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import monday, month_start, to_date, to_float
 from ..db import Db, get_db, jsonb
@@ -613,7 +614,8 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
             cur_w = {w: to_float(row_w.get(w.isoformat())) for w in cal.weeks}
             vals = {k: v for k, v in cells.items() if v is not None}
             if grain == "month":
-                res = grain_edit.month_to_weeks(kind, cal, vals, cur_w)
+                res = grain_edit.month_to_weeks(kind, cal, vals, cur_w,
+                                                book_on_monday=(base, metric) in grain_edit.BOOK_ON_MONDAY)
             else:
                 row_d = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
                 cur_d = {d: to_float(row_d.get(d.isoformat())) for d in cal.days}
@@ -2009,13 +2011,28 @@ def _scope_of(r: dict) -> str:
     return f"{r['ba']}|{r['sba']}|{r['ch']}"
 
 
-def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None) -> dict:
+def lending_groups(db: Db, plans: list[dict], cross_site: bool = False) -> dict[Any, str]:
+    """Each plan's lending group, by the cost optimiser's rule (RB5-2)."""
+    today_w = monday(engine.TODAY())
+    out: dict[Any, str] = {}
+    for p in plans:
+        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
+                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        s_now = make_settings_resolver(db, keys)(today_w) or {}
+        out[p["id"]] = lending_group(p, s_now, cross_site)[0]
+    return out
+
+
+def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None,
+                      groups: dict[Any, str] | None = None) -> dict:
     """Cross-skill rebalancing, week by week (review RB-13).
 
     In every period, teams with spare FTE lend to teams that are short IN THAT PERIOD: a
     donor lends at most Max Lend % of its spare FTE that week, and a borrowed FTE delivers
     Cross-Skill Efficiency % of an FTE. Matching is greedy: the largest shortfall first,
     donors in the same business area, then the same channel, then the largest spare first.
+    With ``groups`` (plan id -> lending group, the optimiser's rule, RB5-2) a team lends only
+    to teams in its own group: same channel and site, or a named cross-skill group.
     Moves are then summarised per donor -> receiver pair: average lend over all periods
     (lend_fte), the peak weekly lend and the number of weeks. Shortfall, hiring saved and the
     post-rebalance shortfall are averages over the periods of the weekly figures (peaks too).
@@ -2040,7 +2057,8 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
         saved = 0.0
         for rcv in receivers:
             need = -gap[rcv["plan_id"]]
-            for d in sorted(donors, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"], -capacity[d["plan_id"]])):
+            eligible = [d for d in donors if groups is None or groups.get(d["plan_id"]) == groups.get(rcv["plan_id"])]
+            for d in sorted(eligible, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"], -capacity[d["plan_id"]])):
                 if need <= 0.01:
                     break
                 give = min(capacity[d["plan_id"]], need / eff if eff else 0)
@@ -2078,7 +2096,8 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                        "peak_post_rebalance_shortfall_fte": round(max(post, default=0.0), 2),
                        "periods": n, "method": "weekly",
                        "cross_skill_efficiency_pct": round(eff * 100, 1), "max_lend_pct": round(max_lend * 100, 1),
-                       "locked_critical_scope_count": len(locked)},
+                       "locked_critical_scope_count": len(locked),
+                       "lending_rule": "open" if groups is None else "optimiser groups"},
         "scope_balance": balance,
         "rebalancing": moves,
         "rebalancing_optimized": moves,
@@ -2115,7 +2134,12 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     start = to_date(payload.get("start_date"))
     start = floor if start is None or start < floor else start
     rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")))
-    return {"status": "ready", "first_period": start.isoformat(), "workforce": workforce_preview(rows, policy or {})}
+    # The cost optimiser's lending rule (RB5-2): same channel and site, or a named
+    # cross-skill group; "cross_site" in the policy lets same-channel teams at other sites lend.
+    cross_site = bool((policy or {}).get("cross_site"))
+    groups = lending_groups(db, plans, cross_site)
+    return {"status": "ready", "first_period": start.isoformat(),
+            "workforce": workforce_preview(rows, policy or {}, groups=groups)}
 
 
 @router.post("/api/planning/plan/scope-balance-by-dimension")

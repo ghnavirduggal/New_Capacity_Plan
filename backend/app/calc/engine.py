@@ -2439,15 +2439,14 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         leaver_days[w] = v
     planned_leavers = _sum(leaver_days, ids, grain)
     actual_leavers = _sum(sup.leavers, ids, grain)
+    # A week's attrition % is applied on its Monday, like its leavers (review RB5-1): a
+    # month shows the weeks whose Monday falls in it, so the % and the leavers rows agree
+    # and a month typed at Month grain reads back as typed.
     planned_pct = {p: 0.0 for p in ids}
-    cnt = {p: 0 for p in ids}
-    for d in ctx.span.days:
-        p = period_of(d, grain)
+    for w in ctx.span.weeks:
+        p = period_of(w, grain)
         if p in planned_pct:
-            planned_pct[p] += sup.planned_attr_pct.get(monday(d), 0.0)
-            cnt[p] += 1
-    weeks_in = {p: cnt[p] / 7.0 for p in ids}
-    planned_pct = {p: (planned_pct[p] / cnt[p]) * weeks_in[p] if cnt[p] else 0.0 for p in ids}  # % for the period
+            planned_pct[p] += sup.planned_attr_pct.get(w, 0.0)
     avg_hc = _mean({d: sup.production.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days}, ctx, ids, grain)
     actual_pct = {p: (actual_leavers[p] / avg_hc[p] * 100.0) if avg_hc[p] and _is_past(p, grain, ctx.today) else None for p in ids}
     attr_data: dict[str, dict[str, Any]] = {
