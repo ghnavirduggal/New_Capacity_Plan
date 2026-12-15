@@ -92,6 +92,7 @@ class PlanModel:
     gap: dict[str, float]                  # FTE short of the coverage target
     spare: dict[str, float]                # supply above 100% of required (lendable base)
     ft_hours: float
+    avail_hours: dict[str, float] = field(default_factory=dict)   # worked hours per FTE per week (RB5-9)
     ot_cap_fte: dict[str, float] = field(default_factory=dict)
     ot_cost_fte: dict[str, float | None] = field(default_factory=dict)    # per FTE-week
     agency_cost_fte: dict[str, float | None] = field(default_factory=dict)  # None = not available
@@ -458,7 +459,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
             pc["agency"] += ag * (p.agency_cost_fte.get(w) or 0.0)
             pc["lending"] += lent_in * loan_cost     # the borrowing team pays for the loan
             weeks_out.append({"week": w, "gap_fte": round(gap, 2), "hires_fte": round(h, 2), "overtime_fte": round(ot, 2),
-                              "overtime_hours": round(ot * p.ft_hours, 1), "agency_fte": round(ag, 2),
+                              "overtime_hours": round(ot * (p.avail_hours.get(w) or p.ft_hours), 1), "agency_fte": round(ag, 2),
                               "borrowed_fte": round(borrowed, 2), "lent_fte": 0.0, "unmet_fte": round(unmet, 2)})
             if unmet > 0.01:
                 unmet_weeks.append((w, unmet, _binding(p, w, levers, xv, x_of, n_of, o_of, g_of, l_of, pools, tight_pool_week,
