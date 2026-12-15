@@ -276,6 +276,15 @@ covers dates before its first version.
 **Shrinkage uploads** are kept per week, business area, sub business area and channel; uploading one
 channel never replaces another. Back-office in-office shrinkage is measured against time-to-work hours.
 
+### Shared rules (one implementation each, enforced by tests/test_guards.py)
+
+| Rule | Use | Instead of |
+|---|---|---|
+| Scope names match ignoring case and spaces | `app.scope`: `name_key`, `same_name`, `name_set`, `scope_norm`, `rows_by_scope` (datasets per scope key), `sql_name` (SQL side) | `.lower()` / `.strip().lower()` / exact `ds_get` keys |
+| Totals use the plan of record | `store.plans_of_record` (= `list_plans(status="current")`); SQL that includes alternatives is marked `# guard: active plans` | `status IN ('current','draft')` |
+| Settings ranges | `engine.GENERAL_SETTING_RULES`, checked on save and served at `GET /api/forecast/settings/rules`; the Settings form reads its limits from there | limits typed into the form |
+| CSV exports | `frontend/lib/csv.ts` `toCsv` (headers and values neutralised and quoted) | a page's own CSV writer |
+
 ### 6.1 Aggregation rules (every page that combines numbers)
 
 | Where | Rule |

@@ -39,16 +39,12 @@ def _versions(db: Db, key: str) -> list[dict]:
 
 def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
     """Effective-dated settings versions per scope key (sorted by effective date)."""
-    versions = {k: _versions(db, k) for k in keys}
-    # Also allow case-insensitive scope matches (uploads are free text).
-    if len(keys) > 2:
-        all_rows = db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = 'settings'")
-        wanted = {norm_key(k): k for k in keys}
-        for row in all_rows:
-            k = wanted.get(norm_key(row["scope_key"]))
-            if k and not versions.get(k) and isinstance(row["rows"], list):
-                versions[k] = sorted(row["rows"], key=lambda r: str(r.get("effective_date") or ""))
-    return versions
+    # Matched like every scope (app.scope): case and spaces ignored, for location keys too
+    # (the old fallback only ran with more than two keys).
+    from ..scope import rows_by_scope
+
+    return {k: sorted((r for r in (rows or []) if isinstance(r, dict)), key=lambda r: str(r.get("effective_date") or ""))
+            for k, rows in zip(keys, rows_by_scope(db, "settings", keys))}
 
 
 def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
@@ -96,17 +92,10 @@ def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
 
 
 def _holidays_by_key(db: Db, keys: list[str]) -> list[list]:
-    """Holidays per scope key, matched ignoring case and outer spaces like settings
-    (review RB6-6: holidays saved as "retail|cards|back office" were ignored by a
-    "Retail" plan); an exact key wins."""
-    out = [ds_get(db, "holidays", k) for k in keys]
-    if len(keys) > 1 and not all(out):
-        wanted = {norm_key(k): i for i, k in enumerate(keys)}
-        for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = 'holidays'"):
-            i = wanted.get(norm_key(row["scope_key"]))
-            if i is not None and not out[i] and isinstance(row["rows"], list):
-                out[i] = row["rows"]
-    return out
+    """Holidays per scope key, matched like settings (review RB6-6)."""
+    from ..scope import rows_by_scope
+
+    return rows_by_scope(db, "holidays", keys)
 
 
 def settings_provenance(keys: list[str], versions: dict[str, list[dict]], d: dt.date) -> tuple[dict, dict[str, str]]:

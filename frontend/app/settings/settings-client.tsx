@@ -12,7 +12,7 @@ import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState, useRef } from "react";
-import { rangeProblem } from "../../lib/settings-range";
+import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
 import { settingsSaveBody } from "../../lib/settings-payload";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
@@ -818,11 +818,17 @@ export default function SettingsClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, supply]);
 
-  const shownBoundsRef = useRef<Record<string, { label: string; min?: number; max?: number }>>({});
+  const shownBoundsRef = useRef<Record<string, { label: string } & Bounds>>({});
+  const [settingRules, setSettingRules] = useState<Record<string, SettingRule>>({});
+  useEffect(() => {
+    apiGet<{ rules?: Record<string, SettingRule> }>("/api/forecast/settings/rules")
+      .then((r) => setSettingRules(r.rules ?? {}))
+      .catch(() => undefined);   // the fields' own limits apply until the rules load
+  }, []);
   const saveSettings = async () => {
     if (!validateScope()) return;
     for (const [key, b] of Object.entries(shownBoundsRef.current)) {
-      const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max);
+      const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max, b);
       if (problem) {
         notify("error", problem);
         return;
@@ -1011,8 +1017,10 @@ export default function SettingsClient({
   const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => {
     // Remembered so Save can refuse a value outside the field's range (RC6-5): the browser
     // only hints min/max, and 150 typed as a percentage used to save as 1.5 %.
-    shownBoundsRef.current[String(key)] = { label, min: opts.min, max: opts.max };
-    const problem = rangeProblem(settings[key], label, opts.min, opts.max);
+    // Limits from the API's rule table (the same the save checks), else this field's own.
+    const b = boundsFor(settingRules[FIELD_SETTING[String(key)] ?? ""], opts);
+    shownBoundsRef.current[String(key)] = { label, ...b };
+    const problem = rangeProblem(settings[key], label, b.min, b.max, b);
     const api = FIELD_SETTING[String(key)];
     const scoped = scopeMode !== "global" && Boolean(api);
     const reset = scoped && resetKeys.includes(api);
@@ -1030,7 +1038,7 @@ export default function SettingsClient({
           ) : reset ? <span className="forecast-muted"> · inherited after Save</span>
             : origin ? <span className="forecast-muted"> · {origin}</span> : null}
         </div>
-        <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max}
+        <input className="input" type="number" step={opts.step ?? 1} min={b.min} max={b.max}
           value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
           aria-invalid={problem ? true : undefined} title={problem ?? undefined}
           onChange={(event) => setSettings({ ...settings, [key]: event.target.value === "" ? 0 : Number(event.target.value) })} />

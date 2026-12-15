@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from .calc.util import canon_channel
 from .db import Db
 from .security import ROLE_ADMIN, ROLE_PLANNER
+from .scope import name_key, name_set
 from .store import scope_key, text
 
 CH_KIND = {"Voice": "voice", "Back Office": "bo", "Chat": "chat", "Outbound": "ob"}
@@ -104,7 +105,7 @@ def check_allowed(kind: str, scope: dict, kinds: list[str], business_areas: list
         return
     if ba is None:
         raise HTTPException(403, "Organisation-wide data needs a key scoped to all business areas.")
-    if ba.strip().lower() not in {b.strip().lower() for b in business_areas}:
+    if name_key(ba) not in name_set(business_areas):
         raise HTTPException(403, f"This key is not allowed to load data for business area '{ba[:60]}'.")
 
 
@@ -147,12 +148,12 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
             res = data.save_new_hires({"rows": rows}, db, None)
             loaded = res["rows"]
     elif kind == "hiring_results":
-        ba = scope.get("business_area", "").strip().lower()
+        ba = name_key(scope.get("business_area", ""))
         if ba:
             from .store import get_plan
 
             for r in rows:
-                if get_plan(db, r.get("plan_id"))["business_area"].strip().lower() != ba:
+                if name_key(get_plan(db, r.get("plan_id"))["business_area"]) != ba:
                     raise HTTPException(403, f"Plan {str(r.get('plan_id'))[:20]} is not in business area '{scope['business_area'][:60]}'.")
         res = hiring.save_actuals({"rows": rows}, db, None)
         loaded = res["rows"]

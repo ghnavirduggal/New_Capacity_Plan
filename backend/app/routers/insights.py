@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
+from ..scope import name_key, name_set
 from ..store import list_plans
 from .planning import portfolio, workforce_preview
 
@@ -26,18 +27,18 @@ def _list(v: Any) -> list[str]:
 
 def _filtered_plans(db: Db, f: dict) -> list[dict]:
     ba, sba, ch, loc, site, ptype = (_list(f.get(k)) for k in ("ba", "sba", "ch", "loc", "site", "plan_type"))
-    low = lambda xs: {x.lower() for x in xs}  # noqa: E731
+    low = name_set
     out = []
     for p in list_plans(db, status="current"):
-        if ba and p["business_area"].lower() not in low(ba):
+        if ba and name_key(p["business_area"]) not in low(ba):
             continue
-        if sba and p["sub_business_area"].lower() not in low(sba):
+        if sba and name_key(p["sub_business_area"]) not in low(sba):
             continue
-        if ch and not ({c.strip().lower() for c in p["channel"].split(",")} & low(ch)):
+        if ch and not (name_set(p["channel"].split(",")) & low(ch)):
             continue
-        if loc and p["location"].lower() not in low(loc):
+        if loc and name_key(p["location"]) not in low(loc):
             continue
-        if site and p["site"].lower() not in low(site):
+        if site and name_key(p["site"]) not in low(site):
             continue
         if ptype and p["plan_type"].lower() not in low(ptype):
             continue
@@ -195,7 +196,7 @@ def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = 
                 db: Db = Depends(get_db)) -> dict:
     plans = list_plans(db, status="current")
     sel_ba = {x.lower() for x in _list(ba)}
-    in_ba = [p for p in plans if not sel_ba or p["business_area"].lower() in sel_ba]
+    in_ba = [p for p in plans if not sel_ba or name_key(p["business_area"]) in sel_ba]
     uniq = lambda ps, k: sorted({p[k] for p in ps if p.get(k)})  # noqa: E731
     channels = sorted({c.strip() for p in in_ba for c in p["channel"].split(",") if c.strip()})
     return {"business_areas": uniq(plans, "business_area"), "sub_business_areas": uniq(in_ba, "sub_business_area"),

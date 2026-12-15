@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..scope import name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs
 from ..calc.util import monday, to_date
@@ -154,9 +155,9 @@ def freshness_tab(db: Db, f: dict) -> dict:
     active, snoozed = split_snoozed(db, compute_alerts(db, f))
     from ..dq import latest_status
 
-    want = {str(b).strip().lower() for b in (f.get("ba") or []) if str(b).strip()} if isinstance(f.get("ba"), list) else set()
+    want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
     quality = [d for d in latest_status(db) if not want or d["scope_key"] == "global" or d["scope_key"].startswith("location|")
-               or d["scope_key"].split("|", 1)[0].strip().lower() in want]
+               or name_key(d["scope_key"].split("|", 1)[0]) in want]
     return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None), "data_quality": quality}
 
 

@@ -37,6 +37,7 @@ from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
+from ..scope import name_key, scope_norm, sql_name
 from ..store import (
     append_table_row,
     table_version,
@@ -283,10 +284,12 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     else:
         # Same scope can't have two current plans: demote the old one to history.
         dup = db.one(
-            "SELECT id FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft') AND lower(business_area)=lower(%s)"
-            " AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s) AND lower(location)=lower(%s)"
-            " AND lower(site)=lower(%s) AND lower(plan_name)=lower(%s)",
-            (values[0], values[1], values[2], values[3], values[4], name),
+            # Names are unique among active plans (current and alternatives) of a scope,
+            # compared like every scope name (app.scope).
+            "SELECT id FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft')"  # guard: active plans
+            f" AND {sql_name('business_area')}=%s AND {sql_name('sub_business_area')}=%s AND {sql_name('channel')}=%s"
+            f" AND {sql_name('location')}=%s AND {sql_name('site')}=%s AND {sql_name('plan_name')}=%s",  # nosec B608
+            tuple(name_key(v) for v in (values[0], values[1], values[2], values[3], values[4], name)),
         )
         if dup:
             raise HTTPException(409, "A plan with this name already exists for the same scope")
@@ -464,13 +467,13 @@ def _scope_dimension_map(db: Db) -> dict[str, dict]:
     acc = access(db.principal)
     legacy = ds_get(db, "scope_dimensions", "global")
     legacy = legacy[0] if legacy and isinstance(legacy[0], dict) else {}
-    out = {k: v for k, v in legacy.items() if isinstance(v, dict) and acc.can_read_ba(str(k).split("|")[0])}
+    out = {scope_norm(k): v for k, v in legacy.items() if isinstance(v, dict) and acc.can_read_ba(str(k).split("|")[0])}
     for r in ds_scopes(db, "scope_dimensions"):
         if r["scope_key"] == "global":
             continue
         rows = r["rows"] if isinstance(r["rows"], list) else []
         dims = rows[0] if rows and isinstance(rows[0], dict) else {}
-        out[r["scope_key"]] = dims
+        out[scope_norm(r["scope_key"])] = dims
     return {k: v for k, v in out.items() if v}
 
 
@@ -478,14 +481,14 @@ def _scope_dimension_map(db: Db) -> dict[str, dict]:
 def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db)) -> dict:
     allmap = _scope_dimension_map(db)
     if scope_key:
-        return {"scope_key": scope_key, "dimensions": allmap.get(scope_key.lower(), {})}
+        return {"scope_key": scope_key, "dimensions": allmap.get(scope_norm(scope_key), {})}
     return {"scopes": allmap}
 
 
 @router.post("/api/planning/scope/dimensions")
 def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
     """Tenant admins tag any scope; a business-area admin tags scopes in their own business area."""
-    key = text(payload.get("scope_key"), 600).lower()
+    key = scope_norm(text(payload.get("scope_key"), 600))
     dims = payload.get("dimensions")
     if not key or not isinstance(dims, dict):
         raise HTTPException(422, "scope_key and dimensions are required")
@@ -1980,15 +1983,15 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
     grain = _norm_grain(payload.get("grain"))
     if grain == "interval":
         grain = "day"
-    want = {k: str(plan.get(k) or "").strip().lower() for k in keys}
+    want = {k: name_key(plan.get(k)) for k in keys}
     peers = [p for p in list_plans(db, status="current")
-             if all(str(p.get(k) or "").strip().lower() == v for k, v in want.items())]
+             if all(name_key(p.get(k)) == v for k, v in want.items())]
     if plan["id"] not in {p["id"] for p in peers}:
         peers.append(plan)   # the plan being viewed (history or alternative) still rolls up with the current ones
     # Other Save-As alternatives in this scope are left out of the totals (RB6-10).
     alternatives = sum(1 for p in list_plans(db, status="active")
                        if p.get("status") == "draft" and p["id"] != plan["id"]
-                       and all(str(p.get(k) or "").strip().lower() == v for k, v in want.items()))
+                       and all(name_key(p.get(k)) == v for k, v in want.items()))
     show_cost = can_see_costs_for(db, peers)
     results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in peers]
     combined = combine_plan_results(results)
@@ -2086,7 +2089,7 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     balance = _scope_balance(rows, n_periods)
     eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
     max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
-    locked = {str(x).strip().lower() for x in policy.get("lock_critical_teams") or []}
+    locked = {scope_norm(x) for x in policy.get("lock_critical_teams") or [] if str(x).strip()}
     by_period: dict[str, list[dict]] = {}
     for r in rows:
         by_period.setdefault(str(r["date"]), []).append(r)
@@ -2096,7 +2099,7 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     for period in sorted(by_period):
         prs = by_period[period]
         gap = {r["plan_id"]: r["supply_fte"] - r["required_fte"] for r in prs}
-        donors = [r for r in prs if gap[r["plan_id"]] > 0 and _scope_of(r).lower() not in locked]
+        donors = [r for r in prs if gap[r["plan_id"]] > 0 and scope_norm(_scope_of(r)) not in locked]
         receivers = sorted([r for r in prs if gap[r["plan_id"]] < 0], key=lambda r: gap[r["plan_id"]])
         capacity = {d["plan_id"]: gap[d["plan_id"]] * max_lend for d in donors}
         short = sum(-gap[r["plan_id"]] for r in receivers)

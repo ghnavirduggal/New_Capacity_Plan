@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..scope import name_key
 from ..calc import deflection as dfl
 from ..calc import engine
 from ..calc.cache import cached_compute as compute
@@ -79,7 +80,7 @@ def list_initiatives(business_area: str | None = None, db: Db = Depends(get_db))
         items.extend({**r, "business_area": r.get("business_area") or key, "can_edit": can} for r in rows)
     if want and not bas:
         bas.append({"business_area": text(business_area), "can_edit": _can_write(db, text(business_area)), "count": 0})
-    items.sort(key=lambda r: (str(r.get("business_area") or "").lower(), str(r.get("start_date") or ""), str(r.get("name") or "")))
+    items.sort(key=lambda r: (name_key(r.get("business_area")), str(r.get("start_date") or ""), str(r.get("name") or "")))
     return {"initiatives": items, "business_areas": bas}
 
 

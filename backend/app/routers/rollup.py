@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..db import Db, get_db
+from ..scope import name_key
 from ..store import list_plans, text
 from .planning import _norm_grain, portfolio
 
@@ -34,7 +35,7 @@ LEVELS = {
 
 
 def _norm(v: Any) -> str:
-    return str(v or "").strip().lower()
+    return name_key(v)
 
 
 def _label(v: Any) -> str:

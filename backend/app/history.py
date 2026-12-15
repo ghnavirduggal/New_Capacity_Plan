@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
+from .scope import name_key
 from .access import is_safe_roster_field
 from .calc.util import pick
 
@@ -235,7 +236,7 @@ def scope_matches(scope: Any, plan: dict, settings_keys: list[str], entity_type:
     keys = {k.lower() for k in settings_keys}
     if s in keys or s == "global":
         return True
-    ba = str(plan.get("business_area") or "").strip().lower()
-    sba = str(plan.get("sub_business_area") or "").strip().lower()
+    ba = name_key(plan.get("business_area"))
+    sba = name_key(plan.get("sub_business_area"))
     parts = [p.strip() for p in s.split("|")]
     return parts[0] == ba and (len(parts) < 2 or parts[1] in ("", sba))

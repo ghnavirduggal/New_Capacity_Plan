@@ -39,6 +39,7 @@ from ..calc.supply_model import (
 from ..calc.util import canon_channel, monday, pick, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..security import ROLE_PLANNER, Principal, require_role
+from ..scope import same_name
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter()
@@ -172,6 +173,23 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
     db.activity("updated settings", "settings", payload={"scope": key, "effective_date": eff.isoformat(),
                                                          "changed": sorted(body)[:100]})
     return {"status": "saved", "settings": merged, "effective_date": eff.isoformat()}
+
+
+@router.get("/api/forecast/settings/rules")
+def settings_rules() -> dict:
+    """The allowed range of every ordinary setting, as Settings saves check it: the form
+    reads these, so the page and the API cannot disagree (one source of truth)."""
+    from ..calc.engine import GENERAL_SETTING_RULES
+
+    out = {}
+    for key, (lo, hi, kind, what) in GENERAL_SETTING_RULES.items():
+        if kind == "choice":
+            out[key] = {"kind": kind, "choices": list(lo), "what": what}
+        else:
+            out[key] = {"kind": kind, "min": lo, "max": hi, "what": what,
+                        "min_exclusive": kind in ("frac_open", "frac_pos", "num_pos"),
+                        "max_exclusive": kind == "frac_open"}
+    return {"rules": out}
 
 
 @router.post("/api/forecast/settings/delete")
@@ -511,7 +529,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
 def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, location: str | None = None,
                           site: str | None = None, db: Db = Depends(get_db)) -> dict:
     opts = sorted({f"{r['ba']}|{r['sba']}|{r['channel']}" for r in _hierarchy(db)
-                   if r.get("ba") and (not ba or r["ba"].strip().lower() == ba.strip().lower())})
+                   if r.get("ba") and (not ba or same_name(r["ba"], ba))})
     return {"options": opts[:500]}
 
 

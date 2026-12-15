@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
+from ..scope import same_name, scope_norm
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
 from ..calc.lending import lending_group
@@ -66,7 +67,7 @@ def _frac(v: Any, default: float) -> float:
 
 
 def _scope_of(p: dict) -> str:
-    return f"{p.get('business_area') or ''}|{p.get('sub_business_area') or ''}|{p.get('channel') or ''}".strip().lower()
+    return scope_norm(f"{p.get('business_area') or ''}|{p.get('sub_business_area') or ''}|{p.get('channel') or ''}")
 
 
 def _levers(raw: Any) -> Levers:
@@ -214,7 +215,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     s_now = hc["settings_now"]
     locked_list = policy.get("lock_critical_teams") if isinstance(policy.get("lock_critical_teams"), list) \
         else s_now.get("lock_critical_teams")
-    locked = {str(x).strip().lower() for x in (locked_list or []) if str(x).strip()}
+    locked = {scope_norm(x) for x in (locked_list or []) if str(x).strip()}
     group, group_label = _lending_group(plan, s_now, cross_site)
     model = PlanModel(
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
@@ -502,7 +503,7 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
             errors.append(f"plan {plan['id']} is listed twice")
             continue
         seen.add(plan["id"])
-        if str(plan.get("business_area") or "").strip().lower() != ba.lower():
+        if not same_name(plan.get("business_area"), ba):
             errors.append(f"plan {plan['id']} is not in business area {ba}")
             continue
         if plan["status"] == "history":
