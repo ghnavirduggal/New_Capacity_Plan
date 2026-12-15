@@ -6,6 +6,7 @@ only be disabled when APP_ENV=development.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -80,6 +81,15 @@ def load_settings() -> Settings:
         raise RuntimeError("AUTH_DISABLED=true is only permitted when APP_ENV=development")
 
     issuer = os.environ.get("OIDC_ISSUER") or None
+    if auth_disabled and issuer:
+        # Someone configured sign-in but left the local switch on: every request would be
+        # a tenant admin while the operator believes sign-in is enforced (review RA6-8).
+        raise RuntimeError("AUTH_DISABLED=true cannot be combined with OIDC_ISSUER: remove AUTH_DISABLED "
+                           "(and set APP_ENV=production) to enforce sign-in")
+    if auth_disabled:
+        logging.getLogger("capacity").warning(
+            "SIGN-IN IS DISABLED (AUTH_DISABLED=true): every request is a tenant admin. Local development only; "
+            "never expose this API or its web server on a network.")
     if not auth_disabled and not issuer:
         raise RuntimeError(
             "OIDC_ISSUER must be set (or run with APP_ENV=development AUTH_DISABLED=true locally)"

@@ -13,7 +13,7 @@
  * lib/proxy-guard.ts), never the client-controlled left-most entry.
  */
 import type { NextRequest } from "next/server";
-import { clientAddress, intFromEnv, limitBody } from "../../../lib/proxy-guard";
+import { AUTH_DISABLED_REMOTE_MESSAGE, clientAddress, intFromEnv, isLoopbackHost, limitBody } from "../../../lib/proxy-guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,6 +29,9 @@ function backendBase(): string {
 }
 
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }): Promise<Response> {
+  if (process.env.NEXT_PUBLIC_AUTH_DISABLED === "true" && !isLoopbackHost(req.headers.get("host"))) {
+    return new Response(AUTH_DISABLED_REMOTE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
+  }
   const { path } = await ctx.params;
   // Reject traversal or encoded slashes; segments are re-encoded individually.
   if (!path?.length || path.some((p) => p === ".." || p === "." || p.includes("/") || p.includes("\\"))) {
