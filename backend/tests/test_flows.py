@@ -134,7 +134,7 @@ def test_settings_shrinkage_flows_with_effective_date(client):  # noqa: F811
     demand(client, "FlowD", "Cards", "Back Office", "Leeds", [{"week": w, "total_fte": 50} for w in WEEKS])
     r = client.post("/api/forecast/settings", headers=BOSS, json={
         "scope": {"scope_type": "hier", "business_area": "FlowD", "sub_business_area": "Cards", "channel": "Back Office"},
-        "effective_date": WEEKS[2], "settings": {"bo_shrinkage_pct": 20}})
+        "effective_date": WEEKS[2], "settings": {"bo_shrinkage_pct": 0.20}})
     assert r.status_code == 200, r.text
     prod = periods(metric(compute(client, pid)["upper"], "Productive FTE Required (#)"))
     assert prod[WEEKS[1]] == pytest.approx(35, abs=0.01)   # default 30% before the effective date

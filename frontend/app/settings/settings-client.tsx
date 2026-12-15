@@ -11,7 +11,8 @@ import PeopleSettings from "./PeopleSettings";
 import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv } from "../../lib/csv";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, useRef } from "react";
+import { rangeProblem } from "../../lib/settings-range";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -722,8 +723,16 @@ export default function SettingsClient({
     });
   };
 
+  const shownBoundsRef = useRef<Record<string, { label: string; min?: number; max?: number }>>({});
   const saveSettings = async () => {
     if (!validateScope()) return;
+    for (const [key, b] of Object.entries(shownBoundsRef.current)) {
+      const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max);
+      if (problem) {
+        notify("error", problem);
+        return;
+      }
+    }
     if (settingsLoadFailed) {
       notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
       return;
@@ -958,13 +967,21 @@ export default function SettingsClient({
   // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
   const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
   const paramChannel = scopeChannel || paramChannelPick;
-  const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => (
-    <div key={String(key)}>
-      <div className="label">{label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}</div>
-      <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max} value={settings[key] as number}
-        onChange={(event) => setSettings({ ...settings, [key]: Number(event.target.value) || 0 })} />
-    </div>
-  );
+  const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => {
+    // Remembered so Save can refuse a value outside the field's range (RC6-5): the browser
+    // only hints min/max, and 150 typed as a percentage used to save as 1.5 %.
+    shownBoundsRef.current[String(key)] = { label, min: opts.min, max: opts.max };
+    const problem = rangeProblem(settings[key], label, opts.min, opts.max);
+    return (
+      <div key={String(key)}>
+        <div className="label">{label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}</div>
+        <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max}
+          value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
+          aria-invalid={problem ? true : undefined} title={problem ?? undefined}
+          onChange={(event) => setSettings({ ...settings, [key]: event.target.value === "" ? 0 : Number(event.target.value) })} />
+      </div>
+    );
+  };
 
   // Queue model (Erlang C / Erlang A) for Voice or Chat, with patience and an optional abandon ceiling.
   const queueFields = (ch: "voice" | "chat") => {
