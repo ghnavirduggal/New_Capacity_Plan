@@ -164,14 +164,18 @@ def test_tenant_admin_can_add_visible_columns(env):
     # Personal-detail columns cannot be made visible.
     r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", "Team Manager", "Employee Name"]})
     assert r.status_code == 422 and "Team Manager" in r.text
-    r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", " team ", "Gender"]})
-    assert r.status_code == 200 and r.json()["columns"] == ["Team", "Gender"]
+    # Identifiers and special-category columns are refused too (review RA5-2).
+    for col in ("Gender", "Payroll ID", "Employee Number", "Agent Login", "National ID", "Salary", "Age", "Mail"):
+        r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", col]})
+        assert r.status_code == 422 and col in r.text, (col, r.text)
+    r = c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": ["Team", " team "]})
+    assert r.status_code == 200 and r.json()["columns"] == ["Team"]
     got = c.get("/api/settings/viewer-columns", headers=DAVE).json()
-    assert got["columns"] == ["Team", "Gender"] and got["can_edit"] is True and got["built_in"]
+    assert got["columns"] == ["Team"] and got["can_edit"] is True and got["built_in"]
     try:
         row = c.get("/api/forecast/roster", headers=BOB).json()["wide"][0]
-        assert row["Team"] == "secret-Team-0" and row["Gender"] == "secret-Gender-0"
-        _hidden_ok(row, extra=("Team", "Gender"))
+        assert row["Team"] == "secret-Team-0" and row["Gender"] == ""
+        _hidden_ok(row, extra=("Team",))
     finally:
         assert c.post("/api/settings/viewer-columns", headers=DAVE, json={"columns": []}).status_code == 200
     assert c.get("/api/forecast/roster", headers=BOB).json()["wide"][0]["Team"] == ""

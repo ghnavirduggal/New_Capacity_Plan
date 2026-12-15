@@ -37,7 +37,7 @@ PII_EXACT = {
 PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supervisor", "lead", "reportsto", "tlname",
              "phone", "mobile", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal", "emergency",
              "contactno", "contactnumber", "nextofkin")
-PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor"}
+PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor", "age", "mail", "agegroup", "ageband"}
 
 # Fields shown to readers without planner rights (normalised names): the ones the
 # calculation and the organisation hierarchy use. Anything else is hidden.
@@ -124,9 +124,22 @@ def _norm(key: Any) -> str:
     return re.sub(r"[^a-z0-9]", "", str(key or "").lower())
 
 
+# Identifiers and special-category data can never be made visible to viewers (review
+# RA5-2): employee / payroll / personnel numbers, logins, national ids, passports, pay,
+# and protected characteristics. Built-in fields (cost centre id, class reference) stay.
+ID_SUFFIXES = ("id", "no", "nr", "number", "num", "ref", "code")
+SENSITIVE_PARTS = ("payroll", "personnel", "login", "username", "userid", "windows", "national", "passport", "ssn",
+                   "taxid", "nino", "salary", "wage", "pay", "gender", "sex", "ethnic", "race", "religio", "disab",
+                   "health", "medical", "sickness", "marital", "orientation", "pronoun", "visa", "iban", "bank")
+
+
 def is_pii_column(key: Any) -> bool:
     k = _norm(key)
-    return k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS)
+    if k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS):
+        return True
+    if k in ROSTER_SAFE_FIELDS:
+        return False
+    return any(p in k for p in SENSITIVE_PARTS) or k.endswith(ID_SUFFIXES)
 
 
 class Access:
