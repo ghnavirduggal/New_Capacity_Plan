@@ -120,7 +120,7 @@ code cannot expose another tenant's or business area's data.
 | Role gate per endpoint; unknown role strings ignored; BA-scoped roles supported | ✅ tested |
 | Auth cannot be disabled outside `APP_ENV=development`; startup fails without `OIDC_ISSUER` or `OIDC_AUDIENCE` | ✅ tested |
 | Input validation: types, ranges, allow-listed settings keys, row/size caps, plan span ≤ 156 weeks | ✅ |
-| Uploads: extension allow-list, size cap enforced on the byte stream before spooling, UTF-8, **zip-bomb guard** for .xlsx, column (1,000) and cell (2,000,000) caps; parsing in a worker thread, no DB connection held while parsing | ✅ tested |
+| Uploads: extension allow-list, size cap enforced on the byte stream before spooling, UTF-8, **zip-bomb guard** for .xlsx (whole file 100 MB unpacked, shared strings 32 MB and counted against the cell cap, each sheet 64 MB), column (1,000) and cell (2,000,000) caps, one file parsed at a time per person; parsing in a worker thread, no DB connection held while parsing | ✅ tested |
 | Profile photo: PNG/JPEG/WebP data URL only, ≤ 256 KB (no `javascript:` / remote URLs) | ✅ tested |
 | Separation of duties: you cannot approve/reject a plan you submitted | ✅ tested |
 | Security headers, trusted hosts, docs disabled in production | ✅ tested |
@@ -544,7 +544,7 @@ flowchart LR
 | Tampering | edit locked plan, move plan to another BA, forge audit rows | RLS WITH CHECK, guard triggers, append-only audit, column grants |
 | Repudiation | "I didn't approve that", "my role was never changed" | activity feed + DB audit (user, DB role, before/after), approval entries carry the user id, membership audit rows only for real grants / role changes / revocations, request IDs |
 | Information disclosure | cross-tenant/BA reads, PII to third parties or to viewers, verbose errors, secrets replayed to another host | RESTRICTIVE tenant RLS, BA policies (one case-insensitive BA rule), preview endpoints filtered like the GET routes, allow-list masking for viewers/recruiters, no e-mail as a colleague's name, local avatars, generic errors, feed secrets dropped when the feed's origin changes, no SMTP credentials without TLS |
-| Denial of service | huge or chunked bodies, zip bombs, CPU-heavy spreadsheets, slow IdP, rotating `X-Forwarded-For`, wide plans | body/upload caps on the byte stream (API and web proxy), zip-bomb guard, row/column/cell caps, parsing and JWKS fetches off the event loop, rate limits per trusted client address and per user / API key, plan span cap, WAF (📋) |
+| Denial of service | huge or chunked bodies, zip bombs, CPU-heavy spreadsheets, slow IdP, rotating `X-Forwarded-For`, wide plans | body/upload caps on the byte stream (API and web proxy), zip-bomb guard with per-part .xlsx limits, row/column/cell caps, staffing-calculator work budget and input bounds, container memory/process limits in compose, parsing and JWKS fetches off the event loop, rate limits per trusted client address and per user / API key, plan span cap, WAF (📋) |
 | Elevation of privilege | viewer writes, planner approves own plan, app disables RLS | API + DB role checks, separation of duties, FORCE RLS, no BYPASSRLS |
 
 ### 7.1 Keys, credentials and outbound calls (feeds & notifications)

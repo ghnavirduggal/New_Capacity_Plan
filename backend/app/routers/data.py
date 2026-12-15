@@ -12,6 +12,8 @@ non-planners (see app.access).
 
 from __future__ import annotations
 
+import threading
+
 import datetime as dt
 from typing import Any
 
@@ -796,5 +798,19 @@ async def ingest_original(request: Request, file: UploadFile, _principal: Princi
             raise HTTPException(413, "File too large")
     from ..fileparse import parse_table
 
-    rows = await run_in_threadpool(parse_table, bytes(data), "csv" if name.endswith(".csv") else "xlsx")
+    # One file at a time per person (review RA5-7): parsing is memory- and CPU-heavy.
+    who = f"{_principal.tenant_key}|{_principal.issuer}|{_principal.subject}"
+    with _PARSING_LOCK:
+        if who in _PARSING:
+            raise HTTPException(429, "Another of your files is still being read; wait for it to finish.")
+        _PARSING.add(who)
+    try:
+        rows = await run_in_threadpool(parse_table, bytes(data), "csv" if name.endswith(".csv") else "xlsx")
+    finally:
+        with _PARSING_LOCK:
+            _PARSING.discard(who)
     return {"rows": rows}
+
+
+_PARSING: set[str] = set()      # people with an upload being parsed (this API process)
+_PARSING_LOCK = threading.Lock()
