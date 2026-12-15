@@ -175,7 +175,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         return None, {**meta, "excluded": "No loaded cost per FTE is set for this plan (Settings › Cost)."}
     if fx is None:
         return None, {**meta, "excluded": f"No conversion rate from {cur} to the reporting currency (Settings › Cost)."}
-    req, sup, ot_planned = hc["req"], hc["sup"], hc["ot_hours"]
+    req, sup, ot_planned, avail = hc["req"], hc["sup"], hc["ot_hours"], hc.get("avail") or {}
     gap, spare, ot_cap, ot_cost, ag_cost, ag_why = {}, {}, {}, {}, {}, {}
     for w in weeks:
         g = max(req_cov * req.get(w, 0.0) - sup.get(w, 0.0), 0.0)
@@ -184,16 +184,18 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         # The same overtime cap as close-the-gap: total overtime (planned + extra) within
         # the max % of contracted (non-overtime) hours.
         planned_h = max(ot_planned.get(w, 0.0), 0.0)
-        contracted_h = max(sup.get(w, 0.0) * ft - planned_h, 0.0)
-        ot_cap[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0) / ft
-        ot_cost[w] = ft * rt[w].overtime_hourly * fx if rt[w].overtime_hourly is not None else None
+        # Worked hours per FTE this week (closed holidays excluded, review RB5-9).
+        wh = avail.get(w) or ft
+        contracted_h = max(sup.get(w, 0.0) * wh - planned_h, 0.0)
+        ot_cap[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0) / wh
+        ot_cost[w] = wh * rt[w].overtime_hourly * fx if rt[w].overtime_hourly is not None else None
         ag_from = this_w + dt.timedelta(weeks=rt[w].agency_lead_weeks)
         if rt[w].agency_hourly is None:
             ag_cost[w], ag_why[w] = None, "no agency rate (Settings › Cost)"
         elif dt.date.fromisoformat(w) < ag_from:
             ag_cost[w], ag_why[w] = None, "agency lead time"
         else:
-            ag_cost[w] = ft * rt[w].agency_hourly * fx
+            ag_cost[w] = wh * rt[w].agency_hourly * fx
     weekly = {w: (rt[w].weekly or 0.0) * fx for w in weeks}
     limits, tw, nw, lead = hc["limits"], hc["tw"], hc["nw"], hc["lead"]
     soonest = this_w
@@ -229,6 +231,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     group, group_label = _lending_group(plan, s_now, cross_site)
     model = PlanModel(
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
+        avail_hours={w: avail.get(w) or ft for w in weeks},
         ot_cap_fte=ot_cap, ot_cost_fte=ot_cost, agency_cost_fte=ag_cost, agency_why=ag_why, options=options,
         min_size=limits.min_size, max_size=limits.max_size, min_gap_weeks=limits.min_gap_weeks,
         existing_starts=[monday(e.start).isoformat() for e in hc["existing"]],
@@ -273,7 +276,7 @@ def _baseline(meta: dict, model: PlanModel, req_cov: float, levers: Levers, toda
     local_penalty = None if penalty is None else (penalty / fx if fx else None)
     out = close_gap(CostConfig(settings_for, as_of=cfg.as_of), hc["weeks"], {w: v * req_cov for w, v in hc["req"].items()},
                     hc["sup"], model.ft_hours, today, solved, hc["tw"], hc["nw"], hc["ot_hours"],
-                    unmet_penalty=local_penalty)
+                    unmet_penalty=local_penalty, avail_hours=hc.get("avail"))
     if out.get("status") == "no_gap":
         return {"cost": 0.0, "uncovered_fte_weeks": 0.0, "status": "no_gap"}
     blend = next((o for o in out.get("options") or [] if o["key"] == "blend"), None)

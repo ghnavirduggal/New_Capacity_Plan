@@ -197,7 +197,9 @@ def test_erlang_a_costs_at_most_about_twice_erlang_c():
     # R4-7 perf budget: 26 weeks of 24 half-hours a day with no two intervals alike (cold
     # caches). Erlang A used to take ~10x Erlang C (ASA integrals computed and thrown away);
     # measured 2.2-2.4x after the fix (two queue evaluations per interval are the floor of an
-    # exact search). The budget allows 3x for noisy machines.
+    # exact search). Erlang C itself then became faster (RA5-1: incremental Erlang B), which
+    # moved the same Erlang A time to 2.5-3.5x of it; Erlang A's own time did not change
+    # (~0.3 s here). The budget is 4x: it still catches a return to the old ~10x.
     import time
 
     ts = {"voice_forecast": [{"date": iso(MON + dt.timedelta(days=k)), "interval": f"{8 + j // 2:02d}:{30 * (j % 2):02d}",
@@ -220,7 +222,7 @@ def test_erlang_a_costs_at_most_about_twice_erlang_c():
         return best
 
     tc, ta = timed(c_set), timed(a_set)
-    assert ta <= 3.0 * tc, (ta, tc)
+    assert ta <= 4.0 * tc, (ta, tc)
 
 
 
