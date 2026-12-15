@@ -604,12 +604,23 @@ ABANDON_ROW = "Projected Abandon %"
 ABANDON_REQ_ROW = "Abandon % at Required"
 
 
-QUEUE_SETTING_KEYS = (*QUEUE_MODEL_KEY.values(), *PATIENCE_KEY.values(), *MAX_ABANDON_KEY.values())
+DAILY_SIZING_KEY = "daily_volume_sizing"
+QUEUE_SETTING_KEYS = (*QUEUE_MODEL_KEY.values(), *PATIENCE_KEY.values(), *MAX_ABANDON_KEY.values(), DAILY_SIZING_KEY)
+
+
+def daily_volume_sizing(s: dict) -> str:
+    """How Voice/Chat volume given per day, week or month is sized (review RB5-7): "erlang"
+    (default: queueing per interval of the open day) or "linear" (workload ÷ occupancy,
+    for long-range capacity where the occupancy is set deliberately)."""
+    return "linear" if str(s.get(DAILY_SIZING_KEY) or "").strip().lower() == "linear" else "erlang"
 
 
 def validate_queue_settings(s: dict) -> list[str]:
     """Reasons a Settings save of the queue-model fields is refused (empty = valid)."""
     problems: list[str] = []
+    sizing = s.get(DAILY_SIZING_KEY)
+    if sizing not in (None, "") and str(sizing).strip().lower() not in ("erlang", "linear"):
+        problems.append("daily_volume_sizing must be 'erlang' or 'linear'")
     for kind, label in (("voice", "Voice"), ("chat", "Chat")):
         model = s.get(QUEUE_MODEL_KEY[kind])
         if model not in (None, "") and str(model).strip().lower() not in ("erlang_c", "erlang_a"):
@@ -1030,6 +1041,36 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         per_day[d_] = h
                         occ_day[d_] = o
                     occ_used = frac(s.get("util_bo" if kind == "bo" else "util_ob"), 0.85)
+                elif kind in ("voice", "chat") and daily_volume_sizing(s) == "erlang":
+                    # Daily, weekly or monthly volume (review RB5-7): queueing per interval of
+                    # the open day, solved day by day with the same Erlang (C, or A where set)
+                    # as interval volume and as the Projected Service Level row. Workload ÷
+                    # occupancy assumed an 85% occupancy that small queues cannot reach at
+                    # their service target (300 calls a day needed 8.3 FTE, not 4.9). Flat
+                    # arrivals over the day are a lower bound: interval volume stays more exact.
+                    util_key = "occupancy_cap_voice" if kind == "voice" else "util_chat"
+                    per_day = {}
+                    for d_, v in vol_days.items():
+                        sd = ctx.settings(d_)
+                        a_ = aht * am(d_) / (float(to_float(sd.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
+                        if v <= 0 or a_ <= 0:
+                            per_day[d_] = 0.0
+                            continue
+                        ivl_min = int(to_float(sd.get("interval_minutes"), 30) or 30)
+                        open_h = max(float(to_float(sd.get("open_hours_per_day"), 10.0) or 10.0), ivl_min / 60.0)
+                        occ = max(frac(sd.get(util_key), 0.85), 0.05)
+                        sl_t = min(max(frac(sd.get("target_sl"), 0.8) or 0.8, 0.01), 0.999)
+                        sl_sec = max(float(to_float(sd.get("sl_seconds"), 20) or 20), 0.0)
+                        per_ivl = v / (open_h * 60.0 / ivl_min)
+                        qa = erlang_a_params(sd, kind)
+                        if qa is not None:
+                            res = required_agents_a(per_ivl, max(a_, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1], occ,
+                                                    with_asa=False)
+                        else:
+                            res = required_agents(per_ivl, max(a_, 1.0), ivl_min * 60, sl_t, sl_sec, occ)
+                        per_day[d_] = res.agents * open_h
+                        occ_day[d_] = res.occupancy
+                    occ_used = max(frac(s.get(util_key), 0.85), 0.05)
                 else:
                     util_key = {"voice": "occupancy_cap_voice", "chat": "util_chat", "ob": "util_ob"}.get(kind, "util_bo")
                     util = max(frac(s.get(util_key), 0.85), 0.05)
@@ -2783,11 +2824,31 @@ def _sl_channel(ctx: Ctx) -> str | None:
     return None
 
 
+def _split_agents(agents: float) -> tuple[int, float]:
+    """Whole agents and the fraction above them (a fraction under 1e-9 counts as none)."""
+    a = max(agents, 0.0)
+    n = min(int(math.floor(a + 1e-9)), MAX_AGENTS)
+    f = a - n
+    return n, (f if 1e-9 < f < 1 and n < MAX_AGENTS else 0.0)
+
+
+def _lerp(lo: float, hi: float, f: float) -> float:
+    return lo + f * (hi - lo)
+
+
 def _erlang_at(agents: float, traffic: float, aht: float, sl_sec: float) -> tuple[float, float]:
-    """(service level, ASA seconds) for a fractional number of agents: Erlang needs whole
-    agents, so the fraction is dropped (a part-agent cannot take a call)."""
-    n = int(math.floor(max(agents, 0.0) + 1e-9))
-    return service_level(n, traffic, aht, sl_sec), average_speed_of_answer(n, traffic, aht)
+    """(service level, ASA seconds) for a fractional number of agents. 30.4 agents in an
+    interval is 30 agents all interval plus one for 40% of it, so the result is
+    interpolated between 30 and 31 whole agents (review RB5-6; flooring made the service
+    level a staircase that ignored up to one agent per interval). ASA stays infinite
+    (shown blank) while the lower whole number cannot keep up with the calls."""
+    n, f = _split_agents(agents)
+    sl0, asa0 = service_level(n, traffic, aht, sl_sec), average_speed_of_answer(n, traffic, aht)
+    if not f:
+        return sl0, asa0
+    sl1, asa1 = service_level(n + 1, traffic, aht, sl_sec), average_speed_of_answer(n + 1, traffic, aht)
+    asa = _lerp(asa0, asa1, f) if math.isfinite(asa0) and math.isfinite(asa1) else math.inf
+    return _lerp(sl0, sl1, f), asa
 
 
 def _queue_model_meta(ctx: Ctx) -> list[dict] | None:
@@ -2813,11 +2874,17 @@ def _queue_model_meta(ctx: Ctx) -> list[dict] | None:
 def _erlang_a_at(agents: float, traffic: float, aht: float, sl_sec: float, patience: float,
                  with_asa: bool = True) -> tuple[float, float, float]:
     """Erlang A (service level, ASA seconds of answered callers, abandon rate) for a
-    fractional number of agents (the fraction is dropped, as for Erlang C). ASA is NaN
+    fractional number of agents (interpolated between whole agents, as for Erlang C). ASA is NaN
     with ``with_asa=False`` (skips its integral where the caller does not use it)."""
-    n = min(int(math.floor(max(agents, 0.0) + 1e-9)), MAX_AGENTS)
+    n, f = _split_agents(agents)
     r = erlang_a(n, traffic, aht, patience, sl_sec, with_asa=with_asa)
-    return r.service_level, r.asa_seconds, r.prob_abandon
+    if not f:
+        return r.service_level, r.asa_seconds, r.prob_abandon
+    # Interpolated between the whole-agent values, as for Erlang C (review RB5-6).
+    q = erlang_a(n + 1, traffic, aht, patience, sl_sec, with_asa=with_asa)
+    asa = (_lerp(r.asa_seconds, q.asa_seconds, f) if math.isfinite(r.asa_seconds) and math.isfinite(q.asa_seconds)
+           else q.asa_seconds if with_asa else r.asa_seconds)
+    return _lerp(r.service_level, q.service_level, f), asa, _lerp(r.prob_abandon, q.prob_abandon, f)
 
 
 def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, float], ids: list[str],
@@ -2977,7 +3044,7 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
                                         prod_req, gross_dem, dem)
         if scheduled is not None:
             up["Projected Service Level"] = {
-                i: service_level(int(math.floor(scheduled.get(i, 0.0) * (1 - shr) + 1e-9)), v["_traffic"], v["_aht"], v["_sl_seconds"]) * 100
+                i: _erlang_at(scheduled.get(i, 0.0) * (1 - shr), v["_traffic"], v["_aht"], v["_sl_seconds"])[0] * 100
                 for i, v in slots.items() if "_traffic" in v and "_patience" not in v}
         if erlang_a_on:
             # Erlang A: the abandon rate at the required staffing, and (with a schedule) the
@@ -3055,13 +3122,12 @@ def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, me
             num = 0.0
             for ch, q in queues.items():
                 share = have * (q["agents"] / agents if agents else 1.0 / len(queues))
-                n = int(math.floor(share + 1e-9))
                 if q["patience"] is not None:
                     sl_v, _asa, ab_v = _erlang_a_at(share, q["traffic"], q["aht"], q["sl_seconds"], q["patience"],
                                                     with_asa=False)
                     proj_ab.setdefault(ch, {})[i] = ab_v * 100
                 else:
-                    sl_v = service_level(n, q["traffic"], q["aht"], q["sl_seconds"])
+                    sl_v = _erlang_at(share, q["traffic"], q["aht"], q["sl_seconds"])[0]   # interpolated (RB5-6)
                 num += q["contacts"] * sl_v
             if contacts > 0:
                 proj_sl[i] = num / contacts * 100

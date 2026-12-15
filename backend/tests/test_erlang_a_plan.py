@@ -56,6 +56,7 @@ def test_daily_volume_projected_sl_asa_and_abandon_use_erlang_a():
     # Erlang C gave SL 48.16 %, ASA 166.23 s (test_sl_supply). With 120 s patience the
     # queue empties itself: Erlang A(5 agents, 4 Erlangs, AHT 300, patience 120, 20 s).
     ref = erlang_a(5, 4.0, 300, 120, 20)
+    n_req = required_agents_a(48, 300, 3600, 0.8, 20, 120, None, 0.85, with_asa=False).agents
     for grain in ("day", "week", "month"):
         res = run({**BASE, **A_VOICE}, DAILY, grain=grain)
         p = iso(MON) if grain != "month" else "2030-01-01"
@@ -63,8 +64,9 @@ def test_daily_volume_projected_sl_asa_and_abandon_use_erlang_a():
         assert row(res, SL_ROWS[1])[p] == pytest.approx(ref.asa_seconds, abs=0.006)
         assert row(res, SL_ROWS[2])[p] == pytest.approx(ref.service_level * 100 - 80, abs=0.006)
         assert row(res, AB_ROWS[0])[p] == pytest.approx(ref.prob_abandon * 100, abs=0.006)
-        # Required productive hours (linear: 384 x 300 / 3600 / 0.85 = 37.65 h) -> 37.65 / 8 = 4.7 -> 4 whole agents.
-        assert row(res, AB_ROWS[1])[p] == pytest.approx(erlang_a(4, 4.0, 300, 120, 20).prob_abandon * 100, abs=0.006)
+        # Required staffing: Erlang A per interval of the open day (review RB5-7; it was workload ÷
+        # occupancy, 37.65 h / 8 = 4.7 agents): 48 calls an hour at 80/20 with 120 s patience.
+        assert row(res, AB_ROWS[1])[p] == pytest.approx(erlang_a(n_req, 4.0, 300, 120, 20).prob_abandon * 100, abs=0.006)
         n = names(res)
         assert n[n.index(SL_ROWS[0]):][:5] == SL_ROWS + AB_ROWS
     assert ref.service_level > 0.4816 and ref.asa_seconds < 166.23     # abandonment shortens the queue
@@ -267,7 +269,13 @@ def test_multi_channel_interval_view_keeps_each_channels_queue():
     have = 30 * 0.7
     v_n, c_n = have * va / (va + ca), have * ca / (va + ca)
     v_traffic, c_traffic = 50 * 300 / 1800, 20 * 600 / 1.5 / 1800
-    v_ref = erlang_a(int(v_n), v_traffic, 300, 60, 20)
-    c_sl = erlang_mod.service_level(int(c_n), c_traffic, 400, 20)
-    assert s_up["Projected Service Level"] == pytest.approx((50 * v_ref.service_level + 20 * c_sl) / 70 * 100, abs=0.006)
-    assert s_up["Projected Abandon % — Voice"] == pytest.approx(v_ref.prob_abandon * 100, abs=0.006)
+    # Fractional agents: interpolated between the whole-agent values (review RB5-6).
+    def lerp(lo, hi, x):
+        return lo + (x - int(x)) * (hi - lo)
+
+    v0, v1 = erlang_a(int(v_n), v_traffic, 300, 60, 20), erlang_a(int(v_n) + 1, v_traffic, 300, 60, 20)
+    v_sl, v_ab = lerp(v0.service_level, v1.service_level, v_n), lerp(v0.prob_abandon, v1.prob_abandon, v_n)
+    c_sl = lerp(erlang_mod.service_level(int(c_n), c_traffic, 400, 20),
+                erlang_mod.service_level(int(c_n) + 1, c_traffic, 400, 20), c_n)
+    assert s_up["Projected Service Level"] == pytest.approx((50 * v_sl + 20 * c_sl) / 70 * 100, abs=0.006)
+    assert s_up["Projected Abandon % — Voice"] == pytest.approx(v_ab * 100, abs=0.006)

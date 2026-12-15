@@ -61,21 +61,27 @@ def test_daily_volume_sl_and_asa_at_projected_supply():
 
 
 def test_supply_follows_the_demand_shape_across_days_and_grains_agree():
-    # Monday 384 calls, Tuesday 192 calls (AHT 300 s, 8 h open, 60-min intervals).
+    # Monday 384 calls, Tuesday 192 calls (AHT 300 s, 8 h open, 60-min intervals), sized by
+    # workload ÷ occupancy so the split can be followed by hand (queue sizing: test_queue_sizing.py).
     # Required productive hours split 2 : 1, so supply hours split the same way.
-    # 1.875 FTE x 40 x 0.8 = 60 h -> Monday 40 h (5 agents, A = 4), Tuesday 20 h
-    # (2.5 -> 2 whole agents, A = 192 / 8 x 300 / 3600 = 2 Erlangs: unstable, SL 0).
-    # Week SL = (384 x 48.16 + 192 x 0) / 576 = 32.11 %. ASA is blank (unstable Tuesday).
+    # 1.875 FTE x 40 x 0.8 = 60 h -> Monday 40 h (5 agents, A = 4), Tuesday 20 h = 2.5 agents
+    # with A = 192 / 8 x 300 / 3600 = 2 Erlangs. 2.5 agents is 2 all interval plus a third for
+    # half of it, so SL is halfway between 2 agents (unstable, 0 %) and 3 (review RB5-6;
+    # flooring used to show 0 %). ASA stays blank: 2 agents cannot keep up with 2 Erlangs.
+    from app.erlang import service_level
+
+    tue = 0.5 * service_level(3, 2.0, 300, 20) * 100
     roster = ROSTER + [{"brid": "A3", "role": "Agent", "ftpt_hours": 25}]
     ts = {"voice_forecast": [{"date": iso(MON), "volume": 384, "aht_sec": 300, "_grain": "day"},
                              {"date": iso(MON + dt.timedelta(days=1)), "volume": 192, "aht_sec": 300, "_grain": "day"}]}
-    inp = PlanInputs(plan=voice_plan(), settings_for=lambda d: SETTINGS, timeseries=ts, roster=roster)
+    s = {**SETTINGS, "daily_volume_sizing": "linear"}
+    inp = PlanInputs(plan=voice_plan(), settings_for=lambda d: s, timeseries=ts, roster=roster)
     week = compute(inp, "week")
     day = compute(inp, "day")
     assert row(day, SL_ROWS[0])[iso(MON)] == pytest.approx(48.16, abs=0.01)
-    assert row(day, SL_ROWS[0])[iso(MON + dt.timedelta(days=1))] == pytest.approx(0.0)
+    assert row(day, SL_ROWS[0])[iso(MON + dt.timedelta(days=1))] == pytest.approx(tue, abs=0.01)
     assert row(day, SL_ROWS[1])[iso(MON + dt.timedelta(days=1))] is None
-    assert row(week, SL_ROWS[0])[iso(MON)] == pytest.approx((384 * 48.1624 + 0) / 576, abs=0.01)
+    assert row(week, SL_ROWS[0])[iso(MON)] == pytest.approx((384 * 48.1624 + 192 * tue) / 576, abs=0.01)
     assert row(week, SL_ROWS[1])[iso(MON)] is None
     assert row(day, SL_ROWS[0])[iso(MON + dt.timedelta(days=2))] is None   # no contacts that day
 
@@ -147,8 +153,9 @@ def test_rb4_chat_capacity_uses_concurrency_and_chat_utilisation():
     # Requirement: 5000 x 600 / 2 / 3600 / 0.8 = 520.83 productive h / 0.8 = 651.04 h / 40 = 16.276 FTE.
     # Staffed with exactly 16.276 FTE: capacity = 16.276 x 40 x 0.8 x 0.8 x 3600 / (600 / 2) = 5,000 chats
     # (the old voice formula gave 16.276 x 40 x 0.8 x 0.85 x 3600 / 600 = 2,656.9).
+    # Workload ÷ occupancy sizing (the formula above); Erlang sizing of chat: test_queue_sizing.py.
     s = {"chat_concurrency": 2.0, "util_chat": 0.8, "occupancy_cap_voice": 0.85, "chat_shrinkage_pct": 0.2,
-         "open_hours_per_day": 8, "interval_minutes": 30}
+         "open_hours_per_day": 8, "interval_minutes": 30, "daily_volume_sizing": "linear"}
     ts = {"chat_forecast": [{"date": iso(MON + dt.timedelta(days=i)), "volume": 1000, "aht_sec": 600} for i in range(5)]}
     req = 5000 * 600 / 2 / 3600 / 0.8 / 0.8 / 40
     res = compute(PlanInputs(plan=voice_plan("Chat"), settings_for=lambda d: s, timeseries=ts, roster=_staffed(req)), "week")

@@ -313,7 +313,8 @@ def test_rb2_typed_tactical_forecast_drives_the_vs_tactical_row():
     tac = [{"date": iso(MON + i * DAY), "_grain": "day", "volume": 1200, "aht_sec": 300} for i in range(5)]
     p = plan("Volume Based", channel="Voice", weeks=2)
     ov = {"fw": {"Tactical Forecast": {iso(W[0]): 8000}}}
-    res = compute(inputs(p, timeseries={"voice_forecast": fc, "voice_tactical": tac}, overrides=ov))
+    res = compute(inputs(p, settings={"daily_volume_sizing": "linear"},   # hand arithmetic below (RB5-7: Erlang is the default)
+                         timeseries={"voice_forecast": fc, "voice_tactical": tac}, overrides=ov))
     assert row(res, "fw", "Tactical Forecast")[iso(W[0])] == pytest.approx(8000)       # typed wins over the 6,000 upload
     req = row(res, "upper", "FTE Required @ Forecast Volume")[iso(W[0])]
     assert req == pytest.approx(17.51, abs=0.01)

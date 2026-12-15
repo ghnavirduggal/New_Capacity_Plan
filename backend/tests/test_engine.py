@@ -305,7 +305,8 @@ def test_whatif_applies_only_from_the_current_week(monkeypatch):
     assert req[iso(W0)] == pytest.approx(10)            # past week untouched
     assert req[iso(W1)] == pytest.approx(17)            # current week is active
     assert req[iso(W2)] == pytest.approx(17)
-    vol = compute(inputs(plan(ptype="Volume Based", channel="Voice"),
+    # Workload ÷ occupancy keeps the arithmetic readable (Erlang sizing: test_queue_sizing.py).
+    vol = compute(inputs(plan(ptype="Volume Based", channel="Voice"), settings={"daily_volume_sizing": "linear"},
                          timeseries={"voice_forecast": [{"week": iso(w), "volume": 1000, "aht_sec": 360} for w in (W0, W1)]}),
                   whatif={"vol_delta": 100, "shrink_delta": 10})
     fc = row(vol, "fw", "Forecast")
