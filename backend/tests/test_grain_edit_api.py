@@ -75,14 +75,14 @@ def test_week_rows_still_work_for_api_clients(env):
 def test_month_edit_round_trip_for_a_count_and_a_level(env):
     c = env.c
     pid = make_plan(c, name="rc5 month", start="2027-03-01", weeks=6)   # 1 Mar .. 5 Apr 2027 (+ 6 days)
-    # Count: 46 leavers in March. Working days in March inside the plan: 4 full weeks (20) +
-    # Mon 29 - Wed 31 (3) = 23 -> 2 per working day: 1, 8, 15, 22 March get 10 each and the
-    # 29 March week gets 6 (+ its April part of the current 0).
+    # Count: 46 leavers in March. Leavers are booked on Mondays (review RB5-1), so the week of
+    # Monday 29 March belongs wholly to March: 46 over March's 5 weeks of 5 working days = 9.2
+    # each, and the March column reads back 46 (it used to split by days and show less).
     r = _cells(c, pid, "attr", "month", ("Planned Attrition HC (#)", "2027-03-01", 46))
     assert r.status_code == 200, r.text
     ov = _overrides(env, pid, "attr")["Planned Attrition HC (#)"]
-    assert ov == {"2027-03-01": 10.0, "2027-03-08": 10.0, "2027-03-15": 10.0, "2027-03-22": 10.0, "2027-03-29": 6.0}
-    assert sum(ov.values()) == 46                                    # the weeks add back to the typed total
+    assert ov == {"2027-03-01": 9.2, "2027-03-08": 9.2, "2027-03-15": 9.2, "2027-03-22": 9.2, "2027-03-29": 9.2}
+    assert sum(ov.values()) == pytest.approx(46)                     # the weeks add back to the typed total
     # Level: 30 seats in April. 5 April week -> 30; the 29 March week has no seats yet, so
     # only its April days count: 30.
     r = _cells(c, pid, "seat", "month", ("Seats Available (#)", "2027-04-01", 30))
