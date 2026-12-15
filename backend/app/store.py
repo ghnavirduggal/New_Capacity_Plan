@@ -52,8 +52,19 @@ def as_rows(rows: Any, limit: int = MAX_ROWS) -> list[dict]:
     return out
 
 
+# Control characters are never stored (review RA5-4: a carriage return in a plan name broke
+# e-mail delivery). Free text keeps tabs and line breaks; names and scope fields are one line.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+_CONTROL_ALL = re.compile(r"[\x00-\x1f\x7f]+")
+
+
 def text(value: Any, max_len: int = 200) -> str:
-    return str(value or "").strip()[:max_len]
+    return _CONTROL.sub(" ", str(value or "")).strip()[:max_len]
+
+
+def line(value: Any, max_len: int = 200) -> str:
+    """Single-line text: every control character (line breaks included) becomes a space."""
+    return " ".join(_CONTROL_ALL.sub(" ", str(value or "")).split())[:max_len]
 
 
 def name_text(value: Any, field: str = "name", max_len: int = 200) -> str:
@@ -61,7 +72,7 @@ def name_text(value: Any, field: str = "name", max_len: int = 200) -> str:
     list/dict/bool is not stored as its Python repr (e.g. a plan named "[None]")."""
     if value is not None and (isinstance(value, bool) or not isinstance(value, (str, int, float))):
         raise HTTPException(422, f"{field} must be text")
-    return text(value, max_len)
+    return line(value, max_len)
 
 
 def list_param(payload: dict, key: str, item_types: tuple = (str,), default: Any = None) -> list:

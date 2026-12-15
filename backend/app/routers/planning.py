@@ -46,6 +46,7 @@ from ..store import (
     PLAN_TYPES,
     as_rows,
     clean,
+    line,
     delete_tables,
     ds_get,
     ds_put,
@@ -225,7 +226,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     ptype = text(data.get("plan_type")) or "Volume Based"
     if ptype not in PLAN_TYPES:
         raise HTTPException(422, f"plan_type must be one of: {', '.join(PLAN_TYPES)}")
-    ba = text(data.get("business_area"))
+    ba = line(data.get("business_area"))
     if not ba:
         raise HTTPException(422, "business_area is required")
     name = name_text(data.get("plan_name"), "plan_name")
@@ -242,14 +243,14 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     channels = data.get("channels") if isinstance(data.get("channels"), list) else None
     if channels is None and isinstance(data.get("channel"), list):
         channels = data.get("channel")
-    channel = ", ".join(text(c, 60) for c in channels[:10] if text(c, 60)) if channels else text(data.get("channel"), 400)
+    channel = ", ".join(line(c, 60) for c in channels[:10] if line(c, 60)) if channels else line(data.get("channel"), 400)
     is_current = bool(data.get("is_current", True))
     status = "current" if is_current else (text(data.get("status")) or "draft")
     if status not in ("current", "draft"):
         status = "draft"
     meta = {k: data[k] for k in ("tags", "fw_lower_options", "upper_options", "hierarchy_json") if k in data}
-    values = (ba, text(data.get("sub_business_area")), channel, text(data.get("location")), text(data.get("site")),
-              text(data.get("org")), text(data.get("business_entity")), name, ptype, start, end,
+    values = (ba, line(data.get("sub_business_area")), channel, line(data.get("location")), line(data.get("site")),
+              line(data.get("org")), line(data.get("business_entity")), name, ptype, start, end,
               to_float(data.get("ft_weekly_hours"), 40.0) or 40.0, to_float(data.get("pt_weekly_hours"), 20.0) or 20.0,
               status, is_current)
     if data.get("id"):
