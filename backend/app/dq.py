@@ -240,7 +240,18 @@ def thresholds(db: Db | None, scope_key: str) -> dict[str, float]:
     loc = scope_key.split("|", 1)[1] if scope_key.startswith("location|") else ""
     keys = settings_scope_keys(loc, parts[0], parts[1], parts[2], parts[3]) if any(parts) or loc else ["global"]
     s = make_settings_resolver(db, keys)(dt.date.today())
-    return {k: float(to_float(s.get(k), v) if s.get(k) not in (None, "") else v) for k, v in DEFAULTS.items()}
+    out = {}
+    for k, v in DEFAULTS.items():
+        f = to_float(s.get(k), v) if s.get(k) not in (None, "") else v
+        lo, hi = _LIMITS.get(k, (0.0, 1e6))
+        # A value stored before Settings checked ranges (RC6-5) is clamped, never fatal.
+        out[k] = float(min(max(f, lo), hi)) if f is not None and f == f else float(v)
+    return out
+
+
+_LIMITS = {"dq_max_years_ahead": (1.0, 100.0), "dq_max_years_back": (1.0, 100.0), "dq_outlier_z": (0.01, 1000.0),
+           "dq_outlier_min_history": (0.0, 3650.0), "dq_stale_days_actual": (0.0, 3650.0),
+           "dq_stale_days_forecast": (0.0, 3650.0), "dq_reconcile_tolerance_pct": (0.0, 100.0)}
 
 
 # ---------------------------------------------------------------------------- checks
@@ -271,11 +282,16 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     out_of_range: list[str] = []
     seen: dict[tuple, int] = {}
     dups: list[str] = []
-    lo = today.replace(year=today.year - int(cfg["dq_max_years_back"]))
+    back = min(max(int(cfg["dq_max_years_back"]), 1), 100)
+    ahead = min(max(int(cfg["dq_max_years_ahead"]), 1), 100)
     try:
-        hi = today.replace(year=today.year + int(cfg["dq_max_years_ahead"]))
+        lo = today.replace(year=today.year - back)
     except ValueError:  # 29 Feb
-        hi = today + dt.timedelta(days=365 * int(cfg["dq_max_years_ahead"]))
+        lo = today - dt.timedelta(days=365 * back)
+    try:
+        hi = today.replace(year=today.year + ahead)
+    except ValueError:  # 29 Feb
+        hi = today + dt.timedelta(days=365 * ahead)
     for n, row in enumerate(rows, start=1):
         d = None
         if spec.dates:

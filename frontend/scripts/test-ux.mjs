@@ -65,3 +65,13 @@ test("every dialog uses the shared accessible Modal (RC5-4)", async () => {
   await walk(root);
   assert.deepEqual(offenders, []);
 });
+
+test("Settings number fields refuse out-of-range values at save (RC6-5)", async () => {
+  const { rangeProblem } = await import("../lib/settings-range.ts");
+  assert.equal(rangeProblem(32, "Shrinkage %", 0, 95), null);
+  assert.equal(rangeProblem(150, "Shrinkage %", 0, 95), "Shrinkage % must be at most 95.");
+  assert.equal(rangeProblem(-15, "Interval minutes", 15), "Interval minutes must be at least 15.");
+  assert.equal(rangeProblem(Number.NaN, "Workdays per week", 1, 7), "Workdays per week: enter a number.");
+  assert.equal(rangeProblem("x", "TL ratio", 1), "TL ratio: enter a number.");
+  assert.equal(rangeProblem(7, "Workdays per week", 1, 7), null);
+});

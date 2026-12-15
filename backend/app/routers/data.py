@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
-from ..calc.engine import QUEUE_SETTING_KEYS, validate_queue_settings
+from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.loader import holiday_closed, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -152,6 +152,9 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
             merged.pop(k, None)
     # Checked as a whole, so related limits (e.g. min and max class size) stay consistent.
     problems = validate_supply_settings(merged) + validate_queue_settings(merged)
+    # Ranges of the values sent now (RC6-5); a value stored before these checks keeps
+    # working (the engine clamps it) until someone changes it.
+    problems += validate_general_settings({k: v for k, v in body.items() if v is not None})
     grp = merged.get("cross_skill_group")
     if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
         problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
@@ -194,7 +197,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     unknown = set(settings) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
-    errors = validate_supply_settings(settings) + validate_queue_settings(settings)
+    errors = validate_supply_settings(settings) + validate_queue_settings(settings) + validate_general_settings(settings)
     ft = to_float(payload.get("ft_weekly_hours"), 40.0) or 40.0
     if not 1 <= ft <= 80:
         raise HTTPException(422, "ft_weekly_hours must be between 1 and 80")

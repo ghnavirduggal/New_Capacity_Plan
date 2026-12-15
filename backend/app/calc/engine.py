@@ -638,6 +638,93 @@ def validate_queue_settings(s: dict) -> list[str]:
     return problems
 
 
+# Range checks for every ordinary setting (review RC6-5: any value was stored, so 150 %
+# shrinkage typed in the form saved as 1.5 % and a negative interval length gave a negative
+# requirement). key -> (low, high, kind); kind "frac" = a fraction (0.30 for 30 %), "int" =
+# whole number, "num" = number, "choice" = one of the listed values.
+_FRACTION_MSG = "a fraction (send 0.30 for 30%)"
+GENERAL_SETTING_RULES: dict[str, tuple] = {
+    **{k: (0.0, 0.99, "frac", "at least 0 and below 1") for k in
+       ("shrinkage_pct", "chat_shrinkage_pct", "ob_shrinkage_pct", "bo_shrinkage_pct")},
+    **{k: (0.0, 1.0, "frac_open", "more than 0 and below 1") for k in ("target_sl", "ob_abandon_rate")},
+    **{k: (0.0, 1.0, "frac_pos", "more than 0 and at most 1") for k in
+       ("occupancy_cap_voice", "util_bo", "util_ob", "util_chat", "ob_connect_rate")},
+    **{k: (0.0, 1.0, "frac", "from 0 to 1") for k in ("cross_skill_efficiency_pct", "max_lend_pct")},
+    "interval_minutes": ((5, 10, 15, 30, 60), None, "choice", "5, 10, 15, 30 or 60 minutes"),
+    "sl_seconds": (1, 3600, "num", "1-3600 seconds"),
+    "ob_attempt_sec": (0, 3600, "num", "0-3600 seconds"),
+    **{k: (1, 86_400, "num", "1-86400 seconds") for k in ("default_aht_sec", "bo_default_sut_sec")},
+    **{k: (0.0, 24.0, "num_pos", "more than 0 and at most 24 hours") for k in
+       ("open_hours_per_day", "bo_hours_per_day", "ob_hours_per_day")},
+    "hours_per_fte": (0.0, 24.0, "num", "0-24 hours"),
+    **{k: (1, 7, "int", "a whole number of days from 1 to 7") for k in ("workdays_per_week", "bo_workdays_per_week")},
+    "bo_tat_days": (1, 365, "num", "1-365 days"),
+    "bo_opening_backlog": (0, 1e9, "num", "0 or more"),
+    "chat_concurrency": (1, 10, "num", "1-10"),
+    **{k: (0, 52, "int", "a whole number of weeks from 0 to 52") for k in ("nesting_weeks", "sda_weeks")},
+    **{k: (0, 100, "num", "0-100 (%)") for k in ("throughput_train_pct", "throughput_nest_pct")},
+    # Annualised: replaced leavers mean contact centres can exceed 100 % a year.
+    "planned_attrition_annual_pct": (0, 500, "num", "0-500 (% a year)"),
+    "tl_agent_ratio": (1, 200, "num", "1-200 agents per team leader"),
+    **{k: (0, 100, "num", "0-100 (%)") for k in ("alert_achievement_pct", "dq_reconcile_tolerance_pct")},
+    **{k: (0, 1e6, "num", "0 or more") for k in ("alert_shortfall_fte", "alert_budget_variance_pct", "dq_outlier_pct")},
+    "dq_outlier_z": (0.0, 1000.0, "num_pos", "more than 0"),
+    "alert_stale_days": (1, 3650, "int", "a whole number of days, 1 or more"),
+    **{k: (0, 3650, "int", "a whole number, 0 or more") for k in
+       ("dq_stale_days_actual", "dq_stale_days_forecast", "dq_outlier_min_history")},
+    **{k: (1, 100, "int", "a whole number of years from 1 to 100") for k in ("dq_max_years_ahead", "dq_max_years_back")},
+    "bo_capacity_model": (("linear", "tat_window", "erlang"), None, "choice", "linear, tat_window or erlang"),
+    "ob_capacity_model": (("linear", "erlang"), None, "choice", "linear or erlang"),
+}
+CURVE_RULES = {"nesting_productivity_pct": (0, 100), "sda_productivity_pct": (0, 100),
+               "nesting_aht_uplift_pct": (0, 500), "sda_aht_uplift_pct": (0, 500)}
+
+
+def _num(v: Any) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)):
+        return None
+    f = to_float(v)
+    return None if f is None or math.isnan(f) or math.isinf(f) else f
+
+
+def validate_general_settings(s: dict) -> list[str]:
+    """Reasons a Settings save is refused for the ordinary settings in ``s`` (empty = valid).
+    Only the keys present are checked; empty values clear a key and are always allowed."""
+    problems: list[str] = []
+    for key, (lo, hi, kind, what) in GENERAL_SETTING_RULES.items():
+        if key not in s or s[key] in (None, ""):
+            continue
+        raw = s[key]
+        if kind == "choice":
+            ok = (str(raw).strip().lower() in lo) if isinstance(lo[0], str) else (_num(raw) in lo)
+            if not ok:
+                problems.append(f"{key} must be {what}")
+            continue
+        f = _num(raw)
+        if f is None:
+            problems.append(f"{key} must be a number ({what})")
+            continue
+        if kind.startswith("frac") and f >= 1 and not (kind != "frac_open" and hi >= 1 and f == 1):
+            problems.append(f"{key} must be {_FRACTION_MSG}: {what}")
+            continue
+        bad = (f < lo or f > hi or (kind in ("frac_open", "frac_pos", "num_pos") and f <= lo)
+               or (kind == "frac_open" and f >= hi) or (kind == "int" and f != int(f)))
+        if bad:
+            problems.append(f"{key} must be {what}")
+    for key, (lo, hi) in CURVE_RULES.items():
+        raw = s.get(key)
+        if raw in (None, ""):
+            continue
+        vals = raw if isinstance(raw, list) else None
+        if vals is None or len(vals) > 52 or any(_num(v) is None or not lo <= _num(v) <= hi for v in vals):
+            problems.append(f"{key} must be a list of at most 52 numbers from {lo} to {hi}")
+    teams = s.get("lock_critical_teams")
+    if teams not in (None, "") and (not isinstance(teams, list) or len(teams) > 500
+                                    or any(not isinstance(t, str) or len(t) > 200 for t in teams)):
+        problems.append("lock_critical_teams must be a list of team names")
+    return problems
+
+
 def erlang_a_params(s: dict, kind: str) -> tuple[float, float | None] | None:
     """(mean patience seconds, max abandon rate or None) when the channel uses Erlang A,
     else None (Erlang C). Erlang A without a positive patience falls back to Erlang C

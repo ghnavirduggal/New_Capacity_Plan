@@ -22,12 +22,12 @@ def _get(c, date):
 
 def test_partial_save_keeps_the_other_settings(env):
     c = env.c
-    full = {"bo_shrinkage_pct": 31, "tl_agent_ratio": 12, "target_sl": 0.8, "dq_max_years_back": 7}
+    full = {"bo_shrinkage_pct": 0.31, "tl_agent_ratio": 12, "target_sl": 0.8, "dq_max_years_back": 7}
     assert _save(c, full, "2027-03-01").status_code == 200
     r = _save(c, {"target_sl": 0.85}, "2027-03-15")                       # later date, one key
     assert r.status_code == 200 and r.json()["settings"] == {**full, "target_sl": 0.85}
     got = _get(c, "2027-03-16")
-    assert got["target_sl"] == 0.85 and got["tl_agent_ratio"] == 12 and got["bo_shrinkage_pct"] == 31
+    assert got["target_sl"] == 0.85 and got["tl_agent_ratio"] == 12 and got["bo_shrinkage_pct"] == 0.31
     assert got["dq_max_years_back"] == 7                                  # a key the UI form never sends survives
     # The earlier date is untouched.
     assert _get(c, "2027-03-02")["target_sl"] == 0.8
