@@ -1,0 +1,13 @@
+# Local stack only (sign-in disabled): plain HTTP, published on 127.0.0.1:3000 by
+# docker-compose.nginx.yml. Never publish this; for a host name use the pilot files.
+server {
+    listen 8080 default_server;
+    server_name _;
+    # Same cap as the web tier and the API (MAX_BODY_BYTES, 25 MB): nginx's default is 1 MB.
+    client_max_body_size 25m;
+
+    location / {
+        include /etc/nginx/proxy_web.conf;
+        proxy_set_header X-Forwarded-Proto http;
+    }
+}

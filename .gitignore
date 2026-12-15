@@ -17,3 +17,6 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+
+# TLS certificate and key for the nginx pilot front door
+deploy/certs/
