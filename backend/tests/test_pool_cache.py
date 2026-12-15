@@ -131,8 +131,9 @@ def test_tenant_wide_burst_does_not_starve_the_pool(env, monkeypatch):
     monkeypatch.setattr(cache, "WAIT_SECONDS", 120)
     cache.clear()
     with ThreadPoolExecutor(5) as ex:
-        burst = [ex.submit(env.c.post, "/api/planning/plan/detail/compute", headers=PLANNER,
-                           json={"plan_id": env.pid, "grain": "week"}) for _ in range(4)]
+        # Two people, two requests each (one caller may have 2 calculations at a time, RA6-3).
+        burst = [ex.submit(env.c.post, "/api/planning/plan/detail/compute", headers=who,
+                           json={"plan_id": env.pid, "grain": "week"}) for who in (PLANNER, ADMIN, PLANNER, ADMIN)]
         time.sleep(0.8)                                # the burst is now calculating
         started = time.perf_counter()
         other = env.c.get("/api/planning/plan", headers=PLANNER)

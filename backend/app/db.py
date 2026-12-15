@@ -193,6 +193,16 @@ def _unregister(db: Db) -> None:
         dbs.remove(db)
 
 
+def request_caller() -> str | None:
+    """Who the current request runs for (tenant|issuer|subject), or None outside a request
+    (worker, scripts). Used to bound one caller's concurrent calculations (review RA6-3)."""
+    for db in _request_dbs.get() or []:
+        p = getattr(db, "principal", None)
+        if p is not None:
+            return f"{getattr(p, 'tenant_key', '')}|{getattr(p, 'issuer', '')}|{getattr(p, 'subject', '')}"
+    return None
+
+
 def release_request_connections() -> int:
     """Give back the pooled connections the current request holds only for reading."""
     dbs = _request_dbs.get() or []

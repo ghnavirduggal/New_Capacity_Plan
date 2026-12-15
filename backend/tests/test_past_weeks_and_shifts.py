@@ -6,6 +6,7 @@ and a 0-hour roster row counted as a full-timer."""
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -72,7 +73,7 @@ def past_plan(env, monkeypatch):
     near the real today: uploads refuse dates far from it."""
     real = dt.date.today()
     start = real - dt.timedelta(days=real.weekday(), weeks=4)
-    pid = make_plan(env.c, PLANNER, name=f"Past weeks {id(monkeypatch)}", weeks=8, start=start.isoformat(),
+    pid = make_plan(env.c, PLANNER, name=f"Past weeks {uuid.uuid4().hex[:12]}", weeks=8, start=start.isoformat(),
                     sub_business_area="PastWk")
     rows = [{"week": (start + dt.timedelta(weeks=i)).isoformat(), "productive_fte": 70} for i in range(8)]
     r = env.c.post("/api/demand", headers=PLANNER, json={"scope": {"business_area": "Retail", "sub_business_area": "PastWk",
