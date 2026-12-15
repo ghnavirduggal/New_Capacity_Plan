@@ -28,6 +28,6 @@
     "axe-core": "4.11.1",
     "playwright": "1.63.0",
     "postcss": "^8.5.35",
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   }
 }
