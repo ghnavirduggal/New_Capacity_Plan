@@ -22,8 +22,10 @@ START = dt.date(2030, 3, 25)           # plan start (a Monday)
 APR1 = dt.date(2030, 4, 1)             # initiative start (a Monday)
 W = [START + dt.timedelta(weeks=i) for i in range(12)]
 iso = lambda d: d.isoformat()  # noqa: E731
+# Worked examples use workload ÷ occupancy so the FTE arithmetic can be followed by hand; the
+# queue-model sizing of weekly volume (RB5-7) is tested in test_queue_sizing.py.
 SETTINGS = {"shrinkage_pct": 0.3, "chat_shrinkage_pct": 0.3, "occupancy_cap_voice": 0.85, "util_chat": 0.85,
-            "chat_concurrency": 1.5}
+            "chat_concurrency": 1.5, "daily_volume_sizing": "linear"}
 BOT = {"id": "bot1", "name": "Chatbot phase 1", "channel": "Voice", "start_date": "2030-04-01", "target_pct": 15,
        "ramp_weeks": 8, "ramp_shape": "linear", "shift_channel": "Chat", "shift_pct": 30}
 
