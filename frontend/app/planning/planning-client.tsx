@@ -186,6 +186,10 @@ function canonicalChannel(label?: string) {
   return CHAN_ALIASES[key] || label.trim().replace(/\b\w/g, (m) => m.toUpperCase());
 }
 
+// The "Active" tab lists current plans AND their Save-As alternatives ("active" in the
+// API); "current" in the API means the plan of record only, as roll-ups use it (RB6-10).
+const apiStatus = (s: "current" | "history") => (s === "current" ? "active" : s);
+
 export default function PlanningClient() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
@@ -227,7 +231,7 @@ export default function PlanningClient() {
     setLoading(true);
     try {
       const planRes = await apiGet<{ business_areas?: string[] }>(
-        `/api/planning/business-areas?status=${statusFilter}`
+        `/api/planning/business-areas?status=${apiStatus(statusFilter)}`
       );
       const list = [...(planRes.business_areas ?? [])].sort((a, b) => a.localeCompare(b));
       setBusinessAreas(list);
@@ -249,7 +253,7 @@ export default function PlanningClient() {
       try {
         const statusParam = statusOverride ?? statusFilter;
         const res = await apiGet<{ plans?: PlanRecord[] }>(
-          `/api/planning/plan?ba=${encodeURIComponent(ba)}&status=${statusParam}`
+          `/api/planning/plan?ba=${encodeURIComponent(ba)}&status=${apiStatus(statusParam)}`
         );
         setPlans(res.plans ?? []);
       } catch (error: any) {
@@ -267,7 +271,7 @@ export default function PlanningClient() {
 
   const loadSummary = useCallback(async () => {
     try {
-      const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${statusFilter}`);
+      const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${apiStatus(statusFilter)}`);
       setSummary({ plans: res.plans ?? {}, business_areas: res.business_areas ?? {} });
     } catch {
       setSummary({ plans: {}, business_areas: {} });

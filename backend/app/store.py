@@ -281,6 +281,11 @@ def list_plans(
         params.append(f"%{text(channel)}%")
     status_l = (status or "").strip().lower()
     if status_l == "current":
+        # The plan of record per scope only: shared outputs (roll-ups, dashboards, alerts,
+        # rebalancing, the optimiser, PDFs) never add up Save-As alternatives (review RB6-10).
+        where.append("status = 'current'")
+    elif status_l == "active":
+        # The Planning Workspace "Active" tab: current plans and their alternatives/drafts.
         where.append("status IN ('current', 'draft')")
     elif status_l == "history":
         where.append("status = 'history'")

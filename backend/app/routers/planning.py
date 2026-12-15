@@ -1948,7 +1948,11 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
     peers = [p for p in list_plans(db, status="current")
              if all(str(p.get(k) or "").strip().lower() == v for k, v in want.items())]
     if plan["id"] not in {p["id"] for p in peers}:
-        peers.append(plan)   # a history plan still rolls up with the current ones
+        peers.append(plan)   # the plan being viewed (history or alternative) still rolls up with the current ones
+    # Other Save-As alternatives in this scope are left out of the totals (RB6-10).
+    alternatives = sum(1 for p in list_plans(db, status="active")
+                       if p.get("status") == "draft" and p["id"] != plan["id"]
+                       and all(str(p.get(k) or "").strip().lower() == v for k, v in want.items()))
     show_cost = can_see_costs_for(db, peers)
     results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in peers]
     combined = combine_plan_results(results)
@@ -1956,6 +1960,7 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
         combined["cost"] = rollup_cost(results, peers)
     return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
                                         "value": " / ".join(str(plan.get(k) or "") for k in keys),
+                                        "alternatives_excluded": alternatives,
                                         "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
                                                   for p in sorted(peers, key=lambda x: x["plan_name"])]}}
 
@@ -1966,15 +1971,20 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if not ba:
         raise HTTPException(422, "business_area is required")
     grain = _norm_grain(payload.get("grain"))
-    plans = list_plans(db, ba=ba, status=payload.get("status_filter") or "current")
+    status = str(payload.get("status_filter") or "current")
+    plans = list_plans(db, ba=ba, status=status)
+    # Save-As alternatives never add into a roll-up (RB6-10); say how many were left out.
+    alternatives = (sum(1 for p in list_plans(db, ba=ba, status="active") if p.get("status") == "draft")
+                    if status.strip().lower() == "current" else 0)
     if not plans:
-        return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain}}
+        return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain, "plans": 0,
+                                            "alternatives_excluded": alternatives}}
     show_cost = can_see_costs_for(db, plans)
     results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in plans]
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, plans)
-    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans)}}
+    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives}}
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:

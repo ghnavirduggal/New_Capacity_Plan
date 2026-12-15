@@ -29,7 +29,7 @@ type Rollup = {
   child_level: { key: string; label: string } | null;
   periods: string[];
   series: { required: number[]; supply: number[]; over_under: number[]; hiring_need: number[]; productive_required: number[] };
-  summary: { plans: number; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number };
+  summary: { plans: number; alternatives_excluded?: number; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number };
   children: Child[];
   plan_list: Array<{ id: number; plan_name: string; plan_type: string; business_area: string; sub_business_area: string; channel: string; location: string; site: string }>;
 };
@@ -210,6 +210,12 @@ function RollupView() {
         {data && data.plan_list.length ? (
           <section className="section rollup-card">
             <h4 className="ghanii" style={{ marginTop: 0 }}>Plans in this view</h4>
+            {data.summary.alternatives_excluded ? (
+              <p className="forecast-muted" role="note">
+                {data.summary.alternatives_excluded} alternative{data.summary.alternatives_excluded === 1 ? "" : "s"} not included
+                (roll-ups add up current plans only).
+              </p>
+            ) : null}
             <div className="table-wrap">
               <table className="table rollup-table">
                 <thead>

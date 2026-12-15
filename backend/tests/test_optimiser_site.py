@@ -175,13 +175,17 @@ def sqldb(admin_dsn):
                                               _cls("2030-01-14", 7)]),            # no training phase
         ("adm", "BA2", "Leeds", "current", [_cls("2030-01-07", 30, training_weeks=4)]),
         ("adm", "BA2", "York", "deleted", [_cls("2030-01-07", 40, training_weeks=4)]),
+        # A Save-As alternative of BA1 York (status draft): its copied classes are not booked (RB6-10).
+        ("adm", "BA1", "York", "draft", [_cls("2030-01-07", 60, training_weeks=4)]),
         ("x", "BA1", "York", "current", [_cls("2030-01-07", 3, training_weeks=2)]),
     ]
     for who, ba, site, status, classes in seed:
         with Session(dsns, who) as s:
-            pid = s.all("INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, site, created_by)"
-                        " VALUES (%s, %s, 'FTE Demand Based', '2030-01-07', '2030-06-24', %s, app.current_user_id())"
-                        " RETURNING id", (ba, f"{ba} {site}", site))[0][0]
+            pid = s.all("INSERT INTO app.plans (business_area, plan_name, plan_type, start_week, end_week, site, created_by,"
+                        " status, is_current)"
+                        " VALUES (%s, %s, 'FTE Demand Based', '2030-01-07', '2030-06-24', %s, app.current_user_id(), %s, %s)"
+                        " RETURNING id", (ba, f"{ba} {site} {status}", site,
+                                          "draft" if status == "draft" else "current", status != "draft"))[0][0]
             s.conn.execute("INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, 'nh_classes', %s)",
                            (pid, json.dumps(classes)))
             if status == "deleted":

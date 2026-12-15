@@ -247,7 +247,7 @@ const sections: Section[] = [
     id: "rollup",
     title: "Capacity Roll-up and Charts",
     bullets: [
-      "Capacity Roll-up (sidebar) adds up current plans by Business Area › Sub Business Area › LOB › Site, or by Location › Site. Click a row to drill down; the breadcrumb takes you back up. The URL keeps your position, so a view can be bookmarked or shared.",
+      "Capacity Roll-up (sidebar) adds up current plans (the plan of record per scope) by Business Area › Sub Business Area › LOB › Site, or by Location › Site. Alternatives are never added in: every roll-up, the Ops dashboard, alerts, rebalancing, top-down allocation, the optimiser and site trainer load use current plans only, and a roll-up says how many alternatives it left out. Click a row to drill down; the breadcrumb takes you back up. The URL keeps your position, so a view can be bookmarked or shared.",
       "Net over/under nets surpluses against shortfalls. Hiring need adds up each plan's own shortfall, because people cannot always move between plans, so it can be positive even when the net is a surplus.",
       "You only see plans your role allows; a roll-up never includes plans outside your business areas.",
       "Plan Detail: the Upper Summary has a Table / Chart switch (your choice is remembered). The chart shows required vs projected supply, the shortfall band and hiring need; hover, tap, or focus it and use the arrow keys to read each period. Each grid row also shows a small trend line.",
