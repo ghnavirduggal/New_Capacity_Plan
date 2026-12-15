@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
+import threading
 import zipfile
 from typing import Any
 
@@ -49,35 +51,99 @@ def _expands_too_much() -> HTTPException:
                               "save it as CSV or split it into smaller files")
 
 
+# A shared-string element, as an XML parser sees it: <si>, <si/>, <si attr>, <si\t...>,
+# and namespace-prefixed <x:si> (review RA6-1: counting only b"<si>" and b"<si " missed
+# the others).
+_SI = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?si[\s/>]")
+_SI_TAIL = 64   # bytes kept between chunks: longer than any match, so none is lost
+
+
+def _declared_parts(zf: zipfile.ZipFile) -> tuple[str | None, set[str]]:
+    """The shared-string part and the worksheet parts, found exactly as openpyxl finds
+    them: by content type in [Content_Types].xml, NOT by file name (review RA6-1: a
+    renamed shared-string part skipped the size and count caps)."""
+    from openpyxl.packaging.manifest import Manifest
+    from openpyxl.xml.constants import ARC_CONTENT_TYPES, SHARED_STRINGS, WORKSHEET_TYPE
+    from openpyxl.xml.functions import fromstring
+
+    try:
+        info = zf.getinfo(ARC_CONTENT_TYPES)
+    except KeyError:
+        raise HTTPException(422, "Not a valid .xlsx file") from None
+    if info.file_size > 4 * 1024 * 1024:
+        raise _expands_too_much()
+    try:
+        manifest = Manifest.from_tree(fromstring(zf.read(info)))
+    except Exception:  # noqa: BLE001 - an unreadable manifest is not a workbook
+        raise HTTPException(422, "Not a valid .xlsx file") from None
+    shared = manifest.find(SHARED_STRINGS)
+    sheets = {t.PartName.lstrip("/") for t in manifest.findall(WORKSHEET_TYPE)}
+    return (shared.PartName.lstrip("/") if shared is not None else None), sheets
+
+
 def _check_xlsx_parts(zf: zipfile.ZipFile) -> None:
     """Refuse a workbook whose parts unpack too large, and count shared strings by
     streaming through them (stops at the limit) before openpyxl loads them all."""
     infos = zf.infolist()
     if sum(i.file_size for i in infos) > XLSX_MAX_TOTAL:
         raise _expands_too_much()
-    shared = None
+    shared_name, sheets = _declared_parts(zf)
+    shared: list[zipfile.ZipInfo] = []
     for i in infos:
-        name = i.filename.lower()
         if i.file_size > 100 * i.compress_size + 1024 * 1024:
             raise _expands_too_much()
-        if name.endswith("sharedstrings.xml"):
+        # The declared part (what openpyxl loads) and, for safety, any part with the usual name.
+        if i.filename == shared_name or i.filename.lower().endswith("sharedstrings.xml"):
             if i.file_size > XLSX_MAX_SHARED_STRINGS:
                 raise _expands_too_much()
-            shared = i
-        elif "/worksheets/" in name and i.file_size > XLSX_MAX_SHEET:
+            shared.append(i)
+        elif i.filename in sheets or "/worksheets/" in i.filename.lower():
+            if i.file_size > XLSX_MAX_SHEET:
+                raise _expands_too_much()
+        elif i.file_size > XLSX_MAX_SHARED_STRINGS:
+            # No styles, theme or relationship part is anywhere near this: whatever a
+            # future reader might load from it, it is refused (belt and braces).
             raise _expands_too_much()
-    if shared is None:
-        return
+    if shared_name is not None and shared_name not in {i.filename for i in shared}:
+        raise HTTPException(422, "Not a valid .xlsx file")
+    for part in shared:
+        _count_shared_strings(zf, part)
+
+
+def _count_shared_strings(zf: zipfile.ZipFile, part: zipfile.ZipInfo) -> None:
     count, tail = 0, b""
-    with zf.open(shared) as fh:   # the declared size is checked by zipfile while reading
+    with zf.open(part) as fh:   # the declared size is checked by zipfile while reading
         while chunk := fh.read(1024 * 1024):
-            # The 3 bytes kept from the previous chunk catch a tag split across chunks;
-            # a 4-byte tag can never lie wholly inside them, so nothing is counted twice.
             buf = tail + chunk
-            count += buf.count(b"<si>") + buf.count(b"<si ")
-            tail = buf[-3:]
+            # A match ending inside the kept tail was counted with the previous chunk.
+            count += sum(1 for m in _SI.finditer(buf) if m.end() > len(tail))
+            tail = buf[-_SI_TAIL:]
             if count > MAX_CELLS:
                 raise _too_big("more shared strings than the cell limit")
+
+
+# Spreadsheet parsing is memory-heavy (openpyxl holds the shared strings): at most this
+# many at once in one process, whoever sends them (review RA6-1), and one at a time per
+# person or API key.
+XLSX_PARSE_CONCURRENCY = 2
+XLSX_PARSE_WAIT_SECONDS = 30
+_XLSX_SLOTS = threading.BoundedSemaphore(XLSX_PARSE_CONCURRENCY)
+_PARSING: set[str] = set()
+_PARSING_LOCK = threading.Lock()
+
+
+def parse_upload(who: str, data: bytes, fmt: str) -> list[dict]:
+    """parse_table for one caller (a person or an API key): refuses a second file from
+    the same caller while one is being read (429). Blocking: run it in a worker thread."""
+    with _PARSING_LOCK:
+        if who in _PARSING:
+            raise HTTPException(429, "Another of your files is still being read; wait for it to finish.")
+        _PARSING.add(who)
+    try:
+        return parse_table(data, fmt)
+    finally:
+        with _PARSING_LOCK:
+            _PARSING.discard(who)
 
 
 def parse_table(data: bytes, fmt: str) -> list[dict]:
@@ -116,6 +182,17 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
                 _check_xlsx_parts(zf)
         except zipfile.BadZipFile:
             raise HTTPException(422, "Not a valid .xlsx file") from None
+        if not _XLSX_SLOTS.acquire(timeout=XLSX_PARSE_WAIT_SECONDS):
+            raise HTTPException(503, "The server is busy reading other spreadsheets; try again in a minute.",
+                                headers={"Retry-After": "30"})
+        try:
+            return _read_xlsx(data)
+        finally:
+            _XLSX_SLOTS.release()
+    raise HTTPException(422, f"format must be one of {', '.join(FORMATS)}")
+
+
+def _read_xlsx(data: bytes) -> list[dict]:
         from openpyxl import load_workbook
 
         try:
@@ -131,17 +208,17 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
             rows = []
             cells = 0
             for values in it:
-                if len(rows) >= MAX_ROWS:
-                    break
                 cells += max(len(values or ()), 1)
                 if cells > MAX_CELLS:
                     raise _too_big("more than the cell limit")
                 if values and any(v not in (None, "") for v in values):
+                    if len(rows) >= MAX_ROWS:
+                        # Refused like an over-long CSV or JSON file, never cut short (RC6-2).
+                        raise HTTPException(413, f"Too many rows (max {MAX_ROWS:,}); split the file")
                     rows.append(dict(zip(header, values)))
         finally:
             wb.close()
         return as_rows(rows)
-    raise HTTPException(422, f"format must be one of {', '.join(FORMATS)}")
 
 
 def apply_mapping(rows: list[dict], mapping: dict[str, str] | None) -> list[dict]:

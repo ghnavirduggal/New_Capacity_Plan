@@ -22,7 +22,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from .. import cron, dq, feeds, ingest, notify
 from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
 from ..db import Db, get_db, jsonb
-from ..fileparse import FORMATS, apply_mapping, parse_table
+from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, text
 from ..security import check_identity_rate
 
@@ -172,7 +172,8 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
     mapping: dict = {}
     # Parsing is CPU-bound: keep it off the event loop (RA-7).
     if fmt:
-        rows = await run_in_threadpool(parse_table, body, fmt)
+        # One file at a time per API key, like one per person on the upload page (RA6-1).
+        rows = await run_in_threadpool(parse_upload, f"apikey:{key_id}", body, fmt)
     else:
         try:
             doc = await run_in_threadpool(json.loads, body or b"{}")

@@ -137,7 +137,7 @@ def test_a_normal_workbook_with_text_still_parses():
 
 
 def test_one_upload_parse_at_a_time_per_person(env, monkeypatch):
-    from app.routers import data
+    data = fileparse   # the guard lives with the parser (shared with API-key pushes, RA6-1)
 
     who = "org-a|" + ISSUER + "|pool-alice"
     monkeypatch.setattr(data, "_PARSING", {who})
