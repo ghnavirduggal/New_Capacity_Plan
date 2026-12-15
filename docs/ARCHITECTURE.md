@@ -120,7 +120,7 @@ code cannot expose another tenant's or business area's data.
 | Role gate per endpoint; unknown role strings ignored; BA-scoped roles supported | ✅ tested |
 | Auth cannot be disabled outside `APP_ENV=development`; startup fails without `OIDC_ISSUER` or `OIDC_AUDIENCE` | ✅ tested |
 | Input validation: types, ranges, allow-listed settings keys, row/size caps, plan span ≤ 156 weeks | ✅ |
-| Uploads: extension allow-list, size cap enforced on the byte stream before spooling, UTF-8, **zip-bomb guard** for .xlsx (whole file 100 MB unpacked, shared strings 32 MB and counted against the cell cap, each sheet 64 MB), column (1,000) and cell (2,000,000) caps, one file parsed at a time per person; parsing in a worker thread, no DB connection held while parsing | ✅ tested |
+| Uploads: extension allow-list, size cap enforced on the byte stream before spooling, UTF-8, **zip-bomb guard** for .xlsx (whole file 100 MB unpacked; the shared-string and worksheet parts are found by content type, as openpyxl finds them, not by file name: shared strings 32 MB and every `si` element counted against the cell cap, each sheet 64 MB, any other part 32 MB), column (1,000), cell (2,000,000) and row caps (too many rows is refused, never cut short), one file parsed at a time per person and per API key, at most 2 spreadsheets parsed at once per process (503 + Retry-After after 30 s); parsing in a worker thread, no DB connection held while parsing | ✅ tested |
 | Profile photo: PNG/JPEG/WebP data URL only, ≤ 256 KB (no `javascript:` / remote URLs) | ✅ tested |
 | Separation of duties: you cannot approve/reject a plan you submitted | ✅ tested |
 | Security headers, trusted hosts, docs disabled in production | ✅ tested |
