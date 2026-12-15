@@ -13,6 +13,7 @@ import ViewerColumnsSettings from "./ViewerColumnsSettings";
 import { neutralizeCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { rangeProblem } from "../../lib/settings-range";
+import { settingsSaveBody } from "../../lib/settings-payload";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -348,6 +349,34 @@ const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-feeds-section", "Feeds & API keys"], ["settings-people", "People & access"], ["settings-notifications", "My notifications"]
 ];
 
+// Form field -> stored setting, for the "set here / inherited" markers (RC6-1).
+const FIELD_SETTING: Record<string, string> = {
+  boDefaultSutSec: "bo_default_sut_sec",
+  boHoursPerDay: "bo_hours_per_day",
+  boOpeningBacklog: "bo_opening_backlog",
+  boShrinkPct: "bo_shrinkage_pct",
+  boTatDays: "bo_tat_days",
+  boWorkdaysPerWeek: "bo_workdays_per_week",
+  chatConcurrency: "chat_concurrency",
+  chatShrinkPct: "chat_shrinkage_pct",
+  intervalMinutes: "interval_minutes",
+  obAbandonRatePct: "ob_abandon_rate",
+  obAttemptSec: "ob_attempt_sec",
+  obConnectRatePct: "ob_connect_rate",
+  obHoursPerDay: "ob_hours_per_day",
+  obShrinkPct: "ob_shrinkage_pct",
+  occupancyCapVoicePct: "occupancy_cap_voice",
+  shrinkagePct: "shrinkage_pct",
+  slSeconds: "sl_seconds",
+  targetSlPct: "target_sl",
+  utilBoPct: "util_bo",
+  utilChatPct: "util_chat",
+  utilObPct: "util_ob",
+  voiceMaxAbandonPct: "max_abandon_rate_voice",
+  chatMaxAbandonPct: "max_abandon_rate_chat",
+};
+const SOURCE_LABEL: Record<string, string> = { global: "from Global", location: "from the location", team: "from the team" };
+
 export default function SettingsClient({
   initialScopeMode,
   initialScope,
@@ -606,7 +635,12 @@ export default function SettingsClient({
         if (scope.channel.trim()) query.set("channel", scope.channel.trim());
         if (scope.site.trim()) query.set("site", scope.site.trim());
       }
-      const res = await apiGet<{ settings?: Record<string, any> }>(`/api/forecast/settings?${query.toString()}`);
+      const res = await apiGet<{ settings?: Record<string, any>; own?: Record<string, unknown>; source?: Record<string, string> }>(
+        `/api/forecast/settings?${query.toString()}`);
+      baselinePendingRef.current = true;
+      setOwnSettings(res.own || {});
+      setSettingSource(res.source || {});
+      setResetKeys([]);
       applySettings(res.settings || {});
       setSettingsLoadFailed(false);
     } catch (error: any) {
@@ -723,34 +757,7 @@ export default function SettingsClient({
     });
   };
 
-  const shownBoundsRef = useRef<Record<string, { label: string; min?: number; max?: number }>>({});
-  const saveSettings = async () => {
-    if (!validateScope()) return;
-    for (const [key, b] of Object.entries(shownBoundsRef.current)) {
-      const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max);
-      if (problem) {
-        notify("error", problem);
-        return;
-      }
-    }
-    if (settingsLoadFailed) {
-      notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
-      return;
-    }
-    for (const [label, model, patience, abandon] of [
-      ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
-      ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
-    ] as const) {
-      if (model === "erlang_a" && !(patience > 0)) {
-        notify("error", `${label} uses Erlang A: mean customer patience must be more than 0 seconds.`);
-        return;
-      }
-      if (abandon < 0 || abandon >= 100) {
-        notify("error", `${label} max abandon % must be between 0 and 100 (0 = no target).`);
-        return;
-      }
-    }
-    const payload = {
+  const buildPayload = (settings: SettingsState, supply: SupplyValues): Record<string, unknown> => ({
       interval_minutes: settings.intervalMinutes,
       shrinkage_pct: settings.shrinkagePct / 100,
       target_sl: settings.targetSlPct / 100,
@@ -811,7 +818,55 @@ export default function SettingsClient({
       lock_critical_teams: settings.lockCriticalTeams,
       cross_skill_group: settings.crossSkillGroup.trim() || null,
       ...supplyPayload(supply)
-    };
+  });
+  // The form as loaded (to save only changes), what this scope sets itself, and where each
+  // value comes from (RC6-1).
+  const loadedPayloadRef = useRef<Record<string, unknown> | null>(null);
+  const baselinePendingRef = useRef(false);
+  const [ownSettings, setOwnSettings] = useState<Record<string, unknown>>({});
+  const [settingSource, setSettingSource] = useState<Record<string, string>>({});
+  const [resetKeys, setResetKeys] = useState<string[]>([]);
+  useEffect(() => {
+    if (!baselinePendingRef.current) return;
+    baselinePendingRef.current = false;
+    loadedPayloadRef.current = buildPayload(settings, supply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings, supply]);
+
+  const shownBoundsRef = useRef<Record<string, { label: string; min?: number; max?: number }>>({});
+  const saveSettings = async () => {
+    if (!validateScope()) return;
+    for (const [key, b] of Object.entries(shownBoundsRef.current)) {
+      const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max);
+      if (problem) {
+        notify("error", problem);
+        return;
+      }
+    }
+    if (settingsLoadFailed) {
+      notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
+      return;
+    }
+    for (const [label, model, patience, abandon] of [
+      ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
+      ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
+    ] as const) {
+      if (model === "erlang_a" && !(patience > 0)) {
+        notify("error", `${label} uses Erlang A: mean customer patience must be more than 0 seconds.`);
+        return;
+      }
+      if (abandon < 0 || abandon >= 100) {
+        notify("error", `${label} max abandon % must be between 0 and 100 (0 = no target).`);
+        return;
+      }
+    }
+    // Only what changed here, with its consistency group; null for a field reset to its
+    // inherited value (RC6-1: a team save used to copy every Global value into the team).
+    const payload = settingsSaveBody(buildPayload(settings, supply), loadedPayloadRef.current, resetKeys);
+    if (!Object.keys(payload).length) {
+      notify("warning", "Nothing to save: no setting was changed.");
+      return;
+    }
 
     // Monday of the user's current week, from the local calendar (the server snaps to Monday too).
     const effectiveDate = localMondayIso();
@@ -825,6 +880,7 @@ export default function SettingsClient({
       setSettingsMessage("Settings saved.");
       notify("success", "Settings saved.");
       notifySettingsUpdated();
+      void loadSettings();   // refresh what this scope sets itself (RC6-1)
     } catch (error: any) {
       setSettingsMessage("Save failed.");
       notify("error", error?.message || "Save failed.");
@@ -972,9 +1028,23 @@ export default function SettingsClient({
     // only hints min/max, and 150 typed as a percentage used to save as 1.5 %.
     shownBoundsRef.current[String(key)] = { label, min: opts.min, max: opts.max };
     const problem = rangeProblem(settings[key], label, opts.min, opts.max);
+    const api = FIELD_SETTING[String(key)];
+    const scoped = scopeMode !== "global" && Boolean(api);
+    const reset = scoped && resetKeys.includes(api);
+    const setHere = scoped && !reset && api in ownSettings;
+    const origin = scoped && !setHere && !reset ? SOURCE_LABEL[settingSource[api]] ?? "default" : null;
     return (
       <div key={String(key)}>
-        <div className="label">{label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}</div>
+        <div className="label">
+          {label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}
+          {setHere ? (
+            <span className="forecast-muted"> · set here{" "}
+              <button type="button" className="link-button" onClick={() => setResetKeys((prev) => [...prev, api])}
+                title="Stop overriding: use the value from the wider scope">Use inherited</button>
+            </span>
+          ) : reset ? <span className="forecast-muted"> · inherited after Save</span>
+            : origin ? <span className="forecast-muted"> · {origin}</span> : null}
+        </div>
         <input className="input" type="number" step={opts.step ?? 1} min={opts.min} max={opts.max}
           value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
           aria-invalid={problem ? true : undefined} title={problem ?? undefined}
