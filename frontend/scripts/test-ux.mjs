@@ -45,3 +45,23 @@ test("drift ticks are unique even when nothing moved (RC-7)", () => {
   assert.equal(isFlat([{ d_req: 0.2, d_sup: 0, d_over: 0 }]), false);
   assert.equal(isFlat([]), true);
 });
+
+test("every dialog uses the shared accessible Modal (RC5-4)", async () => {
+  // A hand-rolled ws-modal-backdrop misses focus, the Tab trap and Escape. Only Modal.tsx
+  // may render the backdrop.
+  const { readdir, readFile } = await import("node:fs/promises");
+  const { join } = await import("node:path");
+  const root = new URL("../app/", import.meta.url).pathname;
+  const offenders = [];
+  const walk = async (dir) => {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const p = join(dir, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (/\.tsx$/.test(e.name) && !p.endsWith(join("_components", "Modal.tsx"))) {
+        if ((await readFile(p, "utf8")).includes("ws-modal-backdrop")) offenders.push(p.slice(root.length));
+      }
+    }
+  };
+  await walk(root);
+  assert.deepEqual(offenders, []);
+});
