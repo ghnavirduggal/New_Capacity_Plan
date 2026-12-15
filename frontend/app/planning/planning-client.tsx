@@ -60,7 +60,8 @@ const APPROVAL_LABEL: Record<string, [string, string]> = {
  *  History plans are locked, so they show that instead of an approval state. */
 function stateChip(status: string | undefined, approval: [string, string]): Array<[string, string]> {
   if (status === "history") return [["Locked", "gray"]];
-  if (status === "draft") return [["Draft", "amber"], approval];
+  // "Draft" is the approval word only (RC5-12): a plan that is not current is an Alternative.
+  if (status === "draft") return [["Alternative", "amber"], approval];
   return [approval];
 }
 const DAY_MS = 86_400_000;
