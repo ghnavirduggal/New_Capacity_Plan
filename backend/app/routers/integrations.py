@@ -59,10 +59,14 @@ def catalogue(request: Request, db: Db = Depends(get_db)) -> dict:
 
 # ---------------------------------------------------------------------------- API keys
 
+DEFAULT_KEY_DAYS = 365
+
 def _key_out(r: dict) -> dict:
     return {"id": str(r["id"]), "name": r["name"], "hint": r["hint"], "kinds": r["kinds"], "business_areas": r["business_areas"],
             "created_at": _iso(r["created_at"]), "expires_at": _iso(r["expires_at"]), "last_used_at": _iso(r["last_used_at"]),
             "revoked_at": _iso(r["revoked_at"]), "created_by": r.get("created_by_name") or "",
+            # The person who created it no longer has access (review RA6-6): review the key.
+            "creator_inactive": r.get("creator_active") is False,
             "status": "revoked" if r["revoked_at"] else ("expired" if r["expires_at"] and r["expires_at"] < dt.datetime.now(dt.timezone.utc)
                                                          else "active")}
 
@@ -71,7 +75,7 @@ def _key_out(r: dict) -> dict:
 def list_keys(db: Db = Depends(get_db)) -> dict:
     _require_tenant_admin(db)
     rows = db.all("SELECT k.id, k.name, k.hint, k.kinds, k.business_areas, k.created_at, k.expires_at, k.last_used_at, k.revoked_at,"
-                  " COALESCE(NULLIF(u.display_name, ''), u.email) AS created_by_name"
+                  " COALESCE(NULLIF(u.display_name, ''), u.email) AS created_by_name, u.is_active AS creator_active"
                   " FROM app.api_keys k LEFT JOIN app.users u ON u.id = k.created_by ORDER BY k.revoked_at NULLS FIRST, k.created_at DESC")
     return {"keys": [_key_out(r) for r in rows]}
 
@@ -92,8 +96,11 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     org = sorted(k for k in kinds if ingest.KINDS[k].scope == "org")
     if org and bas != ["*"]:
         raise HTTPException(422, f"Organisation-wide data ({', '.join(org)}) needs a key for all business areas ('*').")
-    expires = None
-    if payload.get("expires_days") not in (None, ""):
+    # New keys expire after a year unless another period (or "never") is chosen (RA6-6).
+    expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=DEFAULT_KEY_DAYS)
+    if str(payload.get("expires_days") or "").strip().lower() == "never":
+        expires = None
+    elif payload.get("expires_days") not in (None, ""):
         try:
             days = int(payload["expires_days"])
         except (TypeError, ValueError):
