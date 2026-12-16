@@ -128,20 +128,15 @@ jobs:
           git log -1 --format='Checked out %H (%s)'
       - run: docker build -f backend/Dockerfile -t capacity-api:ci .
       - run: docker build -t capacity-web:ci frontend
+      # The third-party runtime images are built from deploy/images (patched upstream images,
+      # review RA7-3) and scanned like the app images.
+      - run: docker build -t capacity-postgres:ci deploy/images/postgres
+      - run: docker build -t capacity-caddy:ci deploy/images/caddy
+      - run: docker build -t capacity-nginx:ci deploy/images/nginx
       - name: Image scan (Trivy)
         run: |
           status=0
-          # Third-party runtime images too, from every compose file, overrides included (review
-          # RA7-3: the nginx override's image was outside the scan). Dummy values satisfy the pilot
-          # files' required variables; only the image names are read.
-          export CAP_HOST=ci.invalid OIDC_ISSUER=https://ci.invalid OIDC_AUDIENCE=ci OIDC_CLIENT_ID=ci \
-                 POSTGRES_PASSWORD=ci CAPACITY_APP_PASSWORD=ci
-          third_party=$( { docker compose -f docker-compose.yml -f docker-compose.nginx.yml config --images
-                           docker compose -f docker-compose.yml -f docker-compose.pilot.yml config --images
-                           docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml config --images
-                         } | grep '@sha256:' | sort -u )
-          echo "Third-party images: $third_party"
-          for img in capacity-api:ci capacity-web:ci $third_party; do
+          for img in capacity-api:ci capacity-web:ci capacity-postgres:ci capacity-caddy:ci capacity-nginx:ci; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
               image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done

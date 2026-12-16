@@ -4,10 +4,13 @@
 #
 # Same behaviour as deploy/Caddyfile: plain HTTP on 127.0.0.1:3000, the client's own
 # X-Forwarded-For is replaced with the real address. Needs Docker Compose 2.24+ (!override).
-# NGINX_IMAGE can point at your organisation's registry mirror of the same image.
+# NGINX_IMAGE can point at your organisation's registry mirror of the same base image.
 services:
   proxy:
-    image: ${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829}
+    # Patched build of the official unprivileged image (deploy/images/README.md).
+    build: !override
+      context: ./deploy/images/nginx
+      args: { NGINX_IMAGE: "${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829}" }
     volumes: !override
       - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./deploy/nginx/proxy_web.conf:/etc/nginx/proxy_web.conf:ro

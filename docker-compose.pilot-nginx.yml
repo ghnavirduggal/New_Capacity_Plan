@@ -13,11 +13,14 @@
 # Unlike Caddy, nginx does not obtain certificates: use one from your organisation's CA for
 # CAP_HOST (full chain: certificate, then intermediates) and replace it before it expires (run the
 # same docker run again, then: docker compose ... restart proxy).
-# NGINX_IMAGE can point at your organisation's registry mirror of the same image.
+# NGINX_IMAGE can point at your organisation's registry mirror of the same base image.
 # TRUSTED_LB_CIDR: only with a load balancer in front (see deploy/pilot.env.example).
 services:
   proxy:
-    image: ${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829}
+    # Patched build of the official unprivileged image (deploy/images/README.md).
+    build: !override
+      context: ./deploy/images/nginx
+      args: { NGINX_IMAGE: "${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829}" }
     # Unprivileged ports inside the container: no capability needed (the pilot file adds one
     # for Caddy).
     cap_add: !reset []

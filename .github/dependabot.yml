@@ -27,3 +27,8 @@ updates:
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
+  # Patched third-party images (deploy/images): the rebuilt Caddy binary's Go modules. Base
+  # image updates are caught by CI's Trivy scan of the built images (review RA7-3).
+  - package-ecosystem: gomod
+    directory: /deploy/images/caddy
+    schedule: { interval: weekly }

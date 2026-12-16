@@ -2,7 +2,10 @@
 # Sign-in is DISABLED here for local use only. Do NOT use this file for deployment.
 services:
   db:
-    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+    # Patched build of the official image (deploy/images/README.md); runs as postgres.
+    build:
+      context: ./deploy/images/postgres
+      args: { POSTGRES_IMAGE: "${POSTGRES_IMAGE:-postgres:16-alpine@sha256:7f634ea2234cfa863bbc86534c76263ad759af36bd36c1354d486f512efd279d}" }
     environment:
       POSTGRES_PASSWORD: local-only-change-me
     volumes: [pgdata:/var/lib/postgresql/data]
@@ -96,7 +99,12 @@ services:
   # Front door: the only published port. Sets X-Forwarded-For to the real client address
   # (a header sent by the client is not trusted). See deploy/Caddyfile.
   proxy:
-    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    # Patched build of the official image (deploy/images/README.md).
+    build:
+      context: ./deploy/images/caddy
+      args:
+        CADDY_IMAGE: "${CADDY_IMAGE:-caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0}"
+        GOLANG_IMAGE: "${GOLANG_IMAGE:-golang:1.27.5-alpine@sha256:e721a25341dede69b3663852da9a94e5e0fba7441ec4408b562b50aff5a41523}"
     ports:
       - "127.0.0.1:3000:8080"
     volumes:

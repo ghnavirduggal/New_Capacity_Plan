@@ -110,9 +110,9 @@ def test_nginx_local_stays_local_and_images_are_pinned():
     assert "8443" not in (NGINX / "local" / "cap.conf.template").read_text()
     for name in ("docker-compose.nginx.yml", "docker-compose.pilot-nginx.yml"):
         text, proxy = _no_tags(name)
-        assert "@sha256:" in proxy["image"], name
+        assert proxy["build"]["context"] == "./deploy/images/nginx" and "build: !override" in text, name
         # The maintained namespace (RA7-3): nginxinc/nginx-unprivileged is archived.
-        assert proxy["image"].split(":-", 1)[-1].startswith("nginx/nginx-unprivileged:"), name
+        assert proxy["build"]["args"]["NGINX_IMAGE"].split(":-", 1)[-1].startswith("nginx/nginx-unprivileged:"), name
         assert "./deploy/nginx/locations.conf:/etc/nginx/locations.conf:ro" in proxy["volumes"], name
         assert proxy["tmpfs"] == ["/tmp", "/etc/nginx/conf.d"], name
 
@@ -151,8 +151,20 @@ def test_cert_recipe_sets_owner_and_mode_in_one_root_step():
         assert "&& chmod 400" not in text, name
 
 
-def test_ci_scans_every_third_party_compose_image():
+def test_third_party_images_are_patched_builds_and_scanned():
+    """RA7-3: no compose file pulls a third-party image as is; each is built from deploy/images
+    (base pinned by digest) and CI scans the result."""
+    images = ROOT / "deploy" / "images"
+    for name in ("docker-compose.yml", "docker-compose.nginx.yml", "docker-compose.pilot.yml", "docker-compose.pilot-nginx.yml"):
+        services = yaml.safe_load((ROOT / name).read_text().replace("!override", "").replace("!reset", ""))["services"]
+        assert not [s for s, v in services.items() if isinstance(v, dict) and v.get("image")], name
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    for name in ("docker-compose.nginx.yml", "docker-compose.pilot.yml", "docker-compose.pilot-nginx.yml"):
-        assert name in ci, name
-    assert "config --images" in ci and "$third_party" in ci
+    for d in ("postgres", "caddy", "nginx"):
+        docker = (images / d / "Dockerfile").read_text()
+        defaults = [ln for ln in docker.splitlines() if ln.startswith("ARG ") and "_IMAGE=" in ln]
+        assert defaults and all("@sha256:" in ln for ln in defaults), d
+        assert "apk upgrade --no-cache" in docker, d
+        assert f"docker build -t capacity-{d}:ci deploy/images/{d}" in ci and f"capacity-{d}:ci" in ci.split("image --exit-code")[0], d
+    assert "rm -f /usr/local/bin/gosu" in (images / "postgres" / "Dockerfile").read_text()
+    assert "USER postgres" in (images / "postgres" / "Dockerfile").read_text()
+    assert "USER 101" in (images / "nginx" / "Dockerfile").read_text()

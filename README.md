@@ -260,7 +260,7 @@ archived) and makes the same guarantees, which `tests/test_pilot_config.py` chec
   too slow), so the app shows a plain message;
 * it runs as a non-root user with a read-only file system and no capabilities.
 
-CI scans this image (and Caddy's and PostgreSQL's) with Trivy, like the app images.
+All three third-party images (PostgreSQL, Caddy, nginx) are built from `deploy/images`: the upstream image, pinned by digest, with its packages patched (see `deploy/images/README.md`). CI scans them with Trivy, like the app images. Building needs the Alpine package repositories, as the app images do; with a mirror, set `POSTGRES_IMAGE` / `NGINX_IMAGE` (and `CADDY_IMAGE` / `GOLANG_IMAGE` for Caddy) in `.env`.
 
 Local stack:
 
