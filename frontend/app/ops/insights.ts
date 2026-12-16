@@ -292,7 +292,7 @@ export function deriveInsights(summary: any): Insight[] {
       severity: "good",
       icon: "🔁",
       title: `Cross-skill lending could save ${fmt(saved, 0)} FTE of hiring`,
-      detail: `Borrowing across BA/SBA covers part of the shortfall before any external hiring — net hire is ${fmt(num(org.net_hiring_fte), 0)} FTE after rebalancing.`
+      detail: `From this week on, teams with spare FTE can lend to short teams in the same lending group (same channel and site, or a named cross-skill group), as in Preview Rebalance. Net hire is ${fmt(num(org.net_hiring_fte), 0)} FTE after lending.`
     });
   }
 

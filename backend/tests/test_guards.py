@@ -14,6 +14,8 @@ helper to use instead.
   exact key, outside the save/list endpoints listed here.
 * Every Settings form field the page range-checks has a rule in the API's table, so the
   form and the API agree (RC6-5).
+* Forward-looking numbers count the current period and later (calc.periods.forward_start,
+  RB7-10/11): a portfolio() call either starts there or is marked "# guard: whole span".
 """
 
 from __future__ import annotations
@@ -92,3 +94,20 @@ def test_every_range_checked_settings_field_has_an_api_rule():
     assert keys, "FIELD_SETTING map not found"
     missing = [k for k in keys if k not in GENERAL_SETTING_RULES and k not in QUEUE_SETTING_KEYS]
     assert not missing, f"Settings fields without a rule in GENERAL_SETTING_RULES: {missing}"
+
+
+def test_forward_numbers_start_at_the_current_period():
+    call = re.compile(r"\bportfolio\(db,")
+    bad = []
+    for path in sorted(APP.rglob("*.py")):
+        lines = path.read_text().splitlines()
+        for n, line in enumerate(lines):
+            if not call.search(line) or line.lstrip().startswith("def "):
+                continue
+            # The call itself, its continuation lines, or a start computed just above it.
+            near = "\n".join(lines[max(0, n - 4):n + 3])
+            if "guard: whole span" in line or "forward_start(" in near:
+                continue
+            bad.append(f"{path.relative_to(APP).as_posix()}:{n + 1}: {line.strip()[:120]}")
+    assert not bad, ("A number about what still has to happen must count the current period and later only "
+                     "(calc.periods.forward_start); mark a call that shows a chosen range '# guard: whole span':\n" + "\n".join(bad))
