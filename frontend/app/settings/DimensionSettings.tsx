@@ -83,7 +83,7 @@ export default function DimensionSettings() {
       </p>
       {me && !isTenantAdmin ? (
         <p className="forecast-muted settings-readonly-note" role="note">
-          The dimension list applies to every business area, so only a tenant administrator can change it.
+          The dimension list applies to every business area, so only a system administrator can change it.
           {canTagAny ? " You can tag scopes in the business areas you administer below." : ""}
         </p>
       ) : null}

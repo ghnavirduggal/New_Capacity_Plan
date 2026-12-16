@@ -169,7 +169,7 @@ def ds_meta(db: Db, kind: str, scope: str = "global") -> dict | None:
     return _ds_row(db, kind, scope, "meta, updated_at, updated_by")
 
 
-TENANT_WIDE_WRITE_MSG = ("Only a tenant administrator can change organisation-wide data (shift schedule, headcount, "
+TENANT_WIDE_WRITE_MSG = ("Only a system administrator can change organisation-wide data (shift schedule, headcount, "
                          "new-hire register, global or location settings and holidays, organisation-wide uploads).")
 
 

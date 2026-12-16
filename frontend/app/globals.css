@@ -6362,3 +6362,7 @@ html[data-theme="dark"] .defl-errors { color: #fca5a5; }
    translucent fill failed at 3.03:1 in dark and 4.28:1 on some light pages; found by the
    CI accessibility check). */
 html[data-theme="dark"] .topbar-user .avatar-fallback { background: #1e3a78 !important; color: #e8efff !important; }
+
+/* Dashboard: no plan matches the filters (the figures read 0). */
+.hub-empty { margin: 0 0 12px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--panel-2); font-size: 13px; }

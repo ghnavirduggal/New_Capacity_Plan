@@ -81,3 +81,23 @@ def test_freshness_alerts(client, hub_plans):  # noqa: F811
 
 def test_unknown_tab(client):  # noqa: F811
     assert client.post("/api/ops/hub", headers=BOSS, json={"tab": "nope"}).status_code == 422
+
+
+def test_filter_choices_fit_every_other_filter(client, hub_plans):  # noqa: F811
+    # The Site list was narrowed by the business area only: with sub business area Loans
+    # (Glasgow) chosen it still offered Leeds, and choosing it showed 0 everywhere.
+    def opts(**q):
+        r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "HubBA", **q})
+        assert r.status_code == 200, r.text
+        return r.json()
+    assert {"Glasgow", "Leeds"} <= set(opts()["sites"])
+    assert opts(sba="Loans")["sites"] == ["Glasgow"]
+    assert "Glasgow" not in opts(ch="Back Office")["sites"]
+    assert "Cards" in opts(site="Leeds")["sub_business_areas"] and "Loans" not in opts(site="Leeds")["sub_business_areas"]
+    # A filter's own choice does not narrow its own list (the other sites stay pickable).
+    assert {"Glasgow", "Leeds"} <= set(opts(site="Leeds")["sites"])
+    # Every offered site gives figures.
+    for s in opts(sba="Loans")["sites"]:
+        d = hub(client, "capacity", sba="Loans", site=s)
+        assert d["plans"] and d["kpis"]["required_fte"] == pytest.approx(20, abs=0.01)
+    assert hub(client, "capacity", sba="Cards", site="Leeds")["kpis"]["required_fte"] == pytest.approx(30, abs=0.01)

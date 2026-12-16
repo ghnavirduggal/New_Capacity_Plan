@@ -491,7 +491,7 @@ def test_tenant_wide_reference_data_needs_tenant_admin(client):
         for who in (ERIN, ALICE, ba_admin):
             r = client.post(url, headers=who, json=body)
             assert r.status_code == 403, (url, r.text)
-            assert "tenant administrator" in r.json()["detail"], url
+            assert "system administrator" in r.json()["detail"], url
         assert client.post(url, headers=DAVE, json=body).status_code == 200, url
     # Business-area data is unaffected: a planner there still writes it.
     hier = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "S", "channel": "Voice"}

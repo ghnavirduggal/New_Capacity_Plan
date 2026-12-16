@@ -35,7 +35,7 @@ AUTH_TYPES = ("none", "bearer", "basic", "header")
 def _require_tenant_admin(db: Db) -> None:
     row = db.one("SELECT app.is_tenant_admin() AS ok")
     if not row or not row["ok"]:
-        raise HTTPException(403, "Only a tenant administrator can manage data feeds and API keys.")
+        raise HTTPException(403, "Only a system administrator can manage data feeds and API keys.")
 
 
 def _iso(v: Any) -> str | None:

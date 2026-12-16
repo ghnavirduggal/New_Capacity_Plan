@@ -77,7 +77,7 @@ export default function ViewerColumnsSettings() {
         Built in: {data.built_in.join("; ")}.
       </p>
       {!canEdit ? (
-        <p className="forecast-muted settings-readonly-note" role="note">Only a tenant administrator can add columns to this list.</p>
+        <p className="forecast-muted settings-readonly-note" role="note">Only a system administrator can add columns to this list.</p>
       ) : null}
       <div className="hub-actions" role="list" aria-labelledby="viewer-columns-title" style={{ flexWrap: "wrap", gap: 6 }}>
         {cols.map((c) => (

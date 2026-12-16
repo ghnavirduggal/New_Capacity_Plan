@@ -95,7 +95,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 def _require_tenant_admin(db: Db) -> None:
     row = db.one("SELECT app.is_tenant_admin() AS ok")
     if not row or not row["ok"]:
-        raise HTTPException(403, "Only a tenant administrator can manage people's access.")
+        raise HTTPException(403, "Only a system administrator can manage people's access.")
 
 
 def _user_id(payload: dict) -> str:
@@ -174,7 +174,7 @@ def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db)) -> 
     ids, managers, contact details, dates of birth, ...) cannot be made visible."""
     row = db.one("SELECT app.is_tenant_admin() AS ok")
     if not row or not row["ok"]:
-        raise HTTPException(403, "Only a tenant administrator can change which columns viewers see.")
+        raise HTTPException(403, "Only a system administrator can change which columns viewers see.")
     raw = payload.get("columns")
     if not isinstance(raw, list):
         raise HTTPException(422, "columns must be a list of column names")

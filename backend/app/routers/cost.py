@@ -112,7 +112,7 @@ def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=De
     if errors:
         raise HTTPException(422, "; ".join(errors)[:600])
     if not _can_write(db, key):
-        raise HTTPException(403, "Only a tenant administrator can change organisation-wide or site cost settings."
+        raise HTTPException(403, "Only a system administrator can change organisation-wide or site cost settings."
                             if tenant_wide else f"You need planner rights in business area '{ba}' to change its cost settings.")
     raw_eff = payload.get("effective_date")
     eff = to_date(raw_eff) if raw_eff else monday(dt.date.today())
@@ -139,7 +139,7 @@ def delete_cost_version(payload: dict = Body(...), db: Db = Depends(get_db), _=D
     if eff is None:
         raise HTTPException(422, "effective_date is required")
     if not _can_write(db, key):
-        raise HTTPException(403, "Only a tenant administrator can change organisation-wide or site cost settings."
+        raise HTTPException(403, "Only a system administrator can change organisation-wide or site cost settings."
                             if stype in ("global", "site") else f"You need planner rights in business area '{ba}'.")
     before = _versions(db, key)
     versions = [v for v in before if str(v.get("effective_date")) != eff.isoformat()]
