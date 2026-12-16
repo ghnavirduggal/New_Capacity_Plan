@@ -39,7 +39,7 @@ from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
-from ..scope import name_key, same_name, scope_norm, sql_name
+from ..scope import name_key, same_name, same_scope, scope_norm, sql_name
 from ..store import (
     append_table_row,
     table_version,
@@ -2011,8 +2011,12 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
     want = {k: name_key(plan.get(k)) for k in keys}
     peers = [p for p in list_plans(db, status="current")
              if all(name_key(p.get(k)) == v for k, v in want.items())]
+    replaced = None
     if plan["id"] not in {p["id"] for p in peers}:
-        peers.append(plan)   # the plan being viewed (history or alternative) still rolls up with the current ones
+        # A history plan or Save-As alternative takes the place of its scope's plan of record:
+        # "the roll-up if this plan were adopted" (RB7-4). Adding it on top counted the scope twice.
+        replaced = next((p for p in peers if same_scope(p, plan)), None)
+        peers = [p for p in peers if not same_scope(p, plan)] + [plan]
     # Other Save-As alternatives in this scope are left out of the totals (RB6-10).
     alternatives = sum(1 for p in list_plans(db, status="active")
                        if p.get("status") == "draft" and p["id"] != plan["id"]
@@ -2025,6 +2029,8 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
     return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
                                         "value": " / ".join(str(plan.get(k) or "") for k in keys),
                                         "alternatives_excluded": alternatives,
+                                        "replaces_plan": ({"id": replaced["id"], "plan_name": replaced["plan_name"]}
+                                                          if replaced else None),
                                         "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
                                                   for p in sorted(peers, key=lambda x: x["plan_name"])]}}
 

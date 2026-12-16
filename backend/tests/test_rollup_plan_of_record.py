@@ -59,9 +59,16 @@ def test_save_as_alternative_is_listed_but_never_added_up(client):
     # Ops dashboard KPIs.
     assert ops_after == ops_before
 
-    # Viewing the alternative itself still shows it in context (it is the plan being viewed).
+    # Viewing the alternative itself: it takes the place of the plan of record (RB7-4), so the
+    # scope is counted once. Its copy has the same inputs, so the totals equal the original view's
+    # (they used to be doubled: 100 / 80 instead of 50 / 40).
     own = _view(client, alt_id)
-    assert alt_id in [p["id"] for p in own["plans"]]
+    own_ids = [p["id"] for p in own["plans"]]
+    assert alt_id in own_ids and pid not in own_ids
+    assert own["replaces_plan"]["id"] == pid
+    for metric in ("FTE Required (#)", "Projected Supply HC"):
+        assert upper({"data": own}, metric).get(MON) == upper({"data": view_after}, metric).get(MON), metric
+    assert view_after["replaces_plan"] is None          # the plan of record's own view replaces nothing
 
     # Workspace "Active" lists both; "current" (the plan of record) only the original.
     active = {p["id"] for p in client.get("/api/planning/plan?ba=Retail&status=active", headers=ALICE).json()["plans"]}
@@ -69,3 +76,20 @@ def test_save_as_alternative_is_listed_but_never_added_up(client):
     assert {pid, alt_id} <= active
     assert pid in current and alt_id not in current
     assert str(alt_id) in client.get("/api/planning/workspace-summary?status=active", headers=ALICE).json()["plans"]
+
+
+def test_history_plan_view_takes_the_place_of_the_new_plan_of_record(client):
+    """RB7-4: viewing a history plan rolled up added it on top of the scope's new current plan."""
+    old = new_plan(client, ALICE, ba="Retail", name="Mortgages BO old").json()["id"]
+    body = {"business_area": "Retail", "sub_business_area": "Cards", "channels": ["Back Office"], "plan_name": "Cards BO new",
+            "plan_type": "FTE Demand Based", "start_week": MON, "end_week": MON, "ft_weekly_hours": 40, "pt_weekly_hours": 20,
+            "is_current": True, "location": "UK", "site": "Glasgow", "confirm_demote": True}
+    new = client.post("/api/planning/plan", headers=ALICE, json=body)
+    assert new.status_code == 200, new.text
+    new_id = new.json()["id"]
+    current = {p["id"] for p in client.get("/api/planning/plan?ba=Retail&status=current", headers=ALICE).json()["plans"]}
+    assert new_id in current and old not in current          # the old plan is history now
+    hist = _view(client, old)
+    ids = [p["id"] for p in hist["plans"]]
+    assert old in ids and new_id not in ids and hist["replaces_plan"]["id"] == new_id
+    assert len(ids) == len(_view(client, new_id)["plans"])   # one plan per scope either way
