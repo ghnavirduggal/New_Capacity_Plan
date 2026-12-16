@@ -27,6 +27,16 @@ MAX_CELLS = 2_000_000
 XLSX_MAX_TOTAL = 100 * 1024 * 1024
 XLSX_MAX_SHARED_STRINGS = 32 * 1024 * 1024
 XLSX_MAX_SHEET = 64 * 1024 * 1024
+# Every other part openpyxl parses in full before the first row (review RA7-4): the
+# stylesheet becomes one Python object per <font>/<xf>/..., so a 3.5 MB upload whose
+# styles unpacked to 28 MB cost 0.9 GB. Real workbooks' styles are a few hundred KB and
+# Excel itself stops at about 64,000 cell formats.
+XLSX_MAX_STYLES = 8 * 1024 * 1024
+XLSX_MAX_STYLE_ELEMENTS = {b"xf": 70_000, b"font": 20_000, b"fill": 20_000, b"border": 20_000, b"numFmt": 20_000,
+                           b"dxf": 20_000}
+XLSX_MAX_WORKBOOK = 2 * 1024 * 1024     # the workbook part, document properties
+XLSX_MAX_OTHER_XML = 4 * 1024 * 1024    # any other XML part (theme, relationships, links ...)
+_STYLE_EL = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?(xf|font|fill|border|numFmt|dxf)[\s/>]")
 
 
 def _too_big(what: str) -> HTTPException:
@@ -58,12 +68,14 @@ _SI = re.compile(rb"<(?:[A-Za-z_][\w.-]*:)?si[\s/>]")
 _SI_TAIL = 64   # bytes kept between chunks: longer than any match, so none is lost
 
 
-def _declared_parts(zf: zipfile.ZipFile) -> tuple[str | None, set[str]]:
-    """The shared-string part and the worksheet parts, found exactly as openpyxl finds
-    them: by content type in [Content_Types].xml, NOT by file name (review RA6-1: a
-    renamed shared-string part skipped the size and count caps)."""
+def _declared_parts(zf: zipfile.ZipFile) -> tuple[str | None, set[str], set[str], set[str]]:
+    """The shared-string part, the worksheet parts, the stylesheet parts and the parts read
+    whole as the workbook or its properties, found as openpyxl finds them: by content type
+    in [Content_Types].xml or by the fixed name it reads, NOT only by the usual file name
+    (review RA6-1: a renamed shared-string part skipped the size and count caps)."""
     from openpyxl.packaging.manifest import Manifest
-    from openpyxl.xml.constants import ARC_CONTENT_TYPES, SHARED_STRINGS, WORKSHEET_TYPE
+    from openpyxl.xml.constants import (ARC_CONTENT_TYPES, ARC_CORE, ARC_CUSTOM, ARC_STYLE, ARC_WORKBOOK,
+                                        SHARED_STRINGS, STYLES_TYPE, WORKSHEET_TYPE, XLSM, XLSX, XLTM, XLTX)
     from openpyxl.xml.functions import fromstring
 
     try:
@@ -78,7 +90,10 @@ def _declared_parts(zf: zipfile.ZipFile) -> tuple[str | None, set[str]]:
         raise HTTPException(422, "Not a valid .xlsx file") from None
     shared = manifest.find(SHARED_STRINGS)
     sheets = {t.PartName.lstrip("/") for t in manifest.findall(WORKSHEET_TYPE)}
-    return (shared.PartName.lstrip("/") if shared is not None else None), sheets
+    styles = {ARC_STYLE} | {t.PartName.lstrip("/") for t in manifest.findall(STYLES_TYPE)}
+    whole = {ARC_WORKBOOK, ARC_CORE, ARC_CUSTOM} | {
+        t.PartName.lstrip("/") for ct in (XLSX, XLSM, XLTX, XLTM) for t in manifest.findall(ct)}
+    return (shared.PartName.lstrip("/") if shared is not None else None), sheets, styles, whole
 
 
 def _check_xlsx_parts(zf: zipfile.ZipFile) -> None:
@@ -87,25 +102,39 @@ def _check_xlsx_parts(zf: zipfile.ZipFile) -> None:
     infos = zf.infolist()
     if sum(i.file_size for i in infos) > XLSX_MAX_TOTAL:
         raise _expands_too_much()
-    shared_name, sheets = _declared_parts(zf)
+    shared_name, sheets, style_names, whole = _declared_parts(zf)
     shared: list[zipfile.ZipInfo] = []
+    styles: list[zipfile.ZipInfo] = []
     for i in infos:
         if i.file_size > 100 * i.compress_size + 1024 * 1024:
             raise _expands_too_much()
+        name = i.filename.lower()
         # The declared part (what openpyxl loads) and, for safety, any part with the usual name.
-        if i.filename == shared_name or i.filename.lower().endswith("sharedstrings.xml"):
+        if i.filename == shared_name or name.endswith("sharedstrings.xml"):
             if i.file_size > XLSX_MAX_SHARED_STRINGS:
                 raise _expands_too_much()
             shared.append(i)
-        elif i.filename in sheets or "/worksheets/" in i.filename.lower():
+        elif i.filename in sheets or "/worksheets/" in name:
             if i.file_size > XLSX_MAX_SHEET:
                 raise _expands_too_much()
+        elif i.filename in style_names or name.endswith("styles.xml"):
+            if i.file_size > XLSX_MAX_STYLES:
+                raise _expands_too_much()
+            styles.append(i)
+        elif i.filename in whole:
+            if i.file_size > XLSX_MAX_WORKBOOK:
+                raise _expands_too_much()
+        elif name.endswith((".xml", ".rels", ".vml")) or "." not in name.rsplit("/", 1)[-1]:
+            # Theme, relationships, external links ...: nowhere near this in a real file.
+            if i.file_size > XLSX_MAX_OTHER_XML:
+                raise _expands_too_much()
         elif i.file_size > XLSX_MAX_SHARED_STRINGS:
-            # No styles, theme or relationship part is anywhere near this: whatever a
-            # future reader might load from it, it is refused (belt and braces).
+            # Pictures and other binary parts: openpyxl does not read them in read-only mode.
             raise _expands_too_much()
     if shared_name is not None and shared_name not in {i.filename for i in shared}:
         raise HTTPException(422, "Not a valid .xlsx file")
+    for part in styles:
+        _count_style_elements(zf, part)
     for part in shared:
         _count_shared_strings(zf, part)
 
@@ -120,6 +149,23 @@ def _count_shared_strings(zf: zipfile.ZipFile, part: zipfile.ZipInfo) -> None:
             tail = buf[-_SI_TAIL:]
             if count > MAX_CELLS:
                 raise _too_big("more shared strings than the cell limit")
+
+
+def _count_style_elements(zf: zipfile.ZipFile, part: zipfile.ZipInfo) -> None:
+    counts: dict[bytes, int] = {}
+    tail = b""
+    with zf.open(part) as fh:
+        while chunk := fh.read(1024 * 1024):
+            buf = tail + chunk
+            for m in _STYLE_EL.finditer(buf):
+                if m.end() > len(tail):
+                    tag = m.group(1)
+                    counts[tag] = counts.get(tag, 0) + 1
+                    if counts[tag] > XLSX_MAX_STYLE_ELEMENTS[tag]:
+                        raise HTTPException(413, "Spreadsheet has too many cell styles "
+                                                 f"(more than {XLSX_MAX_STYLE_ELEMENTS[tag]:,} {tag.decode()} entries); "
+                                                 "save it as CSV, or clear unused formats in Excel")
+            tail = buf[-_SI_TAIL:]
 
 
 # Spreadsheet parsing is memory-heavy (openpyxl holds the shared strings): at most this
@@ -196,7 +242,8 @@ def _read_xlsx(data: bytes) -> list[dict]:
         from openpyxl import load_workbook
 
         try:
-            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+            # keep_links=False: external-link parts are never read (review RA7-4).
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
             ws = wb.worksheets[0]
         except Exception:  # noqa: BLE001 - any openpyxl failure means "not a workbook" (RC5-1)
             raise HTTPException(422, "Not a valid .xlsx file") from None
