@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { localPoint } from "../../lib/zoom";
 
 type BarSeries = { name: string; values: number[]; color?: string };
 type BarChartData = { labels: string[]; series: BarSeries[] };
@@ -42,11 +43,9 @@ function clamp(value: number, min: number, max: number) {
 
 function getTipPosition(e: MouseEvent<SVGElement>) {
   const chartEl = e.currentTarget.closest(".forecast-chart");
-  const rect = chartEl?.getBoundingClientRect();
-  if (!rect) return { x: TIP_EDGE_GAP, y: TIP_EDGE_GAP };
-
-  const localX = e.clientX - rect.left;
-  const localY = e.clientY - rect.top;
+  if (!chartEl) return { x: TIP_EDGE_GAP, y: TIP_EDGE_GAP };
+  // In the chart's own CSS pixels: the page is zoomed, so screen pixels differ (lib/zoom).
+  const { x: localX, y: localY, ...rect } = localPoint(chartEl, e.clientX, e.clientY);
   const preferredX = localX + TIP_OFFSET;
   const preferredY = localY + TIP_OFFSET;
   const x =

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { localPoint } from "../../lib/zoom";
 
 /**
  * Required vs projected supply over time.
@@ -117,13 +118,18 @@ export default function SupplyDemandChart({
   const steps = [5, 4, 2].find((k) => Number.isInteger(Math.round((yMax / k) * 1e6) / 1e6)) ?? 4;
   const ticks = Array.from({ length: steps + 1 }, (_, i) => (i * yMax) / steps);
   const labelEvery = Math.max(1, Math.ceil(n / Math.max(2, Math.floor(plotW / 70))));
+  // Every labelEvery-th period, plus the last one at the right edge (so the axis
+  // ends on the last period); a regular label too close to it is dropped.
+  const showLabel = (i: number) =>
+    i === n - 1 || (i % labelEvery === 0 && (n - 1 - i) >= Math.max(1, labelEvery * 0.6));
   const stripTop = PAD.top + plotH + PAD.bottom;
   const barW = Math.max(2, Math.min(18, (plotW / Math.max(n, 1)) * 0.6));
 
   const pick = (clientX: number) => {
-    const rect = wrapRef.current?.getBoundingClientRect();
-    if (!rect) return;
-    const rel = clientX - rect.left - PAD.left;
+    const el = wrapRef.current;
+    if (!el) return;
+    // In the chart's own pixels: the page is zoomed, so screen pixels differ (lib/zoom).
+    const rel = localPoint(el, clientX, 0).x - PAD.left;
     const i = n === 1 ? 0 : Math.round((rel / plotW) * (n - 1));
     setActive(Math.min(Math.max(i, 0), n - 1));
   };
@@ -177,9 +183,9 @@ export default function SupplyDemandChart({
           {prod ? <path className="sd-line sd-productive" d={path(prod)} /> : null}
           <path className="sd-line sd-required" d={path(req)} />
           <path className="sd-line sd-supply" d={path(sup)} />
-          {periods.map((p, i) => (i % labelEvery === 0 ? (
+          {periods.map((p, i) => (showLabel(i) ? (
             <text key={p} className="sd-axis" x={x(i)} y={PAD.top + plotH + 18}
-              textAnchor={n > 1 && i === 0 ? "start" : n > 1 && i >= n - labelEvery ? "end" : "middle"}>{label(p, dateMode)}</text>
+              textAnchor={n > 1 && i === 0 ? "start" : n > 1 && i === n - 1 ? "end" : "middle"}>{label(p, dateMode)}</text>
           ) : null))}
           {demandOnly ? null : <text className="sd-axis sd-strip-label" x={PAD.left - 8} y={stripTop + 12} textAnchor="end">Hire</text>}
           {demandOnly ? null : <line className="sd-grid" x1={PAD.left} x2={width - PAD.right} y1={stripTop + STRIP - 4} y2={stripTop + STRIP - 4} />}

@@ -2,6 +2,7 @@
 
 import Sparkline from "./Sparkline";
 import { Fragment, useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { fixedPoint } from "../../lib/zoom";
 import { useColumnWindow } from "../../lib/use-column-window";
 
 type DataTableProps = {
@@ -151,7 +152,8 @@ export default function DataTable({
       return;
     }
     const rect = cell.getBoundingClientRect();
-    setTip({ text, x: rect.left + rect.width / 2, y: rect.top });
+    // Screen pixels -> the zoomed page's CSS pixels for the fixed tooltip (lib/zoom).
+    setTip({ text, ...fixedPoint(rect.left + rect.width / 2, rect.top) });
   }, []);
 
   const clearTip = useCallback(() => setTip(null), []);

@@ -8,6 +8,7 @@ import { plainErrorText } from "../lib/error-text.ts";
 import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
+import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { applyCsv, applyPaste, applyValues, fillValues, inputsForCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
@@ -274,4 +275,19 @@ test("wide grids draw only the columns in view; normal grids draw all (grid wind
   }
   const end = windowFor(1092, 92 * 1092, 1200, 92, 6);
   assert.equal(end.end, 1092);
+});
+
+test("mouse positions are converted to the chart's own pixels when the page is zoomed (chart hover)", () => {
+  // A chart drawn 1,415 CSS px wide shown at 92% (html { zoom: 0.92 }) is 1,301.8 px on screen.
+  const el = { offsetWidth: 1415, getBoundingClientRect: () => ({ left: 100, top: 50, width: 1301.8, height: 276 }) };
+  assert.equal(zoomOf(el).toFixed(2), "0.92");
+  // The mouse at the right edge of the chart on screen is at its last CSS pixel, not 8% short of it.
+  const edge = localPoint(el, 100 + 1301.8, 50);
+  assert.ok(Math.abs(edge.x - 1415) < 0.01);
+  assert.ok(Math.abs(localPoint(el, 100 + 650.9, 50 + 46).x - 707.5) < 0.01);
+  assert.ok(Math.abs(localPoint(el, 100, 50 + 46).y - 50) < 0.01);
+  // Nothing zoomed, or not laid out yet: unchanged.
+  const plain = { offsetWidth: 800, getBoundingClientRect: () => ({ left: 10, top: 0, width: 800, height: 300 }) };
+  assert.equal(localPoint(plain, 410, 0).x, 400);
+  assert.equal(zoomOf({ offsetWidth: 0, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }), 1);
 });
