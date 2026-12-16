@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..api_route import GuardedRoute
 from ..scope import name_key, name_set
-from ..calc.cache import cached_compute as compute
+from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.loader import load_inputs
 from ..calc.periods import forward_start
 from ..calc.util import monday, to_date
@@ -43,6 +43,8 @@ def _plan_results(db: Db, plans: list[dict], grain: str) -> list[tuple[dict, dic
     for p in plans:
         try:
             out.append((p, compute(load_inputs(db, p), grain)))
+        except (Busy, TooMany):
+            raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
         except Exception:  # noqa: BLE001 - one broken plan must not take the dashboard down
             continue
     return out

@@ -24,6 +24,7 @@ import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/date
 import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, type PendingEdits } from "../../lib/grid-edits";
+import { retryWhenBusy } from "../../lib/busy-retry";
 
 type PlanRecord = {
   id: number;
@@ -1532,7 +1533,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
 
     const run = async (): Promise<void> => {
-      const res = await apiPost<PlanComputeResponse>("/api/planning/plan/detail/compute", payload);
+      // Busy right after a restart (other calculations running): wait and try again (RC7-4).
+      const res = await retryWhenBusy(() => apiPost<PlanComputeResponse>("/api/planning/plan/detail/compute", payload));
         if (runId !== computeRunRef.current) {
           return;
         }

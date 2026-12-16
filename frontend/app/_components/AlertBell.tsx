@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
 import { apiPost } from "../../lib/api";
+import { singleFlight } from "../../lib/single-flight";
 
 type Alert = { id: string; sig: string; kind: string; level: string; plan_id: number | null; plan_name: string; text: string };
 type Summary = { count: number; red: number; amber: number; snoozed: number; top: Alert[] };
@@ -21,6 +22,7 @@ export default function AlertBell() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
+  const retries = useRef(0);
 
   const load = useCallback(async (force = false) => {
     try {
@@ -33,11 +35,21 @@ export default function AlertBell() {
       /* ignore bad cache */
     }
     try {
-      const data = await apiPost<Summary>("/api/alerts/summary", {});
+      // One request however many pages mount the bell at once (RC7-4).
+      const data = await singleFlight("alerts-summary", () => apiPost<Summary>("/api/alerts/summary", {}));
       setSummary(data);
       try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* storage disabled */ }
     } catch {
-      /* the bell is optional: never block the page */
+      // The bell is optional: never block the page. A busy server (429/503) is not "no alerts":
+      // keep the last answer, even if old, and try again shortly. Nothing is cached.
+      try {
+        const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null");
+        if (cached?.data) setSummary(cached.data);
+      } catch { /* ignore bad cache */ }
+      if (retries.current < 2) {
+        retries.current += 1;
+        window.setTimeout(() => void load(true), 30_000);
+      }
     }
   }, []);
 
