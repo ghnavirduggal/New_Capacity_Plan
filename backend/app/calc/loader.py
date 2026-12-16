@@ -312,7 +312,9 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         for variant in channel_label_variants(ch):
             rows = scoped_rows(db, "budget", plan, variant)
             if rows:
-                budget.extend(rows)
+                # Tagged so a multi-channel plan sizes each channel's budget volume
+                # with that channel's own workload (review RB7-8).
+                budget.extend({**r, "_channel": ch} for r in rows)
                 break
     attrition = attrition_rows_for(db, plan)
     holidays, open_holidays = holiday_sets(_holidays_by_key(db, keys))
