@@ -13,6 +13,9 @@ type EditableTableProps = {
   /** Read-only reason for one cell of an editable row (e.g. "Not a working day"), or null when it can be typed. */
   cellLockReason?: (row: Record<string, any>, col: string) => string | null;
   onChange?: (rows: Array<Record<string, any>>) => void;
+  /** A block pasted into a cell (several cells copied from Excel): the page applies it from
+   * this cell down and right. A single value pastes into the cell as usual. */
+  onPasteBlock?: (metric: string, col: string, text: string) => void;
   wrapperRef?: Ref<HTMLDivElement>;
 };
 
@@ -59,6 +62,7 @@ export default function EditableTable({
   isRowEditable,
   cellLockReason,
   onChange,
+  onPasteBlock,
   wrapperRef
 }: EditableTableProps) {
   const rows = data ?? [];
@@ -107,6 +111,12 @@ export default function EditableTable({
                       aria-label={`${row?.metric ?? "Row " + (idx + 1)} ${col}`}
                       value={row?.[col] ?? ""}
                       onChange={(event) => handleChange(idx, col, event)}
+                      onPaste={onPasteBlock ? (event) => {
+                        const text = event.clipboardData.getData("text/plain");
+                        if (!/[\t\n]/.test(text.replace(/[\r\n]+$/, ""))) return;   // one value: normal paste
+                        event.preventDefault();
+                        onPasteBlock(String(row?.metric ?? ""), col, text);
+                      } : undefined}
                     />
                   ) : (
                     formatCell(row?.[col])
