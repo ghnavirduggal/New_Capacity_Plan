@@ -3,7 +3,11 @@ in new places; these fail the build when new code reintroduces one, and say whic
 helper to use instead.
 
 * Scope names are compared through app.scope (name_key / same_name / scope_norm /
-  rows_by_scope), never with ad-hoc .lower() / .strip().lower() (RB6-6, RB5, R1).
+  rows_by_scope), never with ad-hoc .lower() / .strip().lower() (RB6-6, RB5, R1, RC7-5),
+  and never by substring ("Retail" in "Retail Banking", RB7-2).
+* Data uploaded for a business area is used only by that business area's plans (product
+  rule, RB7-1): calculations read tenant-wide uploads only through a scope filter
+  (app.scope.row_in_scope) and mark the read "# guard: scope-filtered".
 * Totals use the plan of record: SQL that includes Save-As alternatives ('draft') must be
   marked "# guard: active plans" (RB6-10).
 * Settings and holidays are read through the loader (rows_by_scope), not ds_get with an
@@ -31,10 +35,37 @@ def _lines(skip: set[str] = frozenset()):
 
 
 def test_scope_names_are_compared_through_app_scope():
-    pattern = re.compile(r"(business_area|sub_business_area|\[\"ba\"\]|\[\"sba\"\]|\[\"site\"\]|\[\"location\"\]|scope_key|scope_ba)"
+    # Any .lower()/.casefold() on a line that handles a scope name: a field name, or a variable
+    # conventionally holding one (ba, sba, site, location, channel, program, lob, row_ba ...).
+    pattern = re.compile(r"(business_area|sub_business_area|\[\"ba\"\]|\[\"sba\"\]|\[\"site\"\]|\[\"location\"\]|scope_key|scope_ba"
+                         r"|\b(ba|sba|site|location|channel|program|journey|lob|row_ba|sel_ba|named)\b|business area|Business Area)"
                          r"[^#]*\.(lower|casefold)\(\)")
-    bad = [f"{f}:{n}: {line.strip()[:120]}" for f, n, line in _lines({"scope.py"}) if pattern.search(line)]
+    helper = re.compile(r"lambda \w+: [^#]*\.(lower|casefold)\(\)")   # low = lambda v: ...lower() (RC7-5)
+    bad = [f"{f}:{n}: {line.strip()[:120]}" for f, n, line in _lines({"scope.py"}) if (pattern.search(line) or helper.search(line))
+           and "scope_type" not in line and "guard: not a scope name" not in line]
     assert not bad, "Compare scope names with app.scope.name_key / same_name / scope_norm:\n" + "\n".join(bad)
+
+
+def test_scope_names_are_not_matched_by_substring():
+    pattern = re.compile(r"\b\w+\)? (not )?in (ba|sba|site|name_key\()(?!\w)")
+    loop = re.compile(r"\bfor \w+ in (ba|sba|site)\b")
+    bad = [f"{f}:{n}: {line.strip()[:120]}" for f, n, line in _lines({"scope.py"})
+           if pattern.search(line) and not loop.search(line)]
+    assert not bad, ("A name contained in another is a different business area (RB7-2: 'Retail' is not "
+                     "'Retail Banking'). Compare whole names with app.scope.same_name / row_in_scope:\n" + "\n".join(bad))
+
+
+UPLOAD_KINDS = ("attrition_weekly", "attrition_raw", "shrinkage_weekly", "roster_long", "roster_wide", "new_hire")
+
+
+def test_calculations_read_tenant_wide_uploads_through_a_scope_filter():
+    pattern = re.compile(r"ds_get(_obj)?\(db, \"(" + "|".join(UPLOAD_KINDS) + r")\", \"global\"\)")
+    calc = [(f, n, line) for f, n, line in _lines() if f.startswith("calc/")]
+    bad = [f"{f}:{n}: {line.strip()[:120]}" for f, n, line in calc
+           if pattern.search(line) and "guard: scope-filtered" not in line]
+    assert not bad, ("Data uploaded for a business area is used only by that business area's plans (RB7-1). "
+                     "Filter tenant-wide rows with app.scope.row_in_scope and mark the read "
+                     "'# guard: scope-filtered':\n" + "\n".join(bad))
 
 
 def test_sql_including_alternatives_is_marked():

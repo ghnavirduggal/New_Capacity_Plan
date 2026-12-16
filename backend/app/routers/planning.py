@@ -37,7 +37,7 @@ from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
-from ..scope import name_key, scope_norm, sql_name
+from ..scope import name_key, same_name, scope_norm, sql_name
 from ..store import (
     append_table_row,
     table_version,
@@ -180,9 +180,9 @@ def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
     """Same scope can't have two current plans: demote the other one(s) to history."""
     db.run(
         "UPDATE app.plans SET status='history', is_current=false WHERE deleted_at IS NULL AND status='current'"
-        " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
-        " AND lower(location)=lower(%s) AND lower(site)=lower(%s) AND id IS DISTINCT FROM %s",
-        (*scope, keep_id),
+        f" AND {sql_name('business_area')}=%s AND {sql_name('sub_business_area')}=%s AND {sql_name('channel')}=%s"
+        f" AND {sql_name('location')}=%s AND {sql_name('site')}=%s AND id IS DISTINCT FROM %s",  # nosec B608 - fixed columns
+        (*(name_key(v) for v in scope), keep_id),
     )
 
 
@@ -229,6 +229,25 @@ def _check_span(start: dt.date, end: dt.date) -> None:
         raise HTTPException(422, f"Plans can span at most {MAX_PLAN_WEEKS} weeks")
 
 
+_SPELLING_FIELDS = {"business_area": "ba", "sub_business_area": "sba", "location": "location", "site": "site"}
+
+
+def _known_spelling(db: Db, field: str, value: str) -> str:
+    """The spelling already used for this name (case and spaces ignored): the most common one
+    among plans, else the organisation hierarchy's; a new name keeps the caller's spelling."""
+    if field not in _SPELLING_FIELDS or not name_key(value):
+        return value
+    row = db.one(f"SELECT {field} AS v, count(*) AS n FROM app.plans WHERE deleted_at IS NULL"  # nosec B608 - fixed columns
+                 f" AND {sql_name(field)} = %s GROUP BY {field} ORDER BY n DESC, {field} LIMIT 1", (name_key(value),))
+    if row and row["v"]:
+        return row["v"]
+    for h in ds_get(db, "hierarchy", "global"):
+        v = h.get(_SPELLING_FIELDS[field]) if isinstance(h, dict) else None
+        if v and same_name(v, value):
+            return " ".join(str(v).split())
+    return value
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -258,7 +277,11 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
     if status not in ("current", "draft"):
         status = "draft"
     meta = {k: data[k] for k in ("tags", "fw_lower_options", "upper_options", "hierarchy_json") if k in data}
-    values = (ba, line(data.get("sub_business_area")), channel, line(data.get("location")), line(data.get("site")),
+    # A scope name already in use keeps its spelling (RC7-5): "retail" for an existing
+    # "Retail" business area is stored as "Retail", so pickers and scope keys do not drift.
+    ba = _known_spelling(db, "business_area", ba)
+    values = (ba, _known_spelling(db, "sub_business_area", line(data.get("sub_business_area"))), channel,
+              _known_spelling(db, "location", line(data.get("location"))), _known_spelling(db, "site", line(data.get("site"))),
               line(data.get("org")), line(data.get("business_entity")), name, ptype, start, end,
               to_float(data.get("ft_weekly_hours"), 40.0) or 40.0, to_float(data.get("pt_weekly_hours"), 20.0) or 20.0,
               status, is_current)

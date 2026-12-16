@@ -125,23 +125,48 @@ def _kind(kind: str) -> str:
     return kind
 
 
+def stored_scope_key(db: Db, kind: str, scope: str) -> str:
+    """The key a dataset is stored under for this scope (review RC7-5). Scope names match
+    ignoring case and spaces, so "retail|cards|voice" is the same scope as
+    "Retail|Cards|Voice": reads and writes both use the spelling already stored, instead of
+    a save under another spelling creating a second, parallel scope that plans never read.
+    A scope with nothing stored yet keeps the caller's spelling (outer spaces trimmed)."""
+    from .scope import name_key, scope_norm
+
+    scope = scope[:600]
+    if db.one("SELECT 1 AS x FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope)):
+        return scope
+    want = scope_norm(scope)
+    for row in db.all("SELECT scope_key FROM app.datasets WHERE kind=%s ORDER BY updated_at DESC", (_kind(kind),)):
+        if scope_norm(row["scope_key"]) == want:
+            return row["scope_key"]
+    tidy = "|".join(" ".join(p.split()) for p in scope.split("|"))
+    return tidy if name_key(tidy) else scope
+
+
+def _ds_row(db: Db, kind: str, scope: str, cols: str = "rows") -> dict | None:
+    row = db.one(f"SELECT {cols} FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope[:600]))  # nosec B608 - fixed column lists
+    if row is None:
+        key = stored_scope_key(db, kind, scope)
+        if key != scope[:600]:
+            row = db.one(f"SELECT {cols} FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), key))  # nosec B608
+    return row
+
+
 def ds_get(db: Db, kind: str, scope: str = "global") -> list[dict]:
-    row = db.one("SELECT rows FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope[:600]))
+    row = _ds_row(db, kind, scope)
     rows = row["rows"] if row else []
     return rows if isinstance(rows, list) else []
 
 
 def ds_get_obj(db: Db, kind: str, scope: str = "global") -> dict:
-    row = db.one("SELECT rows FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope[:600]))
+    row = _ds_row(db, kind, scope)
     rows = row["rows"] if row else {}
     return rows if isinstance(rows, dict) else {}
 
 
 def ds_meta(db: Db, kind: str, scope: str = "global") -> dict | None:
-    return db.one(
-        "SELECT meta, updated_at, updated_by FROM app.datasets WHERE kind=%s AND scope_key=%s",
-        (_kind(kind), scope[:600]),
-    )
+    return _ds_row(db, kind, scope, "meta, updated_at, updated_by")
 
 
 TENANT_WIDE_WRITE_MSG = ("Only a tenant administrator can change organisation-wide data (shift schedule, headcount, "
@@ -162,11 +187,12 @@ def check_dataset_write(db: Db, kind: str, scope: str) -> None:
 
 
 def ds_put(db: Db, kind: str, scope: str, rows: Any, meta: dict | None = None) -> None:
+    scope = stored_scope_key(db, kind, scope)   # one row per scope, whatever the spelling (RC7-5)
     check_dataset_write(db, kind, scope)
     db.run(
         "INSERT INTO app.datasets (kind, scope_key, rows, meta) VALUES (%s, %s, %s, %s)"
         " ON CONFLICT (tenant_id, kind, scope_key) DO UPDATE SET rows = EXCLUDED.rows, meta = EXCLUDED.meta",
-        (_kind(kind), scope[:600], jsonb(clean(rows)), jsonb(clean(meta or {}))),
+        (_kind(kind), scope, jsonb(clean(rows)), jsonb(clean(meta or {}))),
     )
 
 

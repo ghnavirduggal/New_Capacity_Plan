@@ -195,7 +195,7 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
 def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, loc: str | None = None,
                 db: Db = Depends(get_db)) -> dict:
     plans = list_plans(db, status="current")
-    sel_ba = {x.lower() for x in _list(ba)}
+    sel_ba = name_set(_list(ba))
     in_ba = [p for p in plans if not sel_ba or name_key(p["business_area"]) in sel_ba]
     uniq = lambda ps, k: sorted({p[k] for p in ps if p.get(k)})  # noqa: E731
     channels = sorted({c.strip() for p in in_ba for c in p["channel"].split(",") if c.strip()})

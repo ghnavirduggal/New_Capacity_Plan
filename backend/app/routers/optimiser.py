@@ -29,7 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from ..scope import same_name, scope_norm
+from ..scope import name_key, same_name, scope_norm
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
 from ..calc.lending import lending_group
@@ -225,7 +225,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         existing_starts=[monday(e.start).isoformat() for e in hc["existing"]],
         hire_from_week=(earliest + dt.timedelta(weeks=lead)).isoformat(),
         hire_why_late="recruiting lead time" if limits.recruit_lead_weeks else "training and nesting lead time",
-        blackout_weeks=blackout_weeks, pool=str(plan.get("site") or "").strip().lower() or f"plan:{plan['id']}",
+        blackout_weeks=blackout_weeks, pool=name_key(plan.get("site")) or f"plan:{plan['id']}",
         group=group, locked=_scope_of(plan) in locked or str(plan["plan_name"]).strip().lower() in locked,
         max_lend=_frac(policy.get("max_lend_pct") if policy.get("max_lend_pct") not in (None, "") else s_now.get("max_lend_pct"),
                        DEFAULT_MAX_LEND),

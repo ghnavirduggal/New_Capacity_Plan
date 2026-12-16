@@ -37,7 +37,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from ..scope import name_key
+from ..scope import name_key, row_in_scope
 from ..erlang import MAX_AGENTS, average_speed_of_answer, erlang_a, required_agents, required_agents_a, service_level
 from . import deflection as dfl
 from .cost import CostSeries, plan_cost
@@ -1686,9 +1686,7 @@ class AttritionModel:
         # Weekly % derived from a typed "Planned Attrition HC (#)" (leavers ÷ headcount
         # before that week's attrition), filled in by build_supply (review RB-1).
         self.typed_rates = dict(typed_rates or {})
-        hist = [to_float(pick(a, "attrition_pct", "attr_pct")) for a in ctx.inputs.attrition_weekly]
-        hist = [h for h in hist if h is not None]
-        self.hist_default = (sum(hist[-8:]) / len(hist[-8:]) / 52.0) if hist else None
+        self.hist_default = history_attrition_weekly(ctx.inputs.attrition_weekly)
         self._bands: dict[dt.date, list[Band]] = {}
         self._curves: dict[dt.date | None, dict[dt.date, float]] = {}
         self.today = ctx.today
@@ -2818,23 +2816,38 @@ def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str, how: 
     return {p: (sum(v) if how == "sum" else sum(v) / len(v)) for p, v in acc.items()}
 
 
+def history_attrition_weekly(rows: list[dict]) -> float | None:
+    """Default weekly attrition from uploaded history: the average annual rate of the last 8
+    WEEKS (each week's rows averaged first, so a file with several sub business areas or
+    channels per week does not shorten the window), as a weekly percentage. The loader passes
+    only the plan's own business area's rows (review RB7-1)."""
+    by_week: dict[str, list[float]] = {}
+    for a in rows:
+        v = to_float(pick(a, "attrition_pct", "attr_pct"))
+        if v is not None:
+            by_week.setdefault(str(pick(a, "week", "date") or ""), []).append(v)
+    if not by_week:
+        return None
+    last = [sum(v) / len(v) for _, v in sorted(by_week.items())[-8:]]
+    return sum(last) / len(last) / 52.0
+
+
 def shrinkage_rows_for(plan: dict, channels: list[str], rows: list[dict]) -> list[dict]:
-    """Uploaded weekly shrinkage rows for this plan's BA / SBA / channel.
-    Rows without a sub business area or channel (older uploads) match any."""
-    ba = name_key(plan.get("business_area"))
-    sba = name_key(plan.get("sub_business_area"))
+    """Uploaded weekly shrinkage rows of this plan's business area (app.scope.row_in_scope):
+    the row's business area must be the plan's; a blank or "All" sub business area or channel
+    is business-area-wide. Rows of other business areas, rows naming no business area and
+    business areas that merely contain the plan's name ("Retail" vs "Retail Banking") are
+    never used (review RB7-2)."""
+    variants = {"Back Office": ["Back Office", "BackOffice", "Backoffice", "BO"], "Chat": ["Chat", "MessageUs"],
+                "Outbound": ["Outbound", "OB"]}
+    names = [v for ch in channels for v in variants.get(ch, [ch])]
     out = []
     for row in rows:
-        program = name_key(pick(row, "program", "business_area", "ba"))
-        if program and program not in {ba, sba, f"{ba}|{sba}", "all"} and ba and program not in ba:
-            continue
-        row_sba = name_key(row.get("sub_business_area"))
-        if row_sba and row_sba != "all" and sba and row_sba != sba:
-            continue
-        row_ch = str(row.get("channel") or "").strip()
-        if row_ch and row_ch not in channels:
-            continue
-        out.append(row)
+        program = str(pick(row, "program", "business_area", "ba") or "")
+        ba, _, sba_in_program = program.partition("|")   # "Retail|Cards" names both
+        sba = row.get("sub_business_area") or sba_in_program
+        if row_in_scope(plan, ba, sba, row.get("channel"), None, channels=names):
+            out.append(row)
     return out
 
 

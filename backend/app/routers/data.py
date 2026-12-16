@@ -39,7 +39,7 @@ from ..calc.supply_model import (
 from ..calc.util import canon_channel, monday, pick, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..security import ROLE_PLANNER, Principal, require_role
-from ..scope import same_name
+from ..scope import name_key, same_name
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter()
@@ -304,12 +304,16 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
 
     def in_production(hire: dt.date, when: dt.date, prod: dt.date | None) -> bool:
         return when >= prod if prod else when - hire > pre
-    raw = ds_get(db, "attrition_raw", key) or ds_get(db, "attrition_raw", "global")
+    raw = ds_get(db, "attrition_raw", key)
+    from_org_file = not raw
+    if from_org_file:
+        raw = ds_get(db, "attrition_raw", "global")  # guard: scope-filtered
     # Tenant-wide leaver files: only rows of business areas the caller can read, and of this BA.
     raw, _ = visible_rows(raw, access(db.principal), ("Business Area", "business area", "business_area", "journey"), mask=False)
     for row in raw:
-        row_ba = str(pick(row, "business area", "journey") or "").strip().lower()
-        if ba and row_ba and row_ba != ba.strip().lower():
+        # Data uploaded for a business area is used only for that business area (RB7-1): rows of
+        # the organisation-wide file that name another business area, or none, are skipped.
+        if ba and from_org_file and not same_name(pick(row, "business area", "journey"), ba):
             continue
         end = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
         hire = to_date(pick(row, "hire date", "hire_date", "date of joining", "doj", "joining date", "start date"))
@@ -510,11 +514,20 @@ def _hierarchy(db: Db) -> list[dict]:
 def headcount_options(ba: str | None = None, sba: str | None = None, location: str | None = None,
                       db: Db = Depends(get_db)) -> dict:
     h = _hierarchy(db)
-    low = lambda v: str(v or "").strip().lower()  # noqa: E731
-    in_ba = [r for r in h if not ba or low(r["ba"]) == low(ba)]
-    in_sba = [r for r in in_ba if not sba or low(r["sba"]) == low(sba)]
-    in_loc = [r for r in in_ba if not location or low(r["location"]) == low(location)]
-    uniq = lambda rows, k: sorted({str(r[k]).strip() for r in rows if str(r.get(k) or "").strip()})  # noqa: E731
+    in_ba = [r for r in h if not ba or same_name(r["ba"], ba)]
+    in_sba = [r for r in in_ba if not sba or same_name(r["sba"], sba)]
+    in_loc = [r for r in in_ba if not location or same_name(r["location"], location)]
+
+    def uniq(rows: list[dict], k: str) -> list[str]:
+        """One entry per name (case and spaces ignored, RC7-5): the most used spelling, so the
+        pickers never offer "Retail" and "retail" as two scopes."""
+        counts: dict[str, dict[str, int]] = {}
+        for r in rows:
+            v = " ".join(str(r.get(k) or "").split())
+            if v:
+                counts.setdefault(name_key(v), {}).setdefault(v, 0)
+                counts[name_key(v)][v] += 1
+        return sorted((max(c.items(), key=lambda kv: (kv[1], kv[0]))[0] for c in counts.values()), key=str.casefold)
     channels = uniq(in_sba, "channel") or ["Voice", "Back Office", "Chat", "Outbound", "Blended", "MessageUs"]
     return {
         "business_areas": uniq(h, "ba"),

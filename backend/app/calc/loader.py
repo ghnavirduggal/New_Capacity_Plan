@@ -9,6 +9,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
+from ..scope import row_in_scope, rows_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
@@ -41,7 +42,7 @@ def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
     """Effective-dated settings versions per scope key (sorted by effective date)."""
     # Matched like every scope (app.scope): case and spaces ignored, for location keys too
     # (the old fallback only ran with more than two keys).
-    from ..scope import rows_by_scope
+
 
     return {k: sorted((r for r in (rows or []) if isinstance(r, dict)), key=lambda r: str(r.get("effective_date") or ""))
             for k, rows in zip(keys, rows_by_scope(db, "settings", keys))}
@@ -93,7 +94,7 @@ def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
 
 def _holidays_by_key(db: Db, keys: list[str]) -> list[list]:
     """Holidays per scope key, matched like settings (review RB6-6)."""
-    from ..scope import rows_by_scope
+
 
     return rows_by_scope(db, "holidays", keys)
 
@@ -143,6 +144,32 @@ def scoped_rows(db: Db, kind: str, plan: dict, channel: str | None = None) -> li
     return []
 
 
+def attrition_rows_for(db: Db, plan: dict) -> list[dict]:
+    """Uploaded attrition history of this plan's own business area only (review RB7-1).
+
+    The most specific upload for the plan's scope wins: business area | sub business area |
+    channel | site, then without the site, then the sub business area, then the business area
+    (each channel of a multi-channel plan is tried). Otherwise the organisation-wide upload's
+    rows that name this business area (rows of other business areas, rows naming none and
+    "All" rows are never used). Nothing found: no history, and the plan uses its planned
+    attrition setting."""
+    ba, sba, site = plan.get("business_area", ""), plan.get("sub_business_area", ""), plan.get("site", "")
+    keys: list[str] = []
+    for ch in plan_channels(plan.get("channel")) or [""]:
+        for variant in channel_label_variants(ch) if ch else [""]:
+            if site:
+                keys.append(norm_key(f"{ba}|{sba}|{variant}|{site}"))
+            keys.append(norm_key(f"{ba}|{sba}|{variant}"))
+    keys += [norm_key(f"{ba}|{sba}"), norm_key(ba)]
+    for rows in rows_by_scope(db, "attrition_weekly", list(dict.fromkeys(k for k in keys if k.strip("|")))):
+        if isinstance(rows, list) and rows:
+            return rows
+    channels = [v for ch in plan_channels(plan.get("channel")) for v in channel_label_variants(ch)]
+    return [r for r in ds_get(db, "attrition_weekly", "global")  # guard: scope-filtered
+            if isinstance(r, dict) and row_in_scope(plan, r.get("program"), r.get("sub_business_area"),
+                                                    r.get("channel"), r.get("site"), channels=channels)]
+
+
 def channel_label_variants(channel: str) -> list[str]:
     return {"Back Office": ["Back Office", "BackOffice", "Backoffice", "BO"], "Voice": ["Voice"], "Chat": ["Chat", "MessageUs"],
             "Outbound": ["Outbound", "OB"]}.get(channel, [channel])
@@ -169,24 +196,13 @@ def hiring_actuals_for(db: Db, plan_ids: list[int]) -> list[dict]:
 
 
 def schedule_rows_for(plan: dict, rows: list[dict]) -> list[dict]:
-    """Shift-roster rows that belong to this plan: same business area, sub
-    business area, LOB (channel) and site. A blank column on a row matches any
-    plan, so partially filled rosters still count."""
-    low = lambda v: str(v or "").strip().lower()  # noqa: E731
-    ba, sba, site = low(plan.get("business_area")), low(plan.get("sub_business_area")), low(plan.get("site"))
-    lobs = {low(v) for ch in plan_channels(plan.get("channel")) for v in channel_label_variants(ch)}
-    out = []
-    for r in rows:
-        if low(r.get("Business Area")) not in ("", ba):
-            continue
-        if low(r.get("Sub Business Area")) not in ("", sba):
-            continue
-        if low(r.get("LOB")) and low(r.get("LOB")) not in lobs:
-            continue
-        if site and low(r.get("Site")) not in ("", site):
-            continue
-        out.append(r)
-    return out
+    """Shift-roster rows that belong to this plan (app.scope.row_in_scope): the row must name
+    the plan's business area; a blank sub business area, LOB or site within it matches any
+    plan of that business area. Rows naming no business area belong to no plan (RB7-1 rule)."""
+    lobs = [v for ch in plan_channels(plan.get("channel")) for v in channel_label_variants(ch)]
+    return [r for r in rows if isinstance(r, dict)
+            and row_in_scope(plan, r.get("Business Area"), r.get("Sub Business Area"), r.get("LOB"), r.get("Site"),
+                             channels=lobs)]
 
 
 def cost_config_for(db: Db, plan: dict) -> CostConfig:
@@ -298,7 +314,7 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
             if rows:
                 budget.extend(rows)
                 break
-    attrition = scoped_rows(db, "attrition_weekly", plan) or ds_get(db, "attrition_weekly", "global")
+    attrition = attrition_rows_for(db, plan)
     holidays, open_holidays = holiday_sets(_holidays_by_key(db, keys))
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
@@ -312,7 +328,7 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
                      "_join_date": a["join_date"].isoformat() if a.get("join_date") else None}
             merged.append(c)
         classes = merged
-    schedule = schedule_rows_for(plan, ds_get(db, "roster_long", "global"))
+    schedule = schedule_rows_for(plan, ds_get(db, "roster_long", "global"))  # guard: scope-filtered
     inits = deflection_for(db, plan)
     return PlanInputs(
         plan=plan,
@@ -320,7 +336,7 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         timeseries=timeseries,
         demand_rows=demand,
         budget_rows=budget,
-        shrinkage_weekly=ds_get(db, "shrinkage_weekly", "global"),
+        shrinkage_weekly=ds_get(db, "shrinkage_weekly", "global"),  # guard: scope-filtered (engine.shrinkage_rows_for)
         attrition_weekly=attrition if isinstance(attrition, list) else [],
         roster=emp if isinstance(emp, list) else [],
         schedule=schedule,

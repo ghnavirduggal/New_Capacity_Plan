@@ -18,7 +18,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from .scope import name_key
+from .scope import name_key, scope_norm
 from .access import is_safe_roster_field
 from .calc.util import pick
 
@@ -229,11 +229,11 @@ TENANT_WIDE_UPLOADS = {"shrinkage", "attrition", "headcount", "roster"}
 
 def scope_matches(scope: Any, plan: dict, settings_keys: list[str], entity_type: str = "") -> bool:
     """Does a reference-data change (activity payload scope) feed this plan?"""
-    s = str(scope or "").strip().lower()
+    s = scope_norm(scope)
     if not s:
         # Organisation-wide uploads without a scope feed every plan.
         return entity_type in TENANT_WIDE_UPLOADS
-    keys = {k.lower() for k in settings_keys}
+    keys = {scope_norm(k) for k in settings_keys}
     if s in keys or s == "global":
         return True
     ba = name_key(plan.get("business_area"))
