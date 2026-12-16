@@ -249,8 +249,14 @@ def days_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float], current
         for d in days:
             if work and d not in work:
                 raise GrainEditError(f"{d.isoformat()} is not a working day: rates are set for working days only")
+        if cur_w is None:
+            # A blank week is "not set", not 0 (review RB7-9): the typed day value(s) become
+            # the week's value, as a Month edit of a blank month does (100 seats typed on
+            # Monday read back as 100, not 100 / 5 days = 20).
+            out[w] = _r(sum(edits[d] for d in days) / len(days))
+            continue
         n = len(work) or 7
-        base = cur_w if cur_w is not None else 0.0
+        base = cur_w
         delta = sum(edits[d] - (current_day.get(d) if current_day.get(d) is not None else base) for d in days)
         out[w] = _r(base + delta / n)
     return out

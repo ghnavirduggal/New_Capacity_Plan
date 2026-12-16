@@ -216,3 +216,20 @@ def test_month_level_edit_reports_the_neighbour_month(env):
     r = _cells(c, pid, "fw", "month", ("Overtime Hours (#)", "2027-03-01", 230))
     assert r.status_code == 200, r.text and r.json()["also_changed"] == []
     assert r.json()["also_changed"] == []
+
+
+def test_day_level_typed_into_a_blank_week_reads_back_as_typed(env):
+    # RB7-9: 100 seats typed on Monday of a week with no seats yet were stored as 20
+    # (0 + 100 / 5 days); Month grain stores 100. A blank level is "not set", not 0.
+    c = env.c
+    pid = make_plan(c, name="rb79 day", start="2027-03-01", weeks=4)
+    r = _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-08", 100))
+    assert r.status_code == 200, r.text
+    assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-08"] == 100.0
+    assert _row(c, pid, "day", "seat", "Seats Available (#)")["2027-03-10"] == 100
+    # Two days typed into another blank week: the week takes their average.
+    _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-15", 80), ("Seats Available (#)", "2027-03-16", 100))
+    assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-15"] == 90.0
+    # A week that already has a value keeps the existing rule (moves by change / working days).
+    _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-09", 105))
+    assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-08"] == 101.0
