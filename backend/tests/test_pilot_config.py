@@ -168,3 +168,32 @@ def test_third_party_images_are_patched_builds_and_scanned():
     assert "rm -f /usr/local/bin/gosu" in (images / "postgres" / "Dockerfile").read_text()
     assert "USER postgres" in (images / "postgres" / "Dockerfile").read_text()
     assert "USER 101" in (images / "nginx" / "Dockerfile").read_text()
+
+
+# RA7-2: the Host check cannot stop a client who sets "Host: localhost"; the local stack is
+# safe only because it listens on 127.0.0.1. Keep it that way.
+def test_dev_server_binds_loopback():
+    import json
+
+    pkg = json.loads((ROOT / "frontend" / "package.json").read_text())
+    dev = pkg["scripts"]["dev"]
+    assert "-H 127.0.0.1" in dev or "--hostname 127.0.0.1" in dev, dev
+    readme = (ROOT / "README.md").read_text()
+    for line in readme.splitlines():
+        if "next dev" in line:
+            assert "-H 127.0.0.1" in line or "--hostname 127.0.0.1" in line, line
+
+
+@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.nginx.yml"])
+def test_local_compose_publishes_loopback_only(name):
+    class Loader(yaml.SafeLoader):
+        pass
+
+    # Compose's merge tags (!override, !reset): keep the value they wrap.
+    Loader.add_multi_constructor("!", lambda ld, _tag, node: (
+        ld.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
+        else ld.construct_mapping(node) if isinstance(node, yaml.MappingNode) else ld.construct_scalar(node)))
+    doc = yaml.load((ROOT / name).read_text(), Loader=Loader) or {}  # noqa: S506 - SafeLoader subclass
+    for svc, spec in (doc.get("services") or {}).items():
+        for port in (spec or {}).get("ports") or []:
+            assert str(port).startswith("127.0.0.1:"), f"{name} {svc}: {port}"
