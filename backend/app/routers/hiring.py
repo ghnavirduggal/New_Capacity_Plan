@@ -23,6 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import dq
 from ..calc.loader import hiring_actuals_for
+from ..calc.periods import forward_start
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_RECRUITER, require_role
@@ -104,11 +105,15 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
                 jd = a.get("join_date") or tr_s
                 weekly[monday(jd).isoformat()]["joined"] += joined
     # Remaining hiring need after the classes already planned (gross: per plan).
+    # The weekly chart shows the whole window; the remaining need counts the current week and
+    # later only (RB7-11): a shortfall in a week already gone is no longer a hiring need.
     need_by_plan: dict[int, float] = defaultdict(float)
-    for r in portfolio(db, plans, "week", monday(start), end):
+    first_open = forward_start("week").isoformat()
+    for r in portfolio(db, plans, "week", monday(start), end):  # guard: whole span (chart; need filtered below)
         gap = max(r["required_fte"] - r["supply_fte"], 0.0)
         weekly[r["date"]]["hiring_need"] += gap
-        need_by_plan[r["plan_id"]] = max(need_by_plan[r["plan_id"]], gap)
+        if r["date"] >= first_open:
+            need_by_plan[r["plan_id"]] = max(need_by_plan[r["plan_id"]], gap)
     due = [r for r in rows if r["started"]]
     planned_due = sum(r["planned"] for r in due)
     joined_due = sum(r["joined"] or 0 for r in due)

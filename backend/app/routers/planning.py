@@ -27,12 +27,13 @@ from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..calc import engine, grain_edit
 from ..calc.cache import cached_compute as compute
+from ..calc.periods import forward_start
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import monday, month_start, to_date, to_float
+from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -2201,10 +2202,7 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     # Current and future periods only (review RB5-2): past weeks can no longer be staffed,
     # so they must not add to the shortfall, the hiring saved or the moves (as Monte Carlo,
     # close-the-gap and the optimiser).
-    today = engine.TODAY()
-    floor = {"month": month_start(today), "day": today}.get(grain, monday(today))
-    start = to_date(payload.get("start_date"))
-    start = floor if start is None or start < floor else start
+    start = forward_start(grain, requested=to_date(payload.get("start_date")))
     rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")))
     # The cost optimiser's lending rule (RB5-2): same channel and site, or a named
     # cross-skill group; "cross_site" in the policy lets same-channel teams at other sites lend.
@@ -2222,7 +2220,8 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
     plans = _plans_for(db, payload)
     by_id = {p["id"]: p for p in plans}
     groups: dict[str, dict] = {}
-    for b in _scope_balance(portfolio(db, plans)):
+    # Current and future weeks only (RB7-10): a shortfall that is over is no longer a gap.
+    for b in _scope_balance(portfolio(db, plans, "week", forward_start("week"))):
         val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
         g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
                                     "shortfall_fte": 0.0, "surplus_fte": 0.0})
@@ -2246,7 +2245,10 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
     if basis not in ("required", "supply", "shortfall", "equal"):
         raise HTTPException(422, "basis must be required, supply, shortfall or equal")
     integer = bool(payload.get("integer"))
-    balance = _scope_balance(portfolio(db, list_plans(db, ba=plan["business_area"], status="current") or [plan]))
+    # Split by current and future weeks only (RB7-10): hires must not go to a team that was
+    # short only in weeks already gone.
+    balance = _scope_balance(portfolio(db, list_plans(db, ba=plan["business_area"], status="current") or [plan],
+                                       "week", forward_start("week")))
     key = {"required": "required_fte", "supply": "supply_fte", "shortfall": "shortfall_fte"}.get(basis)
     weights = [(b, 1.0 if basis == "equal" else b[key]) for b in balance]
     total = sum(w for _, w in weights)

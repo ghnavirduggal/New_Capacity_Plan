@@ -18,6 +18,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from ..scope import name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs
+from ..calc.periods import forward_start
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from .hiring import cadence
@@ -89,6 +90,7 @@ def capacity_tab(db: Db, f: dict) -> dict:
     rows = _rows(db, f, ENGINE_GRAIN[grain])
     summary = ops_summary(db, f, rows)
     per_plan: dict[int, dict[str, Any]] = {}
+    first_open = forward_start(ENGINE_GRAIN[grain]).isoformat()
     periods = sorted({r["date"] for r in rows})
     n = max(len(periods), 1)
     for r in rows:
@@ -97,7 +99,8 @@ def capacity_tab(db: Db, f: dict) -> dict:
                                                 "site": r["site"], "plan_type": r["plan_type"], "req": 0.0, "sup": 0.0, "peak_need": 0.0})
         a["req"] += r["required_fte"]
         a["sup"] += r["supply_fte"]
-        a["peak_need"] = max(a["peak_need"], r["required_fte"] - r["supply_fte"])
+        if r["date"] >= first_open:   # a hiring need counts current and future periods only (RB7-10)
+            a["peak_need"] = max(a["peak_need"], r["required_fte"] - r["supply_fte"])
     plans = [{**{k: v for k, v in a.items() if k not in ("req", "sup", "peak_need")}, "avg_required": round(a["req"] / n, 2),
               "avg_supply": round(a["sup"] / n, 2), "avg_over_under": round((a["sup"] - a["req"]) / n, 2),
               "peak_hiring_need": round(max(a["peak_need"], 0.0), 2)} for a in per_plan.values()]

@@ -12,7 +12,8 @@ from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
-from .planning import portfolio, workforce_preview
+from ..calc.periods import forward_start
+from .planning import lending_groups, portfolio, workforce_preview
 
 router = APIRouter()
 
@@ -83,7 +84,7 @@ def _rows(db: Db, f: dict, grain: str = "day") -> list[dict]:
     # Periods are keyed by their start date: include a week/month that
     # starts before the range but overlaps it.
     lo = monday(start) if grain == "week" else (start.replace(day=1) if grain == "month" else start)
-    return portfolio(db, _filtered_plans(db, f), grain, lo, end)
+    return portfolio(db, _filtered_plans(db, f), grain, lo, end)  # guard: whole span (the range the user chose)
 
 
 def _is_items(ch: str) -> bool:
@@ -144,7 +145,13 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     vol_by_period: dict[str, float] = defaultdict(float)
     for r in rows:
         vol_by_period[r["date"]] += r["volume"] or 0.0
-    wf = workforce_preview(rows, {}, len(eng_periods) or None)
+    # Lending is forward-looking and follows the optimiser's rule, as Preview Rebalance does
+    # (RB7-5): current and future periods only, lending only within each team's group.
+    first_open = forward_start(ENGINE_GRAIN[grain]).isoformat()
+    ahead = [r for r in rows if r["date"] >= first_open]
+    ahead_periods = sorted({r["date"] for r in ahead})
+    wf = workforce_preview(ahead, {}, len(ahead_periods) or None,
+                           groups=lending_groups(db, _filtered_plans(db, f), False))
     shortfall = wf["org_hiring"]["estimated_shortfall_fte"]
     surplus = wf["org_hiring"]["estimated_surplus_fte"]
     out = {
