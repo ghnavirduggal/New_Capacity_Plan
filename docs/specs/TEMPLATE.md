@@ -56,6 +56,7 @@ the test that proves it.
 | E11 | **Bad input.** Is every body field tested with the wrong type, null, missing, a very long string and a control character? The fuzzer must see a 4xx, never a 500. (RC6-8, RC6-5) | | |
 | E12 | **Big input.** What are the row, cell, size and time caps? Are uploads over a cap refused with a reason, never truncated? (RA6-1, RC6-2) | | |
 | E13 | **Expensive work.** Can one user, or one key, starve everyone else? What are the per-caller limit and the queue limit? (RA6-3) | | |
+| E13b | **Work before sign-in.** Does anything costly (reading or parsing a body, a file, a calculation) happen before the caller is signed in? Is the cost bounded by structure, not only bytes? (RA7-5) | | |
 | E14 | **Who said it.** Are author and time stamped by the server? Is history append-only? (RA6-2) | | |
 | E15 | **Personal data.** Which columns can viewers see? Is the refusal list tokenised, not exact-match? (RA6-4) | | |
 | E16 | **Exports.** Are CSV files written through `lib/csv.ts` `toCsv`? Are control characters removed from Excel cells? (RA6-5, RA6-7) | | |

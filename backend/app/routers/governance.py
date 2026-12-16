@@ -23,6 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import baselines as bl
+from ..api_route import GuardedRoute
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
 from ..calc.util import to_date, to_float
@@ -33,7 +34,7 @@ from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
 from ..store import clean, get_plan, list_plans, load_table, person, text, user_names
 from .planning import _approval, _can_write_plan, _pid, combine_plan_results
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 admin = require_role(ROLE_ADMIN)
 log = logging.getLogger("capacity.governance")

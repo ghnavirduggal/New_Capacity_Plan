@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..api_route import GuardedRoute
 from ..scope import name_key
 from ..calc import deflection as dfl
 from ..calc import engine
@@ -30,7 +31,7 @@ from ..security import ROLE_PLANNER, require_role
 from ..store import check_dataset_write, ds_put, get_plan, norm_key, text
 from .cost import can_see_costs
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 
 

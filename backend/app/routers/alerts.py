@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from psycopg.types.json import Jsonb
 
+from ..api_route import GuardedRoute
 from ..scope import name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
@@ -32,7 +33,7 @@ from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from .insights import _filtered_plans
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 
 DEFAULTS = {"alert_achievement_pct": 80.0, "alert_shortfall_fte": 5.0, "alert_stale_days": 14.0, "alert_budget_variance_pct": 10.0}
 HORIZON_WEEKS = 12
