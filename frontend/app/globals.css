@@ -5744,6 +5744,13 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 .hub-chip:hover { border-color: var(--primary); }
 .hub-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .hub-hint { margin: 4px 0 0; font-size: 12px; }
+
+/* Plan lower grid: bulk edit (fill a row, CSV in/out, paste). */
+.bulk-edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
+.bulk-edit-hint { font-size: 12px; }
+.bulk-fill { display: grid; gap: 6px; min-width: min(460px, 90vw); }
+.bulk-fill-range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bulk-fill-kinds { border: 0; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
 .hub-upload { position: relative; cursor: pointer; }
 .hub-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .hub-tab { border: 0; background: none; padding: 10px 14px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
@@ -6363,9 +6370,3 @@ html[data-theme="dark"] .defl-errors { color: #fca5a5; }
    CI accessibility check). */
 html[data-theme="dark"] .topbar-user .avatar-fallback { background: #1e3a78 !important; color: #e8efff !important; }
 
-/* Plan lower grid: bulk edit (fill a row, CSV in/out, paste). */
-.bulk-edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }
-.bulk-edit-hint { font-size: 12px; }
-.bulk-fill { display: grid; gap: 6px; min-width: min(460px, 90vw); }
-.bulk-fill-range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.bulk-fill-kinds { border: 0; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
