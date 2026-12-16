@@ -19,10 +19,29 @@ const RANK: Record<string, number> = {
 };
 
 let cached: Promise<Me> | null = null;
+let userCall: Promise<Record<string, any>> | null = null;
+
+/** The signed-in person as /api/user returns it, fetched once per page load and shared by
+ * every component (the plan page used to ask three times as it opened). */
+export function currentUser(): Promise<Record<string, any>> {
+  if (!userCall) {
+    userCall = apiGet<Record<string, any>>("/api/user").catch((err) => {
+      userCall = null;
+      throw err;
+    });
+  }
+  return userCall;
+}
+
+/** After the person changes their own profile (name, photo). */
+export function forgetCurrentUser(): void {
+  userCall = null;
+  cached = null;
+}
 
 function loadMe(): Promise<Me> {
   if (!cached) {
-    cached = apiGet<Partial<Me>>("/api/user")
+    cached = currentUser()
       .then((d) => ({ roles: Array.isArray(d?.roles) ? d.roles : [], is_admin: Boolean(d?.is_admin) }))
       .catch((err) => {
         cached = null;

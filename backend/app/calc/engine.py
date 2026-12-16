@@ -32,6 +32,7 @@ Everything is modelled per **day**, then rolled up:
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import json
 import math
 from dataclasses import dataclass, field
@@ -250,6 +251,7 @@ def default_aht(s: dict, channel: str | None) -> float:
     return to_float(s.get("default_aht_sec"), 300.0) or 300.0
 
 
+@functools.lru_cache(maxsize=65536)
 def period_of(d: dt.date, grain: str) -> str:
     if grain == "day":
         return d.isoformat()
@@ -409,6 +411,17 @@ class Ctx:
                     break
         return out
 
+    def days_in(self, grain: str) -> dict[str, list[dt.date]]:
+        """The plan's days grouped by period at ``grain`` (worked out once per grain: a
+        per-period scan of every day was quadratic at Day grain)."""
+        cache = self.__dict__.setdefault("_days_in", {})
+        if grain not in cache:
+            out: dict[str, list[dt.date]] = {}
+            for d in self.span.days:
+                out.setdefault(period_of(d, grain), []).append(d)
+            cache[grain] = out
+        return cache[grain]
+
     def workdays(self, channel: str | None = None) -> int:
         s = self.settings(self.span.weeks[0])
         key = "bo_workdays_per_week" if (channel or self.channels[0]) == "Back Office" else "workdays_per_week"
@@ -435,8 +448,7 @@ class Ctx:
             return self.paid_hours(period, grain)
         wd = self.workdays()
         if grain == "month":
-            m = dt.date.fromisoformat(period)
-            days = [d for d in self.span.days if month_start(d) == m]
+            days = self.days_in("month").get(period, [])
         else:
             w = dt.date.fromisoformat(period)
             days = [w + dt.timedelta(days=i) for i in range(7)]
@@ -455,8 +467,7 @@ class Ctx:
             # Same definition as a week: one FTE is paid ft_hours / workdays for
             # each working weekday (holidays still paid), so a flat weekly
             # requirement reads the same in every month.
-            m = dt.date.fromisoformat(period)
-            return self.month_paid_hours([d for d in self.span.days if month_start(d) == m])
+            return self.month_paid_hours(self.days_in("month").get(period, []))
         return self.ft_hours
 
     def month_paid_hours(self, days: list[dt.date]) -> float:
@@ -1930,6 +1941,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
     def hi(x: dt.date) -> int:                          # i < hi(x)   <=>  d <= x
         return bisect.bisect_right(days, x)
 
+    groups: dict[tuple, int] = {}
     for row in roster:
         role = _role(row)
         weight = _fte_weight(ctx, row)
@@ -1974,43 +1986,53 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
             weeks = to_float(ctx.settings(prod_s).get("sda_weeks"), 0.0) or 0.0
             if weeks > 0:
                 sda_a, sda_b = pr_a, lo(prod_s + dt.timedelta(weeks=weeks))
+        # Agents with the same phase boundaries, weight and role give exactly the same days:
+        # they are added once with their count (performance pass: a 1,000-agent roster is
+        # mostly a few dozen such groups).
+        key = (start, stop, loa_a, loa_b, is_tl, is_sme, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
+               flat_base, sda_a, sda_b)
+        groups[key] = groups.get(key, 0) + 1
+    for (start, stop, loa_a, loa_b, is_tl, is_sme, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
+         flat_base, sda_a, sda_b), count in groups.items():
+        heads = float(count)          # agents in the group (TL count)
+        wsum = weight * count         # their FTE
         for i in range(start, stop):
             if loa_a <= i < loa_b:
                 continue
             if is_tl:
-                b_tl.vals[i] += 1
+                b_tl.vals[i] += heads
                 b_tl.seen[i] = 1
                 continue
             if is_sme:
-                b_sme.vals[i] += weight
+                b_sme.vals[i] += wsum
                 b_sme.seen[i] = 1
             if tr_a <= i < tr_b and not i >= ne_a:
-                b_train.vals[i] += weight * 1.0
+                b_train.vals[i] += wsum * 1.0
                 b_train.seen[i] = 1
                 continue
             if ne_a <= i < ne_b and not i >= pr_a:
-                b_nest.vals[i] += weight * 1.0
+                b_nest.vals[i] += wsum * 1.0
                 b_nest.seen[i] = 1
-                b_nest_eff.vals[i] += weight * 1.0 * _nesting_productivity(ctx, days[i], ne_s)
+                b_nest_eff.vals[i] += wsum * 1.0 * _nesting_productivity(ctx, days[i], ne_s)
                 b_nest_eff.seen[i] = 1
-                b_hc0.vals[i] += weight
+                b_hc0.vals[i] += wsum
                 b_hc0.seen[i] = 1
                 continue
             if i < today_r:
-                b_act.vals[i] += weight
+                b_act.vals[i] += wsum
                 b_act.seen[i] = 1
             if flat_base:
                 k = surv[i] / flat_base if i >= pr_a else 1.0
             else:
                 k = surv[i]
-            b_prod.vals[i] += weight * k
+            b_prod.vals[i] += wsum * k
             b_prod.seen[i] = 1
-            b_hc0.vals[i] += weight
+            b_hc0.vals[i] += wsum
             b_hc0.seen[i] = 1
             if sda_a <= i < sda_b:
                 loss = 1.0 - _ramp_productivity(ctx, days[i], prod_s, "sda")
                 if loss:
-                    b_sda.vals[i] += weight * k * loss
+                    b_sda.vals[i] += wsum * k * loss
                     b_sda.seen[i] = 1
     for acc, bucket in ((b_tl, sup.tl_count), (b_sme, sup.sme), (b_train, sup.training), (b_nest, sup.nesting),
                         (b_nest_eff, sup.nesting_eff), (b_hc0, sup.hc_no_attr), (b_act, sup.actual_hc),
@@ -2633,14 +2655,14 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         fw["Total Demand Hours (#)"] = tot_h
         planned_shr: dict[str, float] = {}
         for p in ids:
-            ds = [d for d in ctx.span.days if period_of(d, grain) == p]
+            ds = ctx.days_in(grain).get(p, [])
             planned_shr[p] = sum(ctx.shrink(d) for d in ds) / len(ds) * 100 if ds else 0.0
         fw["Planned Shrinkage %"] = planned_shr
         fw["Implied Shrinkage %"] = {p: ((1 - prod_h[p] / tot_h[p]) * 100 if tot_h[p] else None) for p in ids}
     fw_spec = list(FW_SPEC.get(ptype, FW_SPEC["Volume Based"]))
     if bq:
-        last_day = {p: max(d for d in ctx.span.days if period_of(d, grain) == p) for p in ids}
-        first_day = {p: min(d for d in ctx.span.days if period_of(d, grain) == p) for p in ids}
+        last_day = {p: max(ctx.days_in(grain)[p]) for p in ids}
+        first_day = {p: min(ctx.days_in(grain)[p]) for p in ids}
         fw["Backlog (Items)"] = {p: bq.closing[last_day[p]] for p in ids}
         if _plan_option(ctx.plan, "fw_lower_options", "queue"):
             arrivals = _sum(bq.arrivals, ids, grain)
@@ -3015,8 +3037,9 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
     planned: dict[str, float] = {}
     leave: dict[str, float] = {}
     training: dict[str, float] = {}
+    days_of = ctx.days_in(grain)
     for p in ids:
-        ds = [d for d in ctx.span.days if period_of(d, grain) == p]
+        ds = days_of.get(p, [])
         planned[p] = (sum(ctx.shrink(d) for d in ds) / len(ds) * 100.0) if ds else 0.0
         cals = [ctx.calendar(d) or (0.0, 0.0) for d in ds]
         leave[p] = (sum(c[0] for c in cals) / len(ds) * 100.0) if ds else 0.0

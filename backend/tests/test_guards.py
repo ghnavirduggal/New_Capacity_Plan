@@ -129,3 +129,13 @@ def test_capacity_errors_are_not_swallowed_as_broken_plans():
                 bad.append(f"routers/{path.name}:{n + 1}")
     assert not bad, ("Re-raise calc.cache.Busy / TooMany before 'except Exception' around a calculation: a busy "
                      "server is not a broken plan (RC7-4):\n" + "\n".join(bad))
+
+
+def test_days_are_grouped_by_period_once():
+    """Performance pass: scanning every day of the plan once per period was quadratic (a
+    3-year plan at Day grain did ~1.2 million comparisons per table). Group the days once
+    with Ctx.days_in(grain) instead."""
+    pat = re.compile(r"for d in (?:ctx|self)\.span\.days if (?:period_of\(d, \w+\)|month_start\(d\)) ==")
+    bad = [f"{p.relative_to(APP)}:{i}" for p in APP.rglob("*.py")
+           for i, line in enumerate(p.read_text().splitlines(), 1) if pat.search(line)]
+    assert not bad, bad

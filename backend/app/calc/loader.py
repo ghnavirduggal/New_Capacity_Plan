@@ -14,7 +14,7 @@ from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
-from .util import channel_kind, plan_channels, to_date
+from .util import channel_kind, plain_copy, plan_channels, to_date
 
 # ---------------------------------------------------------------------------
 # Settings (scope + effective-dated)
@@ -279,8 +279,13 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         memo = db._inputs_memo = {}
     if key not in memo:
         memo[key] = _load_inputs(db, plan, with_cost)
-    inputs = copy.deepcopy(memo[key])
-    return dataclasses.replace(inputs, plan=plan) if dataclasses.is_dataclass(inputs) else inputs
+    cached = memo[key]
+    if dataclasses.is_dataclass(cached):
+        fields = {f.name: plain_copy(getattr(cached, f.name)) for f in dataclasses.fields(cached) if f.name != "plan"}
+        return dataclasses.replace(cached, plan=plan, **fields)
+    return copy.deepcopy(cached)
+
+
 
 
 _MEMO_FIELDS = ("id", "updated_at", "status", "plan_type", "business_area", "sub_business_area", "channel",

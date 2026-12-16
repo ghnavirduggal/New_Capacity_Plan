@@ -39,6 +39,9 @@ export default function PlanDeflectionCard({ planId, refreshKey }: { planId: num
 
   useEffect(() => {
     if (!planId) return;
+    // refreshKey is the plan's summary rows: wait for the calculation instead of asking
+    // once before it and once after.
+    if (Array.isArray(refreshKey) && !refreshKey.length) return;
     let live = true;
     apiGet<Summary>(`/api/planning/plan/deflection?plan_id=${planId}`)
       .then((res) => { if (live) setData(res); })

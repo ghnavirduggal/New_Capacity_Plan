@@ -22,6 +22,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
+import { currentUser as fetchCurrentUser } from "../../lib/me";
 import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
 import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
@@ -614,14 +615,6 @@ function addWeeksToDate(value: string, weeks: number) {
   return addDaysIso(value, Math.max(0, Number(weeks || 0)) * 7);
 }
 
-function tableSuffix(grain: string, intervalDate?: string) {
-  if (grain === "week") return "";
-  if (grain === "interval") {
-    const stamp = intervalDate || "";
-    return stamp ? `_interval_${stamp}` : "_interval";
-  }
-  return `_${grain}`;
-}
 
 function toIsoDate(value?: Date | null) {
   // Dates here are local midnights (toDate, getYesterdayDate): read them with local getters.
@@ -963,7 +956,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [currentUser, setCurrentUser] = useState<{ key?: string; name?: string; email?: string; brid?: string } | null>(null);
   useEffect(() => {
     let active = true;
-    apiGet<{ key?: string; name?: string; email?: string; brid?: string }>("/api/user")
+    fetchCurrentUser()
       .then((u) => {
         if (active) setCurrentUser(u ?? null);
       })
@@ -1421,17 +1414,29 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [planId]);
 
+  const lastGridGrainRef = useRef("");
   const loadTablesForGrain = useCallback(
     async (targetGrain: string, targetInterval?: string) => {
       if (!planId) return;
       const reqId = tablesReqRef.current + 1;
       tablesReqRef.current = reqId;
       const startedAt = Date.now();
-      const suffix = tableSuffix(targetGrain, targetInterval);
+      // Only the lists the calculation does not return (roster, uploaded files, notes): the
+      // grids and the summary come from the calculation itself, which runs alongside. Loading
+      // their stored copies as well sent ~10 extra requests that queued in front of it
+      // (performance pass). A grain change clears the previous grain's grids at once.
+      if (lastGridGrainRef.current !== `${targetGrain}|${targetInterval ?? ""}`) {
+        lastGridGrainRef.current = `${targetGrain}|${targetInterval ?? ""}`;
+        setTables((prev) => {
+          const cleared = { ...prev };
+          PERSIST_TABLE_KEYS.forEach((t) => { if (!NON_GRAIN_TABLES.has(t)) cleared[t] = []; });
+          return cleared;
+        });
+      }
       const entries = await Promise.all(
-        PERSIST_TABLE_KEYS.map(async (table) => {
+        PERSIST_TABLE_KEYS.filter((t) => NON_GRAIN_TABLES.has(t)).map(async (table) => {
           try {
-            const effectiveName = NON_GRAIN_TABLES.has(table) ? table : `${table}${suffix}`;
+            const effectiveName = table;
             const res = await apiGet<{ rows?: Array<Record<string, any>>; version?: string }>(
               `/api/planning/plan/table?plan_id=${planId}&name=${effectiveName}`
             );
@@ -1449,7 +1454,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       });
       if (tablesReqRef.current === reqId) {
         setTables((prev) => {
-          const merged = { ...next };
+          const merged = { ...prev, ...next };
           // Locally edited after this load started (e.g. a bulk upload while the
           // reload was in flight): keep what is on screen.
           for (const name of ["emp", "bulk_files", "notes"]) {
@@ -1479,18 +1484,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           }
           return merged;
         });
-      }
-      try {
-        const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
-          `/api/planning/plan/table?plan_id=${planId}&name=upper${suffix}`
-        );
-        if (tablesReqRef.current === reqId) {
-          setUpperRows(res.rows ?? []);
-        }
-      } catch {
-        if (tablesReqRef.current === reqId) {
-          setUpperRows([]);
-        }
       }
     },
     [planId]

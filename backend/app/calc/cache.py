@@ -30,7 +30,6 @@ and stalled every tenant's requests): one caller may have at most ``CALC_PER_CAL
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import hashlib
 import json
@@ -42,6 +41,7 @@ from contextlib import contextmanager
 from typing import Any
 
 from . import engine
+from .util import plain_copy
 
 def _env_num(name: str, default: float, low: float) -> float:
     try:
@@ -189,7 +189,7 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
         if leader:
             event = _inflight[key] = threading.Event()
     if hit is not None:
-        return copy.deepcopy(hit)
+        return plain_copy(hit)
     if not leader:
         # Someone is computing this exact result: wait for it rather than repeat the work. The
         # wait uses no worker and so takes none of the caller's calculation share (review RC7-4:
@@ -200,7 +200,7 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
         hit = _lookup(key)
         if hit is not None:
             stats["shared"] += 1
-            return copy.deepcopy(hit)
+            return plain_copy(hit)
         # The leader failed or is slow: compute it here, as any other calculation.
     try:
         with _admitted():
@@ -218,7 +218,7 @@ def _miss(key: str, inputs: engine.PlanInputs, grain: str, whatif: dict | None, 
     stats["misses"] += 1
     try:
         result = _run(inputs, grain, whatif, interval_date)
-        _put(key, copy.deepcopy(result))
+        _put(key, plain_copy(result))
         return result
     finally:
         if leader:

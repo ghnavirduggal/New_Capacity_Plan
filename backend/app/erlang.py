@@ -30,6 +30,7 @@ def traffic_intensity(calls: float, aht_seconds: float, interval_seconds: float)
     return calls * aht_seconds / interval_seconds
 
 
+@lru_cache(maxsize=65536)
 def erlang_c(agents: int, traffic: float) -> float:
     """Probability that an arriving contact has to wait.
 
