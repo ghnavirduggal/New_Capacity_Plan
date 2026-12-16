@@ -499,6 +499,8 @@ class Demand:
     fw_day: dict[str, dict[dt.date, float]] = field(default_factory=dict)  # summed metrics
     fw_avg: dict[str, dict[dt.date, tuple[float, float]]] = field(default_factory=dict)  # weighted avgs (sum v*w, sum w)
     interval: dict[dt.date, dict[str, dict[str, float]]] = field(default_factory=dict)   # day -> hh:mm -> metrics
+    ivl_minutes: dict[dt.date, int] = field(default_factory=dict)        # day -> interval length of its data (RB7-14)
+    warnings: list[str] = field(default_factory=list)
     grain_in: str = ""
     # Back Office queue inputs
     bo_model: str = "linear"
@@ -1008,6 +1010,31 @@ def _merge_shift_rows(ctx: Ctx, rows: list[dict], shift: dict[tuple[dt.date, str
     return out
 
 
+INTERVAL_LENGTHS = (5, 10, 15, 30, 60)
+
+
+def interval_spacing(rows: list[tuple]) -> dict[dt.date, int]:
+    """The interval length of each day's interval rows, from their own spacing (review RB7-14):
+    the smallest gap between consecutive interval starts, when it is one of 5, 10, 15, 30 or 60
+    minutes. A day with a single row, or an irregular gap, has no entry (Settings apply).
+    15-minute rows used to be sized as if each held 30 minutes of calls (+14 % FTE)."""
+    starts: dict[dt.date, set[int]] = {}
+    for d, ivl, _row, grain in rows:
+        if grain == "interval" and ivl and ":" in str(ivl):
+            h, m = str(ivl).split(":", 1)[:2]
+            try:
+                starts.setdefault(d, set()).add(int(h) * 60 + int(m[:2]))
+            except ValueError:
+                continue
+    out: dict[dt.date, int] = {}
+    for d, mins in starts.items():
+        ordered = sorted(mins)
+        gaps = [b - a for a, b in zip(ordered, ordered[1:]) if b > a]
+        if gaps and min(gaps) in INTERVAL_LENGTHS:
+            out[d] = min(gaps)
+    return out
+
+
 def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     span_days = set(ctx.span.days)
     s_plan = ctx.settings(ctx.span.days[0])
@@ -1035,6 +1062,16 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
             if which == "forecast" and channel in ctx.shift_targets:
                 _g, rows = _rows_by_grain(_merge_shift_rows(ctx, raw_rows, _shift_in_volumes(ctx, channel), channel))
             track = which == "forecast" and ctx.defl_active
+            spacing = interval_spacing(rows)
+            if which == "forecast":
+                dem.ivl_minutes.update(spacing)
+                setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)
+                seen = sorted({m for m in spacing.values() if m != setting})
+                if seen:
+                    msg = (f"{channel} interval data is every {', '.join(map(str, seen))} minutes; Settings say {setting}. "
+                           "The data's own spacing is used.")
+                    if msg not in dem.warnings:
+                        dem.warnings.append(msg)
             for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
                 vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
@@ -1074,7 +1111,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     vol, aht = vol * vm(start), aht * am(start)
                     if start not in span_days:
                         continue
-                    ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+                    ivl_min = spacing.get(start) or int(to_float(s.get("interval_minutes"), 30) or 30)
                     eff_aht = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
                     if kind == "ob":
                         occ = frac(s.get("util_ob"), 0.85)
@@ -1091,9 +1128,13 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     else:
                         res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
                     hours = res.agents * ivl_min / 60.0
+                    dial_agents = 0.0
                     if kind == "ob":
                         dial_h = vol * (1 - cr) * attempt_sec / 3600.0 / max(occ, 0.05)
                         hours += dial_h
+                        # Agents busy dialling unconnected attempts in this interval (review RB7-13:
+                        # the day and week views counted them, the interval grid did not).
+                        dial_agents = dial_h / (ivl_min / 60.0)
                         if which == "forecast" and start in span_days:
                             dem.add(dem.ob_dial_hours, start, dial_h)
                     if which == "forecast":
@@ -1103,8 +1144,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             slot["Gross Forecast Volume"] = slot.get("Gross Forecast Volume", 0.0) + gross_ivl
                             slot["Deflected Volume (#)"] = slot.get("Deflected Volume (#)", 0.0) + gross_ivl - vol
                         slot["Forecast AHT/SUT"] = aht
-                        slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + res.agents
-                        slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + res.agents / (1 - shr)
+                        slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + res.agents + dial_agents
+                        slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + (res.agents + dial_agents) / (1 - shr)
+                        if dial_agents:
+                            slot["_dial_agents"] = slot.get("_dial_agents", 0.0) + dial_agents
                         slot["Occupancy"] = res.occupancy * 100
                         slot["SL at Required Staffing"] = res.service_level * 100
                         # Kept for the SL at scheduled staffing (interval view); not shown.
@@ -2709,7 +2752,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
-                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings()},
+                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings},
     }
     queue = _queue_model_meta(ctx)
     if queue:
@@ -3096,7 +3139,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         if p not in wsum:
             continue
         s = ctx.settings(d)
-        ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+        ivl_min = dem.ivl_minutes.get(d) or int(to_float(s.get("interval_minutes"), 30) or 30)
         if kind == "ob":
             target = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
             sl_sec = OB_ANSWER_SECONDS
@@ -3108,11 +3151,13 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         points: list[tuple[float, float, float, float, float]] = []
         slots = {i: v for i, v in (dem.interval.get(d) or {}).items() if v.get("_traffic")}
         if slots:
-            req = sum(v.get("Agents Required (#)", 0.0) for v in slots.values())
-            for v in slots.values():
-                agents = agent_h.get(d, 0.0) * (v.get("Agents Required (#)", 0.0) / req if req else 0.0) / (ivl_min / 60.0)
+            # Agents answering contacts: dialling agents (outbound) are already out of agent_h.
+            answering = {i: max(v.get("Agents Required (#)", 0.0) - v.get("_dial_agents", 0.0), 0.0) for i, v in slots.items()}
+            req = sum(answering.values())
+            for i, v in slots.items():
+                agents = agent_h.get(d, 0.0) * (answering[i] / req if req else 0.0) / (ivl_min / 60.0)
                 contacts = v["_traffic"] * ivl_min * 60.0 / v["_aht"]
-                points.append((contacts, agents, v["_traffic"], v["_aht"], v.get("Agents Required (#)", 0.0)))
+                points.append((contacts, agents, v["_traffic"], v["_aht"], answering[i]))
             sl_sec = next(iter(slots.values())).get("_sl_seconds", sl_sec)
         else:
             vol = fc.get(d, 0.0)
@@ -3163,7 +3208,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     s = ctx.settings(day)
-    ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+    ivl_min = dem.ivl_minutes.get(day) or int(to_float(s.get("interval_minutes"), 30) or 30)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
     slots = dem.interval.get(day, {})
     # Scheduled agents per interval from the shift roster, if one is loaded.
@@ -3199,7 +3244,9 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
                                         prod_req, gross_dem, dem)
         if scheduled is not None:
             up["Projected Service Level"] = {
-                i: _erlang_at(scheduled.get(i, 0.0) * (1 - shr), v["_traffic"], v["_aht"], v["_sl_seconds"])[0] * 100
+                # Outbound: agents dialling unconnected attempts cannot answer connected ones (RB7-13).
+                i: _erlang_at(max(scheduled.get(i, 0.0) * (1 - shr) - v.get("_dial_agents", 0.0), 0.0), v["_traffic"], v["_aht"],
+                              v["_sl_seconds"])[0] * 100
                 for i, v in slots.items() if "_traffic" in v and "_patience" not in v}
         if erlang_a_on:
             # Erlang A: the abandon rate at the required staffing, and (with a schedule) the
