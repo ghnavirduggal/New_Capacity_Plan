@@ -79,17 +79,22 @@ def test_requests_without_a_caller_are_not_capped(fresh, monkeypatch):
         assert len([f.result() for f in fs]) == 4
 
 
-def test_waiting_for_an_identical_result_counts_and_a_refused_leader_lets_go(fresh, monkeypatch):
+def test_waiting_for_an_identical_result_is_free_and_a_refused_leader_lets_go(fresh, monkeypatch):
     gate = threading.Event()
     monkeypatch.setattr(engine, "compute", _slow(gate))
     monkeypatch.setattr(cache, "_caller", lambda: "t|iss|alice")
-    with ThreadPoolExecutor(2) as ex:
+    with ThreadPoolExecutor(3) as ex:
         fs = [ex.submit(cache.cached_compute, n) for n in "AB"]
         time.sleep(0.2)
+        # Waiting for A's result runs nothing, so it uses none of alice's share (review RC7-4:
+        # it used to, and alert bells waiting on the same plans locked her out of opening a plan).
+        waiter = ex.submit(cache.cached_compute, "A")
+        time.sleep(0.2)
         with pytest.raises(cache.TooMany):
-            cache.cached_compute("A")                    # would wait on A: still counted
+            cache.cached_compute("C")                    # a third calculation of her own still is not
         gate.set()
         [f.result() for f in fs]
+        assert waiter.result() is not None and cache.stats["shared"] >= 1
     with pytest.raises(cache.TooMany):
         # A leader refused at admission must not leave its key in flight for others.
         monkeypatch.setattr(cache, "PER_CALLER", 0)
@@ -108,7 +113,7 @@ def test_one_user_flooding_computes_does_not_stall_others(env, monkeypatch):
     cache.clear()
     with ThreadPoolExecutor(12) as ex:
         flood = [ex.submit(env.c.post, "/api/planning/plan/detail/compute", headers=PLANNER,
-                           json={"plan_id": env.pid, "grain": "week", "persist": False, "whatif": {"volume_pct": i + 1}})
+                           json={"plan_id": env.pid, "grain": "week", "persist": False, "whatif": {"vol_delta": i + 1}})
                  for i in range(10)]
         time.sleep(0.5)
         started = time.perf_counter()

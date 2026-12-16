@@ -190,6 +190,18 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
             event = _inflight[key] = threading.Event()
     if hit is not None:
         return copy.deepcopy(hit)
+    if not leader:
+        # Someone is computing this exact result: wait for it rather than repeat the work. The
+        # wait uses no worker and so takes none of the caller's calculation share (review RC7-4:
+        # three alert bells waiting on the same plans used up a user's share, and opening a plan
+        # was refused with "You already have calculations running").
+        _release_connection()
+        event.wait(WAIT_SECONDS)
+        hit = _lookup(key)
+        if hit is not None:
+            stats["shared"] += 1
+            return copy.deepcopy(hit)
+        # The leader failed or is slow: compute it here, as any other calculation.
     try:
         with _admitted():
             return _miss(key, inputs, grain, whatif, interval_date, leader, event)
@@ -203,14 +215,6 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
 
 def _miss(key: str, inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None,
           leader: bool, event: threading.Event) -> dict:
-    if not leader:
-        # Someone is computing this exact result: wait for it rather than repeat the work.
-        _release_connection()
-        event.wait(WAIT_SECONDS)
-        hit = _lookup(key)
-        if hit is not None:
-            stats["shared"] += 1
-            return copy.deepcopy(hit)
     stats["misses"] += 1
     try:
         result = _run(inputs, grain, whatif, interval_date)

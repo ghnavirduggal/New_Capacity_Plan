@@ -27,7 +27,7 @@ from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
-from ..calc.cache import cached_compute as compute
+from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.periods import forward_start
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
@@ -1807,6 +1807,8 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
     for p in plans:
         try:
             res = compute(load_inputs(db, p), grain)
+        except (Busy, TooMany):
+            raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
         except Exception:  # a broken plan must not take the dashboard down
             log.warning("portfolio: plan %s could not be computed", p.get("id"), exc_info=True)
             continue

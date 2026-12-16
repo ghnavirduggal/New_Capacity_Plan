@@ -41,6 +41,7 @@ from ..db import Db, get_db, session
 from ..history import row_changes
 from ..security import ROLE_PLANNER, ROLE_VIEWER, Principal, require_role
 from ..store import get_plan, list_plans, load_table, save_table, text
+from ..calc.cache import Busy, TooMany
 from .cost import can_see_costs
 from .planning import (_actor_name, _apply_overrides, _approval, _can_write_plan, _hiring_context, _next_class_ref,
                        _reopen_if_signed_off, _solve_hiring_plan)
@@ -321,7 +322,7 @@ def _load(db: Db, q: dict, today: dt.date) -> dict:
     for p in sorted(plans, key=lambda x: (x["plan_name"], x["id"])):
         try:
             m, meta = _plan_model(db, p, q["coverage"], q["policy"], today, q["cross_site"])
-        except HTTPException:
+        except (HTTPException, Busy, TooMany):
             raise
         except Exception:  # a broken plan must not take the optimiser down
             log.warning("optimiser: plan %s could not be prepared", p.get("id"), exc_info=True)

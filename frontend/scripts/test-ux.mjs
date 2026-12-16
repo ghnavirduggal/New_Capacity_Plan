@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { addEdits, changedCells, countEdits, saveBodies } from "../lib/grid-edits.ts";
 import { driftTicks, isFlat } from "../lib/drift.ts";
 import { plainErrorText } from "../lib/error-text.ts";
+import { singleFlight } from "../lib/single-flight.ts";
+import { retryWhenBusy } from "../lib/busy-retry.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -124,4 +126,30 @@ test("an HTML error page from a proxy never reaches the toast (RC7-1)", () => {
   assert.equal(plainErrorText(500, "<html>boom</html>", "POST /api/x failed (500)"), "POST /api/x failed (500)");
   assert.equal(plainErrorText(400, "Bad request: missing plan_id", "x"), "Bad request: missing plan_id");   // short plain text kept
   assert.equal(plainErrorText(500, "", "POST /api/x failed (500)"), "POST /api/x failed (500)");
+});
+
+
+test("three bells mounting at once send one alert request (RC7-4)", async () => {
+  let calls = 0;
+  let release;
+  const run = () => { calls += 1; return new Promise((r) => { release = r; }); };
+  const a = singleFlight("bell", run), b = singleFlight("bell", run), c = singleFlight("bell", run);
+  assert.equal(calls, 1);
+  release({ count: 4 });
+  assert.deepEqual(await Promise.all([a, b, c]), [{ count: 4 }, { count: 4 }, { count: 4 }]);
+  await singleFlight("bell", async () => { calls += 1; return {}; });   // after it settles, a new request
+  assert.equal(calls, 2);
+});
+
+
+test("a busy server is retried, other errors are not (RC7-4)", async () => {
+  const noSleep = async () => {};
+  let n = 0;
+  const flaky = async () => { n += 1; if (n < 3) throw Object.assign(new Error("busy"), { status: n === 1 ? 429 : 503 }); return "ok"; };
+  assert.equal(await retryWhenBusy(flaky, [1, 1], noSleep), "ok");
+  assert.equal(n, 3);
+  let m = 0;
+  await assert.rejects(retryWhenBusy(async () => { m += 1; throw Object.assign(new Error("no"), { status: 422 }); }, [1, 1], noSleep));
+  assert.equal(m, 1);                                       // a real error is shown at once
+  await assert.rejects(retryWhenBusy(async () => { throw Object.assign(new Error("busy"), { status: 503 }); }, [1], noSleep));
 });

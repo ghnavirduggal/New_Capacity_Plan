@@ -14,6 +14,8 @@ helper to use instead.
   exact key, outside the save/list endpoints listed here.
 * Every Settings form field the page range-checks has a rule in the API's table, so the
   form and the API agree (RC6-5).
+* A loop that skips a "broken" plan does not skip a busy server: Busy / TooMany are re-raised,
+  never swallowed by "except Exception" (RC7-4: the bell said "no alerts").
 * Forward-looking numbers count the current period and later (calc.periods.forward_start,
   RB7-10/11): a portfolio() call either starts there or is marked "# guard: whole span".
 """
@@ -111,3 +113,19 @@ def test_forward_numbers_start_at_the_current_period():
             bad.append(f"{path.relative_to(APP).as_posix()}:{n + 1}: {line.strip()[:120]}")
     assert not bad, ("A number about what still has to happen must count the current period and later only "
                      "(calc.periods.forward_start); mark a call that shows a chosen range '# guard: whole span':\n" + "\n".join(bad))
+
+
+def test_capacity_errors_are_not_swallowed_as_broken_plans():
+    bad = []
+    for path in sorted((APP / "routers").glob("*.py")):
+        lines = path.read_text().splitlines()
+        for n, line in enumerate(lines):
+            if not re.match(r"\s*except Exception", line):
+                continue
+            body = "\n".join(lines[max(0, n - 8):n])
+            if "compute(" not in body and "_plan_model(" not in body:
+                continue
+            if not re.search(r"except \(?[^)\n]*\bBusy\b[^)\n]*TooMany", body):
+                bad.append(f"routers/{path.name}:{n + 1}")
+    assert not bad, ("Re-raise calc.cache.Busy / TooMany before 'except Exception' around a calculation: a busy "
+                     "server is not a broken plan (RC7-4):\n" + "\n".join(bad))

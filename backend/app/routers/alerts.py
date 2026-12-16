@@ -31,6 +31,7 @@ from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
+from ..calc.cache import Busy, TooMany
 from .insights import _filtered_plans
 
 router = APIRouter(route_class=GuardedRoute)
@@ -95,6 +96,11 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
                                  f" (older than {t['alert_stale_days']:g} days)", shr_to or "never"))
         try:
             res = compute(load_inputs(db, p), "week")
+        except (Busy, TooMany):
+            # Not "no alerts": the calculation did not run. Let the caller see 503/429 (with
+            # Retry-After) so the bell keeps its last answer and tries again (review RC7-4: a busy
+            # server used to make the bell report 0 alerts for 5 minutes).
+            raise
         except Exception:  # noqa: BLE001 - a broken plan must not hide the other alerts
             continue
         req, sup = _row(res["upper"], *REQ), _row(res["upper"], "Projected Supply HC")
