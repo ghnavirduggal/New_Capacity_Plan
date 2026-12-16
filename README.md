@@ -70,7 +70,7 @@ outside `APP_ENV=development`) and point a second web app at it:
 ```bash
 cd backend
 APP_ENV=development AUTH_DISABLED=true DEV_USER=second-admin TENANT_KEY=default DATABASE_URL="host=localhost dbname=capacity user=capacity_app password=devonly" .venv/bin/uvicorn app.main:create_app --factory --port 8001
-cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -p 3001
+cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -H 127.0.0.1 -p 3001
 ```
 
 Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
@@ -229,9 +229,13 @@ client address, and do not let clients reach the web server around it.
 ### Pilot deployment
 
 `docker-compose.yml` on its own is the **local** stack: sign-in is disabled (every visitor is a tenant
-admin), its passwords are fixed, and it answers on 127.0.0.1 only. Its web server also refuses any
-request whose host is not `localhost`, and the API refuses to start with `AUTH_DISABLED=true` next to
-an `OIDC_ISSUER`, so it cannot be half-configured. For a pilot on a host name, add the override:
+admin), its passwords are fixed, and it answers on 127.0.0.1 only because that is the only address it
+listens on: the `127.0.0.1:` port bindings in `docker-compose.yml` (and `npm run dev`, which listens on
+127.0.0.1) are the security boundary, so never change them to publish the local stack. Its web server
+also refuses requests whose Host header is not `localhost`; that stops a web page in your browser from
+reaching it (DNS rebinding), but anyone who can connect can send any Host header, so it is not a
+network control. The API refuses to start with `AUTH_DISABLED=true` next to an `OIDC_ISSUER`, so it
+cannot be half-configured. For a pilot on a host name, add the override:
 
 ```bash
 cp deploy/pilot.env.example .env   # fill in every value; never commit .env

@@ -67,8 +67,10 @@ export function limitBody(body: ReadableStream<Uint8Array>, limit: number, onToo
 /**
  * True when the Host header names this machine (localhost, 127.x, ::1). A build with
  * sign-in disabled (NEXT_PUBLIC_AUTH_DISABLED=true) makes every visitor a tenant admin,
- * so it only answers requests addressed to the local machine: published on a network
- * by mistake, it refuses everyone else (review RA6-8).
+ * so it only answers requests addressed to the local machine (review RA6-8). This stops a
+ * browser from being pointed at it from a web page (DNS rebinding); it does NOT stop
+ * someone who can connect, because they choose the Host header (review RA7-2). The real
+ * boundary is that such a build only listens on 127.0.0.1 (npm run dev, compose ports).
  */
 export function isLoopbackHost(host: string | null | undefined): boolean {
   let h = String(host ?? "").trim().toLowerCase();
