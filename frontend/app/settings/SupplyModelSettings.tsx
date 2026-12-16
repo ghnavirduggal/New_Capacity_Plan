@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import BarChart from "../_components/BarChart";
 import LineChart from "../_components/LineChart";
 import { apiGet, apiPost } from "../../lib/api";
@@ -102,6 +102,8 @@ type Props = {
   scopePayload: Record<string, any>;
   workdaysPerWeek: number;
   readOnly?: boolean;
+  /** "set here / Use inherited / from …" marker for a settings key (RC7-6). */
+  marker?: (key: string) => ReactNode;
 };
 
 function RangeTable({
@@ -174,7 +176,7 @@ function RangeTable({
   );
 }
 
-export default function SupplyModelSettings({ value, onChange, scopePayload, workdaysPerWeek, readOnly }: Props) {
+export default function SupplyModelSettings({ value, onChange, scopePayload, workdaysPerWeek, readOnly, marker }: Props) {
   const set = (key: string, v: any) => onChange({ ...value, [key]: v });
   const bands: Band[] = (value.tenure_attrition_bands as Band[] | undefined) ?? [];
   const bandsOn = bands.length > 0;
@@ -262,6 +264,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
         production start. Losses in training and nesting are the Throughput Train / Nest % (Supply planning), so they are not counted twice. Without bands
         the flat <em>Planned attrition (annualised %)</em> above is used, so existing plans do not change.
       </p>
+      <div className="forecast-muted" style={{ fontSize: 12 }}>Tenure bands{marker?.("tenure_attrition_bands")}</div>
       <div className="seg" role="group" aria-label="Attrition model">
         <button type="button" className={!bandsOn ? "active" : ""} aria-pressed={!bandsOn} disabled={readOnly}
           onClick={() => set("tenure_attrition_bands", [])}>Flat rate</button>
@@ -381,13 +384,13 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
           ["hiring_recruiting_lead_weeks", "Recruiting lead time (weeks from requisition to class start)", 1]
         ] as Array<[string, string, number]>).map(([key, label, step]) => (
           <div key={key}>
-            <label className="label" htmlFor={`sup-${key}`}>{label}</label>
+            <label className="label" htmlFor={`sup-${key}`}>{label}{marker?.(key)}</label>
             <input id={`sup-${key}`} className="input" type="number" min={0} step={step} placeholder="no limit" value={show(value[key])}
               disabled={readOnly} onChange={(e) => set(key, numOrNull(e.target.value))} />
           </div>
         ))}
         <fieldset className="sup-fieldset">
-          <legend className="label">Classes may start on</legend>
+          <legend className="label">Classes may start on{marker?.("hiring_start_weekdays")}</legend>
           <div className="sup-weekdays">
             {WEEKDAYS.map((d, i) => (
               <label key={d} className="sup-check">
@@ -403,7 +406,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
           <span className="forecast-muted sup-small">The solver uses the first ticked day of the start week.</span>
         </fieldset>
       </div>
-      <div className="label" style={{ marginTop: 10 }}>No class may start in these periods (blackout weeks)</div>
+      <div className="label" style={{ marginTop: 10 }}>No class may start in these periods (blackout weeks){marker?.("hiring_blackout_weeks")}</div>
       <RangeTable caption="Hiring blackout weeks" readOnly={readOnly} addLabel="Add blackout"
         rows={(value.hiring_blackout_weeks as Range[]) ?? []} onChange={(r) => set("hiring_blackout_weeks", r)}
         columns={[{ key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" }, { key: "label", label: "Reason", type: "text" }]} />
@@ -417,12 +420,12 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       </p>
       <div className="grid grid-2">
         <div>
-          <label className="label" htmlFor="sup-leave-days">Annual leave allowance (days per FTE per year)</label>
+          <label className="label" htmlFor="sup-leave-days">Annual leave allowance (days per FTE per year){marker?.("leave_allowance_days")}</label>
           <input id="sup-leave-days" className="input" type="number" min={0} max={100} step={0.5} placeholder="not set"
             value={show(value.leave_allowance_days)} disabled={readOnly} onChange={(e) => set("leave_allowance_days", numOrNull(e.target.value))} />
         </div>
         <div>
-          <label className="label" htmlFor="sup-leave-year">Leave year starts in</label>
+          <label className="label" htmlFor="sup-leave-year">Leave year starts in{marker?.("leave_year_start_month")}</label>
           <select id="sup-leave-year" className="input" value={Number(value.leave_year_start_month || 1)} disabled={readOnly}
             onChange={(e) => set("leave_year_start_month", Number(e.target.value))}>
             {MONTHS.map((m, i) => (
@@ -431,13 +434,13 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
           </select>
         </div>
         <div>
-          <label className="label" htmlFor="sup-leave-cap">Most of the team on leave on any day (%)</label>
+          <label className="label" htmlFor="sup-leave-cap">Most of the team on leave on any day (%){marker?.("leave_max_daily_pct")}</label>
           <input id="sup-leave-cap" className="input" type="number" min={0} max={100} step={1} placeholder="no cap"
             value={show(value.leave_max_daily_pct)} disabled={readOnly} onChange={(e) => set("leave_max_daily_pct", numOrNull(e.target.value))} />
         </div>
       </div>
       <fieldset className="sup-fieldset" style={{ marginTop: 10 }}>
-        <legend className="label">Monthly phasing (relative weights: 2 = twice as much leave per working day as 1; 0 = none)</legend>
+        <legend className="label">Monthly phasing (relative weights: 2 = twice as much leave per working day as 1; 0 = none){marker?.("leave_phasing_monthly")}</legend>
         <div className="sup-months">
           {MONTHS.map((m, i) => (
             <label key={m} className="sup-month">
@@ -450,13 +453,13 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       </fieldset>
       <div className="sup-two-col" style={{ marginTop: 10 }}>
         <div>
-          <div className="label">Peak blackout periods (no leave allowed)</div>
+          <div className="label">Peak blackout periods (no leave allowed){marker?.("leave_blackout")}</div>
           <RangeTable caption="Leave blackout periods" readOnly={readOnly} addLabel="Add blackout"
             rows={(value.leave_blackout as Range[]) ?? []} onChange={(r) => set("leave_blackout", r)}
             columns={[{ key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" }, { key: "label", label: "Reason", type: "text" }]} />
         </div>
         <div>
-          <div className="label">Leave peaks (e.g. school holidays)</div>
+          <div className="label">Leave peaks (e.g. school holidays){marker?.("leave_peaks")}</div>
           <RangeTable caption="Leave peaks" readOnly={readOnly} addLabel="Add peak"
             rows={(value.leave_peaks as Range[]) ?? []} onChange={(r) => set("leave_peaks", r)}
             columns={[{ key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" },
@@ -465,7 +468,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       </div>
       <div style={{ marginTop: 10 }}>
         <div>
-          <div className="label">Training and meetings</div>
+          <div className="label">Training and meetings{marker?.("training_events")}</div>
           <RangeTable caption="Training events" readOnly={readOnly} addLabel="Add training event"
             rows={(value.training_events as Range[]) ?? []} onChange={(r) => set("training_events", r)}
             columns={[{ key: "label", label: "Event", type: "text" }, { key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" },

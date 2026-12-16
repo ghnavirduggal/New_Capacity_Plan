@@ -1022,6 +1022,23 @@ export default function SettingsClient({
   // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
   const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
   const paramChannel = scopeChannel || paramChannelPick;
+  // Where a setting's value comes from at a team or location scope (RC6-1, RC7-6): "set here"
+  // with "Use inherited", "inherited after Save", or the scope it is inherited from. Used by
+  // every field the page saves (tests/guard: test-ux "every saved setting has a source marker").
+  const sourceMarker = (api: string) => {
+    if (scopeMode === "global") return null;
+    const reset = resetKeys.includes(api);
+    if (!reset && api in ownSettings) {
+      return (
+        <span className="forecast-muted"> · set here{" "}
+          <button type="button" className="link-button" onClick={() => setResetKeys((prev) => [...prev, api])}
+            title="Stop overriding: use the value from the wider scope">Use inherited</button>
+        </span>
+      );
+    }
+    if (reset) return <span className="forecast-muted"> · inherited after Save</span>;
+    return <span className="forecast-muted"> · {SOURCE_LABEL[settingSource[api]] ?? "default"}</span>;
+  };
   const numField = (key: keyof typeof settings, label: string, opts: { step?: number; min?: number; max?: number; hint?: string } = {}) => {
     // Remembered so Save can refuse a value outside the field's range (RC6-5): the browser
     // only hints min/max, and 150 typed as a percentage used to save as 1.5 %.
@@ -1030,21 +1047,11 @@ export default function SettingsClient({
     shownBoundsRef.current[String(key)] = { label, ...b };
     const problem = rangeProblem(settings[key], label, b.min, b.max, b);
     const api = FIELD_SETTING[String(key)];
-    const scoped = scopeMode !== "global" && Boolean(api);
-    const reset = scoped && resetKeys.includes(api);
-    const setHere = scoped && !reset && api in ownSettings;
-    const origin = scoped && !setHere && !reset ? SOURCE_LABEL[settingSource[api]] ?? "default" : null;
     return (
       <div key={String(key)}>
         <div className="label">
           {label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}
-          {setHere ? (
-            <span className="forecast-muted"> · set here{" "}
-              <button type="button" className="link-button" onClick={() => setResetKeys((prev) => [...prev, api])}
-                title="Stop overriding: use the value from the wider scope">Use inherited</button>
-            </span>
-          ) : reset ? <span className="forecast-muted"> · inherited after Save</span>
-            : origin ? <span className="forecast-muted"> · {origin}</span> : null}
+          {api ? sourceMarker(api) : null}
         </div>
         <input className="input" type="number" step={opts.step ?? 1} min={b.min} max={b.max}
           value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
@@ -1068,7 +1075,7 @@ export default function SettingsClient({
     return (
       <>
         <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px" }}>
-          <div className="label" style={{ margin: 0 }} id={`queue-model-label-${ch}`}>Queue model<span className="forecast-muted"> · how waiting {ch === "voice" ? "callers" : "chats"} are modelled</span></div>
+          <div className="label" style={{ margin: 0 }} id={`queue-model-label-${ch}`}>Queue model<span className="forecast-muted"> · how waiting {ch === "voice" ? "callers" : "chats"} are modelled</span>{sourceMarker(ch === "voice" ? "queue_model_voice" : "queue_model_chat")}</div>
           <div className="seg" role="group" aria-labelledby={`queue-model-label-${ch}`}>
             {([["erlang_c", "Erlang C"], ["erlang_a", "Erlang A (with abandonment)"]] as const).map(([value, text]) => (
               <button key={value} type="button" className={settings[k.model] === value ? "active" : ""}
@@ -1083,7 +1090,7 @@ export default function SettingsClient({
           </div>
         </div>
         <div style={{ gridColumn: "1 / -1", display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px" }}>
-          <div className="label" style={{ margin: 0 }} id={`daily-sizing-label-${ch}`}>Daily, weekly or monthly volume<span className="forecast-muted"> · Voice and Chat</span></div>
+          <div className="label" style={{ margin: 0 }} id={`daily-sizing-label-${ch}`}>Daily, weekly or monthly volume<span className="forecast-muted"> · Voice and Chat</span>{sourceMarker("daily_volume_sizing")}</div>
           <div className="seg" role="group" aria-labelledby={`daily-sizing-label-${ch}`}>
             {([["erlang", "Queue model per day"], ["linear", "Workload ÷ occupancy"]] as const).map(([value, text]) => (
               <button key={value} type="button" className={settings.dailySizing === value ? "active" : ""}
@@ -1104,6 +1111,7 @@ export default function SettingsClient({
                 Mean customer patience (seconds)
                 <button type="button" className="hub-chip" style={{ marginLeft: 6, padding: "0 7px", minHeight: 0, lineHeight: "18px" }}
                   data-tooltip={tip} aria-label={`What is patience? ${tip}`}>?</button>
+                {sourceMarker(ch === "voice" ? "patience_sec_voice" : "patience_sec_chat")}
               </label>
               <input id={`patience-${ch}`} className="input" type="number" min={1} step={5} value={settings[k.patience]}
                 aria-describedby={tipId} aria-invalid={!(settings[k.patience] > 0)}
@@ -1317,7 +1325,7 @@ export default function SettingsClient({
           {paramChannel === "Back Office" ? (
             <>
               <div>
-                <div className="label">Capacity model<span className="forecast-muted"> · how Volume Based plans turn items into FTE</span></div>
+                <div className="label">Capacity model<span className="forecast-muted"> · how Volume Based plans turn items into FTE</span>{sourceMarker("bo_capacity_model")}</div>
                 <select className="input" value={settings.boCapacityModel}
                   onChange={(event) => setSettings({ ...settings, boCapacityModel: event.target.value as typeof settings.boCapacityModel })}>
                   <option value="linear">Linear (work each day&apos;s items the same day)</option>
@@ -1340,7 +1348,7 @@ export default function SettingsClient({
           {paramChannel === "Outbound" ? (
             <>
               <div>
-                <div className="label">Capacity model<span className="forecast-muted"> · Volume Based plans; volume = dial attempts</span></div>
+                <div className="label">Capacity model<span className="forecast-muted"> · Volume Based plans; volume = dial attempts</span>{sourceMarker("ob_capacity_model")}</div>
                 <select className="input" value={settings.obCapacityModel}
                   onChange={(event) => setSettings({ ...settings, obCapacityModel: event.target.value as typeof settings.obCapacityModel })}>
                   <option value="linear">Linear (workload ÷ utilisation)</option>
@@ -1372,7 +1380,7 @@ export default function SettingsClient({
         </p>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
-            <div className="label">Nesting (OJT) Weeks</div>
+            <div className="label">Nesting (OJT) Weeks{sourceMarker("nesting_weeks")}</div>
             <input
               className="input"
               type="number"
@@ -1383,7 +1391,7 @@ export default function SettingsClient({
             />
             {settings.nestingLoginPct.map((val, idx) => (
               <div key={`nest-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours{idx === 0 ? sourceMarker("nesting_productivity_pct") : null}</div>
                 <input
                   className="input"
                   type="number"
@@ -1399,7 +1407,7 @@ export default function SettingsClient({
             ))}
             {settings.nestingAhtPct.map((val, idx) => (
               <div key={`nest-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %{idx === 0 ? sourceMarker("nesting_aht_uplift_pct") : null}</div>
                 <input
                   className="input"
                   type="number"
@@ -1415,7 +1423,7 @@ export default function SettingsClient({
             ))}
           </div>
           <div>
-            <div className="label">SDA (Phase 2) Weeks, after nesting</div>
+            <div className="label">SDA (Phase 2) Weeks, after nesting{sourceMarker("sda_weeks")}</div>
             <input
               className="input"
               type="number"
@@ -1426,7 +1434,7 @@ export default function SettingsClient({
             />
             {settings.sdaLoginPct.map((val, idx) => (
               <div key={`sda-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} productivity % of contracted hours</div>
+                <div className="label">Week {idx + 1} productivity % of contracted hours{idx === 0 ? sourceMarker("sda_productivity_pct") : null}</div>
                 <input
                   className="input"
                   type="number"
@@ -1442,7 +1450,7 @@ export default function SettingsClient({
             ))}
             {settings.sdaAhtPct.map((val, idx) => (
               <div key={`sda-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT uplift %</div>
+                <div className="label">Week {idx + 1} AHT uplift %{idx === 0 ? sourceMarker("sda_aht_uplift_pct") : null}</div>
                 <input
                   className="input"
                   type="number"
@@ -1461,7 +1469,7 @@ export default function SettingsClient({
 
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
-            <div className="label">Throughput Train %</div>
+            <div className="label">Throughput Train %{sourceMarker("throughput_train_pct")}</div>
             <input
               className="input"
               type="number"
@@ -1473,7 +1481,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Throughput Nest %</div>
+            <div className="label">Throughput Nest %{sourceMarker("throughput_nest_pct")}</div>
             <input
               className="input"
               type="number"
@@ -1495,22 +1503,22 @@ export default function SettingsClient({
         </p>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
-            <div className="label">Hiring achievement alert below (%)</div>
+            <div className="label">Hiring achievement alert below (%){sourceMarker("alert_achievement_pct")}</div>
             <input className="input" type="number" step={1} min={0} max={100} value={settings.alertAchievementPct}
               onChange={(event) => setSettings({ ...settings, alertAchievementPct: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Shortfall alert above (FTE)</div>
+            <div className="label">Shortfall alert above (FTE){sourceMarker("alert_shortfall_fte")}</div>
             <input className="input" type="number" step={0.5} min={0} value={settings.alertShortfallFte}
               onChange={(event) => setSettings({ ...settings, alertShortfallFte: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Budget variance alert above (%)</div>
+            <div className="label">Budget variance alert above (%){sourceMarker("alert_budget_variance_pct")}</div>
             <input className="input" type="number" step={1} min={0} value={settings.alertBudgetVariancePct}
               onChange={(event) => setSettings({ ...settings, alertBudgetVariancePct: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Upload is stale after (days)</div>
+            <div className="label">Upload is stale after (days){sourceMarker("alert_stale_days")}</div>
             <input className="input" type="number" step={1} min={1} value={settings.alertStaleDays}
               onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
           </div>
@@ -1524,32 +1532,32 @@ export default function SettingsClient({
         </p>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
-            <div className="label">Outlier: robust z-score above</div>
+            <div className="label">Outlier: robust z-score above{sourceMarker("dq_outlier_z")}</div>
             <input className="input" type="number" step={0.5} min={0} value={settings.dqOutlierZ}
               onChange={(event) => setSettings({ ...settings, dqOutlierZ: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Outlier: change vs history above (%)</div>
+            <div className="label">Outlier: change vs history above (%){sourceMarker("dq_outlier_pct")}</div>
             <input className="input" type="number" step={5} min={0} value={settings.dqOutlierPct}
               onChange={(event) => setSettings({ ...settings, dqOutlierPct: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Actuals are stale after (days)</div>
+            <div className="label">Actuals are stale after (days){sourceMarker("dq_stale_days_actual")}</div>
             <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysActual}
               onChange={(event) => setSettings({ ...settings, dqStaleDaysActual: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Forecast is stale when it ended more than (days) ago</div>
+            <div className="label">Forecast is stale when it ended more than (days) ago{sourceMarker("dq_stale_days_forecast")}</div>
             <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysForecast}
               onChange={(event) => setSettings({ ...settings, dqStaleDaysForecast: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Totals must reconcile within (%)</div>
+            <div className="label">Totals must reconcile within (%){sourceMarker("dq_reconcile_tolerance_pct")}</div>
             <input className="input" type="number" step={0.5} min={0} value={settings.dqReconcileTolerancePct}
               onChange={(event) => setSettings({ ...settings, dqReconcileTolerancePct: Number(event.target.value) || 0 })} />
           </div>
           <div>
-            <div className="label">Reject dates more than (years) ahead</div>
+            <div className="label">Reject dates more than (years) ahead{sourceMarker("dq_max_years_ahead")}</div>
             <input className="input" type="number" step={1} min={0} value={settings.dqMaxYearsAhead}
               onChange={(event) => setSettings({ ...settings, dqMaxYearsAhead: Number(event.target.value) || 0 })} />
           </div>
@@ -1559,7 +1567,7 @@ export default function SettingsClient({
         </div>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
-            <div className="label">Planned attrition (annualised %)</div>
+            <div className="label">Planned attrition (annualised %){sourceMarker("planned_attrition_annual_pct")}</div>
             <input
               className="input"
               type="number"
@@ -1570,7 +1578,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Agents per team leader</div>
+            <div className="label">Agents per team leader{sourceMarker("tl_agent_ratio")}</div>
             <input
               className="input"
               type="number"
@@ -1581,7 +1589,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Working days per week (voice/chat)</div>
+            <div className="label">Working days per week (voice/chat){sourceMarker("workdays_per_week")}</div>
             <input
               className="input"
               type="number"
@@ -1592,7 +1600,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Open hours per day</div>
+            <div className="label">Open hours per day{sourceMarker("open_hours_per_day")}</div>
             <input
               className="input"
               type="number"
@@ -1603,7 +1611,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Default AHT (sec) <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own SUT</span></div>
+            <div className="label">Default AHT (sec) <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own SUT</span>{sourceMarker("default_aht_sec")}</div>
             <input
               className="input"
               type="number"
@@ -1621,6 +1629,7 @@ export default function SettingsClient({
           scopePayload={scopePayload}
           workdaysPerWeek={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
           readOnly={Boolean(me) && !canSaveScope}
+          marker={sourceMarker}
         />
 
         <div id="settings-rebalancing" style={{ marginTop: 18 }} className="forecast-section-title">
@@ -1628,7 +1637,7 @@ export default function SettingsClient({
         </div>
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
-            <div className="label">Cross-skill Efficiency %</div>
+            <div className="label">Cross-skill Efficiency %{sourceMarker("cross_skill_efficiency_pct")}</div>
             <input
               className="input"
               type="number"
@@ -1645,7 +1654,7 @@ export default function SettingsClient({
             />
           </div>
           <div>
-            <div className="label">Max Lend % (donor cap)</div>
+            <div className="label">Max Lend % (donor cap){sourceMarker("max_lend_pct")}</div>
             <input
               className="input"
               type="number"
@@ -1663,7 +1672,7 @@ export default function SettingsClient({
           </div>
         </div>
         <div style={{ marginTop: 12 }}>
-          <div className="label">Lock Critical Teams</div>
+          <div className="label">Lock Critical Teams{sourceMarker("lock_critical_teams")}</div>
           <MultiSelect
             options={lockCriticalTeamOptions}
             values={settings.lockCriticalTeams}
@@ -1677,7 +1686,7 @@ export default function SettingsClient({
           />
         </div>
         <div style={{ marginTop: 12, maxWidth: 360 }}>
-          <label className="label" htmlFor="cross-skill-group">Cross-skill group</label>
+          <label className="label" htmlFor="cross-skill-group">Cross-skill group{sourceMarker("cross_skill_group")}</label>
           <input
             id="cross-skill-group"
             className="input"

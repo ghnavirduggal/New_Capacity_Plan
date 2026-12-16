@@ -167,3 +167,29 @@ test("closing a dialog never leaves focus on the page body (RC7-7)", async () =>
   assert.match(btn, /aria-disabled=/);
   assert.match(plan, /returnFocusTo=\{compareScenariosRef\}/);
 });
+
+test("every saved setting shows where its value comes from (RC7-6)", async () => {
+  // Help promises "set here / from Global … / Use inherited" on every field at a team or
+  // location scope; only the Channel parameters had it. Every key the page saves must reach
+  // sourceMarker: through numField's FIELD_SETTING, a sourceMarker("key") call, or the
+  // supply panel's marker?.("key") (its hiring-limit list passes each key).
+  const { readFile } = await import("node:fs/promises");
+  const page = await readFile(new URL("../app/settings/settings-client.tsx", import.meta.url), "utf8");
+  const supply = await readFile(new URL("../app/settings/SupplyModelSettings.tsx", import.meta.url), "utf8");
+  const payload = page.slice(page.indexOf("const buildPayload = "), page.indexOf("...supplyPayload(supply)"));
+  const saved = [...payload.matchAll(/^\s+([a-z_]+):/gm)].map((m) => m[1]);
+  const supplyKeys = [...supply.slice(supply.indexOf("SUPPLY_KEYS = ["), supply.indexOf("] as const")).matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
+  const fieldMap = page.slice(page.indexOf("const FIELD_SETTING"), page.indexOf("const SOURCE_LABEL"));
+  const covered = new Set([
+    ...[...fieldMap.matchAll(/:\s*"([a-z_]+)"/g)].map((m) => m[1]),
+    ...[...page.matchAll(/sourceMarker\("([a-z_]+)"/g)].map((m) => m[1]),
+    ...[...page.matchAll(/\? "([a-z_]+)" : "([a-z_]+)"\)/g)].flatMap((m) => [m[1], m[2]]),
+    ...[...supply.matchAll(/marker\?\.\("([a-z_]+)"\)/g)].map((m) => m[1]),
+  ]);
+  if (/marker\?\.\(key\)/.test(supply)) {
+    for (const m of supply.matchAll(/\["(hiring_[a-z_]+)", "/g)) covered.add(m[1]);
+  }
+  assert.ok(saved.length > 50 && supplyKeys.length > 10);
+  assert.deepEqual([...saved, ...supplyKeys].filter((k) => !covered.has(k)), []);
+  assert.match(page, /marker=\{sourceMarker\}/);
+});
