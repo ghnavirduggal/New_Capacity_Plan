@@ -88,6 +88,16 @@ def _rows(db: Db, f: dict, grain: str = "day") -> list[dict]:
     return portfolio(db, _filtered_plans(db, f), grain, lo, end)  # guard: whole span (the range the user chose)
 
 
+def level_grain(grain: str) -> str:
+    """The dashboard grain whose figures give range averages of FTE (a level, not a flow).
+
+    At Day grain, averaging daily values mixes non-working days into the requirement but not
+    the supply (review RB6-3, RB7-6: an exactly staffed back office showed 35.71 required
+    against 50 supply), so every range average at Day grain is taken from the week figures for
+    the same dates. Daily lines and top-days lists stay daily."""
+    return "W" if grain == "D" else grain
+
+
 def _is_items(ch: str) -> bool:
     return "back office" in ch.lower()
 
@@ -192,7 +202,7 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
         # supply (review RB6-3: an exactly staffed back office showed 140 % coverage). The
         # range figures come from the week figures for the same dates; the line, the table
         # and the top days stay daily.
-        wk = ops_summary(db, {**f, "grain": "W"})
+        wk = ops_summary(db, {**f, "grain": level_grain(grain)})
         for k in ("kpis", "bar", "pie", "site", "waterfall", "workforce"):
             out[k] = wk[k]
         out["insights"]["coverage_pct"] = wk["insights"]["coverage_pct"]
