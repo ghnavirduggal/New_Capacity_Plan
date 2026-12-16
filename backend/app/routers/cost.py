@@ -19,13 +19,14 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..access import access
+from ..api_route import GuardedRoute
 from ..calc.cost import validate_settings, scope_key_for
 from ..calc.util import monday, to_date
 from ..db import Db, get_db, jsonb
 from ..security import _ROLE_RANK, ROLE_PLANNER, require_role
 from ..store import clean, text
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 
 SCOPE_TYPES = ("global", "site", "ba", "ba_site")

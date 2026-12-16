@@ -9,10 +9,11 @@ import re
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..access import BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMNS_KIND, clean_extra_columns
+from ..api_route import GuardedRoute
 from ..db import Db, get_db
 from ..store import ds_get_obj, ds_put, person, text
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 
 _DATA_URL = re.compile(r"^data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$")
 MAX_PHOTO_BYTES = 256 * 1024

@@ -15,13 +15,14 @@ from .calc.cache import Busy, TooMany
 from .db import active_viewer_if_db, create_pool, request_scope
 from .routers import (alerts, cost, data, deflection, governance, hiring, hub, insights, integrations, optimiser, planning, rollup,
                       staffing, users)
+from .api_route import GuardedRoute
 from .security import (
     ROLE_VIEWER,
     BodySizeLimitMiddleware,
     FixedWindowLimiter,
     HealthAwareTrustedHostMiddleware,
     Principal,
-    RateLimitMiddleware,
+    AuthGateMiddleware,
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
@@ -64,6 +65,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if settings.is_dev else None,
     )
+    app.router.route_class = GuardedRoute   # JSON bodies: node budget, parsed off the event loop (RA7-5)
     app.state.settings = settings
     app.state.verifier = None if settings.auth_disabled else TokenVerifier(settings)
     app.state.identity_limiter = FixedWindowLimiter(settings.rate_limit_per_user_per_minute)
@@ -74,8 +76,9 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     # Middleware runs outermost-last-added. The body limit is innermost so the
     # route's body reader sees its counting receive() directly.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes, upload_bytes=settings.max_upload_bytes)
+    # Sign-in before any body is read, and the per-address limit (review RA7-5 / RA7-6).
+    app.add_middleware(AuthGateMiddleware, settings=settings)
     app.add_middleware(SecurityHeadersMiddleware, hsts=not settings.is_dev)
-    app.add_middleware(RateLimitMiddleware, per_minute=settings.rate_limit_per_minute)
     if settings.cors_origins:
         app.add_middleware(
             CORSMiddleware,

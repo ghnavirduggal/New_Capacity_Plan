@@ -21,12 +21,13 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from .. import cron, dq, feeds, ingest, notify
 from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
+from ..api_route import GuardedRoute
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, text
 from ..security import check_identity_rate
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 
 AUTH_TYPES = ("none", "bearer", "basic", "header")
 

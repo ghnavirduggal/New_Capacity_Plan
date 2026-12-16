@@ -8,13 +8,14 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..api_route import GuardedRoute
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
 from .planning import portfolio, workforce_preview
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 
 
 def _list(v: Any) -> list[str]:

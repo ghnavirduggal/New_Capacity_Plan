@@ -207,7 +207,7 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 | `OIDC_AUDIENCE` | API | none (required) | expected `aud` of access tokens |
 | `MAX_BODY_BYTES` | API + web | 25 MB | largest request body, counted as it arrives (chunked bodies included); 413 beyond it. Set the same value on both |
 | `MAX_UPLOAD_BYTES` | API | 10 MB | largest uploaded file (multipart uploads are cut off at this size plus 64 KB before they are spooled) |
-| `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute (in-process backstop; rate limit at the gateway too) |
+| `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute that are not signed in (no or invalid token; with sign-in disabled, all requests). Signed-in users have their own limit and meet only a backstop of 10× this per address, so everyone behind one load balancer or NAT address is not limited together. Rate limit at the gateway too |
 | `RATE_LIMIT_PER_USER_PER_MINUTE` | API | 600 | requests per signed-in user / API key per minute, whatever address they use |
 | `TRUSTED_PROXY_HOPS` | web | 1 | reverse proxies in front of the web server that append to `X-Forwarded-For` (see "Client address") |
 | `FORWARDED_ALLOW_IPS` | API (uvicorn) | 127.0.0.1 | address(es) of the web tier, the only source whose `X-Forwarded-For` is trusted |
