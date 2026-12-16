@@ -87,7 +87,9 @@ def is_visible_column(key: Any, extra: frozenset[str] | set[str] = frozenset()) 
     if _DATE_KEY.match(str(key or "")):
         return True
     k = _norm(key)
-    return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and not is_pii_column(k)))
+    # The roster's real header is judged (review RA7-1), by the same rule as at save time:
+    # "Lin E M Gr" saved as an extra column must not show the roster's "Line Mgr".
+    return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and not is_pii_column(key)))
 
 
 def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
@@ -162,7 +164,44 @@ def _words(key: Any) -> list[str]:
     return [w for w in re.split(r"[^A-Za-z0-9#]+", raw.lower()) if w]
 
 
+# The same header squashed to letters and digits (review RA7-1): one-word HR-system
+# exports ("EMPLID", "PERNR", "BADGEID", "NINUMBER") and re-spaced headers ("Lin E M Gr",
+# "Bad Ge Id") are refused by the form the read path matches on, not only by their words.
+ID_TAILS = ("id", "no", "nr", "num", "number", "ref")          # not "code": "Shift Code"
+ID_HEADS = PERSON_WORDS | ACCOUNT_WORDS | {"e", "ee", "empl", "ni", "nat", "pers", "hris", "ps", "sap", "lan", "nt",
+                                           "racf", "soe", "ww", "workday", "oracle", "kronos", "nice", "verint"}
+HR_SYSTEM_KEYS = {"pernr", "emplid", "eeid", "ninumber", "wwid", "soeid", "racfid", "lanid", "ntid", "ntlogin", "adid",
+                  "psid", "hrisid"}
+SQUASHED_TAILS = ("mgr", "manager", "supervisor", "boss", "leader", "lead")
+SQUASHED_HEADS = ("pay", "salary", "wage", "gender", "dob", "email", "phone", "mobile", "upn")
+
+
+def _squashed_pii(k: str) -> bool:
+    if k in HR_SYSTEM_KEYS:
+        return True
+    if any(k.endswith(t) and k[: -len(t)] in ID_HEADS for t in ID_TAILS):
+        return True
+    if k.endswith(SQUASHED_TAILS):
+        return True
+    if k.startswith(SQUASHED_HEADS) and not k.startswith("payment"):
+        return True
+    if k.endswith("account") and k[: -len("account")] in ACCOUNT_WORDS:     # "ADAccount"
+        return True
+    return "account" in k and any(k.startswith(w) for w in ACCOUNT_WORDS if len(w) > 2)
+
+
 def is_pii_column(key: Any) -> bool:
+    """Personal detail, judged on the header's words AND on its squashed form (RA6-4,
+    RA7-1). Used at save (clean_extra_columns) and at read (is_visible_column) alike."""
+    if _word_pii(key):
+        return True
+    k = _norm(key)
+    if not k or k in ROSTER_SAFE_FIELDS:
+        return False
+    return _squashed_pii(k) or _word_pii(k) or ("#" in str(key or "") and k in PERSON_WORDS)
+
+
+def _word_pii(key: Any) -> bool:
     k = _norm(key)
     if k in PII_EXACT or k in PII_EXTRA_EXACT or any(p in k for p in PII_PARTS_LONG):
         return True
