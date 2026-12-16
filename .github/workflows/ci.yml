@@ -131,7 +131,17 @@ jobs:
       - name: Image scan (Trivy)
         run: |
           status=0
-          for img in capacity-api:ci capacity-web:ci; do
+          # Third-party runtime images too, from every compose file, overrides included (review
+          # RA7-3: the nginx override's image was outside the scan). Dummy values satisfy the pilot
+          # files' required variables; only the image names are read.
+          export CAP_HOST=ci.invalid OIDC_ISSUER=https://ci.invalid OIDC_AUDIENCE=ci OIDC_CLIENT_ID=ci \
+                 POSTGRES_PASSWORD=ci CAPACITY_APP_PASSWORD=ci
+          third_party=$( { docker compose -f docker-compose.yml -f docker-compose.nginx.yml config --images
+                           docker compose -f docker-compose.yml -f docker-compose.pilot.yml config --images
+                           docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml config --images
+                         } | grep '@sha256:' | sort -u )
+          echo "Third-party images: $third_party"
+          for img in capacity-api:ci capacity-web:ci $third_party; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
               image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed "$img" || status=1
           done

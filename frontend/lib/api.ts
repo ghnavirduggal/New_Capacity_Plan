@@ -6,6 +6,7 @@
  */
 import { accessToken, ensureSignedIn, forgetSession } from "./auth";
 import { logChange } from "./activity";
+import { plainErrorText } from "./error-text";
 
 /** Window event fired after every successful write (detail: { path }). */
 export const API_WRITE_EVENT = "cap:api-write";
@@ -53,7 +54,7 @@ async function errorInfo(res: Response, fallback: string): Promise<{ message: st
     } catch {
       /* not JSON */
     }
-    return { message: text || fallback, detail: null };
+    return { message: plainErrorText(res.status, text, fallback), detail: null };
   } catch {
     return { message: fallback, detail: null };
   }

@@ -249,14 +249,18 @@ local volume keeps the local passwords.
 ### Front door without Caddy (nginx)
 
 Where Caddy is not allowed, nginx can be the front door instead. It uses the official unprivileged
-image (`nginxinc/nginx-unprivileged`, stable, pinned by digest) and makes the same guarantees, which
-`tests/test_pilot_config.py` checks:
+image (`nginx/nginx-unprivileged`, stable, pinned by digest; the older `nginxinc/` namespace is
+archived) and makes the same guarantees, which `tests/test_pilot_config.py` checks:
 
 * it **replaces** any `X-Forwarded-For` sent by the client with the address that really connected,
   so `TRUSTED_PROXY_HOPS=1` stays correct;
 * it refuses bodies over 25 MB (`MAX_BODY_BYTES`) and streams uploads and downloads instead of
   buffering them in memory;
+* API calls get JSON errors even when nginx answers itself (too large, web server restarting or
+  too slow), so the app shows a plain message;
 * it runs as a non-root user with a read-only file system and no capabilities.
+
+CI scans this image (and Caddy's and PostgreSQL's) with Trivy, like the app images.
 
 Local stack:
 
@@ -265,23 +269,31 @@ docker compose -f docker-compose.yml -f docker-compose.nginx.yml up -d --build
 ```
 
 Pilot: nginx does not obtain certificates. Use one from your organisation's CA for `CAP_HOST`,
-with the full chain (your certificate, then the intermediates):
+with the full chain (your certificate, then the intermediates). It goes into a Docker volume,
+owned by the user nginx runs as (101) and readable only by it; this works the same on Linux and
+Docker Desktop, and uses only the nginx image you already pull:
 
 ```bash
 cp deploy/pilot.env.example .env                  # fill in every value
-mkdir -p deploy/certs                             # ignored by git
-cp fullchain.pem deploy/certs/tls.crt
-cp private.key   deploy/certs/tls.key
-sudo chown 101 deploy/certs/tls.key && chmod 400 deploy/certs/tls.key   # nginx runs as user 101
+docker volume create cap_certs
+docker run --rm --user 0 -v cap_certs:/certs -v "$PWD/fullchain.pem:/src/tls.crt:ro" \
+  -v "$PWD/private.key:/src/tls.key:ro" "${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine}" \
+  sh -c 'install -m 444 /src/tls.crt /certs/tls.crt && install -o 101 -g 101 -m 400 /src/tls.key /certs/tls.key'
 docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml up -d --build
 ```
 
 Port 80 only redirects to `https://CAP_HOST`. On 443, a TLS handshake for any other host name is
-refused. Replace the certificate before it expires, then restart the proxy:
+refused. Replace the certificate before it expires (run the same `docker run` again), then restart
+the proxy:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.pilot.yml -f docker-compose.pilot-nginx.yml restart proxy
 ```
+
+**A load balancer in front of the front door** (nginx or Caddy): set `TRUSTED_LB_CIDR` in `.env`
+to the balancer's address range (one CIDR). The front door then takes each user's address from
+the balancer's `X-Forwarded-For` and still passes exactly one, real address on, so leave
+`TRUSTED_PROXY_HOPS` at 1. Without it every user appears as the balancer's address.
 
 If Docker Hub is blocked, set `NGINX_IMAGE` in `.env` to your registry's mirror of the same image.
 If your organisation already runs a load balancer or reverse proxy (F5, Azure Application Gateway,

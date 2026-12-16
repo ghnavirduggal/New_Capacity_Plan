@@ -6,8 +6,5 @@ server {
     # Same cap as the web tier and the API (MAX_BODY_BYTES, 25 MB): nginx's default is 1 MB.
     client_max_body_size 25m;
 
-    location / {
-        include /etc/nginx/proxy_web.conf;
-        proxy_set_header X-Forwarded-Proto http;
-    }
+    include /etc/nginx/locations.conf;
 }
