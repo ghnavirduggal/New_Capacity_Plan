@@ -5566,6 +5566,11 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
 
 /* Roll-up page */
 .rollup-page { display: flex; flex-direction: column; gap: 16px; }
+/* Same side margins as the other pages (Budget, Planning, Help): content does not touch the
+   sidebar or the window edge. Shared by Roll-up, the Ops Dashboard and Hiring Cadence; Shrinkage
+   is itself a card, so it gets the same gap as an outer margin. */
+.rollup-page, .hub-page { padding: 0 10px 20px; }
+.section.shrinkage-page { margin-left: 10px; margin-right: 10px; }
 .rollup-card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px 20px; }
 .rollup-toolbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .rollup-controls { display: flex; gap: 10px; flex-wrap: wrap; }
