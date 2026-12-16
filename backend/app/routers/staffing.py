@@ -14,11 +14,12 @@ from ..schemas import (
     SingleIntervalRequest,
     SingleIntervalResponse,
 )
+from ..api_route import GuardedRoute
 from ..db import active_viewer_if_db
 from ..security import Principal
 from ..staffing import ForecastParseError, build_plan, parse_forecast_csv, sample_forecast
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 # Same identity checks as database-backed routes (active account, tenant), so a
 # deactivated user loses the calculator too, not only when their token expires.
 viewer = active_viewer_if_db

@@ -22,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import dq
+from ..api_route import GuardedRoute
 from ..calc.loader import hiring_actuals_for
 from ..calc.periods import forward_start
 from ..calc.util import monday, to_date, to_float
@@ -31,7 +32,7 @@ from ..store import get_plan, load_table
 from .insights import _filtered_plans
 from .planning import portfolio
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 recruiter = require_role(ROLE_RECRUITER)
 
 ACTUAL_FIELDS = ("requisitions", "offers", "offers_accepted", "joined", "early_dropouts")

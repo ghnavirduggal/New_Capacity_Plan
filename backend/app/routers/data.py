@@ -21,6 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
+from ..api_route import GuardedRoute
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
                            settings_scope_keys, settings_versions)
@@ -42,7 +43,7 @@ from ..security import ROLE_PLANNER, Principal, require_role
 from ..scope import name_key, same_name
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 
 

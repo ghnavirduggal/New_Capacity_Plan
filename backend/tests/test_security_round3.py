@@ -27,7 +27,7 @@ def _secured(**overrides) -> TestClient:
 
 # ---------------------------------------------------------------------------- RA-6: body limits whatever the framing
 
-def _drive(app, path: str, ctype: str, prefix: bytes, total_mb: int) -> tuple[int, int]:
+def _drive(app, path: str, ctype: str, prefix: bytes, total_mb: int, token: str | None = None) -> tuple[int, int]:
     """Send a chunked body (no Content-Length) straight to the ASGI app, one 256 KB
     message at a time, the way uvicorn delivers it. Returns (status, bytes pulled)."""
     import asyncio
@@ -50,7 +50,8 @@ def _drive(app, path: str, ctype: str, prefix: bytes, total_mb: int) -> tuple[in
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
              "path": path, "raw_path": path.encode(), "root_path": "", "query_string": b"", "server": ("testserver", 80),
              "client": ("203.0.113.5", 5000),
-             "headers": [(b"host", b"testserver"), (b"content-type", ctype.encode()), (b"transfer-encoding", b"chunked")]}
+             "headers": [(b"host", b"testserver"), (b"content-type", ctype.encode()), (b"transfer-encoding", b"chunked")]
+             + ([(b"authorization", f"Bearer {token}".encode())] if token else [])}
     asyncio.run(app(scope, receive, send))
     return out.get("status", 0), pulled[0]
 
@@ -62,16 +63,21 @@ def _drive(app, path: str, ctype: str, prefix: bytes, total_mb: int) -> tuple[in
 ])
 def test_chunked_body_over_limit_is_refused_before_auth(path, ctype, prefix):
     app = _secured(max_body_bytes=1 * MB, max_upload_bytes=512 * 1024).app
-    code, pulled = _drive(app, path, ctype, prefix, 8)
-    assert code == 413                              # not 401/422 after reading everything (red: 600 MB read)
+    # Signed in: the body cap stops the read one chunk after the limit (red: 600 MB read).
+    code, pulled = _drive(app, path, ctype, prefix, 8, token=make_token())
+    assert code == 413
     assert pulled <= 1 * MB + 2 * 256 * 1024        # stopped one chunk after the limit (8 MB offered)
+    # Not signed in: refused before a single byte is read (RA7-5).
+    code, pulled = _drive(app, path, ctype, prefix, 8)
+    assert code == 401 and pulled == 0
 
 
 def test_declared_length_over_limit_and_upload_cap():
     c = _secured(max_body_bytes=1 * MB, max_upload_bytes=100 * 1024)
-    assert c.post("/api/planning/plan/table", content=b"x" * (2 * MB), headers={"Content-Type": "application/json"}).status_code == 413
+    h = auth(make_token())
+    assert c.post("/api/planning/plan/table", content=b"x" * (2 * MB), headers={"Content-Type": "application/json", **h}).status_code == 413
     # Multipart gets the tighter upload cap (100 KB + envelope) even under the 1 MB body limit.
-    r = c.post("/api/forecast/ingest/original", files={"file": ("a.csv", b"a" * (400 * 1024), "text/csv")})
+    r = c.post("/api/forecast/ingest/original", files={"file": ("a.csv", b"a" * (400 * 1024), "text/csv")}, headers=h)
     assert r.status_code == 413
 
 
@@ -197,7 +203,7 @@ def test_spreadsheet_parsing_does_not_block_other_requests(monkeypatch):
     monkeypatch.setattr(fileparse, "parse_table", slow_parse)
     app = _secured().app
     app.dependency_overrides[active_viewer] = lambda: Principal(subject="v", roles=frozenset({"capacity.viewer@Retail"}))
-    took, code = _health_while(app, lambda cl: cl.post("/api/forecast/ingest/original",
+    took, code = _health_while(app, lambda cl: cl.post("/api/forecast/ingest/original", headers=auth(make_token()),
                                                         files={"file": ("a.csv", b"a,b\n1,2\n", "text/csv")}))
     assert code == 200
     assert took < 0.5, f"health waited {took:.2f}s behind the parse"

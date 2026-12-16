@@ -25,6 +25,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
+from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import cached_compute as compute
 from ..calc.periods import forward_start
@@ -65,7 +66,7 @@ from ..store import (
     user_names,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 log = logging.getLogger("capacity.planning")
 

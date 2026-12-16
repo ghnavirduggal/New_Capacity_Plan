@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..api_route import GuardedRoute
 from ..scope import name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs
@@ -25,7 +26,7 @@ from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, ops_summary
 from .planning import combine_plan_results, plan_dataflow
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "freshness")
 
 

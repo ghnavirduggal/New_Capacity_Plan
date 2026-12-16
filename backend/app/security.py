@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Callable
 
+import anyio
 import jwt
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -144,7 +145,9 @@ def require_role(role: str) -> Callable[..., Principal]:
                     headers={"WWW-Authenticate": "Bearer"},
                 )
             try:
-                principal = request.app.state.verifier.verify(creds.credentials)
+                # The sign-in gate (AuthGateMiddleware) already verified this token before
+                # the body was read; reuse its result rather than verifying twice.
+                principal = getattr(request.state, "verified_principal", None) or request.app.state.verifier.verify(creds.credentials)
             except jwt.PyJWTError as exc:
                 log.info("token rejected: %s", type(exc).__name__)
                 raise HTTPException(
@@ -339,6 +342,80 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 {"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "60"}
             )
         return await call_next(request)
+
+
+class AuthGateMiddleware:
+    """Signs the caller in before anything reads the request body (pure ASGI).
+
+    Review RA7-5: FastAPI parses a JSON body before a route's dependencies (and so the
+    sign-in check) run, so anyone could make the API parse 25 MB bodies without a token.
+    Every /api request except /api/health and the API-key push route (which checks its key
+    before reading) now needs a valid bearer token first; the token is verified in a worker
+    thread and the result handed to require_role.
+
+    Review RA7-6: the per-address limit applies to requests that fail to sign in. Behind a
+    load balancer or a corporate NAT every user shares one address, and signed-in users
+    already have a limit of their own (check_identity_rate); they only meet a much higher
+    per-address backstop here. With sign-in disabled (local development) every request
+    counts against the per-address limit, as before.
+    """
+
+    EXEMPT = frozenset({"/api/health"})
+    EXEMPT_PREFIXES = ("/api/feeds/push/",)
+    SIGNED_IN_BACKSTOP = 10   # x the per-address limit, for signed-in traffic from one address
+
+    def __init__(self, app, settings: Settings):
+        self.app = app
+        self.settings = settings
+        self.per_minute = settings.rate_limit_per_minute
+        self.address = FixedWindowLimiter(self.per_minute)
+        self.backstop = FixedWindowLimiter(self.per_minute * self.SIGNED_IN_BACKSTOP)
+
+    @staticmethod
+    async def _reply(scope, receive, send, code: int, detail: str, headers: dict[str, str] | None = None) -> None:
+        await JSONResponse({"detail": detail}, status_code=code, headers=headers)(scope, receive, send)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        if path in self.EXEMPT:
+            await self.app(scope, receive, send)
+            return
+        client = (scope.get("client") or ("unknown", 0))[0]
+        limited = self.per_minute > 0
+        gated = (not self.settings.auth_disabled and path.startswith("/api/")
+                 and not path.startswith(self.EXEMPT_PREFIXES) and scope.get("method") != "OPTIONS")
+        if not gated:
+            if limited and not self.address.hit(client):
+                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+                return
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.lower(): v for k, v in scope.get("headers") or []}
+        scheme, _, token = headers.get(b"authorization", b"").decode("latin-1").partition(" ")
+        principal = None
+        if scheme.lower() == "bearer" and token.strip():
+            verifier = getattr(scope.get("app"), "state", None) and scope["app"].state.verifier
+            try:
+                principal = await anyio.to_thread.run_sync(verifier.verify, token.strip())
+            except jwt.PyJWTError as exc:
+                log.info("token rejected: %s", type(exc).__name__)
+        if principal is None:
+            if limited and not self.address.hit(client):
+                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+                return
+            missing = not token.strip()
+            await self._reply(scope, receive, send, 401, "Authentication required" if missing else "Invalid or expired token",
+                              {"WWW-Authenticate": "Bearer" if missing else 'Bearer error="invalid_token"'})
+            return
+        if limited and not self.backstop.hit(client):
+            await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+            return
+        scope.setdefault("state", {})["verified_principal"] = principal
+        await self.app(scope, receive, send)
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):

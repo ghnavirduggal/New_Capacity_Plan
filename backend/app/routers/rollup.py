@@ -20,12 +20,13 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from ..api_route import GuardedRoute
 from ..db import Db, get_db
 from ..scope import name_key
 from ..store import list_plans, text
 from .planning import _norm_grain, portfolio
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 
 LEVELS = {
     "business": [("ba", "business_area", "Business Area"), ("sba", "sub_business_area", "Sub Business Area"),

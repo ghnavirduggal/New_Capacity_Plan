@@ -29,6 +29,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
+from ..api_route import GuardedRoute
 from ..scope import name_key, same_name, scope_norm
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
@@ -44,7 +45,7 @@ from .cost import can_see_costs
 from .planning import (_actor_name, _apply_overrides, _approval, _can_write_plan, _hiring_context, _next_class_ref,
                        _reopen_if_signed_off, _solve_hiring_plan)
 
-router = APIRouter()
+router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 log = logging.getLogger("capacity.optimiser")
 

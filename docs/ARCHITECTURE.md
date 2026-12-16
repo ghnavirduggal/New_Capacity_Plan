@@ -125,7 +125,8 @@ code cannot expose another tenant's or business area's data.
 | Separation of duties: you cannot approve/reject a plan you submitted | ✅ tested |
 | Security headers, trusted hosts, docs disabled in production | ✅ tested |
 | Body limit counted on the ASGI receive stream (chunked bodies included), 413 before parsing or authentication; tighter cap for multipart uploads | ✅ tested |
-| Rate limits: per client address (before auth) **and** per signed-in user / API key (after auth), in process | ✅ tested |
+| Sign-in before the body (round 7, RA7-5): every /api request except health and the API-key push route needs a valid bearer token before anything reads its body (`security.AuthGateMiddleware`, token verified off the event loop); JSON bodies are bounded by structure (`api_route.GuardedRoute`: at most 500,000 objects/arrays, counted before parsing; parsed in a worker thread; 1 MB for routes that only take a few fields) | ✅ tested |
+| Rate limits: per client address for requests that are not signed in, per signed-in user / API key after sign-in, and a 10× per-address backstop for signed-in traffic (RA7-6: users behind one balancer or NAT address are not limited together), in process | ✅ tested |
 | Personal details: viewers/recruiters see only allow-listed roster/headcount columns (plus tenant-admin "visible columns"); everything else hidden on screen, in exports, history and baselines | ✅ tested |
 | Colleague names: current name resolved from the user id; never an e-mail for viewers; "renamed" marker when a self-chosen name differs from the identity provider's | ✅ tested |
 | Errors: generic 500s; DB permission errors map to 403/409 without internals | ✅ |
