@@ -17,6 +17,7 @@ import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
 import EditableTable from "../_components/EditableTable";
 import BulkEditBar from "./BulkEditBar";
+import { scrollToColumn } from "../../lib/use-column-window";
 import { applyPaste, parsePaste } from "../../lib/bulk-edit";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -693,10 +694,8 @@ function escapeAttrValue(value: string) {
 function scrollTableToKey(wrapper: HTMLDivElement | null, key?: string | null) {
   if (!wrapper || !key) return;
   const selector = `th[data-col="${escapeAttrValue(key)}"]`;
-  const header = wrapper.querySelector<HTMLElement>(selector);
-  if (!header) return;
-  const left = Math.max(0, header.offsetLeft - 60);
-  wrapper.scrollTo({ left, behavior: "smooth" });
+  // A wide grid draws only the columns in view, so the column may not be in the page yet.
+  scrollToColumn(wrapper, key, wrapper.querySelector<HTMLElement>(selector));
 }
 
 function applyAutoDates(input: Record<string, any>) {

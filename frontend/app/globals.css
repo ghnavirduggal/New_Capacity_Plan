@@ -5744,6 +5744,11 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 .hub-chip:hover { border-color: var(--primary); }
 .hub-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .hub-hint { margin: 4px 0 0; font-size: 12px; }
+/* Wide grids draw only the columns in view (lib/use-column-window.ts): period columns get a
+   fixed width (WINDOW_COL_WIDTH) so the spacer cells hold the scroll width exactly. */
+.table-windowed th:not(:first-child):not(.col-spacer),
+.table-windowed td:not(:first-child):not(.col-spacer) { width: 92px; min-width: 92px; max-width: 92px; box-sizing: border-box; }
+.table-windowed .col-spacer { padding: 0 !important; border: 0 !important; background: transparent; }
 
 /* Plan lower grid: bulk edit (fill a row, CSV in/out, paste). */
 .bulk-edit-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 8px; }

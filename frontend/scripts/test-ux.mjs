@@ -7,6 +7,7 @@ import { driftTicks, isFlat } from "../lib/drift.ts";
 import { plainErrorText } from "../lib/error-text.ts";
 import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
+import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
 import { applyCsv, applyPaste, applyValues, fillValues, inputsForCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
@@ -253,4 +254,24 @@ test("input rows round-trip through CSV; unknown rows and weeks are reported (bu
   assert.equal(r.changed, 3);
   assert.deepEqual(r.unknownMetrics, ["Made up row"]);
   assert.deepEqual(r.unknownPeriods, ["2030-01-07"]);
+});
+
+
+test("wide grids draw only the columns in view; normal grids draw all (grid windowing)", () => {
+  // Week and Month views of a 3-year plan (156 / 36 columns) are drawn in full.
+  assert.deepEqual(windowFor(156, 5000, 1200), { active: false, start: 0, end: 156, padLeft: 0, padRight: 0 });
+  assert.ok(WINDOW_THRESHOLD >= 156);
+  // A 3-year Day view (1,092 columns): only what is in view, plus a margin, at any scroll position.
+  const a = windowFor(1092, 0, 1200, 92, 6);
+  assert.deepEqual([a.active, a.start, a.end, a.padLeft], [true, 0, 20, 0]);
+  const b = windowFor(1092, 92 * 500, 1200, 92, 6);
+  assert.deepEqual([b.start, b.end], [494, 520]);
+  // Spacers keep the full scroll width at every position.
+  for (const left of [0, 9200, 46000, 92 * 1092]) {
+    const w = windowFor(1092, left, 1200, 92, 6);
+    assert.equal(w.padLeft + (w.end - w.start) * 92 + w.padRight, 1092 * 92);
+    assert.ok(w.end - w.start <= 30);
+  }
+  const end = windowFor(1092, 92 * 1092, 1200, 92, 6);
+  assert.equal(end.end, 1092);
 });
