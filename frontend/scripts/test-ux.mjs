@@ -153,3 +153,17 @@ test("a busy server is retried, other errors are not (RC7-4)", async () => {
   assert.equal(m, 1);                                       // a real error is shown at once
   await assert.rejects(retryWhenBusy(async () => { throw Object.assign(new Error("busy"), { status: 503 }); }, [1], noSleep));
 });
+
+test("closing a dialog never leaves focus on the page body (RC7-7)", async () => {
+  // A button disabled while its dialog loads drops focus to <body>; Modal must then use
+  // returnFocusTo, and the plan's dialog openers must stay focusable while busy.
+  const { readFile } = await import("node:fs/promises");
+  const modal = await readFile(new URL("../app/_components/Modal.tsx", import.meta.url), "utf8");
+  assert.match(modal, /opener !== document\.body/);
+  assert.match(modal, /\.disabled/);
+  const plan = await readFile(new URL("../app/plan/plan-detail-client.tsx", import.meta.url), "utf8");
+  const btn = plan.slice(plan.indexOf("onClick={handleCompareScenarios}") - 200, plan.indexOf("onClick={handleCompareScenarios}") + 120);
+  assert.doesNotMatch(btn, /\sdisabled=\{/);
+  assert.match(btn, /aria-disabled=/);
+  assert.match(plan, /returnFocusTo=\{compareScenariosRef\}/);
+});

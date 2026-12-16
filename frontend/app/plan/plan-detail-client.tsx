@@ -1080,6 +1080,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [planCost, setPlanCost] = useState<PlanCost | null>(null);
   const [rollupCost, setRollupCost] = useState<RollupCost | null>(null);
   const [scenarioBusy, setScenarioBusy] = useState(false);
+  const compareScenariosRef = useRef<HTMLButtonElement>(null);
   const [hiringPlan, setHiringPlan] = useState<HiringPlan | null>(null);
   const [hiringBusy, setHiringBusy] = useState(false);
   // Blank attrition = use the plan's planned attrition (the rate the plan's supply already uses).
@@ -2530,7 +2531,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleCompareScenarios = async () => {
-    if (!planId || isRollup) return;
+    // aria-disabled rather than disabled while busy: a disabled button drops keyboard focus
+    // to <body>, so closing the dialog could not return to it (review RC7-7).
+    if (!planId || isRollup || scenarioBusy) return;
     if (!scenarios.length) {
       notify("warning", "Save at least one scenario to compare.");
       return;
@@ -4349,8 +4352,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     <button
                       type="button"
                       className="btn btn-light"
+                      ref={compareScenariosRef}
                       onClick={handleCompareScenarios}
-                      disabled={scenarioBusy}
+                      aria-disabled={scenarioBusy || undefined}
                     >
                       Compare scenarios
                     </button>
@@ -5068,7 +5072,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           ) : null}
 
           {scenarioCompare && scenarioCompare.length ? (
-            <Modal className="ws-modal ws-modal-xl" labelledBy="scn-cmp-title" onClose={() => setScenarioCompare(null)}>
+            <Modal className="ws-modal ws-modal-xl" labelledBy="scn-cmp-title" onClose={() => setScenarioCompare(null)}
+              returnFocusTo={compareScenariosRef}>
                 <div className="ws-modal-header">
                   <h3 id="scn-cmp-title">Compare scenarios</h3>
                   <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
