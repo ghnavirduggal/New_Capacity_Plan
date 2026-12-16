@@ -304,3 +304,28 @@ def test_cross_skill_group_setting(client, plans):  # noqa: F811
     assert out["loans"] == []
     b = next(p for p in out["plans"] if p["plan_id"] == plans["b"])
     assert b["group_label"] == "Motor specialists"
+
+
+def test_apply_names_the_plan_and_the_class_limit(client, plans):  # noqa: F811
+    # RC7-3: an oversized class is refused with the plan, the week and the limit, not array indexes.
+    a = plans["a"]
+    run_id, ver = _versions(client)
+    body = {"business_area": "OptBA", "run_id": run_id,
+            "plans": [{"plan_id": a, "version": ver[a], "classes": [{"start_date": MON.isoformat(), "starters": 1500}]}]}
+    r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json=body)
+    assert r.status_code == 422
+    detail = r.json()["detail"]
+    assert "Opt A" in detail and MON.isoformat() in detail and "1,000" in detail and "classes[" not in detail
+
+
+def test_run_sizes_classes_within_the_shared_limit(client, plans):  # noqa: F811
+    # RC7-3: with no Hiring limits configured the optimiser still caps a class at the size Apply
+    # accepts, and splits a bigger need into several classes.
+    from app.calc.supply_model import MAX_CLASS_SIZE
+
+    r = run(client, PLANNER)
+    assert r.status_code == 200, r.text
+    for p in r.json()["plans"]:
+        assert p["levers"]["max_class_size"] == MAX_CLASS_SIZE
+        for c in p.get("classes") or []:
+            assert max(c["class_sizes"]) <= MAX_CLASS_SIZE

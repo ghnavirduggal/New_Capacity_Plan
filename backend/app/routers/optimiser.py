@@ -35,6 +35,7 @@ from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
+from ..calc.supply_model import MAX_CLASS_SIZE
 from ..calc.optimiser import ClassOption, Levers, PlanModel, Pool, TooLarge, as_dict, optimise
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db, session
@@ -223,7 +224,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
         avail_hours={w: avail.get(w) or ft for w in weeks},
         ot_cap_fte=ot_cap, ot_cost_fte=ot_cost, agency_cost_fte=ag_cost, agency_why=ag_why, options=options,
-        min_size=limits.min_size, max_size=limits.max_size, min_gap_weeks=limits.min_gap_weeks,
+        min_size=limits.min_size, max_size=limits.max_size or MAX_CLASS_SIZE, min_gap_weeks=limits.min_gap_weeks,
         existing_starts=[monday(e.start).isoformat() for e in hc["existing"]],
         hire_from_week=(earliest + dt.timedelta(weeks=lead)).isoformat(),
         hire_why_late="recruiting lead time" if limits.recruit_lead_weeks else "training and nesting lead time",
@@ -519,8 +520,13 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
             n = to_float(c.get("starters"))
             if not start or start < this_w:
                 errors.append(f"plans[{i}].classes[{j}]: start_date must be a date from this week on")
-            elif n is None or isinstance(c.get("starters"), bool) or int(n) != n or not 1 <= n <= 1000:
-                errors.append(f"plans[{i}].classes[{j}]: starters must be a whole number between 1 and 1000")
+            elif n is None or isinstance(c.get("starters"), bool) or int(n) != n or n < 1:
+                errors.append(f"{plan['plan_name']}, class starting {start.isoformat()}: starters must be a whole number "
+                              "of 1 or more")
+            elif n > MAX_CLASS_SIZE:
+                errors.append(f"{plan['plan_name']}, class starting {start.isoformat()}: {int(n):,} starters is more than "
+                              f"one class can take ({MAX_CLASS_SIZE:,}); split it into classes of at most "
+                              f"{MAX_CLASS_SIZE:,} (run the optimiser again to get them split)")
             else:
                 classes.append({"start": start, "starters": int(n)})
         if len(classes) > 100:

@@ -340,6 +340,12 @@ def validate_calendar(s: dict) -> list[str]:
 # Hiring limits
 # ---------------------------------------------------------------------------
 
+# The largest class anything writes: Settings › Hiring limits accept at most this as the
+# maximum class size, the optimiser splits a bigger need into several classes, and its
+# Apply refuses more (review RC7-3: Run recommended a 5,000-starter class Apply refused).
+MAX_CLASS_SIZE = 1000
+
+
 @dataclass
 class HiringLimits:
     max_trainees: float | None = None          # trainer capacity: trainees in training at once
@@ -396,7 +402,7 @@ class HiringLimits:
 def validate_hiring_limits(s: dict) -> list[str]:
     errs: list[str] = []
     for key, hi in (("hiring_max_trainees", 10000), ("hiring_max_concurrent_classes", 100), ("hiring_classroom_seats", 10000),
-                    ("hiring_max_class_size", 1000), ("hiring_min_class_size", 1000),
+                    ("hiring_max_class_size", MAX_CLASS_SIZE), ("hiring_min_class_size", MAX_CLASS_SIZE),
                     ("hiring_min_weeks_between_starts", 52), ("hiring_recruiting_lead_weeks", 52)):
         v = s.get(key)
         if v in (None, ""):
