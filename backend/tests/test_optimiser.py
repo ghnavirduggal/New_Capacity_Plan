@@ -422,3 +422,16 @@ def test_unmet_cost_uses_unrounded_fte_weeks():
     exact = sum(gaps) * (1 + 1 / 3)
     assert res["summary"]["unmet_cost"] == pytest.approx(1000.0 * exact, abs=0.01)
     assert res["summary"]["unmet_fte_weeks"] == pytest.approx(exact, abs=0.005)
+
+
+def test_a_large_need_is_split_into_classes_apply_accepts():
+    # RC7-3: with no Hiring limits the optimiser proposed one class of 5,000, which its own
+    # Apply refused (at most 1,000 per class). The router now passes the shared cap.
+    from app.calc.supply_model import MAX_CLASS_SIZE
+
+    p = plan(1, [0, 0, 2400, 2400, 2400, 2400], options=[option(0, 2, per_hire=100)], max_size=MAX_CLASS_SIZE,
+             agency_cost_fte=flat(1e7))
+    res = solve([p], levers=Levers(overtime=False, agency=False, lending=False))
+    (cls,) = res["plans"][0]["classes"]
+    assert cls["starters"] == 2400 and cls["classes"] == 3
+    assert max(cls["class_sizes"]) <= MAX_CLASS_SIZE and sum(cls["class_sizes"]) == 2400

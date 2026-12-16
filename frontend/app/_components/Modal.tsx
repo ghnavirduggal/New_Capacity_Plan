@@ -64,8 +64,12 @@ export default function Modal({ onClose, children, className = "ws-modal", role 
     };
     pick()?.focus();
     return () => {
-      // Back to the opener, if it is still on the page.
-      if (opener && opener.isConnected) opener.focus();
+      // Back to the opener, if it is still on the page and can take focus. A button that was
+      // disabled while the dialog loaded leaves focus on <body>, which is no opener at all
+      // (review RC7-7): then the dialog's returnFocusTo is used.
+      const usable = opener && opener.isConnected && opener !== document.body && opener !== document.documentElement
+        && !(opener as HTMLButtonElement).disabled;
+      if (usable) opener.focus();
       else returnFocusTo?.current?.focus();
     };
     // Only on open/close: the dialog's content may re-render while it is open.
