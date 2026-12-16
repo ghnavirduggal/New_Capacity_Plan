@@ -92,3 +92,13 @@ def row_in_scope(plan: dict, ba: Any, sba: Any = None, channel: Any = None, site
     if t not in _ANY and name_key(plan.get("site")) and t != name_key(plan.get("site")):
         return False
     return True
+
+
+#: What makes two plans the same scope: one plan of record per combination (planning._demote_current).
+SCOPE_FIELDS = ("business_area", "sub_business_area", "channel", "location", "site")
+
+
+def same_scope(a: dict, b: dict) -> bool:
+    """Do two plans cover the same scope (business area, sub business area, channel, location,
+    site; case and spaces ignored)? A scope has one plan of record."""
+    return all(name_key(a.get(f)) == name_key(b.get(f)) for f in SCOPE_FIELDS)
