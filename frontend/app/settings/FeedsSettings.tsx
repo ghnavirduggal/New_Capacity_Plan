@@ -7,7 +7,7 @@ import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
 
 /**
- * Settings › Feeds & API keys (tenant administrators).
+ * Admin › Feeds & API keys (tenant administrators).
  * API keys let another system push data; feeds pull a file from an HTTPS address on a schedule.
  * Both load through the same checks as a manual upload. Secrets are shown once (keys) or never
  * (feed credentials), and are stored hashed / encrypted.

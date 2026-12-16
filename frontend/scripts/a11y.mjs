@@ -11,7 +11,7 @@ const require = createRequire(import.meta.url);
 const AXE = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 const BASE = (process.env.BASE_URL || "http://localhost:3000").replace(/\/$/, "");
 const API = (process.env.API_URL || "http://localhost:8000").replace(/\/$/, "");
-const PAGES = ["/", "/planning", "/rollup", "/ops", "/settings", "/help", "/shrinkage", "/roster", "/budget", "/new-hire"];
+const PAGES = ["/", "/planning", "/rollup", "/ops", "/settings", "/admin", "/help", "/shrinkage", "/roster", "/budget", "/new-hire"];
 const THEMES = ["light", "dark"];
 const WIDTHS = [1440, 390];
 

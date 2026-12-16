@@ -5,10 +5,7 @@ import CostSettings from "./CostSettings";
 import DeflectionSettings from "./DeflectionSettings";
 import DimensionSettings from "./DimensionSettings";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
-import FeedsSettings from "./FeedsSettings";
 import NotificationPrefs from "./NotificationPrefs";
-import PeopleSettings from "./PeopleSettings";
-import ViewerColumnsSettings from "./ViewerColumnsSettings";
 
 import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState, useRef } from "react";
@@ -331,7 +328,7 @@ const SETTINGS_NAV: Array<[string, string]> = [
   ["settings-supply", "Supply planning"], ["settings-tenure", "Attrition by tenure"], ["settings-hiring-limits", "Hiring limits"],
   ["settings-leave", "Leave & training calendar"], ["settings-rebalancing", "Rebalancing"], ["settings-alerts", "Dashboard alerts"],
   ["settings-cost", "Cost"], ["settings-deflection", "Automation & deflection"], ["settings-dq", "Data-quality checks"], ["settings-uploads", "Data uploads"], ["settings-dimensions", "Plan dimensions"],
-  ["settings-feeds-section", "Feeds & API keys"], ["settings-people", "People & access"], ["settings-notifications", "My notifications"]
+  ["settings-notifications", "My notifications"]
 ];
 
 // Form field -> stored setting, for the "set here / inherited" markers (RC6-1).
@@ -397,6 +394,17 @@ export default function SettingsClient({
   const [headcountRows, setHeadcountRows] = useState<Record<string, any>[]>([]);
   const [headcountMessage, setHeadcountMessage] = useState("");
   const scopeLocked = Boolean(lockScope);
+
+  // People & access and Feeds & API keys moved to the Admin page: old links still arrive.
+  useEffect(() => {
+    if (embedded || typeof window === "undefined") return;
+    const moved: Record<string, string> = {
+      "#settings-people": "#admin-people", "#settings-feeds-section": "#admin-feeds",
+      "#settings-feeds": "#settings-feeds", "#settings-keys": "#settings-keys"
+    };
+    const to = moved[window.location.hash];
+    if (to) window.location.replace(`/admin${to}`);
+  }, [embedded]);
 
   useEffect(() => {
     if (!scopeLocked) return;
@@ -1731,17 +1739,6 @@ export default function SettingsClient({
       </section>
 
       {!embedded ? (<>
-      <section id="settings-feeds-section" className="section gauravi settings-block">
-        <h2>Feeds &amp; API keys</h2>
-        <FeedsSettings />
-      </section>
-
-      <section id="settings-people" className="section gauravi settings-block">
-        <h2>People &amp; access</h2>
-        <PeopleSettings />
-        <ViewerColumnsSettings />
-      </section>
-
       <section id="settings-notifications" className="section gauravi settings-block">
         <h2>My notifications</h2>
         <NotificationPrefs />

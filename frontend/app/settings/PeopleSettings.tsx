@@ -7,7 +7,7 @@ import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
 
 /**
- * Settings › People & access (tenant administrators).
+ * Admin › People & access (tenant administrators).
  * Roles come from the identity provider at each sign-in. Deactivating a person removes their
  * access here at once (memberships, notification settings and queued messages) and refuses their
  * sign-in until they are reactivated. People who have not signed in for a while get no notifications.
@@ -59,7 +59,7 @@ export default function PeopleSettings() {
       if (keys.length) {
         // API keys keep working (integrations must not stop silently): ask for a review (RA6-6).
         notify("warning", `${keys.length} API key${keys.length === 1 ? "" : "s"} created by ${p.name} still work: `
-          + `${keys.map((k) => k.name).slice(0, 3).join(", ")}${keys.length > 3 ? "…" : ""}. Review them in Settings › Feeds & API keys.`);
+          + `${keys.map((k) => k.name).slice(0, 3).join(", ")}${keys.length > 3 ? "…" : ""}. Review them in Admin › Feeds & API keys.`);
       }
       setConfirm(null);
       await load();

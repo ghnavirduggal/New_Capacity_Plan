@@ -5,7 +5,7 @@ import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 
 /**
- * Settings › People & access › Columns visible to viewers (tenant administrators edit; others read).
+ * Admin › People & access › Columns visible to viewers (tenant administrators edit; others read).
  * Viewers and recruiters see only an allow-list of roster / headcount columns: the fields the
  * calculation uses, plus the extra columns listed here. Every other column (employee numbers,
  * payroll or national ids, logins, ...) is hidden from them everywhere: on screen, in exports,
