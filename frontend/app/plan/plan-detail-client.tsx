@@ -4005,7 +4005,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <>
               {rosterPiiHidden ? (
                 <p className="plan-scenarios-hint plan-readonly-note" role="note">
-                  You have view-only access to this business area, so only the columns the calculation uses (and any your tenant administrator made visible) are shown; names, employee IDs, managers and other personal details are hidden.
+                  You have view-only access to this business area, so only the columns the calculation uses (and any your system administrator made visible) are shown; names, employee IDs, managers and other personal details are hidden.
                 </p>
               ) : null}
               {renderRoster()}

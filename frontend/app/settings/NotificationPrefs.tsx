@@ -18,7 +18,7 @@ const EVENTS: Array<[string, string]> = [
   ["plan_submitted", "A plan is submitted for my approval"],
   ["plan_decision", "My plan is approved, rejected, or edited after approval"],
   ["alert", "Alerts on plans I can see (shortfall, budget variance, hiring, data quality)"],
-  ["feed_failure", "A data feed fails (tenant administrators)"]
+  ["feed_failure", "A data feed fails (system administrators)"]
 ];
 const TIMEZONES = ["Europe/London", "Asia/Kolkata", "UTC"];
 

@@ -71,6 +71,11 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
   const bySite = useMemo(() => pie(data.site.labels, data.site.values), [data]);
   return (
     <div className="hub-tabpanel">
+      {!(data.plans as any[]).length ? (
+        <p className="hub-empty" role="status">
+          No current plan matches all of these filters, so the figures below are 0. Clear a filter, or set one to All.
+        </p>
+      ) : null}
       <div className="rollup-tiles">
         {tiles.map((t) => <div key={t.label} className={`rollup-tile ${t.tone ?? ""}`}><span>{t.label}</span><strong>{t.value}</strong></div>)}
       </div>
@@ -86,8 +91,8 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
           <EChart title="By sub business area" option={bySba} height={280} onSelect={(n) => pick("sba", n)} csv={{ filename: "capacity_by_sba.csv", rows: dim("sba") }} />
         </section>
         <section className="section hub-card">
-          <EChart title="Required by LOB" option={byCh} height={280} onSelect={(n) => pick("ch", n)}
-            csv={{ filename: "capacity_by_lob.csv", rows: data.pie.labels.map((l: string, i: number) => ({ lob: l, required: data.pie.values[i] })) }} />
+          <EChart title="Required by channel" option={byCh} height={280} onSelect={(n) => pick("ch", n)}
+            csv={{ filename: "capacity_by_channel.csv", rows: data.pie.labels.map((l: string, i: number) => ({ channel: l, required: data.pie.values[i] })) }} />
         </section>
         <section className="section hub-card">
           <EChart title="Required by site" option={bySite} height={280} onSelect={(n) => pick("site", n)}

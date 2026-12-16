@@ -45,7 +45,7 @@ export default function PeopleSettings() {
   useEffect(() => { if (isTenantAdmin) void load(); }, [isTenantAdmin, load]);
 
   if (me && !isTenantAdmin) {
-    return <p className="forecast-muted settings-readonly-note" role="note">Only a tenant administrator can manage people&apos;s access.</p>;
+    return <p className="forecast-muted settings-readonly-note" role="note">Only a system administrator can manage people&apos;s access.</p>;
   }
   if (!people) return <p className="forecast-muted">Loading…</p>;
 
@@ -76,7 +76,7 @@ export default function PeopleSettings() {
   return (
     <div className="people-settings">
       <p className="forecast-muted">
-        Roles come from your identity provider each time a person signs in. People who have not signed in for {idleDays} days receive no
+        Access comes from each person's work account every time they sign in. People who have not signed in for {idleDays} days receive no
         e-mail or Teams notifications. To cut someone off at once (a leaver, or a move to another team), deactivate them: their access,
         notification settings and queued messages are removed and they cannot sign in until reactivated.
       </p>
@@ -121,7 +121,7 @@ export default function PeopleSettings() {
           <div className="ws-modal-body">
             <p>
               They lose access at once: their roles, notification settings (including a personal Teams webhook) and any messages waiting
-              to be sent are removed, and sign-in is refused until a tenant administrator reactivates them. Their past changes, plans
+              to be sent are removed, and sign-in is refused until a system administrator reactivates them. Their past changes, plans
               and audit history are kept.
             </p>
           </div>

@@ -217,7 +217,7 @@ export default function CostSettings() {
       {scopeReady && !canEdit && me ? (
         <p className="forecast-muted settings-readonly-note" role="note">
           {scopeType === "global" || scopeType === "site"
-            ? "Read only: organisation-wide and site costs, the reporting currency and conversion rates are set by a tenant administrator."
+            ? "Read only: organisation-wide and site costs, the reporting currency and conversion rates are set by a system administrator."
             : `Read only: changing costs for ${ba || "this business area"} needs planner rights there.`}
         </p>
       ) : null}
@@ -334,7 +334,7 @@ export default function CostSettings() {
                 <td>{s.can_edit ? "Yes" : "No"}</td>
               </tr>
             ))}
-            {!scopes.length ? <tr><td colSpan={4} className="forecast-muted">No cost settings yet{isTenantAdmin ? "" : "; ask a tenant administrator to set organisation-wide defaults"}.</td></tr> : null}
+            {!scopes.length ? <tr><td colSpan={4} className="forecast-muted">No cost settings yet{isTenantAdmin ? "" : "; ask a system administrator to set organisation-wide defaults"}.</td></tr> : null}
           </tbody>
         </table>
       </div>

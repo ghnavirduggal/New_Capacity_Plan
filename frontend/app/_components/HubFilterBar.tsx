@@ -30,11 +30,24 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
 }) {
   const [opts, setOpts] = useState<Options>({ business_areas: [], sub_business_areas: [], channels: [], locations: [], sites: [] });
 
+  // Each list is narrowed by every other filter already chosen, so a site of another location
+  // or sub business area is never offered (choosing one matched no plan and showed 0s).
+  const facet = [value.ba, value.sba, value.ch, value.loc, value.site, value.plan_type];
   useEffect(() => {
     const q = new URLSearchParams();
-    if (value.ba) q.set("ba", value.ba);
-    apiGet<Options>(`/api/forecast/ops/options${q.toString() ? `?${q}` : ""}`).then(setOpts).catch(() => undefined);
-  }, [value.ba]);
+    (["ba", "sba", "ch", "loc", "site", "plan_type"] as const).forEach((k) => { if (value[k]) q.set(k, value[k] as string); });
+    let live = true;
+    apiGet<Options>(`/api/forecast/ops/options${q.toString() ? `?${q}` : ""}`).then((o) => {
+      if (!live) return;
+      setOpts(o);
+      // A choice that no longer fits the others (e.g. Site after Location changed) is cleared.
+      const lists: Partial<Record<keyof HubFilters, string[]>> = { sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites };
+      const stale = (Object.keys(lists) as Array<keyof HubFilters>).filter((k) => value[k] && !lists[k]!.includes(value[k] as string));
+      if (stale.length) onChange({ ...value, ...Object.fromEntries(stale.map((k) => [k, undefined])) });
+    }).catch(() => undefined);
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, facet);
 
   const set = (k: keyof HubFilters, v: string) => {
     const next: HubFilters = { ...value, [k]: v || undefined };

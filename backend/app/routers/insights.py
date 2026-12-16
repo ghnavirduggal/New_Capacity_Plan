@@ -28,10 +28,15 @@ def _list(v: Any) -> list[str]:
 
 
 def _filtered_plans(db: Db, f: dict) -> list[dict]:
+    return _filtered_plans_from(list_plans(db, status="current"), f)
+
+
+def _filtered_plans_from(plans: list[dict], f: dict) -> list[dict]:
+    """The plans that match the dashboard filters (one rule for the figures and the choices)."""
     ba, sba, ch, loc, site, ptype = (_list(f.get(k)) for k in ("ba", "sba", "ch", "loc", "site", "plan_type"))
     low = name_set
     out = []
-    for p in list_plans(db, status="current"):
+    for p in plans:
         if ba and name_key(p["business_area"]) not in low(ba):
             continue
         if sba and name_key(p["sub_business_area"]) not in low(sba):
@@ -211,14 +216,21 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
 
 @router.get("/api/forecast/ops/options")
 def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, loc: str | None = None,
-                db: Db = Depends(get_db)) -> dict:
+                site: str | None = None, plan_type: str | None = None, db: Db = Depends(get_db)) -> dict:
+    """Choices for each dashboard filter, narrowed by every OTHER filter already chosen
+    (faceted): with Location = India the Site list holds India's sites only. It used to be
+    narrowed by the business area alone, so a site of another location or sub business area
+    could be picked and every figure read 0."""
     plans = list_plans(db, status="current")
-    sel_ba = name_set(_list(ba))
-    in_ba = [p for p in plans if not sel_ba or name_key(p["business_area"]) in sel_ba]
+    chosen = {"ba": ba, "sba": sba, "ch": ch, "loc": loc, "site": site, "plan_type": plan_type}
+
+    def matching(skip: str) -> list[dict]:
+        return _filtered_plans_from(plans, {k: v for k, v in chosen.items() if k != skip and v})
+
     uniq = lambda ps, k: sorted({p[k] for p in ps if p.get(k)})  # noqa: E731
-    channels = sorted({c.strip() for p in in_ba for c in p["channel"].split(",") if c.strip()})
-    return {"business_areas": uniq(plans, "business_area"), "sub_business_areas": uniq(in_ba, "sub_business_area"),
-            "channels": channels, "locations": uniq(in_ba, "location"), "sites": uniq(in_ba, "site")}
+    channels = sorted({c.strip() for p in matching("ch") for c in p["channel"].split(",") if c.strip()})
+    return {"business_areas": uniq(matching("ba"), "business_area"), "sub_business_areas": uniq(matching("sba"), "sub_business_area"),
+            "channels": channels, "locations": uniq(matching("loc"), "location"), "sites": uniq(matching("site"), "site")}
 
 
 @router.post("/api/forecast/ops/summary")

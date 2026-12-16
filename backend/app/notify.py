@@ -37,7 +37,7 @@ EVENTS = {
     "plan_submitted": "A plan is submitted for your approval",
     "plan_decision": "Your plan is approved, rejected or edited after approval",
     "alert": "Alerts: shortfall, budget variance, hiring and data quality",
-    "feed_failure": "A data feed fails (tenant administrators)",
+    "feed_failure": "A data feed fails (system administrators)",
 }
 CHANNELS = ("email", "teams")
 TEAMS_PURPOSE = "teams-webhook"

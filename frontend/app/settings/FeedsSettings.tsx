@@ -104,7 +104,7 @@ export default function FeedsSettings() {
   useEffect(() => { if (isTenantAdmin) void load(); }, [isTenantAdmin, load]);
 
   if (me && !isTenantAdmin) {
-    return <p className="forecast-muted settings-readonly-note" role="note">Only a tenant administrator can manage API keys and data feeds.</p>;
+    return <p className="forecast-muted settings-readonly-note" role="note">Only a system administrator can manage API keys and data feeds.</p>;
   }
   if (!cat) return <p className="forecast-muted">Loading…</p>;
   const kindLabel = (k: string) => cat.kinds.find((x) => x.key === k)?.label ?? k;
@@ -247,7 +247,7 @@ export default function FeedsSettings() {
       <h3 className="forecast-section-title" id="settings-feeds" style={{ marginTop: 24 }}>Scheduled feeds (pull)</h3>
       <p className="forecast-muted">
         Fetch a CSV, JSON or Excel file from an HTTPS address on a schedule (SFTP is not supported). Times are UTC. Failed runs are e-mailed
-        to tenant administrators who turned that on in My notifications.
+        to system administrators who turned that on in My notifications.
       </p>
       <div className="table-wrap">
         <table className="table rollup-table">

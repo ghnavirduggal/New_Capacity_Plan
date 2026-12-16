@@ -106,7 +106,7 @@ export default function PlanCostCard({
               Cost of FTE gap <strong>{fmtMoney(cost.totals["Cost of FTE Gap"], cost.currency)}</strong>
             </span>
             {cost.currency !== cost.reporting_currency ? (
-              <span className="hub-chip" title="Conversion rate set by a tenant administrator">
+              <span className="hub-chip" title="Conversion rate set by a system administrator">
                 {cost.fx_to_reporting
                   ? `≈ ${fmtMoney((cost.totals["Total Cost"] ?? 0) * cost.fx_to_reporting, cost.reporting_currency)}`
                   : `No ${cost.currency}→${cost.reporting_currency} rate`}
@@ -127,7 +127,7 @@ export default function PlanCostCard({
         </>
       ) : (
         <p className="plan-message plan-message--info" role="note">
-          No cost settings apply to this plan yet, so the cost rows are empty. A tenant administrator (organisation or site) or a
+          No cost settings apply to this plan yet, so the cost rows are empty. A system administrator (organisation or site) or a
           planner in {businessArea || "this business area"} can add a loaded cost per FTE in{" "}
           <Link className="link-button" href="/settings#settings-cost">Settings › Cost</Link>.
         </p>
