@@ -49,7 +49,8 @@ the test that proves it.
 | E5 | **Plans that start in the future, and training or nesting periods.** Is anything applied too early, such as attrition during training? (RB6-7) | | |
 | E6 | **Rounding.** Is the calculation done on unrounded values, with rounding only for display? (RB6-12) | | |
 | E7 | **Comparisons.** Are both sides on the same basis (same unit, same plan, same period)? Is the wording right when they are equal? (RB6-8, RB6-2) | | |
-| E8 | **Scope names.** Is everything matched through `app.scope`, so that case and spaces don't matter? (RB6-6) | | |
+| E8 | **Scope names.** Is everything matched through `app.scope`, so that case and spaces don't matter, never by substring? Does a write reuse the stored spelling? (RB6-6, RB7-2, RC7-5) | | |
+| E8b | **Whose data.** Does the feature use only the plan's own business area's uploaded data, never another business area's or organisation-wide "All" rows (`row_in_scope`)? What does it show when there is none? (RB7-1) | | |
 | E9 | **Totals across plans.** Does it use plans of record only (`store.plans_of_record`)? If drafts are included on purpose, is that marked `# guard: active plans`? (RB6-10) | | |
 | E10 | **Inherited settings.** Does saving at one level (global, location, team) pin values for other levels? Can a user go back to "inherited"? (RC6-1) | | |
 | E11 | **Bad input.** Is every body field tested with the wrong type, null, missing, a very long string and a control character? The fuzzer must see a 4xx, never a 500. (RC6-8, RC6-5) | | |

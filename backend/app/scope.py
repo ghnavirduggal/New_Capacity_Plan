@@ -6,6 +6,12 @@ in a dozen different ways (``.lower()``, ``.strip().lower()``, exact ``ds_get`` 
 one place matched "Retail " or "RETAIL|cards" and another silently did not (review RB6-6:
 holidays under a lower-case scope were ignored while settings under the same key applied).
 Everything that compares scope names goes through here; tests/test_guards.py keeps it so.
+
+Second product rule (round 7): data uploaded for a business area is used only by that
+business area's plans. A tenant-wide upload's rows each name their business area; a plan
+reads the rows of its own business area and nothing else: not another business area's rows,
+not rows that name no business area, not "All" rows (review RB7-1, RB7-2). ``row_in_scope``
+is that test.
 """
 
 from __future__ import annotations
@@ -39,17 +45,17 @@ def scope_norm(key: Any) -> str:
 
 def rows_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     """The dataset rows stored for each scope key (same order as ``keys``): the exact key
-    first, else a key that matches under scope_norm. One query for all fallbacks."""
-    from .store import ds_get
-
-    out: list[Any] = [ds_get(db, kind, k) for k in keys]
+    first, else a key that matches under scope_norm. At most two queries for all keys."""
+    exact = {r["scope_key"]: r["rows"] for r in db.all(
+        "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, [k[:600] for k in keys]))}
+    out: list[Any] = [exact.get(k[:600]) or [] for k in keys]
     if not all(out):
         wanted = {scope_norm(k): i for i, k in enumerate(keys)}
-        for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s", (kind,)):
+        for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s ORDER BY updated_at DESC", (kind,)):
             i = wanted.get(scope_norm(row["scope_key"]))
             if i is not None and not out[i] and isinstance(row["rows"], list):
                 out[i] = row["rows"]
-    return out
+    return [r if isinstance(r, list) else [] for r in out]
 
 
 def sql_name(column: str) -> str:
@@ -57,3 +63,32 @@ def sql_name(column: str) -> str:
     if not re.fullmatch(r"[a-z_][a-z0-9_.]*", column):
         raise ValueError("column must be a plain identifier")
     return f"lower(regexp_replace(btrim({column}), '\\s+', ' ', 'g'))"
+
+
+#: Values that name no particular business area, sub business area, channel or site.
+_ANY = {"", "all"}
+
+
+def row_in_scope(plan: dict, ba: Any, sba: Any = None, channel: Any = None, site: Any = None,
+                 channels: Iterable[Any] | None = None) -> bool:
+    """Does an uploaded row belong to this plan?
+
+    The row must name the plan's business area (case and spaces ignored). Within it, a blank
+    or "All" sub business area / channel / site is business-area-wide data and applies to
+    every plan of that business area; a named one must match the plan's. ``channels``: the
+    plan's channel names in every accepted spelling (default: its ``channel`` field)."""
+    want_ba = name_key(plan.get("business_area"))
+    if not want_ba or name_key(ba) != want_ba:
+        return False
+    s = name_key(sba)
+    if s not in _ANY and s != name_key(plan.get("sub_business_area")):
+        return False
+    c = name_key(channel)
+    if c not in _ANY:
+        wanted = name_set(channels if channels is not None else str(plan.get("channel") or "").split(","))
+        if c not in wanted:
+            return False
+    t = name_key(site)
+    if t not in _ANY and name_key(plan.get("site")) and t != name_key(plan.get("site")):
+        return False
+    return True

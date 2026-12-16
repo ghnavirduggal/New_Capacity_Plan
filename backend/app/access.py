@@ -27,6 +27,7 @@ import re
 from typing import Any, Iterable
 
 from .security import _ROLE_RANK, ROLE_PLANNER, ROLE_VIEWER, Principal
+from .scope import name_key
 
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
@@ -193,11 +194,11 @@ class Access:
             if not ba or ba == "*":
                 self.all_rank = max(self.all_rank, rank)
             else:
-                key = ba.strip().lower()
+                key = name_key(ba)
                 self.by_ba[key] = max(self.by_ba.get(key, 0), rank)
 
     def rank(self, ba: Any) -> int:
-        b = str(ba or "").strip().lower()
+        b = name_key(ba)
         return max(self.all_rank, self.by_ba.get(b, 0))
 
     def best_rank(self) -> int:
@@ -216,7 +217,7 @@ class Access:
 
 
 def _untagged(ba: Any) -> bool:
-    return str(ba or "").strip().lower() in ("", "all", "*")
+    return name_key(ba) in ("", "all", "*")
 
 
 def access(principal: Principal) -> Access:

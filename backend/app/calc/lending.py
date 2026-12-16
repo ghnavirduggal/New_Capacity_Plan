@@ -8,6 +8,7 @@ the default, so same-channel teams at other sites may lend too.
 """
 
 from __future__ import annotations
+from ..scope import name_key
 
 
 def lending_group(plan: dict, s_now: dict, cross_site: bool) -> tuple[str, str]:
@@ -16,7 +17,7 @@ def lending_group(plan: dict, s_now: dict, cross_site: bool) -> tuple[str, str]:
     channel = str(plan.get("channel") or "").strip()
     site = str(plan.get("site") or "").strip()
     if named:
-        return f"group:{named.lower()}", named
+        return f"group:{name_key(named)}", named
     if cross_site:
-        return f"channel:{channel.lower()}", f"{channel} (channel, any site)"
-    return f"channel:{channel.lower()}|site:{site.lower()}", f"{channel} at {site or 'no site'} (channel and site)"
+        return f"channel:{name_key(channel)}", f"{channel} (channel, any site)"
+    return f"channel:{name_key(channel)}|site:{name_key(site)}", f"{channel} at {site or 'no site'} (channel and site)"
