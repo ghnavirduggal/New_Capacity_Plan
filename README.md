@@ -161,7 +161,7 @@ Templates for each grain can be downloaded from the **FTE Demand** page.
 ## Feeds & notifications
 
 Everything here is **off until configured**: no feed runs and no message is sent until a tenant admin
-creates a feed or key and a person turns notifications on (Settings › Feeds & API keys, Settings › My
+creates a feed or key and a person turns notifications on (Admin › Feeds & API keys, Settings › My
 notifications). Calculated numbers do not change.
 
 * **Worker.** Scheduled pulls, message delivery, daily digests and alert notifications run in a separate
@@ -187,7 +187,7 @@ notifications). Calculated numbers do not change.
 | `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (an unauthenticated local relay only: with credentials it is refused at start-up outside development) |
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
-| `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Settings › People & access |
+| `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Admin › People & access |
 | `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30) | API + worker | limits for fetched files |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
 

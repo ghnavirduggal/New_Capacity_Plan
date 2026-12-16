@@ -11,7 +11,7 @@ by the API when such rows are returned to a person:
   recruiters) every column is blanked unless it is on an ALLOW-LIST: the fields
   the calculation and the organisation hierarchy use (ROSTER_SAFE_FIELDS, date
   columns of a shift schedule) plus extra columns a tenant administrator made
-  visible (tenant setting "viewer_columns", Settings › People & access). Unknown
+  visible (tenant setting "viewer_columns", Admin › People & access). Unknown
   columns from HR/WFM extracts (employee numbers, payroll ids, national ids,
   logins, ...) are therefore hidden by default. The same rule is used by the
   roster/headcount API, the plan roster table and Excel export, change history

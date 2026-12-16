@@ -14,6 +14,7 @@ import { signOut as oidcSignOut } from "../../lib/auth";
 import { resizePhoto } from "../../lib/image";
 import { getTheme, setTheme, applyTheme, type ThemeChoice } from "../../lib/theme";
 import { watchAccessibleNames } from "../../lib/a11y";
+import { useMe } from "../../lib/me";
 
 interface AppShellProps {
   title?: string;
@@ -42,6 +43,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   const [localPhoto, setLocalPhoto] = useState<string>("");
   const [localName, setLocalName] = useState<string>("");
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const { isTenantAdmin } = useMe();
   const userButtonRef = useRef<HTMLButtonElement>(null);
   const [theme, setThemeState] = useState<ThemeChoice>("light");
   useEffect(() => {
@@ -296,6 +298,11 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                   <button type="button" className="user-menu-item" onClick={openProfile} autoFocus>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Profile
                   </button>
+                  {isTenantAdmin ? (
+                    <Link className="user-menu-item" href="/admin" onClick={() => setMenuOpen(false)}>
+                      <span className="user-menu-icon"><Icon name="settings" size={16} /></span> Admin
+                    </Link>
+                  ) : null}
                   <Link className="user-menu-item" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
                     <span className="user-menu-icon"><Icon name="user" size={16} /></span> Notifications
                   </Link>
