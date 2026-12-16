@@ -23,7 +23,7 @@ from ..calc.periods import forward_start
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from .hiring import cadence
-from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, ops_summary
+from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, level_grain, ops_summary
 from .planning import combine_plan_results, plan_dataflow
 
 router = APIRouter(route_class=GuardedRoute)
@@ -90,23 +90,33 @@ def capacity_tab(db: Db, f: dict) -> dict:
     grain = _grain(f)
     rows = _rows(db, f, ENGINE_GRAIN[grain])
     summary = ops_summary(db, f, rows)
+    # The plan table and the breakdowns are range averages: at Day grain they come from the week
+    # figures for the same dates, as the KPI cards do (RB7-6, completing RB6-3).
+    lg = level_grain(grain)
+    level_rows = rows if lg == grain else _rows(db, {**f, "grain": lg}, ENGINE_GRAIN[lg])
     per_plan: dict[int, dict[str, Any]] = {}
-    first_open = forward_start(ENGINE_GRAIN[grain]).isoformat()
-    periods = sorted({r["date"] for r in rows})
+    first_open = forward_start(ENGINE_GRAIN[lg]).isoformat()
+    periods = sorted({r["date"] for r in level_rows})
     n = max(len(periods), 1)
-    for r in rows:
+    for r in level_rows:
         a = per_plan.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "business_area": r["ba"],
                                                 "sub_business_area": r["sba"], "channel": r["ch"], "location": r["location"],
-                                                "site": r["site"], "plan_type": r["plan_type"], "req": 0.0, "sup": 0.0, "peak_need": 0.0})
+                                                "site": r["site"], "plan_type": r["plan_type"], "req": 0.0, "sup": 0.0,
+                                                "peak_need": 0.0, "n": 0})
         a["req"] += r["required_fte"]
         a["sup"] += r["supply_fte"]
+        a["n"] += 1
         if r["date"] >= first_open:   # a hiring need counts current and future periods only (RB7-10)
             a["peak_need"] = max(a["peak_need"], r["required_fte"] - r["supply_fte"])
-    plans = [{**{k: v for k, v in a.items() if k not in ("req", "sup", "peak_need")}, "avg_required": round(a["req"] / n, 2),
-              "avg_supply": round(a["sup"] / n, 2), "avg_over_under": round((a["sup"] - a["req"]) / n, 2),
+    # Each plan is averaged over its OWN periods (RB7-6): a 4-week plan in an 8-week window used
+    # to show half its required and supply. The breakdowns stay averages over the whole range,
+    # where a plan that has not started counts 0.
+    plans = [{**{k: v for k, v in a.items() if k not in ("req", "sup", "peak_need", "n")},
+              "avg_required": round(a["req"] / a["n"], 2), "avg_supply": round(a["sup"] / a["n"], 2),
+              "avg_over_under": round((a["sup"] - a["req"]) / a["n"], 2),
               "peak_hiring_need": round(max(a["peak_need"], 0.0), 2)} for a in per_plan.values()]
     by: dict[str, dict[str, dict[str, float]]] = {k: defaultdict(lambda: defaultdict(float)) for k in ("sba", "location", "plan_type")}
-    for r in rows:
+    for r in level_rows:
         for dim, val in (("sba", r["sba"]), ("location", r["location"]), ("plan_type", r["plan_type"])):
             by[dim][val or "(not set)"]["req"] += r["required_fte"] / n
             by[dim][val or "(not set)"]["sup"] += r["supply_fte"] / n
