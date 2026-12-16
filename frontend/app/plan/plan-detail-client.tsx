@@ -16,6 +16,8 @@ import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
 import PlanCompareView, { type CompareGrain } from "./PlanCompareView";
 import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePanels";
 import EditableTable from "../_components/EditableTable";
+import BulkEditBar from "./BulkEditBar";
+import { applyPaste, parsePaste } from "../../lib/bulk-edit";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -2334,6 +2336,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     };
   }, [confirmLeave, hasPending]);
 
+  // A lower-grid cell may be typed: an input row of this grid, and not a rate on a
+  // non-working day at Day grain (the same rule as the grid's own inputs). Used by the
+  // bulk tools (fill, paste, CSV upload).
+  const canTypeCell = (metric: string, period: string) =>
+    Boolean(EDITABLE_METRICS[activeConfig.key]?.has(metric))
+    && !(grain === "day" && dayLocks && dayLocks.days.has(period) && dayLocks.rates[activeConfig.key]?.has(metric));
+
   const handleFilteredChange = (rows: Array<Record<string, any>>) => {
     if (EDITABLE_TABLES.has(activeConfig.key)) {
       dirtyEditableKeysRef.current.add(activeConfig.key);
@@ -4015,6 +4024,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           ) : activeConfig.key === "notes" ? (
             renderNotes()
           ) : canEdit ? (
+            <>
+            <BulkEditBar
+              rows={filteredRows}
+              inputMetrics={EDITABLE_METRICS[activeConfig.key] ?? new Set<string>()}
+              canEdit={canTypeCell}
+              grain={grain}
+              tableLabel={activeConfig.label}
+              fileStem={`plan_${planId ?? ""}_${activeConfig.key}`}
+              onApply={(rows, msg) => { handleFilteredChange(rows); notify("success", msg); }}
+              onProblem={(msg) => notify("warning", msg)}
+            />
             <EditableTable
               data={filteredRows}
               editableColumns={editableColumns}
@@ -4023,8 +4043,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 dayLocks.days.has(col) && dayLocks.rates[activeConfig.key]?.has(String(row?.metric ?? ""))
                   ? "Not a working day: rates are set for working days only" : null : undefined}
               onChange={handleFilteredChange}
+              onPasteBlock={(metric, col, text) => {
+                const res = applyPaste(filteredRows, metric, col, parsePaste(text), canTypeCell);
+                if (!res.changed) { notify("warning", "Nothing pasted: the block only covers calculated or locked cells, or values that are not numbers."); return; }
+                handleFilteredChange(res.rows);
+                notify("success", `${res.changed} cell(s) pasted${res.skipped ? `; ${res.skipped} left out (calculated, locked, past the last ${grain} or not a number)` : ""}. Review them and Save.`);
+              }}
               wrapperRef={lowerTableRef}
             />
+            </>
           ) : (
             <DataTable
               data={filteredRows}

@@ -7,6 +7,7 @@ import { driftTicks, isFlat } from "../lib/drift.ts";
 import { plainErrorText } from "../lib/error-text.ts";
 import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
+import { applyCsv, applyPaste, applyValues, fillValues, inputsForCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -192,4 +193,64 @@ test("every saved setting shows where its value comes from (RC7-6)", async () =>
   assert.ok(saved.length > 50 && supplyKeys.length > 10);
   assert.deepEqual([...saved, ...supplyKeys].filter((k) => !covered.has(k)), []);
   assert.match(page, /marker=\{sourceMarker\}/);
+});
+
+
+// ------------------------------------------------------------------ bulk editing of the lower grid
+const BW = ["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"];
+const bulkRows = () => [
+  { metric: "Seats Available (#)", [BW[0]]: 10, [BW[1]]: 10, [BW[2]]: "", [BW[3]]: "" },
+  { metric: "Seats Required (#)", [BW[0]]: 8, [BW[1]]: 9, [BW[2]]: 9, [BW[3]]: 9 },
+  { metric: "Planned TL/Agent Ratio", [BW[0]]: 12, [BW[1]]: "", [BW[2]]: "", [BW[3]]: "" }
+];
+const INPUTS = new Set(["Seats Available (#)", "Planned TL/Agent Ratio"]);
+const ok = (m) => INPUTS.has(m);
+
+test("fill rules: same value, step change, growth, copy (bulk edit)", () => {
+  assert.deepEqual(fillValues(BW, { kind: "value", value: 120 }), Object.fromEntries(BW.map((p) => [p, 120])));
+  assert.deepEqual(fillValues(BW, { kind: "step", value: 120, from: BW[2], then: 150 }),
+    { [BW[0]]: 120, [BW[1]]: 120, [BW[2]]: 150, [BW[3]]: 150 });
+  assert.deepEqual(fillValues(BW.slice(0, 3), { kind: "growth", value: 100, pct: 10 }), { [BW[0]]: 100, [BW[1]]: 110, [BW[2]]: 121 });
+  // Copy from another row, scaled; shifted by one period, and blanks are left alone.
+  assert.deepEqual(fillValues(BW, { kind: "copy", source: "Seats Required (#)", shift: 0, scale: 1.1 }, bulkRows()),
+    { [BW[0]]: 8.8, [BW[1]]: 9.9, [BW[2]]: 9.9, [BW[3]]: 9.9 });
+  assert.deepEqual(fillValues(BW.slice(1), { kind: "copy", source: "Seats Available (#)", shift: 1, scale: 1 }, bulkRows(), BW),
+    { [BW[1]]: 10, [BW[2]]: 10 });
+});
+
+test("filled values only land in cells that may be typed (bulk edit)", () => {
+  const locked = (m, p) => ok(m) && p !== BW[1];
+  const r = applyValues(bulkRows(), "Seats Available (#)", fillValues(BW, { kind: "value", value: 12 }), locked);
+  assert.equal(r.changed, 3);
+  assert.equal(r.skipped, 1);
+  assert.deepEqual([BW[0], BW[1], BW[2]].map((p) => r.rows[0][p]), [12, 10, 12]);
+});
+
+test("pasting an Excel block fills down and right, skipping calculated rows (bulk edit)", () => {
+  const block = parsePaste("1,250\t13\t14\r\n99\t99\t99\r\n11\t11%\tabc\r\n");
+  assert.deepEqual(block[0], ["1,250", "13", "14"]);
+  const r = applyPaste(bulkRows(), "Seats Available (#)", BW[1], block, ok);
+  assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[0][p]), ["1250", "13", "14"]);
+  assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[1][p]), [9, 9, 9]);       // calculated: untouched
+  assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[2][p]), ["11", "11", ""]); // "abc" refused
+  assert.equal(r.changed, 5);
+  assert.equal(r.skipped, 4);
+});
+
+test("input rows round-trip through CSV; unknown rows and weeks are reported (bulk edit)", async () => {
+  const { toCsv } = await import("../lib/csv.ts");
+  const out = inputsForCsv(bulkRows(), INPUTS);
+  const csv = toCsv(out.rows, out.columns);
+  assert.equal(csv.split("\n")[0], `Metric,${BW.join(",")}`);
+  assert.ok(!csv.includes("Seats Required"));
+  assert.equal(applyCsv(bulkRows(), csv, ok).changed, 0);   // an unedited download changes nothing
+  const edited = `Metric,${BW.join(",")},2030-01-07\n"Seats Available (#)",10,10,15,15,1\nPlanned TL/Agent Ratio,,13,,\nMade up row,1,2,3,4\n`;
+  const r = applyCsv(bulkRows(), edited, ok);
+  assert.deepEqual(periodsOf(r.rows), BW);
+  assert.deepEqual([BW[2], BW[3]].map((p) => r.rows[0][p]), ["15", "15"]);
+  assert.equal(r.rows[2][BW[1]], "13");
+  assert.equal(r.rows[2][BW[0]], 12);                     // blank cell leaves the grid alone
+  assert.equal(r.changed, 3);
+  assert.deepEqual(r.unknownMetrics, ["Made up row"]);
+  assert.deepEqual(r.unknownPeriods, ["2030-01-07"]);
 });
