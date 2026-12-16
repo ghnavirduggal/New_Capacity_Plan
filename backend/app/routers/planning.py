@@ -1365,6 +1365,24 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     limits = HiringLimits.of(s_now)
 
+    def nest(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a starter of the class gives while nesting, as the engine
+        counts it (review RB7-3): training pass rate x nesting productivity, day by day
+        from the nesting start (no attrition before production)."""
+        if nw <= 0:
+            return 0.0
+        ne_s = limits.start_date(start) + dt.timedelta(weeks=tw)
+        prod_s = ne_s + dt.timedelta(weeks=nw)
+        if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
+            return 0.0
+        tp_train = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, True)[0]
+        tot = 0.0
+        for i in range(7):
+            d = week + dt.timedelta(days=i)
+            if ne_s <= d < prod_s:
+                tot += tp_train * engine._nesting_productivity(ctx, d, ne_s)
+        return tot / 7.0
+
     def share(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
         exactly as the engine counts it (review RB-8): production starts on the class's
@@ -1381,14 +1399,15 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     if attr_source == "tenure":
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             curve = model.survival(start)
-            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
+            return (throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
+                    + nest(start, week))
     else:
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             k = throughput(start)
             for wj in wk_dates:
                 if prod < wj <= week:
                     k *= 1 - attr_by_week[wj.isoformat()]
-            return k * share(start, week)
+            return k * share(start, week) + nest(start, week)
 
     # Weeks after the production week before a graduate counts in full (mid-week start,
     # SDA ramp-up): the solver starts classes that much earlier when it can.
@@ -1421,8 +1440,9 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             curve = model.survival(start)
             base = max(curve.get(prod, 1.0), 1e-12)
         f, ramped = 1.0, False
+        first = prod - dt.timedelta(weeks=nw + 1)   # nesting weeks count too (RB7-3)
         for wj in wk_dates:
-            if wj < prod - dt.timedelta(weeks=1):
+            if wj < first:
                 continue
             if attr_source == "tenure":
                 surv = curve.get(wj, 1.0) / base
@@ -1434,7 +1454,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             # in full, every later week does too.
             sh = 1.0 if ramped else share(start, wj)
             ramped = ramped or (wj > prod and sh >= 1 - 1e-12)
-            v = tp * surv * sh
+            v = tp * surv * sh + nest(start, wj)
             if v > 0:
                 out_c[wj.isoformat()] = v
         return out_c
@@ -1461,7 +1481,8 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     attr_source, attr_by_week, model, limits = hc["attr_source"], hc["attr_by_week"], hc["model"], hc["limits"]
     keep, ramp_weeks, existing, wk_dates = hc["keep"], hc["ramp_weeks"], hc["existing"], hc["wk_dates"]
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
-    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today)
+    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
+                       counts_nesting=True)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.
@@ -1840,7 +1861,17 @@ RATE_WORDS = ("%", "Ratio", "Service Level", "Occupancy", "ASA", "Gap vs Target"
 RATE_INPUTS = {"Shrinkage", "Training", "Efficiency"}   # percentages typed into FTE/billable plans
 
 
+# Service measures are shares of contacts (SL = answered in target / offered, ASA = wait
+# per answered call): they roll up weighted by each plan's contacts, as within a plan
+# from interval to month (review RB7-12), not by FTE Required.
+CONTACT_WEIGHTED = {"Projected Service Level", "SL at Required Staffing", "Projected ASA (s)",
+                    "Projected SL Gap vs Target (pts)", "Projected Abandon %", "Abandon % at Required"}
+CONTACT_ROWS = ("Connected Contacts (#)", "Forecast")   # outbound: connected calls reach an agent
+
+
 def _combine_kind(table: str, metric: str) -> str:
+    if metric in CONTACT_WEIGHTED:
+        return "contacts"
     if metric in AHT_VOLUME:
         return "aht"
     if metric in RATIO_OF_SUMS:
@@ -1910,7 +1941,8 @@ def _people_rates(results: list[dict], out: dict[str, list[dict]]) -> None:
 
 
 def combine_plan_results(results: list[dict]) -> dict:
-    """Combine computed plans: sum counts, volume-weight AHT, FTE-weight rates."""
+    """Combine computed plans: sum counts, volume-weight AHT, contact-weight service
+    measures, FTE-weight other rates."""
     def rows_of(res: dict, table: str) -> list[dict]:
         return res["upper"] if table == "upper" else res["tables"].get(table, [])
 
@@ -1947,6 +1979,17 @@ def combine_plan_results(results: list[dict]) -> dict:
                         w = to_float((fw_lookup[i].get(vol_m) or lookup[i].get(vol_m) or {}).get(p), 0.0) or 0.0
                         num += v * w
                         den += w
+                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+                elif kind == "contacts":
+                    num = den = 0.0
+                    for i, v in vals:
+                        src = next((fw_lookup[i][c] for c in CONTACT_ROWS if c in fw_lookup[i]), {})
+                        w = to_float(src.get(p), 0.0) or 0.0
+                        num += v * w
+                        den += w
+                    if not den:   # no contacts recorded: fall back to the FTE weights
+                        num = sum(v * (weights[i].get(p, 0.0) or 0.0) for i, v in vals)
+                        den = sum(weights[i].get(p, 0.0) or 0.0 for i, _v in vals)
                     row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
                 elif kind == "ratio_of_sums":
                     a_m, b_m = RATIO_OF_SUMS[m]

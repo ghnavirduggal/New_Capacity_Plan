@@ -28,7 +28,7 @@ export type Cadence = {
 };
 
 const EDIT_FIELDS: Array<[keyof ClassRow, string]> = [
-  ["requisitions", "Requisitions"], ["offers", "Offers"], ["offers_accepted", "Accepted"], ["joined", "Joined"], ["early_dropouts", "Early drop-outs"]
+  ["requisitions", "Requisitions"], ["offers", "Offers"], ["offers_accepted", "Accepted"], ["joined", "Joined"], ["early_dropouts", "Early drop-outs (left during training)"]
 ];
 const RAG_LABEL: Record<string, string> = { green: "On track", amber: "Watch", red: "At risk", upcoming: "Upcoming", "n/a": "—" };
 const key = (r: { plan_id: number; class_reference: string }) => `${r.plan_id}|${r.class_reference}`;
