@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addEdits, changedCells, countEdits, saveBodies } from "../lib/grid-edits.ts";
 import { driftTicks, isFlat } from "../lib/drift.ts";
+import { plainErrorText } from "../lib/error-text.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -112,4 +113,15 @@ test("Settings bounds come from the API rule table (one source of truth)", async
   assert.equal(rangeProblem(45, "Interval minutes", iv.min, iv.max, iv), "Interval minutes must be one of 5, 10, 15, 30, 60.");
   assert.equal(rangeProblem(30, "Interval minutes", iv.min, iv.max, iv), null);
   assert.deepEqual(boundsFor(undefined, { min: 1, max: 7 }), { min: 1, max: 7 });     // rules not loaded yet
+});
+
+
+test("an HTML error page from a proxy never reaches the toast (RC7-1)", () => {
+  const nginx413 = "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>";
+  assert.match(plainErrorText(413, nginx413, "POST failed (413)"), /too large \(the limit is 25 MB\)/);
+  assert.match(plainErrorText(502, "<html><body><h1>502 Bad Gateway</h1></body></html>", "x"), /not available right now/);
+  assert.match(plainErrorText(504, "<!DOCTYPE html><title>Gateway Timeout</title>", "x"), /not available right now/);
+  assert.equal(plainErrorText(500, "<html>boom</html>", "POST /api/x failed (500)"), "POST /api/x failed (500)");
+  assert.equal(plainErrorText(400, "Bad request: missing plan_id", "x"), "Bad request: missing plan_id");   // short plain text kept
+  assert.equal(plainErrorText(500, "", "POST /api/x failed (500)"), "POST /api/x failed (500)");
 });

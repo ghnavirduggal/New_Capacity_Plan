@@ -1,12 +1,27 @@
 # Front door for a pilot (docker-compose.pilot.yml, review RA6-8): TLS for {$CAP_HOST}
 # with a certificate Caddy obtains and renews itself (kept in the caddy_data volume).
-# As in the local Caddyfile, a client's X-Forwarded-For is not trusted: Caddy sets the
-# real client address for the web tier (TRUSTED_PROXY_HOPS=1).
+# As in the local Caddyfile, a client's X-Forwarded-For is not trusted: Caddy sends the web
+# tier exactly one entry, the real client address (TRUSTED_PROXY_HOPS=1).
+#
+# A load balancer in front (review RA7-6): set TRUSTED_LB_CIDR (one range) to the balancer's
+# addresses. Connections from it carry the client's address in X-Forwarded-For, which Caddy then
+# uses as the client address; any other connection is taken at face value. Unset, the default
+# 127.0.0.1/32 trusts nothing outside the container.
 {
 	admin off
+	servers {
+		trusted_proxies static {$TRUSTED_LB_CIDR:127.0.0.1/32}
+		client_ip_headers X-Forwarded-For
+		# Right to left: the first address the balancer did not add. Without this Caddy takes the
+		# left-most entry, which the client can write itself.
+		trusted_proxies_strict
+	}
 }
 
 {$CAP_HOST} {
 	encode zstd gzip
-	reverse_proxy web:3000
+	reverse_proxy web:3000 {
+		# One entry, the client: never the balancer's chain of addresses.
+		header_up X-Forwarded-For {client_ip}
+	}
 }

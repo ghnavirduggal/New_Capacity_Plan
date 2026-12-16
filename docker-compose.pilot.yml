@@ -55,6 +55,8 @@ services:
   proxy:
     environment:
       CAP_HOST: ${CAP_HOST:?set CAP_HOST to the pilot host name}
+      # Address range of a load balancer in front, if any (one CIDR); the default trusts nobody.
+      TRUSTED_LB_CIDR: ${TRUSTED_LB_CIDR:-127.0.0.1/32}
     # Caddy listens on 80 (certificate challenge, redirect to HTTPS) and 443 itself, so
     # its redirects and certificates name the standard ports; binding them needs this
     # one capability (everything else stays dropped).
