@@ -1785,19 +1785,14 @@ def _recorded_training_pass(joined: float, dropouts: float, tp_train: float, tra
 
 
 def _class_dates(ctx: Ctx, c: dict):
-    """(training start, training end, nesting start, nesting end, production start) for a class."""
+    """(training start, training end, nesting start, nesting end, production start) for a
+    class: domain.class_dates with the Settings nesting weeks as the default."""
+    from ..domain import class_dates
+
     tr_s = to_date(c.get("training_start"))
     if tr_s is None:
         return None
-    s = ctx.settings(tr_s)
-    tr_w = to_float(c.get("training_weeks"), None)
-    ne_w = to_float(c.get("nesting_weeks"), None)
-    tr_e = to_date(c.get("training_end")) or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1) if tr_w else tr_s)
-    ne_s = to_date(c.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
-    ne_weeks = ne_w if ne_w is not None else to_float(s.get("nesting_weeks"), 0.0) or 0.0
-    ne_e = to_date(c.get("nesting_end")) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
-    prod_s = to_date(c.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
-    return tr_s, tr_e, ne_s, ne_e, prod_s
+    return class_dates(c, to_float(ctx.settings(tr_s).get("nesting_weeks"), 0.0) or 0.0)
 
 
 class AttritionModel:
@@ -2239,7 +2234,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
             tp_train = _recorded_training_pass(joined, joined - n, tp_train, tr_e < TODAY())
         _event(sup, "Planned New Hire HC (#)", tr_s, planned)
         _event(sup, "Training Start (#)", tr_s, n)
-        _event(sup, "Training End (#)", tr_e, n * tp_train)
+        _event(sup, "Training End (#)", max(tr_e, tr_s), n * tp_train)
         if ne_e:
             _event(sup, "Nesting Start (#)", ne_s, n * tp_train)
             _event(sup, "Nesting End (#)", ne_e, n * tp_train * tp_nest)

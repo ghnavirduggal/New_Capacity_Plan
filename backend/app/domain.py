@@ -574,19 +574,42 @@ NH_FIELDS = [
 ]
 
 
-def auto_dates(row: dict) -> dict:
+def class_dates(row: dict, nesting_default: float = 0.0):
+    """(training start, training end, nesting start, nesting end, production start) of a
+    new-hire class: the ONE rule used by the plan engine, the hiring solver's Apply and
+    uploads (review RB7-3: two copies used to disagree with the solver). Typed dates win.
+
+    0 training weeks means no training at all: the class nests, or is in production, from
+    its start day (training end = the day before the start). A stored training end equal
+    to the start with 0 weeks (the old rule) reads the same way. Without nesting weeks on
+    the class, ``nesting_default`` (the Settings value) applies; nesting end is None when
+    there is no nesting."""
     tr_s = to_date(row.get("training_start"))
-    if not tr_s:
+    if tr_s is None:
+        return None
+    tr_w = to_float(row.get("training_weeks"), None)
+    ne_w = to_float(row.get("nesting_weeks"), None)
+    typed_end = to_date(row.get("training_end"))
+    if not tr_w and (typed_end is None or typed_end == tr_s):
+        tr_e = tr_s - dt.timedelta(days=1)
+    else:
+        tr_e = typed_end or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1))
+    ne_s = to_date(row.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
+    ne_weeks = ne_w if ne_w is not None else (nesting_default or 0.0)
+    ne_e = to_date(row.get("nesting_end")) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
+    prod_s = to_date(row.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
+    return tr_s, tr_e, ne_s, ne_e, prod_s
+
+
+def auto_dates(row: dict) -> dict:
+    cd = class_dates(row)
+    if not cd:
         return row
-    tw = to_float(row.get("training_weeks"), 0.0) or 0.0
-    nw = to_float(row.get("nesting_weeks"), 0.0) or 0.0
-    tr_e = to_date(row.get("training_end")) or (tr_s + dt.timedelta(weeks=tw, days=-1) if tw else tr_s)
-    ne_s = to_date(row.get("nesting_start")) or (tr_e + dt.timedelta(days=1) if nw else None)
-    ne_e = to_date(row.get("nesting_end")) or (ne_s + dt.timedelta(weeks=nw, days=-1) if ne_s and nw else None)
-    prod = to_date(row.get("production_start")) or ((ne_e or tr_e) + dt.timedelta(days=1))
+    tr_s, tr_e, ne_s, ne_e, prod = cd
     row.update({
-        "training_end": tr_e.isoformat(),
-        "nesting_start": ne_s.isoformat() if ne_s else "",
+        # 0 training weeks: no training end is stored (the class starts nesting or production).
+        "training_end": tr_e.isoformat() if tr_e >= tr_s else "",
+        "nesting_start": ne_s.isoformat() if ne_e else "",
         "nesting_end": ne_e.isoformat() if ne_e else "",
         "production_start": prod.isoformat(),
     })

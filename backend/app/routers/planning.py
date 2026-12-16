@@ -1365,6 +1365,24 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     limits = HiringLimits.of(s_now)
 
+    def nest(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a starter of the class gives while nesting, as the engine
+        counts it (review RB7-3): training pass rate x nesting productivity, day by day
+        from the nesting start (no attrition before production)."""
+        if nw <= 0:
+            return 0.0
+        ne_s = limits.start_date(start) + dt.timedelta(weeks=tw)
+        prod_s = ne_s + dt.timedelta(weeks=nw)
+        if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
+            return 0.0
+        tp_train = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, True)[0]
+        tot = 0.0
+        for i in range(7):
+            d = week + dt.timedelta(days=i)
+            if ne_s <= d < prod_s:
+                tot += tp_train * engine._nesting_productivity(ctx, d, ne_s)
+        return tot / 7.0
+
     def share(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
         exactly as the engine counts it (review RB-8): production starts on the class's
@@ -1381,14 +1399,15 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     if attr_source == "tenure":
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             curve = model.survival(start)
-            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
+            return (throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
+                    + nest(start, week))
     else:
         def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
             k = throughput(start)
             for wj in wk_dates:
                 if prod < wj <= week:
                     k *= 1 - attr_by_week[wj.isoformat()]
-            return k * share(start, week)
+            return k * share(start, week) + nest(start, week)
 
     # Weeks after the production week before a graduate counts in full (mid-week start,
     # SDA ramp-up): the solver starts classes that much earlier when it can.
@@ -1421,8 +1440,9 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             curve = model.survival(start)
             base = max(curve.get(prod, 1.0), 1e-12)
         f, ramped = 1.0, False
+        first = prod - dt.timedelta(weeks=nw + 1)   # nesting weeks count too (RB7-3)
         for wj in wk_dates:
-            if wj < prod - dt.timedelta(weeks=1):
+            if wj < first:
                 continue
             if attr_source == "tenure":
                 surv = curve.get(wj, 1.0) / base
@@ -1434,7 +1454,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             # in full, every later week does too.
             sh = 1.0 if ramped else share(start, wj)
             ramped = ramped or (wj > prod and sh >= 1 - 1e-12)
-            v = tp * surv * sh
+            v = tp * surv * sh + nest(start, wj)
             if v > 0:
                 out_c[wj.isoformat()] = v
         return out_c
@@ -1461,7 +1481,8 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     attr_source, attr_by_week, model, limits = hc["attr_source"], hc["attr_by_week"], hc["model"], hc["limits"]
     keep, ramp_weeks, existing, wk_dates = hc["keep"], hc["ramp_weeks"], hc["existing"], hc["wk_dates"]
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
-    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today)
+    out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
+                       counts_nesting=True)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.

@@ -455,6 +455,7 @@ def solve_hiring(
     existing: list[ExistingClass] | None = None,
     ramp_weeks: int = 0,
     today: dt.date | None = None,
+    counts_nesting: bool = False,
 ) -> dict:
     """Greedy, constraint-aware hiring plan.
 
@@ -591,7 +592,9 @@ def solve_hiring(
                 for t in training_span(c):
                     trainees[t] = trainees.get(t, 0.0) + size
                 for j, wj in enumerate(wk):
-                    if wj >= prod:
+                    # ``counts_nesting``: ``keep`` also gives the output of the nesting weeks
+                    # (review RB7-3), so the class counts from its start, not its production.
+                    if wj >= (c if counts_nesting else prod):
                         added[j] += size * keep(c, prod, wj)
                 remaining = shortfall[i] - added[i]
                 placed_here = True
