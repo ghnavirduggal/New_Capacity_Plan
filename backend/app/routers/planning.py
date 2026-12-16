@@ -42,6 +42,7 @@ from .cost import can_see_costs, can_see_costs_for
 from ..scope import name_key, same_name, same_scope, scope_norm, sql_name
 from ..store import (
     append_table_row,
+    save_snapshot_table,
     table_version,
     COLLEAGUE,
     people,
@@ -916,8 +917,8 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
         for k, rows in record["tables"].items():
-            save_table(db, pid, f"{k}{suffix}", rows)
-        save_table(db, pid, f"upper{suffix}", record["upper"])
+            save_snapshot_table(db, pid, f"{k}{suffix}", rows)
+        save_snapshot_table(db, pid, f"upper{suffix}", record["upper"])
     meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif), "cost_visible": show_cost}
     if grain == "day":
         # RC5-11: rate rows cannot be typed on these days (the grid shows them read-only).
@@ -933,12 +934,17 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 @router.get("/api/planning/plan/debug")
 def plan_dataflow(plan_id: int, db: Db = Depends(get_db)) -> dict:
     """Which data from the other pages feeds this plan (Options > Dataflow)."""
+    plan = get_plan(db, plan_id)
+    return dataflow_for(db, plan, load_inputs(db, plan))
+
+
+def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
+    """plan_dataflow for a plan whose inputs are already loaded (the alert bell loads them
+    once for both this and the calculation; it used to load them twice per plan)."""
     from ..calc.engine import shrinkage_rows_for
     from ..calc.loader import settings_scope_keys
     from ..calc.util import plan_channels
 
-    plan = get_plan(db, plan_id)
-    inp = load_inputs(db, plan)
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
     settings_scopes = []

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import calendar
+import copy
+import dataclasses
 import datetime as dt
-import math
 import functools
+import math
 import re
 from typing import Any, Iterable
 
@@ -102,7 +104,9 @@ def hhmm_minutes(s: str) -> int:
     return int(h) * 60 + int(m)
 
 
+@functools.lru_cache(maxsize=65536)
 def monday(d: dt.date) -> dt.date:
+    # Pure and called for every day of every plan: answers are kept (performance pass).
     return d - dt.timedelta(days=d.weekday())
 
 
@@ -193,3 +197,26 @@ def r(value: float | None, digits: int = 2) -> float | None:
     if isinstance(value, float) and (math.isnan(value) or math.isinf(value)):
         return None
     return round(float(value), digits)
+
+_IMMUTABLE = (str, int, float, bool, type(None), dt.date, dt.datetime, dt.time)
+
+
+def plain_copy(x):
+    """A deep copy of plan inputs or results (dicts and lists of plain values): several
+    times faster than copy.deepcopy, which cost the alert bell ~200 ms per call
+    (performance pass). Anything that is not a plain container or value (e.g. cost
+    settings) is deep-copied as before; functions (the settings resolver) are shared."""
+    t = type(x)
+    if t is dict:
+        return {k: plain_copy(v) for k, v in x.items()}
+    if t is list:
+        return [plain_copy(v) for v in x]
+    if isinstance(x, _IMMUTABLE):
+        return x
+    if t is set or t is frozenset:
+        return t(plain_copy(v) for v in x)
+    if t is tuple:
+        return tuple(plain_copy(v) for v in x)
+    if callable(x) and not dataclasses.is_dataclass(x):
+        return x                      # the settings resolver: a function, shared as before
+    return copy.deepcopy(x)

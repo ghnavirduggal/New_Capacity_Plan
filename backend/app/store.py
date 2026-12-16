@@ -355,6 +355,20 @@ def save_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
     )
 
 
+def save_snapshot_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
+    """A calculated snapshot (what Plan Detail last showed): written only when it differs
+    from the stored one. Opening a plan used to rewrite every snapshot table, and the
+    audit trigger logged each write, on every view (performance pass)."""
+    if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
+        raise HTTPException(422, "invalid table name")
+    db.run(
+        "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
+        " ON CONFLICT (plan_id, name) DO UPDATE SET rows = EXCLUDED.rows"
+        " WHERE app.plan_tables.rows IS DISTINCT FROM EXCLUDED.rows",
+        (int(plan_id), name, jsonb(clean(rows))),
+    )
+
+
 _VERSION_SQL = ("SELECT updated_at::text AS at, updated_by,"
                 " to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI') AS at_utc"
                 " FROM app.plan_tables WHERE plan_id=%s AND name=%s")

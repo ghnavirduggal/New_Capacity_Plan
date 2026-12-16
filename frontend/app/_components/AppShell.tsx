@@ -14,7 +14,7 @@ import { signOut as oidcSignOut } from "../../lib/auth";
 import { resizePhoto } from "../../lib/image";
 import { getTheme, setTheme, applyTheme, type ThemeChoice } from "../../lib/theme";
 import { watchAccessibleNames } from "../../lib/a11y";
-import { useMe } from "../../lib/me";
+import { currentUser, forgetCurrentUser, useMe } from "../../lib/me";
 
 interface AppShellProps {
   title?: string;
@@ -98,7 +98,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
       return;
     }
     let active = true;
-    apiGet<Record<string, any>>("/api/user")
+    currentUser()
       .then((data) => {
         if (!active) return;
         const nextName = data?.name?.trim?.() || data?.email?.trim?.();
@@ -172,6 +172,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
       // Reflect the server's persisted truth in the topbar immediately.
       setResolvedUser((updated?.name || localName || resolvedUser || "system").trim());
       setResolvedPhoto((updated?.photo_url || "").trim());
+      forgetCurrentUser();
       if (updated && typeof updated === "object") setUserInfo(updated);
       setProfileOpen(false);
     } catch (err: any) {

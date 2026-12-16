@@ -71,7 +71,7 @@ def _alert(kind: str, level: str, plan: dict, text: str, sig: Any, extra: str = 
 
 def compute_alerts(db: Db, f: dict) -> list[dict]:
     from .hiring import cadence
-    from .planning import plan_dataflow
+    from .planning import dataflow_for
 
     today = dt.date.today()
     lo, hi = monday(today), monday(today) + dt.timedelta(weeks=HORIZON_WEEKS)
@@ -81,7 +81,8 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     by_id = {p["id"]: p for p in plans}
     for p in plans:
         t = thresholds_for(db, p, cache)
-        flow = plan_dataflow(p["id"], db)["sources"]
+        inp = load_inputs(db, p)
+        flow = dataflow_for(db, p, inp)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
         if p["plan_type"] == "FTE Demand Based":
             dem_to = to_date(dem.get("to")) if dem.get("to") else None
@@ -95,7 +96,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
                                  f"{p['plan_name']}: no shrinkage uploaded since {shr_to.isoformat() if shr_to else 'never'}"
                                  f" (older than {t['alert_stale_days']:g} days)", shr_to or "never"))
         try:
-            res = compute(load_inputs(db, p), "week")
+            res = compute(inp, "week")
         except (Busy, TooMany):
             # Not "no alerts": the calculation did not run. Let the caller see 503/429 (with
             # Retry-After) so the bell keeps its last answer and tries again (review RC7-4: a busy

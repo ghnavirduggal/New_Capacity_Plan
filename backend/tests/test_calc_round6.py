@@ -134,7 +134,7 @@ def test_budget_alert_compares_supply_with_budgeted_fte(monkeypatch):
     monkeypatch.setattr(alerts, "_filtered_plans", lambda db, f: [p])
     monkeypatch.setattr(alerts, "thresholds_for", lambda db, p_, c: dict(alerts.DEFAULTS))
     monkeypatch.setattr(alerts, "load_inputs", lambda db, p_: inputs)
-    monkeypatch.setattr(planning, "plan_dataflow", lambda pid, db: {"sources": {"fte_demand": {}, "shrinkage": {}}})
+    monkeypatch.setattr(planning, "dataflow_for", lambda db, p_, inp: {"sources": {"fte_demand": {}, "shrinkage": {}}})
     from app.routers import hiring
     monkeypatch.setattr(hiring, "cadence", lambda db, f: {"classes": []})
     monkeypatch.setattr(alerts, "data_quality_alerts", lambda db, f: [])
