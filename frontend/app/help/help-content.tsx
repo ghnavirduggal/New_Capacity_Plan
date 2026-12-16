@@ -193,7 +193,7 @@ const sections: Section[] = [
       "HR users (role capacity.recruiter) record results per class: requisitions, offers, offers accepted, joined, early drop-outs and join date, either in the table or by uploading the downloaded template. They can view everything else but cannot change plans, settings or uploads.",
       "Recruitment achievement % = joined ÷ planned, for classes whose training has started. In pipeline = accepted offers not yet joined for classes that have not started.",
       "Class status: on track at 95% or more, watch at or above the alert threshold (default 80%), at risk below; upcoming classes more than 4 weeks out with no offers yet show as Upcoming.",
-      "Recorded joiners minus early drop-outs replace the planned graduates in the plan's supply, so the capacity plan, roll-ups and dashboard update automatically."
+      "Recorded joiners replace the class's planned starters in the plan's supply, so the capacity plan, roll-ups and dashboard update automatically. Early drop-outs are the people who have left the class during training so far: they replace the training loss the Throughput Train % expects rather than add to it. Example: 20 joined, Throughput Train 80 % (4 expected losses), Nesting 90 %: with 5 early drop-outs all 15 left graduate (15 × 90 % = 13.5 in production); with 2, 2 more losses are still expected, so 16 graduate (14.4). Once training has ended, everyone still in the class graduates."
     ]
   },
   {

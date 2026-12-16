@@ -1768,6 +1768,22 @@ def _event(sup: Supply, name: str, d: dt.date | None, n: float) -> None:
     bucket[d] = bucket.get(d, 0.0) + n
 
 
+def _recorded_training_pass(joined: float, dropouts: float, tp_train: float, training_over: bool) -> float:
+    """Share of the people still in a class (joined - early drop-outs) who finish training,
+    once HR results are recorded (review RB7-7). Early drop-outs are the training losses so
+    far: they REPLACE the expected training loss (joined x (1 - training throughput)) rather
+    than add to it. 20 joined, 5 dropped, 80 % throughput: the expected 4 losses are already
+    exceeded, so all 15 graduate; 2 dropped: 2 more are still expected, 16 graduate. Once
+    training is over, the people who stayed are the graduates."""
+    stayed = joined - dropouts
+    if stayed <= 0:
+        return tp_train
+    if training_over:
+        return 1.0
+    still_expected = max(joined * (1.0 - tp_train) - dropouts, 0.0)
+    return max(stayed - still_expected, 0.0) / stayed
+
+
 def _class_dates(ctx: Ctx, c: dict):
     """(training start, training end, nesting start, nesting end, production start) for a class."""
     tr_s = to_date(c.get("training_start"))
@@ -2219,6 +2235,8 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
         s = ctx.settings(tr_s)
         tr_s, tr_e, ne_s, ne_e, prod_s = _class_dates(ctx, c)  # type: ignore[misc]
         tp_train, tp_nest = class_throughput(s, bool(ne_e))
+        if joined is not None:
+            tp_train = _recorded_training_pass(joined, joined - n, tp_train, tr_e < TODAY())
         _event(sup, "Planned New Hire HC (#)", tr_s, planned)
         _event(sup, "Training Start (#)", tr_s, n)
         _event(sup, "Training End (#)", tr_e, n * tp_train)
