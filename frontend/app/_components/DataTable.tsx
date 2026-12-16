@@ -1,7 +1,8 @@
 "use client";
 
 import Sparkline from "./Sparkline";
-import { useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { useColumnWindow } from "../../lib/use-column-window";
 
 type DataTableProps = {
   data?: Array<Record<string, any>>;
@@ -137,6 +138,10 @@ export default function DataTable({
   const effectiveMax = maxRows === 0 ? undefined : maxRows ?? defaultMax;
   const visibleRows = !showAll && effectiveMax ? rows.slice(0, effectiveMax) : rows;
   const columns = useMemo(() => buildColumns(visibleRows), [visibleRows]);
+  // Wide grids (a 3-year plan by day): only the columns in view are drawn (lib/use-column-window).
+  const scrollKeys = useMemo(() => columns.slice(1), [columns]);
+  const { window: win, ref: wrapRef } = useColumnWindow(scrollKeys, wrapperRef);
+  const drawn = win.active ? [columns[0], ...scrollKeys.slice(win.start, win.end)] : columns;
 
   const onCellOver = useCallback((event: ReactMouseEvent<HTMLTableElement>) => {
     const cell = (event.target as HTMLElement)?.closest?.("td[data-tip]") as HTMLElement | null;
@@ -161,19 +166,25 @@ export default function DataTable({
   });
 
   return (
-    <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapperRef}>
-      <table className="table" onMouseOver={onCellOver} onMouseLeave={clearTip}>
+    <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapRef}>
+      <table className={`table${win.active ? " table-windowed" : ""}`} onMouseOver={onCellOver} onMouseLeave={clearTip}
+        aria-colcount={win.active ? columns.length : undefined}>
         <thead>
           <tr>
-            {columns.map((col, i) => (
-              <th key={col} data-col={col}>{headerLabel(col, dateMode)}</th>
+            {drawn.map((col, i) => (
+              <Fragment key={col}>
+                <th data-col={col} aria-colindex={win.active ? (i === 0 ? 1 : win.start + i + 1) : undefined}>{headerLabel(col, dateMode)}</th>
+                {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
+              </Fragment>
             ))}
+            {win.active ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padRight, minWidth: win.padRight }} /> : null}
           </tr>
         </thead>
         <tbody>
           {visibleRows.map((row, idx) => (
             <tr key={`${idx}-${columns[0] || "row"}`}>
-              {columns.map((col, colIdx) => {
+              {drawn.map((col, drawnIdx) => {
+                const colIdx = drawnIdx === 0 ? 0 : win.start + drawnIdx;
                 let toneClass = "";
                 if (valueTone === "signed" && colIdx > 0) {
                   const num = typeof row?.[col] === "number" ? row[col] : Number(row?.[col]);
@@ -184,8 +195,8 @@ export default function DataTable({
                 const content =
                   rawNumberCols.has(col) && typeof row?.[col] === "number" ? row?.[col] : formatCell(row?.[col], col);
                 return (
+                  <Fragment key={col}>
                   <td
-                    key={col}
                     data-col={col}
                     className={toneClass || undefined}
                     data-tip={(row as any)?.__tooltips?.[col] ?? ""}
@@ -200,8 +211,11 @@ export default function DataTable({
                       content
                     )}
                   </td>
+                  {win.active && drawnIdx === 0 ? <td aria-hidden="true" className="col-spacer" /> : null}
+                  </Fragment>
                 );
               })}
+              {win.active ? <td aria-hidden="true" className="col-spacer" /> : null}
             </tr>
           ))}
         </tbody>

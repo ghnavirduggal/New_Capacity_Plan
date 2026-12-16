@@ -1,6 +1,7 @@
 "use client";
 
-import type { ChangeEvent, ReactNode, Ref } from "react";
+import { Fragment, useMemo, type ChangeEvent, type ReactNode, type Ref } from "react";
+import { useColumnWindow } from "../../lib/use-column-window";
 
 type EditableTableProps = {
   data?: Array<Record<string, any>>;
@@ -66,12 +67,15 @@ export default function EditableTable({
   wrapperRef
 }: EditableTableProps) {
   const rows = data ?? [];
+  const visibleRows = maxRows ? rows.slice(0, maxRows) : rows;
+  const columns = useMemo(() => buildColumns(visibleRows), [visibleRows]);
+  // Wide grids (a 3-year plan by day): only the columns in view are drawn (lib/use-column-window).
+  const scrollKeys = useMemo(() => columns.slice(1), [columns]);
+  const { window: win, ref: wrapRef } = useColumnWindow(scrollKeys, wrapperRef);
   if (!rows.length) {
     return <div className="forecast-muted">{emptyLabel}</div>;
   }
-
-  const visibleRows = maxRows ? rows.slice(0, maxRows) : rows;
-  const columns = buildColumns(visibleRows);
+  const drawn = win.active ? [columns[0], ...scrollKeys.slice(win.start, win.end)] : columns;
   const editableSet = new Set(editableColumns ?? []);
 
   const handleChange = (rowIdx: number, col: string, event: ChangeEvent<HTMLInputElement>) => {
@@ -87,13 +91,17 @@ export default function EditableTable({
   };
 
   return (
-    <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapperRef}>
-      <table className="table">
+    <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapRef}>
+      <table className={`table${win.active ? " table-windowed" : ""}`} aria-colcount={win.active ? columns.length : undefined}>
         <thead>
           <tr>
-            {columns.map((col) => (
-              <th key={col} data-col={col}>{headerLabel(col)}</th>
+            {drawn.map((col, i) => (
+              <Fragment key={col}>
+                <th data-col={col} aria-colindex={win.active ? (i === 0 ? 1 : win.start + i + 1) : undefined}>{headerLabel(col)}</th>
+                {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
+              </Fragment>
             ))}
+            {win.active ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padRight, minWidth: win.padRight }} /> : null}
           </tr>
         </thead>
         <tbody>
@@ -101,10 +109,11 @@ export default function EditableTable({
             const rowEditable = isRowEditable ? isRowEditable(row) : true;
             return (
             <tr key={`${idx}-${columns[0] || "row"}`} className={isRowEditable && rowEditable ? "row-input" : undefined}>
-              {columns.map((col) => {
+              {drawn.map((col, drawnIdx) => {
                 const locked = rowEditable && editableSet.has(col) ? cellLockReason?.(row, col) ?? null : null;
                 return (
-                <td key={col} data-col={col} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
+                <Fragment key={col}>
+                <td data-col={col} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
                   {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"
@@ -122,8 +131,11 @@ export default function EditableTable({
                     formatCell(row?.[col])
                   )}
                 </td>
+                {win.active && drawnIdx === 0 ? <td aria-hidden="true" className="col-spacer" /> : null}
+                </Fragment>
                 );
               })}
+              {win.active ? <td aria-hidden="true" className="col-spacer" /> : null}
             </tr>
             );
           })}
