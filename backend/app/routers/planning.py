@@ -1840,7 +1840,17 @@ RATE_WORDS = ("%", "Ratio", "Service Level", "Occupancy", "ASA", "Gap vs Target"
 RATE_INPUTS = {"Shrinkage", "Training", "Efficiency"}   # percentages typed into FTE/billable plans
 
 
+# Service measures are shares of contacts (SL = answered in target / offered, ASA = wait
+# per answered call): they roll up weighted by each plan's contacts, as within a plan
+# from interval to month (review RB7-12), not by FTE Required.
+CONTACT_WEIGHTED = {"Projected Service Level", "SL at Required Staffing", "Projected ASA (s)",
+                    "Projected SL Gap vs Target (pts)", "Projected Abandon %", "Abandon % at Required"}
+CONTACT_ROWS = ("Connected Contacts (#)", "Forecast")   # outbound: connected calls reach an agent
+
+
 def _combine_kind(table: str, metric: str) -> str:
+    if metric in CONTACT_WEIGHTED:
+        return "contacts"
     if metric in AHT_VOLUME:
         return "aht"
     if metric in RATIO_OF_SUMS:
@@ -1910,7 +1920,8 @@ def _people_rates(results: list[dict], out: dict[str, list[dict]]) -> None:
 
 
 def combine_plan_results(results: list[dict]) -> dict:
-    """Combine computed plans: sum counts, volume-weight AHT, FTE-weight rates."""
+    """Combine computed plans: sum counts, volume-weight AHT, contact-weight service
+    measures, FTE-weight other rates."""
     def rows_of(res: dict, table: str) -> list[dict]:
         return res["upper"] if table == "upper" else res["tables"].get(table, [])
 
@@ -1947,6 +1958,17 @@ def combine_plan_results(results: list[dict]) -> dict:
                         w = to_float((fw_lookup[i].get(vol_m) or lookup[i].get(vol_m) or {}).get(p), 0.0) or 0.0
                         num += v * w
                         den += w
+                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+                elif kind == "contacts":
+                    num = den = 0.0
+                    for i, v in vals:
+                        src = next((fw_lookup[i][c] for c in CONTACT_ROWS if c in fw_lookup[i]), {})
+                        w = to_float(src.get(p), 0.0) or 0.0
+                        num += v * w
+                        den += w
+                    if not den:   # no contacts recorded: fall back to the FTE weights
+                        num = sum(v * (weights[i].get(p, 0.0) or 0.0) for i, v in vals)
+                        den = sum(weights[i].get(p, 0.0) or 0.0 for i, _v in vals)
                     row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
                 elif kind == "ratio_of_sums":
                     a_m, b_m = RATIO_OF_SUMS[m]
