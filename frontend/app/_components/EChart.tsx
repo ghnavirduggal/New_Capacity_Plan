@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EChartsCoreOption, ECharts } from "echarts/core";
 import { downloadCsv } from "../../lib/csv";
+import { localPoint, zoomOf } from "../../lib/zoom";
 
 /**
  * Apache ECharts wrapper (self-hosted, tree-shaken: no CDN, works under the CSP).
@@ -66,6 +67,27 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
     const obs = new MutationObserver(() => setThemeTick((t) => t + 1));
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => obs.disconnect();
+  }, []);
+
+  // The page is drawn with CSS zoom, so the browser's offsetX/offsetY (which
+  // ECharts reads for hover and clicks) are in screen pixels while the chart
+  // draws in CSS pixels: the tooltip picked a point left of the mouse. Before
+  // ECharts sees an event, replace them with the position in CSS pixels.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const fix = (e: Event) => {
+      const me = e as MouseEvent;
+      if (typeof me.clientX !== "number" || Math.abs(zoomOf(el) - 1) < 0.001) return;
+      const pt = localPoint(el, me.clientX, me.clientY);
+      for (const [k, v] of [["offsetX", pt.x], ["offsetY", pt.y], ["layerX", pt.x], ["layerY", pt.y]] as const) {
+        Object.defineProperty(me, k, { value: v, configurable: true });
+      }
+    };
+    const kinds = ["pointermove", "pointerdown", "pointerup", "pointerout", "mousemove", "mousedown", "mouseup",
+      "mouseout", "click", "dblclick", "contextmenu", "wheel", "mousewheel"];
+    kinds.forEach((k) => el.addEventListener(k, fix, true));
+    return () => kinds.forEach((k) => el.removeEventListener(k, fix, true));
   }, []);
 
   useEffect(() => {
