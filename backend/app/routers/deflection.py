@@ -68,7 +68,7 @@ def _can_write(db: Db, ba: str) -> bool:
 
 
 @router.get("/api/deflection/initiatives")
-def list_initiatives(business_area: str | None = None, db: Db = Depends(get_db)) -> dict:
+def list_initiatives(business_area: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     by_ba = _rows_by_ba(db)
     want = norm_key(business_area) if business_area else None
     items: list[dict] = []
@@ -90,7 +90,7 @@ def _store(db: Db, ba_key: str, rows: list[dict]) -> None:
 
 
 @router.post("/api/deflection/initiatives")
-def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Add (no id, or a new id) or change an initiative. 422 lists every reason it was refused."""
     raw = payload.get("initiative") if isinstance(payload.get("initiative"), dict) else payload
     init, errors = dfl.validate(raw)
@@ -130,7 +130,7 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/deflection/initiatives/delete")
-def delete_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def delete_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     iid = text(payload.get("id"), 40)
     if not iid:
         raise HTTPException(422, "id is required")
@@ -149,7 +149,7 @@ def delete_initiative(payload: dict = Body(...), db: Db = Depends(get_db), _=Dep
 
 
 @router.post("/api/deflection/preview")
-def preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Weekly ramp of one initiative (the Settings form's chart). Nothing is saved.
     ``volume`` (optional, contacts per week) gives the contacts deflected and shifted."""
     raw = payload.get("initiative") if isinstance(payload.get("initiative"), dict) else {}
@@ -187,7 +187,7 @@ def _row(rows: list[dict], metric: str) -> dict[str, float]:
 
 
 @router.get("/api/planning/plan/deflection")
-def plan_deflection(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def plan_deflection(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     """Plan-of-record deflection over the next 12 months of the plan (from this week):
     average FTE saved, contacts deflected and, for planners/admins of the plan's business
     area, the cost saved. Read-only (not an edit)."""

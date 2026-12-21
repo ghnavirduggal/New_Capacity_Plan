@@ -42,12 +42,12 @@ def _me(db: Db) -> dict:
 
 
 @router.get("/api/user")
-def get_user(db: Db = Depends(get_db)) -> dict:
+def get_user(db: Db = Depends(get_db, scope="function")) -> dict:
     return _me(db)
 
 
 @router.patch("/api/user")
-def patch_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def patch_user(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     name = text(payload.get("name"), 200)
     photo = str(payload.get("photo_url") or "")
     if photo:
@@ -68,7 +68,7 @@ def patch_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/users/display")
-def users_display(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def users_display(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     keys = payload.get("keys") or []
     if not isinstance(keys, list):
         raise HTTPException(422, "keys must be a list")
@@ -106,7 +106,7 @@ def _user_id(payload: dict) -> str:
 
 
 @router.get("/api/admin/users")
-def admin_users(db: Db = Depends(get_db)) -> dict:
+def admin_users(db: Db = Depends(get_db, scope="function")) -> dict:
     """People who have signed in to this tenant, with their roles (as of their last
     sign-in) and whether they still receive notifications. Tenant admins only."""
     _require_tenant_admin(db)
@@ -144,14 +144,14 @@ def _set_active(db: Db, uid: str, active: bool) -> dict:
 
 
 @router.post("/api/admin/users/deactivate")
-def deactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def deactivate_user(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Remove a person's access now: memberships, notification preferences and queued
     messages are deleted and sign-in is refused until they are reactivated."""
     return _set_active(db, _user_id(payload), False)
 
 
 @router.post("/api/admin/users/reactivate")
-def reactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def reactivate_user(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Allow sign-in again; roles come back from the identity provider at the next sign-in."""
     return _set_active(db, _user_id(payload), True)
 
@@ -159,7 +159,7 @@ def reactivate_user(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict
 # ---------------------------------------------------------------------------- tenant admin: columns visible to viewers
 
 @router.get("/api/settings/viewer-columns")
-def get_viewer_columns(db: Db = Depends(get_db)) -> dict:
+def get_viewer_columns(db: Db = Depends(get_db, scope="function")) -> dict:
     """Roster / headcount columns shown to viewers and recruiters: the built-in allow-list
     (fields the calculation uses) plus the extra columns a tenant administrator added.
     Every other column is hidden from them."""
@@ -169,7 +169,7 @@ def get_viewer_columns(db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/settings/viewer-columns")
-def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Tenant administrators only. Column names that hold personal details (names, employee
     ids, managers, contact details, dates of birth, ...) cannot be made visible."""
     row = db.one("SELECT app.is_tenant_admin() AS ok")

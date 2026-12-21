@@ -178,7 +178,7 @@ def freshness_tab(db: Db, f: dict) -> dict:
 
 
 @router.post("/api/ops/hub")
-def hub(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def hub(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     tab = str(payload.get("tab") or "capacity")
     if tab not in TABS:
         raise HTTPException(422, "Unknown tab")

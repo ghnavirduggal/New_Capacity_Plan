@@ -2140,14 +2140,24 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [grain]);
 
+  // Scroll each grid to the current period once per plan, grain, tab, date range and set of
+  // columns. Typing rebuilds the rows (same columns) and must not move the view: it used to
+  // jump back to the current period on every keystroke and, in the windowed Day grid, unmount
+  // the cell being edited (RC8-2).
+  const autoScrolledRef = useRef<{ upper: string | null; lower: string | null }>({ upper: null, lower: null });
   useEffect(() => {
     if (grain === "interval" && !intervalDate) return;
+    const base = [planId, grain, intervalDate, activeTab, viewFrom, viewTo].join("|");
+    const sig = (keys: string[]) => `${base}|${keys.length}|${keys[0] ?? ""}|${keys[keys.length - 1] ?? ""}`;
+    const done = autoScrolledRef.current;
     const targetDate = targetDateForGrain(grain);
     const upperKeys = collectDateKeys(filteredUpperRows);
     const lowerKeys = collectDateKeys(filteredRows);
-    const upperKey = closestDateKey(upperKeys, targetDate);
-    const lowerKey = closestDateKey(lowerKeys, targetDate);
+    const upperKey = upperCollapsed || done.upper === sig(upperKeys) ? null : closestDateKey(upperKeys, targetDate);
+    const lowerKey = done.lower === sig(lowerKeys) ? null : closestDateKey(lowerKeys, targetDate);
     if (!upperKey && !lowerKey) return;
+    if (upperKey) done.upper = sig(upperKeys);
+    if (lowerKey) done.lower = sig(lowerKeys);
     const frame = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         if (!upperCollapsed && upperKey) {
@@ -2162,6 +2172,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       window.cancelAnimationFrame(frame);
     };
   }, [
+    planId,
     grain,
     intervalDate,
     activeTab,

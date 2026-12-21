@@ -90,7 +90,7 @@ def _refuse_empty_replace(db: Db, kind: str, key: str, rows: list, payload: dict
 @router.get("/api/forecast/settings")
 def get_settings(scope_type: str = "global", location: str | None = None, ba: str | None = None, sba: str | None = None,
                  channel: str | None = None, site: str | None = None, effective_date: str | None = None,
-                 db: Db = Depends(get_db)) -> dict:
+                 db: Db = Depends(get_db, scope="function")) -> dict:
     keys = _query_scope_key(scope_type, location, ba, sba, channel, site)
     versions = settings_versions(db, keys)
     d = to_date(effective_date) or dt.date.today()
@@ -133,7 +133,7 @@ ALLOWED_SETTINGS = {
 
 
 @router.post("/api/forecast/settings")
-def save_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, scope = _scope_from_payload(payload.get("scope") or {})
     body = payload.get("settings")
     if not isinstance(body, dict):
@@ -194,7 +194,7 @@ def settings_rules() -> dict:
 
 
 @router.post("/api/forecast/settings/delete")
-def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Remove one effective-dated version of a scope's settings (RC5-10); the version
     before it applies again from that date."""
     key, _scope = _scope_from_payload(payload.get("scope") or {})
@@ -211,7 +211,7 @@ def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db),
 
 
 @router.post("/api/forecast/settings/supply-preview")
-def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Read-only preview for Settings: the tenure survival curve and the weekly leave /
     training shrinkage a set of (unsaved) supply settings would give, with the same
     functions the plan engine uses, plus validation problems and warnings."""
@@ -277,7 +277,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 @router.get("/api/forecast/settings/tenure-suggestions")
 def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
                        pre_production_weeks: float | None = Query(None, ge=0, le=104),
-                       db: Db = Depends(get_db)) -> dict:
+                       db: Db = Depends(get_db, scope="function")) -> dict:
     """Suggested weekly leaving rates per tenure band (the planner confirms them).
 
     Leavers with a hire date and a leaving date come from the uploaded attrition
@@ -361,7 +361,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
 
 @router.get("/api/forecast/holidays")
 def get_holidays(scope_type: str = "global", location: str | None = None, ba: str | None = None, sba: str | None = None,
-                 channel: str | None = None, site: str | None = None, db: Db = Depends(get_db)) -> dict:
+                 channel: str | None = None, site: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     keys = _query_scope_key(scope_type, location, ba, sba, channel, site)
     # Rows saved before the closed/open flag existed are closed (review RB-11).
     rows = [{**h, "closed": holiday_closed(h)} for h in ds_get(db, "holidays", keys[-1]) if isinstance(h, dict)]
@@ -387,7 +387,7 @@ def _holiday_closed_flag(r: dict) -> bool:
 
 
 @router.post("/api/forecast/holidays")
-def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, _scope = _scope_from_payload(payload.get("scope") or {})
     rows = []
     for r in as_rows(payload.get("rows"), 5000):
@@ -405,7 +405,7 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 # ---------------------------------------------------------------------------
 
 @router.post("/api/uploads/timeseries")
-def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     kind = str(payload.get("kind") or "")
     raw_scope = str(payload.get("scope_key") or "global")[:600]
     parts = [p.strip() for p in raw_scope.split("|")]
@@ -431,7 +431,7 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/uploads/timeseries/preview")
-def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict:
+def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
     rows = domain.normalize_timeseries(str(payload.get("kind") or ""), as_rows(payload.get("rows")))
     return {"rows": rows[:200], "count": len(rows)}
 
@@ -442,7 +442,7 @@ def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db)) -> 
 
 @router.get("/api/forecast/budget")
 def get_budget(ba: str | None = None, subba: str | None = None, channel: str | None = None, site: str | None = None,
-               db: Db = Depends(get_db)) -> dict:
+               db: Db = Depends(get_db, scope="function")) -> dict:
     # Site is optional on save, so it must be optional on read as well.
     if not (ba and subba and channel):
         return {"rows": []}
@@ -450,7 +450,7 @@ def get_budget(ba: str | None = None, subba: str | None = None, channel: str | N
 
 
 @router.post("/api/forecast/budget")
-def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_budget(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     scope = payload.get("scope") or {}
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
@@ -474,7 +474,7 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 # ---------------------------------------------------------------------------
 
 @router.get("/api/forecast/headcount")
-def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db)) -> dict:
+def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, scope="function")) -> dict:
     # Tenant-wide file: other business areas' rows are left out, personal details
     # blanked for people without planner rights in the row's business area.
     visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access_for(db), HEADCOUNT_BA_FIELDS)
@@ -482,7 +482,7 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db))
 
 
 @router.post("/api/forecast/headcount")
-def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     rows = as_rows(payload.get("rows"))
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
     if rows:
@@ -494,7 +494,7 @@ def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 
 
 @router.get("/api/forecast/headcount/template")
-def headcount_template(rows: int = Query(5, ge=1, le=50), _db: Db = Depends(get_db)) -> dict:
+def headcount_template(rows: int = Query(5, ge=1, le=50), _db: Db = Depends(get_db, scope="function")) -> dict:
     return {"rows": domain.headcount_template(rows)}
 
 
@@ -513,7 +513,7 @@ def _hierarchy(db: Db) -> list[dict]:
 
 @router.get("/api/forecast/headcount/options")
 def headcount_options(ba: str | None = None, sba: str | None = None, location: str | None = None,
-                      db: Db = Depends(get_db)) -> dict:
+                      db: Db = Depends(get_db, scope="function")) -> dict:
     h = _hierarchy(db)
     in_ba = [r for r in h if not ba or same_name(r["ba"], ba)]
     in_sba = [r for r in in_ba if not sba or same_name(r["sba"], sba)]
@@ -541,7 +541,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
 
 @router.get("/api/forecast/settings/critical-team-options")
 def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, location: str | None = None,
-                          site: str | None = None, db: Db = Depends(get_db)) -> dict:
+                          site: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     opts = sorted({f"{r['ba']}|{r['sba']}|{r['channel']}" for r in _hierarchy(db)
                    if r.get("ba") and (not ba or same_name(r["ba"], ba))})
     return {"options": opts[:500]}
@@ -555,7 +555,7 @@ ROSTER_BA_FIELDS = ("Business Area", "business_area")
 
 
 @router.get("/api/forecast/roster")
-def get_roster(db: Db = Depends(get_db)) -> dict:
+def get_roster(db: Db = Depends(get_db, scope="function")) -> dict:
     acc = access_for(db)
     wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
     long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
@@ -563,7 +563,7 @@ def get_roster(db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/forecast/roster")
-def save_roster(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long")) or domain.roster_wide_to_long(wide)
     _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
@@ -576,12 +576,12 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 
 @router.post("/api/forecast/roster/normalize")
-def normalize_roster(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict:
+def normalize_roster(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
     return {"rows": domain.roster_wide_to_long(as_rows(payload.get("rows"), 20000))}
 
 
 @router.get("/api/forecast/roster/template")
-def roster_template(start: str = Query(...), end: str = Query(...), sample: bool = False, _db: Db = Depends(get_db)) -> dict:
+def roster_template(start: str = Query(...), end: str = Query(...), sample: bool = False, _db: Db = Depends(get_db, scope="function")) -> dict:
     s, e = to_date(start), to_date(end)
     if not s or not e:
         raise HTTPException(422, "start and end must be dates")
@@ -593,13 +593,13 @@ def roster_template(start: str = Query(...), end: str = Query(...), sample: bool
 # ---------------------------------------------------------------------------
 
 @router.get("/api/forecast/new-hire")
-def get_new_hires(db: Db = Depends(get_db)) -> dict:
+def get_new_hires(db: Db = Depends(get_db, scope="function")) -> dict:
     rows, _ = visible_rows(ds_get(db, "new_hire", "global"), access(db.principal), ("business_area",), mask=False)
     return {"rows": rows}
 
 
 @router.post("/api/forecast/new-hire")
-def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
     rows = domain.normalize_new_hire(raw)
@@ -611,7 +611,7 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 
 
 @router.post("/api/forecast/new-hire/ingest")
-def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
     new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None)
@@ -622,7 +622,7 @@ def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db), _=Depe
 
 
 @router.get("/api/forecast/new-hire/template")
-def new_hire_template(_db: Db = Depends(get_db)) -> dict:
+def new_hire_template(_db: Db = Depends(get_db, scope="function")) -> dict:
     return {"rows": domain.new_hire_template()}
 
 
@@ -631,13 +631,13 @@ def new_hire_template(_db: Db = Depends(get_db)) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("/api/forecast/shrinkage")
-def get_shrinkage(db: Db = Depends(get_db)) -> dict:
+def get_shrinkage(db: Db = Depends(get_db, scope="function")) -> dict:
     rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), ("program",), mask=False)
     return {"rows": rows}
 
 
 @router.post("/api/forecast/shrinkage")
-def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 50000)
     gate = dq.start(db, "shrinkage_weekly", "global", raw) if raw else None
     rows = domain.normalize_shrink_weekly(raw)
@@ -649,12 +649,12 @@ def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 
 
 @router.get("/api/forecast/shrinkage/template")
-def shrinkage_template(kind: str = "voice", _db: Db = Depends(get_db)) -> dict:
+def shrinkage_template(kind: str = "voice", _db: Db = Depends(get_db, scope="function")) -> dict:
     return {"rows": domain.shrinkage_template(kind.strip().lower())}
 
 
 @router.post("/api/forecast/shrinkage/raw")
-def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     kind = str(payload.get("kind") or "voice").strip().lower()
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     result = domain.shrinkage_from_raw(kind, as_rows(payload.get("rows")))
@@ -707,20 +707,20 @@ def _attrition_rows(db: Db, key: str) -> list[dict]:
 
 @router.get("/api/forecast/attrition")
 def get_attrition(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
-                  db: Db = Depends(get_db)) -> dict:
+                  db: Db = Depends(get_db, scope="function")) -> dict:
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     return {"rows": _attrition_rows(db, key)}
 
 
 @router.get("/api/forecast/attrition/forecast")
 def attrition_forecast(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
-                       horizon: int = Query(12, ge=1, le=104), db: Db = Depends(get_db)) -> dict:
+                       horizon: int = Query(12, ge=1, le=104), db: Db = Depends(get_db, scope="function")) -> dict:
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     return domain.project_attrition(domain.normalize_attrition_weekly(_attrition_rows(db, key)), horizon)
 
 
 @router.post("/api/forecast/attrition")
-def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, _scope = _attr_scope(payload.get("scope"))
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "attrition_weekly", key, raw) if raw else None
@@ -735,7 +735,7 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 
 
 @router.post("/api/forecast/attrition/raw")
-def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     key, scope = _attr_scope(payload.get("scope"))
     acc = access(db.principal)
     if scope and scope.get("business_area") and not acc.can_read_ba(scope["business_area"]):
@@ -771,7 +771,7 @@ def _demand_key(ba: str, sba: str, channel: str, site: str = "") -> str:
 
 
 @router.get("/api/demand")
-def list_demand(db: Db = Depends(get_db)) -> dict:
+def list_demand(db: Db = Depends(get_db, scope="function")) -> dict:
     out = []
     for r in ds_scopes(db, "fte_demand"):
         rows = r["rows"] if isinstance(r["rows"], list) else []
@@ -783,14 +783,14 @@ def list_demand(db: Db = Depends(get_db)) -> dict:
 
 
 @router.get("/api/demand/rows")
-def get_demand(ba: str, sba: str, channel: str, site: str = "", db: Db = Depends(get_db)) -> dict:
+def get_demand(ba: str, sba: str, channel: str, site: str = "", db: Db = Depends(get_db, scope="function")) -> dict:
     key = _demand_key(ba, sba, channel, site)
     meta = ds_meta(db, "fte_demand", key)
     return {"scope_key": key, "rows": ds_get(db, "fte_demand", key), "grain": ((meta or {}).get("meta") or {}).get("grain")}
 
 
 @router.post("/api/demand")
-def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     scope = payload.get("scope") or {}
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
@@ -821,7 +821,7 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 
 @router.post("/api/demand/preview")
-def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict:
+def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
     scope = payload.get("scope") or {}
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
@@ -838,7 +838,7 @@ def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db)) -> dict
 
 
 @router.get("/api/demand/template")
-def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depends(get_db)) -> dict:
+def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depends(get_db, scope="function")) -> dict:
     if grain not in ("interval", "day", "week", "month"):
         raise HTTPException(422, "grain must be interval, day, week or month")
     if grain == "interval" and canon_channel(channel) == "Back Office":

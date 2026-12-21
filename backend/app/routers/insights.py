@@ -216,7 +216,7 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
 
 @router.get("/api/forecast/ops/options")
 def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, loc: str | None = None,
-                site: str | None = None, plan_type: str | None = None, db: Db = Depends(get_db)) -> dict:
+                site: str | None = None, plan_type: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     """Choices for each dashboard filter, narrowed by every OTHER filter already chosen
     (faceted): with Location = India the Site list holds India's sites only. It used to be
     narrowed by the business area alone, so a site of another location or sub business area
@@ -234,7 +234,7 @@ def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = 
 
 
 @router.post("/api/forecast/ops/summary")
-def ops_summary_endpoint(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def ops_summary_endpoint(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     return {"status": "ready", "data": ops_summary(db, payload)}
 
 
@@ -243,7 +243,7 @@ PARTS = {"kpis": ("kpis", "insights"), "line": ("line",), "bar": ("bar",), "pie"
 
 
 @router.post("/api/forecast/ops/summary/part")
-def ops_summary_part(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def ops_summary_part(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     part = str(payload.get("part") or "")
     if part not in PARTS:
         raise HTTPException(422, "Unknown part")
@@ -252,7 +252,7 @@ def ops_summary_part(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
 
 
 @router.post("/api/forecast/dataset")
-def dataset(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def dataset(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     rows = _rows(db, payload, "day")
     per_day: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     detail = []

@@ -79,7 +79,7 @@ def _baseline_out(r: dict, names: dict[str, str]) -> dict:
 
 
 @router.get("/api/planning/plan/baselines")
-def list_baselines(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def list_baselines(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
     rows = db.all("SELECT id, plan_id, name, kind, note, summary, created_by, created_at FROM app.plan_baselines"
                   " WHERE plan_id=%s ORDER BY created_at DESC, id DESC", (plan_id,))
@@ -90,7 +90,7 @@ def list_baselines(plan_id: int, db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/planning/plan/baselines")
-def create_baseline(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def create_baseline(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     name = text(payload.get("name"), 200)
@@ -113,7 +113,7 @@ def create_baseline(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/planning/plan/baselines/delete")
-def delete_baseline(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(admin)) -> dict:
+def delete_baseline(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(admin)) -> dict:
     try:
         bid = int(payload.get("id") or payload.get("baseline_id"))
     except (TypeError, ValueError):
@@ -169,7 +169,7 @@ def drift_for(db: Db, plan: dict, base: dict, grain: str, decompose: bool = True
 
 
 @router.post("/api/planning/plan/drift")
-def drift(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def drift(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Now vs a baseline, per week or month, with the change attributed to drivers.
     Read-only: viewers may use it, and it is not an edit."""
     pid = _pid(payload)
@@ -252,7 +252,7 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
 
 @router.get("/api/planning/plan/history")
 def plan_history(plan_id: int, type: str | None = None, user: str | None = None, date_from: str | None = None,
-                 date_to: str | None = None, limit: int = Query(200, ge=1, le=500), db: Db = Depends(get_db)) -> dict:
+                 date_to: str | None = None, limit: int = Query(200, ge=1, le=500), db: Db = Depends(get_db, scope="function")) -> dict:
     """Who changed what and when on this plan, in plain language (what-ifs are personal
     and never recorded). Filter by type (comma-separated), user and date range."""
     plan = get_plan(db, plan_id)
@@ -368,7 +368,7 @@ def _pdf_response(data: bytes, filename: str) -> StreamingResponse:
 
 
 @router.post("/api/planning/plan/pdf")
-def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingResponse:
+def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> StreamingResponse:
     """One-click leadership pack for a plan (plan of record). Exporting is not an edit."""
     from ..pdf_pack import build_pack
 
@@ -414,7 +414,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingRe
 
 
 @router.post("/api/planning/rollup/pdf")
-def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingResponse:
+def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> StreamingResponse:
     """Leadership pack for a business area: its current plans combined (roll-up rules)."""
     from ..pdf_pack import build_pack
 

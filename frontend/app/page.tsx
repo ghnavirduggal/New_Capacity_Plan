@@ -99,18 +99,29 @@ type ActivityRow = {
   end_week?: string;
 };
 
-function pickPrimaryPlan(plans: PlanRecord[], user?: UserInfo | null) {
-  if (!plans.length) return null;
+/**
+ * Plans the cards may show, best first: the user's own plans, then plans of record
+ * ("current") before alternatives. The plan list is already only what the user may see
+ * (their business areas), so any of these is fine for any role.
+ */
+function rankPlans(plans: PlanRecord[], user?: UserInfo | null) {
   const userKey = String(user?.name || user?.email || "").trim().toLowerCase();
-  if (userKey) {
-    const matched = plans.find((plan) => {
-      const owner = String(plan.owner || plan.created_by || "").trim().toLowerCase();
-      return owner && owner.includes(userKey);
-    });
-    if (matched) return matched;
-  }
-  return plans[0];
+  const owned = (plan: PlanRecord) => {
+    const owner = String(plan.owner || plan.created_by || "").trim().toLowerCase();
+    return Boolean(userKey && owner && owner.includes(userKey));
+  };
+  const rank = (plan: PlanRecord) => (owned(plan) ? 0 : 2) + (String(plan.status || "") === "current" ? 0 : 1);
+  return plans.map((plan, i) => ({ plan, i })).sort((a, b) => rank(a.plan) - rank(b.plan) || a.i - b.i).map((x) => x.plan);
 }
+
+/** True when a plan's summary has at least one number to show (a new plan has none yet). */
+function hasPlanData(rows: Array<Record<string, any>>) {
+  return rows.some((row) =>
+    Object.entries(row).some(([key, value]) => /^\d{4}-\d{2}-\d{2}/.test(key) && value !== null && value !== "" && Number(value) !== 0 && Number.isFinite(Number(value)))
+  );
+}
+
+const HOME_PLAN_KEY = "cap.home.kpiPlan";
 
 type UserInfo = {
   name?: string;
@@ -420,7 +431,33 @@ export default function HomePage() {
     });
   }, [dateFrom, dateTo, plans, selectedBa, selectedChannel, selectedSba]);
 
-  const primaryPlan = useMemo(() => pickPrimaryPlan(filteredPlans, currentUser), [filteredPlans, currentUser]);
+  const rankedPlans = useMemo(() => rankPlans(filteredPlans, currentUser), [filteredPlans, currentUser]);
+  // The plan the six cards show: the user's choice, else the first ranked plan that has data
+  // (the newest plan is often still empty, which left every card blank: HP-1).
+  const [chosenPlanId, setChosenPlanId] = useState<number | null>(null);
+  const [shownPlan, setShownPlan] = useState<PlanRecord | null>(null);
+  useEffect(() => {
+    try {
+      const saved = Number(localStorage.getItem(HOME_PLAN_KEY) || "");
+      if (saved) setChosenPlanId(saved);
+    } catch {
+      /* storage disabled */
+    }
+  }, []);
+  const choosePlan = (id: number | null) => {
+    setChosenPlanId(id);
+    try {
+      if (id) localStorage.setItem(HOME_PLAN_KEY, String(id));
+      else localStorage.removeItem(HOME_PLAN_KEY);
+    } catch {
+      /* storage disabled */
+    }
+  };
+  const chosenPlan = useMemo(
+    () => (chosenPlanId ? rankedPlans.find((plan) => Number(plan.id) === chosenPlanId) ?? null : null),
+    [chosenPlanId, rankedPlans]
+  );
+  const primaryPlan = shownPlan ?? chosenPlan ?? rankedPlans[0] ?? null;
   const handlingCapacitySuffix = useMemo(() => {
     const rawChannel = selectedChannel || primaryPlan?.channel || "";
     const firstChannel = String(rawChannel).split(",")[0].trim();
@@ -559,7 +596,9 @@ export default function HomePage() {
 
   useEffect(() => {
     let active = true;
-    const primary = primaryPlan;
+    const candidates = chosenPlan ? [chosenPlan] : rankedPlans.slice(0, 6);
+    let primary = candidates[0] ?? null;
+    setShownPlan(null);
     if (!primary?.id) {
       setKpiLoading(false);
       setKpis(applyHandlingSuffix(kpiCards, handlingCapacitySuffix));
@@ -582,17 +621,34 @@ export default function HomePage() {
     setKpiLoading(true);
     const loadKpis = async () => {
       const tableNames = ["upper", "fw", "shr", "attr", "nh", "emp", "seat", "ratio"] as const;
+      const tableRows = async (planId: number | string, name: string) => {
+        try {
+          const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
+            `/api/planning/plan/table?plan_id=${planId}&name=${name}`
+          );
+          return (res.rows ?? []) as Array<Record<string, any>>;
+        } catch {
+          return [] as Array<Record<string, any>>;
+        }
+      };
+      // First candidate whose summary has numbers; the first one if none has any yet.
+      let upperRows: Array<Record<string, any>> | null = null;
+      for (const cand of candidates) {
+        const rows = await tableRows(cand.id as number, "upper");
+        if (!active) return;
+        if (upperRows === null || hasPlanData(rows)) {
+          primary = cand;
+          upperRows = rows;
+        }
+        if (hasPlanData(rows)) break;
+      }
+      if (!primary?.id) return;
+      setShownPlan(primary);
+      const planId = primary.id;
       const tableEntries = await Promise.all(
-        tableNames.map(async (name) => {
-          try {
-            const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
-              `/api/planning/plan/table?plan_id=${primary.id}&name=${name}`
-            );
-            return [name, (res.rows ?? []) as Array<Record<string, any>>] as const;
-          } catch {
-            return [name, [] as Array<Record<string, any>>] as const;
-          }
-        })
+        tableNames.map(async (name) =>
+          [name, name === "upper" && upperRows ? upperRows : await tableRows(planId, name)] as const
+        )
       );
       const tables = tableEntries.reduce<Record<string, Array<Record<string, any>>>>((acc, [key, rows]) => {
         acc[key] = rows;
@@ -1011,9 +1067,11 @@ export default function HomePage() {
     return () => {
       active = false;
     };
-  }, [primaryPlan, dateFrom, dateTo, selectedChannel]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosenPlan, rankedPlans, dateFrom, dateTo, selectedChannel]);
 
-  const visiblePlans = filteredPlans.slice(0, 4);
+  // Every active plan the user can see; the table scrolls inside the card (HP-2: only 4 were shown).
+  const visiblePlans = filteredPlans;
   const filteredOps = useMemo(
     () => opsItems.filter((item) => item.severity === opsTab),
     [opsItems, opsTab]
@@ -1076,6 +1134,24 @@ export default function HomePage() {
               <div>
                 <div className="home-hero-title">Capacity Connect</div>
                 <div className="home-hero-meta">{heroMeta}</div>
+                {rankedPlans.length > 1 ? (
+                  <label className="home-plan-picker">
+                    <span>Cards show</span>
+                    <select
+                      className="select"
+                      value={chosenPlan ? String(chosenPlan.id) : ""}
+                      onChange={(event) => choosePlan(event.target.value ? Number(event.target.value) : null)}
+                    >
+                      <option value="">First plan with data</option>
+                      {rankedPlans.map((plan) => (
+                        <option key={plan.id} value={String(plan.id)}>
+                          {plan.plan_name || `Plan ${plan.id}`}
+                          {plan.business_area ? ` (${plan.business_area})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : null}
               </div>
                   <div className="home-hero-actions" style={{ position: "relative" }}>
                     <button type="button" className="btn btn-light" onClick={toggleFilters}>
@@ -1259,7 +1335,7 @@ export default function HomePage() {
           <div className="left-pane"> 
             <section className="home-card home-plans">
               <div className="home-card-title-row">
-                <div className="home-card-title">Active Plans</div>
+                <div className="home-card-title">Active Plans{filteredPlans.length ? ` (${filteredPlans.length})` : ""}</div>
               </div>
               {plansLoading ? (
                 <div>Loading plans...</div>

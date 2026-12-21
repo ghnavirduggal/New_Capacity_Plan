@@ -44,7 +44,7 @@ def _label(v: Any) -> str:
 
 
 @router.post("/api/planning/rollup/hierarchy")
-def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     dimension = str(payload.get("dimension") or "business")
     if dimension not in LEVELS:
         raise HTTPException(422, "dimension must be 'business' or 'location'")

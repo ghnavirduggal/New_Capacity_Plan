@@ -104,7 +104,7 @@ def _norm_grain(g: Any) -> str:
 @router.get("/api/planning/plan")
 def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None = None, channel: str | None = None,
               location: str | None = None, site: str | None = None, status: str | None = None,
-              db: Db = Depends(get_db)) -> dict:
+              db: Db = Depends(get_db, scope="function")) -> dict:
     if plan_id:
         return {"plan": get_plan(db, plan_id)}
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
@@ -139,7 +139,7 @@ SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal)
 
 
 @router.get("/api/planning/workspace-summary")
-def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) -> dict:
+def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, scope="function")) -> dict:
     """Card data for the Planning Workspace: per plan approval state and the FTE gap
     over the next 4 weeks (from the last saved calculation), plus per business area
     counts. Read-only; plans never calculated show no gap."""
@@ -168,7 +168,7 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db)) 
 
 
 @router.get("/api/planning/business-areas")
-def business_areas(status: str | None = "current", db: Db = Depends(get_db), for_: str | None = Query(None, alias="for")) -> dict:
+def business_areas(status: str | None = "current", db: Db = Depends(get_db, scope="function"), for_: str | None = Query(None, alias="for")) -> dict:
     """Business areas with plans the caller can see; ``for=costs`` keeps only those whose
     costs the caller may see (planners and admins: the cost optimiser's list)."""
     bas = sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})
@@ -252,7 +252,7 @@ def _known_spelling(db: Db, field: str, value: str) -> str:
 
 
 @router.post("/api/planning/plan")
-def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     data = dict(payload or {})
     ptype = text(data.get("plan_type")) or "Volume Based"
     if ptype not in PLAN_TYPES:
@@ -335,7 +335,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
 
 
 @router.post("/api/planning/plan/delete")
-def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     ok = db.one("SELECT app.soft_delete_plan(%s) AS ok", (pid,))["ok"]
@@ -346,7 +346,7 @@ def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 
 @router.get("/api/planning/plan/scope-options")
-def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def scope_options(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     """Other plans to switch to or compare with: every plan in the same business
     area, closest scope first (same sub-area, channel, site), newest within that."""
     plan = get_plan(db, plan_id)
@@ -368,7 +368,7 @@ def scope_options(plan_id: int, db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/planning/plan/save-as")
-def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_as(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     name = name_text(payload.get("name"))
     if not name:
@@ -394,7 +394,7 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(plann
 
 
 @router.post("/api/planning/plan/extend")
-def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def extend(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     weeks = int(to_float(payload.get("weeks"), 0) or 0)
     if not 1 <= weeks <= 104:
@@ -410,7 +410,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planne
 
 
 @router.post("/api/planning/plan/segment")
-def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def set_segment(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     old = get_plan(db, pid)
     seg = text(payload.get("segment"), 120)
@@ -423,7 +423,7 @@ def set_segment(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(p
 
 
 @router.get("/api/planning/segments")
-def segments(status: str | None = None, db: Db = Depends(get_db)) -> dict:
+def segments(status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     return {"segments": sorted({p["segment"] for p in list_plans(db, status=status) if p.get("segment")})}
 
 
@@ -436,12 +436,12 @@ def _slug(v: Any) -> str:
 
 
 @router.get("/api/planning/dimensions")
-def get_dimensions(db: Db = Depends(get_db)) -> dict:
+def get_dimensions(db: Db = Depends(get_db, scope="function")) -> dict:
     return {"dimensions": ds_get(db, "dimension_registry", "global")}
 
 
 @router.post("/api/planning/dimensions")
-def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(require_role(ROLE_ADMIN))) -> dict:
     if not db.principal.is_admin:
         # The registry applies to every business area, so a business-area admin may not replace it.
         raise HTTPException(403, "Only a tenant-wide admin can change the dimension list")
@@ -461,7 +461,7 @@ def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depend
 
 
 @router.post("/api/planning/plan/dimensions")
-def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     incoming = payload.get("dimensions")
@@ -481,7 +481,7 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=D
 
 
 @router.get("/api/planning/dimension-values")
-def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_db)) -> dict:
+def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     k = _slug(key)
     return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
 
@@ -504,7 +504,7 @@ def _scope_dimension_map(db: Db) -> dict[str, dict]:
 
 
 @router.get("/api/planning/scope/dimensions")
-def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db)) -> dict:
+def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     allmap = _scope_dimension_map(db)
     if scope_key:
         return {"scope_key": scope_key, "dimensions": allmap.get(scope_norm(scope_key), {})}
@@ -512,7 +512,7 @@ def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db))
 
 
 @router.post("/api/planning/scope/dimensions")
-def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(require_role(ROLE_ADMIN))) -> dict:
+def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(require_role(ROLE_ADMIN))) -> dict:
     """Tenant admins tag any scope; a business-area admin tags scopes in their own business area."""
     key = scope_norm(text(payload.get("scope_key"), 600))
     dims = payload.get("dimensions")
@@ -530,7 +530,7 @@ def set_scope_dimensions(payload: dict = Body(...), db: Db = Depends(get_db), _=
 # ---------------------------------------------------------------------------
 
 @router.get("/api/planning/activity")
-def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, db: Db = Depends(get_db)) -> dict:
+def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     if plan_id is not None:
         get_plan(db, plan_id)
         rows = db.all(
@@ -556,7 +556,7 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
 # ---------------------------------------------------------------------------
 
 @router.get("/api/planning/plan/table")
-def get_table(plan_id: int, name: str, db: Db = Depends(get_db)) -> dict:
+def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
     rows = load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
@@ -736,7 +736,7 @@ def _apply_overrides(db: Db, pid: int, base: str, cells: dict[tuple[str, str], f
 
 
 @router.post("/api/planning/plan/table")
-def post_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     if plan["status"] == "history":
@@ -815,7 +815,7 @@ def _check_table_version(db: Db, pid: int, name: str, sent: Any) -> None:
 
 
 @router.post("/api/planning/plan/table/append")
-def append_table(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def append_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Add one note or bulk-upload log line without re-sending the list, so two people
     adding at the same time both keep theirs (RC5-5)."""
     pid = _pid(payload)
@@ -893,7 +893,7 @@ def _set_personal_whatif(db: Db, pid: int, overrides: dict) -> None:
 
 
 @router.post("/api/planning/plan/detail/compute")
-def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     grain = _norm_grain(payload.get("grain"))
@@ -932,7 +932,7 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.get("/api/planning/plan/debug")
-def plan_dataflow(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def plan_dataflow(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     """Which data from the other pages feeds this plan (Options > Dataflow)."""
     plan = get_plan(db, plan_id)
     return dataflow_for(db, plan, load_inputs(db, plan))
@@ -981,7 +981,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
 
 
 @router.get("/api/planning/plan/whatif")
-def get_whatif(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def get_whatif(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
     return {"overrides": _stored_whatif(db, plan_id) or {}}
 
@@ -1012,7 +1012,7 @@ def _clean_whatif(o: Any) -> dict:
 
 
 @router.post("/api/planning/plan/whatif")
-def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def post_whatif(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Apply or clear YOUR what-if on a plan you can read. It is a personal view: it is not
     an edit of the plan and nobody else sees it."""
     pid = _pid(payload)
@@ -1061,13 +1061,13 @@ def _with_people(db: Db, entries: list[dict], id_key: str, name_key: str, show_e
 
 
 @router.get("/api/planning/plan/scenarios")
-def list_scenarios(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def list_scenarios(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
     return {"scenarios": _with_people(db, _scenarios(db, plan_id), "created_by_id", "created_by")}
 
 
 @router.post("/api/planning/plan/scenarios")
-def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     name = name_text(payload.get("name"), max_len=120)
@@ -1083,7 +1083,7 @@ def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 
 
 @router.post("/api/planning/plan/scenarios/delete")
-def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     sid = str(payload.get("scenario_id") or "")
@@ -1096,7 +1096,7 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db), _=Depen
 
 
 @router.post("/api/planning/plan/scenarios/apply")
-def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Load a saved scenario's dials as YOUR what-if (personal view)."""
     pid = _pid(payload)
     get_plan(db, pid)
@@ -1109,7 +1109,7 @@ def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/planning/plan/scenarios/compare")
-def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     ids = payload.get("scenario_ids")
@@ -1191,7 +1191,7 @@ def _cv(db: Db, payload: dict) -> tuple[float, str]:
 
 
 @router.post("/api/planning/plan/risk-band")
-def risk_band(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     cv, src = _cv(db, payload)
@@ -1266,7 +1266,7 @@ def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float,
 
 
 @router.post("/api/planning/plan/monte-carlo")
-def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
@@ -1283,7 +1283,7 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/planning/plan/hiring-plan")
-def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Constraint-aware hiring solver: schedule classes so that graduates reach
     production by each week with a shortfall, after training + nesting lead time,
     within the site's hiring limits (Settings › Hiring limits). Read-only: it never
@@ -1505,7 +1505,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
 
 @router.post("/api/planning/plan/close-gap")
-def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Cost of closing the plan's shortfall by hiring (the hiring solver's classes, which
     respect the lead time), overtime (capped), agency, or a blend, side by side.
 
@@ -1537,7 +1537,7 @@ def _next_class_ref(classes: list[dict], pid: int) -> str:
 
 
 @router.post("/api/planning/plan/hiring-plan/apply")
-def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     tw = int(min(max(to_float(payload.get("training_weeks"), 4) or 0, 0), 52))
@@ -1578,14 +1578,14 @@ CLASS_LEVELS = [{"label": v.replace("-", " ").title(), "value": v} for v in ("ne
 
 
 @router.get("/api/planning/plan/new-hire/classes")
-def get_classes(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def get_classes(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
     rows = load_table(db, plan_id, "nh_classes")
     return {"rows": rows if isinstance(rows, list) else [], "class_types": CLASS_TYPES, "class_levels": CLASS_LEVELS}
 
 
 @router.post("/api/planning/plan/new-hire/classes")
-def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     from ..domain import normalize_new_hire
@@ -1600,7 +1600,7 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(
 
 
 @router.post("/api/planning/plan/new-hire/class")
-def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     data = payload.get("data") or {}
@@ -1624,7 +1624,7 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(pla
 
 
 @router.post("/api/planning/plan/new-hire/confirm")
-def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
     refs = {str(v).strip().lower() for v in list_param(payload, "class_refs", (str, int)) if str(v).strip()}
@@ -1708,14 +1708,14 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
 
 
 @router.get("/api/planning/plan/approval")
-def get_approval(plan_id: int, db: Db = Depends(get_db)) -> dict:
+def get_approval(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     plan = get_plan(db, plan_id)
     st = _approval(db, plan_id)
     return {**_approval_out(db, st, plan_id), "available_actions": _actions(st, db, plan)}
 
 
 @router.post("/api/planning/plan/approval")
-def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def post_approval(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     st = _approval(db, pid)
@@ -1750,7 +1750,7 @@ def post_approval(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends
 # ---------------------------------------------------------------------------
 
 @router.post("/api/planning/plan/compare")
-def compare(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def compare(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     a = get_plan(db, _pid(payload))
     grain = str(payload.get("grain") or "week").lower()
     grain = grain if grain in ("interval", "day", "week", "month") else "week"
@@ -2048,7 +2048,7 @@ ROLLUP_LEVELS = {
 
 
 @router.post("/api/planning/plan/rollup-view")
-def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """This plan rolled up with its peers (same SBA / BA / location / site), for the
     plan page's View selector. Combines with the weighting rules; read-only."""
     plan = get_plan(db, payload.get("plan_id"))
@@ -2087,7 +2087,7 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db)) -> dic
 
 
 @router.post("/api/planning/rollup")
-def rollup(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     ba = text(payload.get("business_area") or payload.get("ba"))
     if not ba:
         raise HTTPException(422, "business_area is required")
@@ -2251,7 +2251,7 @@ def _plans_for(db: Db, payload: dict) -> list[dict]:
 
 
 @router.post("/api/planning/plan/rebalancing")
-def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     policy = payload.get("policy")
     if policy is not None and not isinstance(policy, dict):
         raise HTTPException(422, "policy must be an object")
@@ -2271,7 +2271,7 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/planning/plan/scope-balance-by-dimension")
-def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     dim = _slug(payload.get("dimension") or payload.get("key"))
     if not dim:
         raise HTTPException(422, "A 'dimension' key is required")
@@ -2292,7 +2292,7 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
 
 
 @router.post("/api/planning/plan/allocate")
-def allocate(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def allocate(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Top-down: split a target (e.g. a budgeted FTE number) across the BA's
     scopes in proportion to their required (or supply) FTE."""
     plan = get_plan(db, _pid(payload))
@@ -2353,7 +2353,7 @@ def _safe_cell(v: Any) -> Any:
 
 
 @router.post("/api/planning/plan/export")
-def export_plan(payload: dict = Body(...), db: Db = Depends(get_db)) -> StreamingResponse:
+def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> StreamingResponse:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     show_cost = can_see_costs(db, plan["business_area"])
@@ -2398,7 +2398,7 @@ _ = (copy, engine, PLAN_COLUMNS, plans_out, delete_tables, ds_put)
 
 
 @router.post("/api/planning/calc/consolidated")
-def consolidated(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Per-channel weekly/monthly capacity for a scope (plan-detail 'capacity' tables).
 
     Each value is a JSON string ``{"data": [...]}`` to match the page's parser.
