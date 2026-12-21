@@ -1049,6 +1049,7 @@ export default function HomePage() {
     loadKpis()
       .catch(() => {
         if (!active) return;
+        setShownPlan(null);
         setKpis(applyHandlingSuffix(kpiCards, handlingCapacitySuffix));
         setOpsItems([
           {

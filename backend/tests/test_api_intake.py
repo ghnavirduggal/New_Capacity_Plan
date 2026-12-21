@@ -204,7 +204,7 @@ def test_push_json_goes_through_the_intake_guard(monkeypatch):
     assert many.value.status_code == 413
     import asyncio
     with pytest.raises(HTTPException) as pushed:
-        asyncio.run(api_route.read_json(b"[" + b"1," * 200 + b"1]", "apikey:1"))
+        asyncio.run(api_route.read_json(b"[" + b"1," * 200 + b"1]"))
     assert pushed.value.status_code == 413
 
 
@@ -242,15 +242,31 @@ def test_every_gated_route_meets_the_users_own_limit():
     assert c.get("/api/forecast/settings/rules", headers=h).status_code == 429
 
 
-def test_push_holds_its_slot_while_it_loads_the_rows():
-    """The API-key push route keeps its large-body slot until the rows are loaded (review on #93)."""
-    big = b"x" * (api_route.LARGE_BODY_THRESHOLD + 1)
-    with api_route.hold_large_body(big, "apikey:9"):
-        assert api_route.large_bodies._count == 1
-        with pytest.raises(Exception) as again:
-            with api_route.hold_large_body(big, "apikey:9"):
-                pass
-        assert again.value.status_code == 429
-    assert api_route.large_bodies._count == 0
-    with api_route.hold_large_body(b"{}", "apikey:9"):        # small bodies take no slot
-        assert api_route.large_bodies._count == 0
+def test_push_holds_its_slot_while_it_loads_the_rows(monkeypatch):
+    """The API-key push route keeps its large-body slot until the rows are loaded (review on #93):
+    the slot is still held when feeds.push runs, a second large push by the same key meanwhile
+    is refused, and the slot is free again afterwards."""
+    from fastapi import HTTPException
+    from app import feeds
+    from app.routers import integrations
+    monkeypatch.setattr(integrations, "_key_auth", lambda _req: (9, {"name": "etl", "kinds": ["volume_actual"],
+                                                                      "business_areas": ["*"], "tenant_key": "default"}))
+    monkeypatch.setattr(integrations.ingest, "check_allowed", lambda *a, **k: None)
+    monkeypatch.setattr(integrations.ingest, "clean_scope", lambda kind, scope: scope)
+    seen = {}
+
+    def fake_push(_pool, _principal, _key, _kind, _scope, rows, _options):
+        seen["held_while_loading"] = "apikey:9" in api_route.large_bodies._busy
+        with pytest.raises(HTTPException) as again:
+            api_route.large_bodies.take("apikey:9")
+        seen["second_push"] = again.value.status_code
+        return {"status": "ok", "errors": [], "rows": len(rows)}
+    monkeypatch.setattr(feeds, "push", fake_push)
+    c = _secured(max_body_bytes=30 * MB)
+    rows = b",".join([b'{"date":"2027-01-04","volume":1}'] * 40_000)
+    body = b'{"scope":{"business_area":"Retail"},"rows":[' + rows + b"]}"
+    assert len(body) > api_route.LARGE_BODY_THRESHOLD
+    r = c.post("/api/feeds/push/volume_actual", content=body, headers={"Content-Type": "application/json", "X-API-Key": "x"})
+    assert r.status_code == 200, r.text
+    assert seen == {"held_while_loading": True, "second_push": 429}
+    assert "apikey:9" not in api_route.large_bodies._busy
