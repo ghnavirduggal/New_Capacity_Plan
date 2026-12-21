@@ -21,7 +21,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from .. import cron, dq, feeds, ingest, notify
 from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
-from ..api_route import GuardedRoute, read_json
+from ..api_route import GuardedRoute, hold_large_body, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, text
@@ -186,29 +186,31 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
     options: dict = {"mode": mode}
     scope_in: dict = {"business_area": business_area, "sub_business_area": sub_business_area, "channel": channel, "site": site}
     mapping: dict = {}
-    # Parsing is CPU-bound: keep it off the event loop (RA-7).
-    if fmt:
-        # One file at a time per API key, like one per person on the upload page (RA6-1).
-        rows = await run_in_threadpool(parse_upload, f"apikey:{key_id}", body, fmt)
-    else:
-        # The shared intake bounds (values, depth, large-body slot per key): RA8-3.
-        doc = await read_json(body or b"{}", f"apikey:{key_id}")
-        if not isinstance(doc, dict):
-            raise HTTPException(422, "JSON body must be an object with 'rows'")
-        rows = await run_in_threadpool(as_rows, doc.get("rows"))
-        if isinstance(doc.get("scope"), dict):
-            scope_in = doc["scope"]
-        options = {"mode": doc.get("mode") or mode, "default_shrinkage_pct": doc.get("default_shrinkage_pct")}
-        mapping = doc.get("mapping") if isinstance(doc.get("mapping"), dict) else {}
-    if not rows:
-        raise HTTPException(422, "No rows to load")
-    scope = ingest.clean_scope(kind, scope_in)
-    ingest.check_allowed(kind, scope, key["kinds"], key["business_areas"])
-    rows = apply_mapping(rows, _clean_mapping(mapping))
-    res = await run_in_threadpool(feeds.push, request.app.state.pool, request.state.principal, str(key_id), kind, scope, rows, options)
-    code = {"ok": 200, "warning": 200, "blocked": 422}.get(res["status"], 422 if res["errors"] and res["errors"][0].get("status") == 422
-                                                             else (403 if res["errors"] and res["errors"][0].get("status") in (403, 404) else 400))
-    return JSONResponse(res, status_code=code)
+    # A body over 1 MB holds a large-body slot until its rows are loaded (RA8-2, review on #93).
+    with hold_large_body(body, f"apikey:{key_id}"):
+        # Parsing is CPU-bound: keep it off the event loop (RA-7).
+        if fmt:
+            # One file at a time per API key, like one per person on the upload page (RA6-1).
+            rows = await run_in_threadpool(parse_upload, f"apikey:{key_id}", body, fmt)
+        else:
+            # The shared intake bounds (values, depth): RA8-3.
+            doc = await read_json(body or b"{}", f"apikey:{key_id}")
+            if not isinstance(doc, dict):
+                raise HTTPException(422, "JSON body must be an object with 'rows'")
+            rows = await run_in_threadpool(as_rows, doc.get("rows"))
+            if isinstance(doc.get("scope"), dict):
+                scope_in = doc["scope"]
+            options = {"mode": doc.get("mode") or mode, "default_shrinkage_pct": doc.get("default_shrinkage_pct")}
+            mapping = doc.get("mapping") if isinstance(doc.get("mapping"), dict) else {}
+        if not rows:
+            raise HTTPException(422, "No rows to load")
+        scope = ingest.clean_scope(kind, scope_in)
+        ingest.check_allowed(kind, scope, key["kinds"], key["business_areas"])
+        rows = apply_mapping(rows, _clean_mapping(mapping))
+        res = await run_in_threadpool(feeds.push, request.app.state.pool, request.state.principal, str(key_id), kind, scope, rows, options)
+        code = {"ok": 200, "warning": 200, "blocked": 422}.get(res["status"], 422 if res["errors"] and res["errors"][0].get("status") == 422
+                                                                 else (403 if res["errors"] and res["errors"][0].get("status") in (403, 404) else 400))
+        return JSONResponse(res, status_code=code)
 
 
 # ---------------------------------------------------------------------------- pull feeds
