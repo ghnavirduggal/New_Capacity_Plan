@@ -810,8 +810,9 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     saved = ds_get(db, "fte_demand", key)
     existing = saved if mode == "append" else []
-    if existing and existing[0].get("_grain") not in (None, grain):
-        raise HTTPException(409, f"Existing demand for this scope is {existing[0].get('_grain')}-level; replace it instead of appending {grain}-level rows")
+    old_grain = existing[0].get("_grain") if existing else None  # guard: one upload (one scope, one grain)
+    if old_grain not in (None, grain):
+        raise HTTPException(409, f"Existing demand for this scope is {old_grain}-level; replace it instead of appending {grain}-level rows")
     merged = domain.merge_rows(existing, rows, ("date", "interval"))
     same_grain = [r for r in saved if r.get("_grain") == grain]
     quality = gate.finish(rows, domain.merge_rows(same_grain, rows, ("date", "interval")))

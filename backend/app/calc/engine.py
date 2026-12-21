@@ -1046,6 +1046,30 @@ def interval_spacing(rows: list[tuple]) -> dict[dt.date, int]:
     return out
 
 
+def interval_length(ctx: Ctx, day: dt.date, spacing: dict[dt.date, int] | None = None) -> int:
+    """Minutes one interval row covers: its data's own spacing (interval_spacing), else the
+    Settings interval length. Every reader of interval rows goes through here (RB7-14, RB8-1):
+    15-minute FTE-demand rows used to be sized as 30-minute ones (twice the FTE)."""
+    if spacing and spacing.get(day):
+        return int(spacing[day])
+    return int(to_float(ctx.settings(day).get("interval_minutes"), 30) or 30)  # guard: notional interval
+
+
+def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, int]) -> None:
+    """Record the data's interval length and say when it differs from Settings (RB7-14)."""
+    if not spacing:
+        return
+    for d, m in spacing.items():
+        dem.ivl_minutes[d] = min(m, dem.ivl_minutes.get(d, m))
+    setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
+    seen = sorted({m for m in spacing.values() if m != setting})
+    if seen:
+        msg = (f"{channel} interval data is every {', '.join(map(str, seen))} minutes; Settings say {setting}. "
+               "The data's own spacing is used.")
+        if msg not in dem.warnings:
+            dem.warnings.append(msg)
+
+
 def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     span_days = set(ctx.span.days)
     s_plan = ctx.settings(ctx.span.days[0])
@@ -1078,14 +1102,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
             track = which == "forecast" and ctx.defl_active
             spacing = interval_spacing(rows)
             if which == "forecast":
-                dem.ivl_minutes.update(spacing)
-                setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)
-                seen = sorted({m for m in spacing.values() if m != setting})
-                if seen:
-                    msg = (f"{channel} interval data is every {', '.join(map(str, seen))} minutes; Settings say {setting}. "
-                           "The data's own spacing is used.")
-                    if msg not in dem.warnings:
-                        dem.warnings.append(msg)
+                _note_spacing(ctx, dem, channel, spacing)
             for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
                 vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
@@ -1125,7 +1142,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     vol, aht = vol * vm(start), aht * am(start)
                     if start not in span_days:
                         continue
-                    ivl_min = spacing.get(start) or int(to_float(s.get("interval_minutes"), 30) or 30)
+                    ivl_min = interval_length(ctx, start, spacing)
                     eff_aht = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
                     if kind == "ob":
                         occ = frac(s.get("util_ob"), 0.85)
@@ -1185,7 +1202,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 elif (kind == "bo" and bo_mode == "erlang") or ob_erlang:
                     # Queueing per interval of the operating day, solved day by day
                     # (Erlang is not linear, so the volume is spread to days first).
-                    ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
+                    ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)  # guard: notional interval (no interval rows)
                     per_day = {}
                     for d_, v in vol_days.items():
                         sd = ctx.settings(d_)
@@ -1223,7 +1240,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         if v <= 0 or a_ <= 0:
                             per_day[d_] = 0.0
                             continue
-                        ivl_min = int(to_float(sd.get("interval_minutes"), 30) or 30)
+                        ivl_min = int(to_float(sd.get("interval_minutes"), 30) or 30)  # guard: notional interval (no interval rows)
                         open_h = max(float(to_float(sd.get("open_hours_per_day"), 10.0) or 10.0), ivl_min / 60.0)
                         occ = max(frac(sd.get(util_key), 0.85), 0.05)
                         sl_t = min(max(frac(sd.get("target_sl"), 0.8) or 0.8, 0.01), 0.999)
@@ -1524,6 +1541,7 @@ def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str,
     for channel in ctx.channels:
         workdays = ctx.workdays(channel)
         _g, rows = _rows_by_grain(_ts_rows(ctx, channel, "forecast"))
+        spacing = interval_spacing(rows) if kind == "fte" else {}
         for d, _ivl, row, grain in rows:
             v = to_float(pick(row, *names))
             if v is None:
@@ -1531,7 +1549,7 @@ def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str,
             start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
             if kind == "fte":
                 if grain == "interval":
-                    v *= int(to_float(ctx.settings(start).get("interval_minutes"), 30) or 30) / 60.0
+                    v *= interval_length(ctx, start, spacing) / 60.0  # the row's own spacing (RB8-1)
                 elif grain == "day":
                     v *= ctx.day_hours(start)
                 elif grain == "week":
@@ -1558,18 +1576,23 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     # Handling time scales the workload behind the FTE (FTE = items x time per item),
     # so an AHT/SUT what-if moves the FTE demand in proportion (per day, active window only).
     mult = lambda d_: ctx.vol_mult(d_) * ctx.aht_mult(d_)  # noqa: E731
-    parsed = []
+    # Each channel's upload is read at its own grain, row by row (RB8-6: a blended plan with
+    # Voice by interval and Back Office by week used the first row's grain for every row), and
+    # interval rows at their own spacing (RB8-1).
+    by_channel: dict[str, list[dict]] = {}
     for row in rows:
-        d = to_date(pick(row, "date", "week", "month", "start_date"))
-        if d is None:
-            continue
-        parsed.append((d, to_hhmm(pick(row, "interval", "time", "interval_start")), row))
-    grain = str(rows[0].get("_grain") or "") if rows else ""
-    if grain not in ("interval", "day", "week", "month"):
-        grain = _grain_hint(rows) or detect_grain([p[0] for p in parsed], any(p[1] for p in parsed))
-    dem.grain_in = grain
+        by_channel.setdefault(canon_channel(pick(row, "channel") or ctx.channels[0]), []).append(row)
+    parsed: list[tuple[dt.date, str | None, dict, str, dict[dt.date, int]]] = []
+    grains: set[str] = set()
+    for channel_name, group in by_channel.items():
+        _g, prow = _rows_by_grain(group)
+        spacing = interval_spacing(prow)
+        _note_spacing(ctx, dem, channel_name, spacing)
+        grains.update(p[3] for p in prow)
+        parsed.extend((d, ivl, row, g, spacing) for d, ivl, row, g in prow)
+    dem.grain_in = next((g for g in GRAIN_ORDER if g in grains), dem.grain_in)
     span_days = set(ctx.span.days)
-    for d, ivl, row in parsed:
+    for d, ivl, row, grain, spacing in parsed:
         start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
         channel = canon_channel(pick(row, "channel") or ctx.channels[0])
         s = ctx.settings(start)
@@ -1597,8 +1620,7 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
             k0 = keep(start) if keep else 1.0
             gross_total = total * mult(start)
             prod, total = prod * mult(start) * k0, total * mult(start) * k0
-            ivl_min = int(to_float(s.get("interval_minutes"), 30) or 30)
-            factor = ivl_min / 60.0
+            factor = interval_length(ctx, start, spacing) / 60.0
             if ivl and start in span_days:
                 slot = dem.interval.setdefault(start, {}).setdefault(ivl, {})
                 slot["Productive FTE Demand (#)"] = slot.get("Productive FTE Demand (#)", 0.0) + prod
@@ -3248,7 +3270,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         if p not in wsum:
             continue
         s = ctx.settings(d)
-        ivl_min = dem.ivl_minutes.get(d) or int(to_float(s.get("interval_minutes"), 30) or 30)
+        ivl_min = interval_length(ctx, d, dem.ivl_minutes)
         if kind == "ob":
             target = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
             sl_sec = OB_ANSWER_SECONDS
@@ -3317,7 +3339,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     s = ctx.settings(day)
-    ivl_min = dem.ivl_minutes.get(day) or int(to_float(s.get("interval_minutes"), 30) or 30)
+    ivl_min = interval_length(ctx, day, dem.ivl_minutes)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
     slots = dem.interval.get(day, {})
     # Scheduled agents per interval from the shift roster, if one is loaded.

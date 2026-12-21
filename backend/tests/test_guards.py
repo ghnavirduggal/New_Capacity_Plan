@@ -18,6 +18,11 @@ helper to use instead.
   never swallowed by "except Exception" (RC7-4: the bell said "no alerts").
 * Forward-looking numbers count the current period and later (calc.periods.forward_start,
   RB7-10/11): a portfolio() call either starts there or is marked "# guard: whole span".
+* Interval rows are sized at their data's own spacing through engine.interval_length (RB7-14,
+  RB8-1); a Settings interval length is read directly only where there are no interval rows
+  ("# guard: notional interval").
+* Every demand row is read at its own grain, channel by channel (RB8-6): no dataset-wide grain
+  taken from the first row (rows[0]["_grain"]) unless marked "# guard: one upload".
 * A request's transaction commits before its response is sent: get_db is always used with
   scope="function" (RC8-6). With FastAPI's default request scope the commit ran after the
   200, so a failed commit still told the client "saved".
@@ -176,3 +181,19 @@ def test_db_commits_before_the_response_is_sent():
                     wrong.append(f"{sorted(route.methods)} {route.path}")
     assert seen > 100, f"expected the routes to use get_db, saw {seen}"
     assert not wrong, "get_db must be function-scoped: " + ", ".join(wrong)
+
+
+def test_interval_length_comes_from_the_data():
+    """Interval rows use engine.interval_length (data spacing, Settings fallback): RB8-1 found the
+    FTE-demand and billable paths still reading the Settings interval after #79 fixed volume."""
+    bad = [f"{rel}:{n}" for rel, n, line in _lines()
+           if rel.startswith("calc/") and re.search(r"""get\(\s*["']interval_minutes["']""", line)
+           and "guard: notional interval" not in line]
+    assert not bad, "use engine.interval_length(ctx, day, spacing) for interval rows: " + ", ".join(bad)
+
+
+def test_no_dataset_wide_grain_from_the_first_row():
+    """A plan's demand can mix grains across channels; read each row's own _grain (RB8-6)."""
+    bad = [f"{rel}:{n}" for rel, n, line in _lines()
+           if re.search(r"""\[0\]\s*(\.get\(|\[)\s*["']_grain["']""", line) and "guard: one upload" not in line]
+    assert not bad, "read each row's own _grain (engine._rows_by_grain), not the first row's: " + ", ".join(bad)

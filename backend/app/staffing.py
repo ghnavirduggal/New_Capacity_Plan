@@ -47,8 +47,31 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
                          "Split it into shorter periods.")
 
 
+def data_interval_minutes(starts: list[datetime]) -> int | None:
+    """The forecast rows' own interval length: the smallest gap between consecutive starts on
+    the same day, when it is 15, 30 or 60 minutes (the lengths this calculator takes). None for
+    a single row per day or irregular data."""
+    by_day: dict[date, list[datetime]] = {}
+    for st in starts:
+        by_day.setdefault(st.date(), []).append(st)
+    gaps = []
+    for day_starts in by_day.values():
+        ordered = sorted(set(day_starts))
+        gaps += [int((b - a).total_seconds() // 60) for a, b in zip(ordered, ordered[1:])]
+    gap = min((g for g in gaps if g > 0), default=None)
+    return gap if gap in (15, 30, 60) else None
+
+
 def build_plan(request: PlanRequest) -> PlanResponse:
     s: PlanSettings = request.settings
+    notes: list[str] = []
+    # Size each row as the time it covers: 15-minute rows read as 30-minute ones gave +17 % hours
+    # and a peak of 7 agents instead of 12 (RB8-3; the plan engine does the same since #79).
+    own = data_interval_minutes([i.start for i in request.intervals])
+    if own and own != s.interval_minutes:
+        notes.append(f"The forecast rows are {own} minutes apart, so they were sized as {own}-minute intervals "
+                     f"(the page was set to {s.interval_minutes}).")
+        s = s.model_copy(update={"interval_minutes": own})
     interval_seconds = s.interval_minutes * 60
     interval_hours = s.interval_minutes / 60
     _check_work(request, interval_seconds)
@@ -146,7 +169,7 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         gap_fte=None if s.available_fte is None else s.available_fte - required_fte,
     )
 
-    return PlanResponse(settings=s, summary=summary, intervals=results, daily=daily, weekly=weekly)
+    return PlanResponse(settings=s, summary=summary, intervals=results, daily=daily, weekly=weekly, notes=notes)
 
 
 # ---------------------------------------------------------------------------

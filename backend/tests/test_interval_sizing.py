@@ -80,3 +80,53 @@ def test_outbound_interval_requirement_sums_to_the_day():
     day_fte = _row(compute(inp, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
     # 205.7 h before (dialling left out) vs 228.2 h for the day: now the same within rounding.
     assert hours_iv == pytest.approx(day_fte * 8, rel=0.005)
+
+
+# ---- Round 8 (RB8-1, RB8-6): FTE demand and billable FTE read at their own grain and spacing ----
+
+def _fte_rows(step, channel="Voice", fte=10):
+    return [{"date": (MON + dt.timedelta(days=d)).isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "total_fte": fte,
+             "_grain": "interval", "channel": channel} for d in range(5) for m in range(9 * 60, 17 * 60, step)]
+
+
+def _fte_plan(channel, settings_minutes=30, **kw):
+    p = {**_plan(channel), "plan_type": kw.pop("ptype", "FTE Demand Based")}
+    s = {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.3, "interval_minutes": settings_minutes}
+    return PlanInputs(plan=p, settings_for=lambda d: s, **kw)
+
+
+@pytest.mark.parametrize("step, setting", [(15, 30), (30, 30), (60, 30), (60, 15), (15, 15)])
+def test_fte_demand_interval_rows_use_their_own_spacing(step, setting):
+    """10 FTE staffed 09:00-17:00 Mon-Fri = 400 FTE-hours = 10 FTE a week, whatever the row spacing
+    (RB8-1: 15-minute rows under Settings 30 gave 20, hourly gave 5, hourly under Settings 15 gave 2.5)."""
+    res = compute(_fte_plan("Voice", setting, demand_rows=_fte_rows(step)))
+    assert _row(res, "upper", "FTE Required (#)")[MON.isoformat()] == pytest.approx(10.0, abs=0.01)
+    noted = any(f"every {step} minutes" in w for w in res["meta"]["warnings"])
+    assert noted == (step != setting)
+
+
+def test_interval_view_lists_every_uploaded_fte_demand_interval():
+    iv = compute(_fte_plan("Voice", 30, demand_rows=_fte_rows(15)), "interval", interval_date=MON.isoformat())
+    req = {k: v for k, v in _row(iv, "upper", "FTE Required (#)").items() if k != "metric" and v}
+    assert len(req) == 32 and "09:15" in req       # every second 15-minute row used to be hidden
+
+
+@pytest.mark.parametrize("step", [15, 30, 60])
+def test_billable_fte_interval_rows_use_their_own_spacing(step):
+    """FTE Based: 10 billable FTE in every interval is 10 FTE of work (14.29 with 30 % shrinkage) at
+    any spacing (RB8-1: 28.57 / 14.29 / 7.14 for 15 / 30 / 60-minute rows)."""
+    rows = [{**r, "billable_fte": r.pop("total_fte")} for r in _fte_rows(step)]
+    res = compute(_fte_plan("Voice", 30, ptype="FTE Based", timeseries={"voice_forecast": rows}))
+    assert _row(res, "upper", "FTE Required (#)")[MON.isoformat()] == pytest.approx(10 / 0.7, abs=0.01)
+
+
+@pytest.mark.parametrize("voice_first", [True, False])
+def test_blended_fte_demand_reads_each_channel_at_its_own_grain(voice_first):
+    """Voice by 30-minute interval (10 FTE) + Back Office by week (40 FTE) = 50 FTE in either order
+    (RB8-6: the first row's grain was used for every row: 10.5 or 840)."""
+    voice = _fte_rows(30)
+    bo = [{"date": MON.isoformat(), "total_fte": 40, "_grain": "week", "channel": "Back Office"}]
+    rows = voice + bo if voice_first else bo + voice
+    res = compute(_fte_plan("Voice, Back Office", 30, demand_rows=rows))
+    assert _row(res, "upper", "FTE Required (#)")[MON.isoformat()] == pytest.approx(50.0, abs=0.01)
+    assert res["meta"].get("demand_grain") == "interval"

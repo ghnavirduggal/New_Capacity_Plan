@@ -70,3 +70,20 @@ def test_sample_partial_week_gets_daily_share():
     two_weeks = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
     assert sum(r.calls for r in one) == pytest.approx(7000 * 1.25 / 6.0, rel=0.01)
     assert sum(r.calls for r in two_weeks) == pytest.approx(14000, rel=0.01)
+
+
+@pytest.mark.parametrize("step, selector", [(15, 30), (30, 30), (60, 30), (30, 15)])
+def test_rows_are_sized_at_their_own_spacing(step, selector):
+    """800 calls 09:00-17:00 at 300 s = 8.33 Erlangs all day: 12 agents at 80/20, 96 agent-hours,
+    however far apart the rows are (RB8-3: 15-minute rows under a 30-minute selector gave 112 h and
+    a peak of 7; hourly rows gave 84 h and a peak of 21)."""
+    from datetime import timedelta
+    start = datetime(2026, 1, 5, 9)
+    n = 8 * 60 // step
+    rows = [IntervalInput(start=start + timedelta(minutes=step * i), calls=800 / n, aht_seconds=300) for i in range(n)]
+    plan = build_plan(PlanRequest(settings=PlanSettings(interval_minutes=selector, sl_target=0.8, sl_seconds=20,
+                                                       max_occupancy=0.85, shrinkage=0.3), intervals=rows))
+    assert plan.summary.peak_agents == 12
+    assert plan.summary.total_agent_hours == pytest.approx(96.0)
+    assert plan.settings.interval_minutes == step
+    assert bool(plan.notes) == (step != selector)
