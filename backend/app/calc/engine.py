@@ -1065,7 +1065,7 @@ def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, in
         # The interval view lays out the finest grid so every channel's rows show; sizing and
         # the service level use each channel's own length (Voice 15 + Chat 30 on one day).
         dem.ivl_minutes[d] = min(m, dem.ivl_minutes.get(d, m))
-        dem.ivl_by_kind[(kind, d)] = m
+        dem.ivl_by_kind[(kind, d)] = min(m, dem.ivl_by_kind.get((kind, d), m))
     setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
     seen = sorted({m for m in spacing.values() if m != setting})
     if seen:
@@ -3275,7 +3275,8 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         if p not in wsum:
             continue
         s = ctx.settings(d)
-        ivl_min = interval_length(ctx, d, {d: dem.ivl_by_kind[(kind, d)]} if (kind, d) in dem.ivl_by_kind else dem.ivl_minutes)
+        # This channel kind's own spacing, else Settings: never another channel's (review on #94).
+        ivl_min = interval_length(ctx, d, {d: dem.ivl_by_kind[(kind, d)]} if (kind, d) in dem.ivl_by_kind else None)
         if kind == "ob":
             target = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
             sl_sec = OB_ANSWER_SECONDS
