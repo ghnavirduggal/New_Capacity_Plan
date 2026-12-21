@@ -2156,15 +2156,19 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const upperKey = upperCollapsed || done.upper === sig(upperKeys) ? null : closestDateKey(upperKeys, targetDate);
     const lowerKey = done.lower === sig(lowerKeys) ? null : closestDateKey(lowerKeys, targetDate);
     if (!upperKey && !lowerKey) return;
-    if (upperKey) done.upper = sig(upperKeys);
-    if (lowerKey) done.lower = sig(lowerKeys);
+    const upperSig = sig(upperKeys);
+    const lowerSig = sig(lowerKeys);
     const frame = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
+        // Marked done only once the scroll has run: a frame cancelled by a re-render must
+        // not leave the grid unscrolled.
         if (!upperCollapsed && upperKey) {
           scrollTableToKey(upperTableRef.current, upperKey);
+          done.upper = upperSig;
         }
         if (lowerKey) {
           scrollTableToKey(lowerTableRef.current, lowerKey);
+          done.lower = lowerSig;
         }
       });
     });
