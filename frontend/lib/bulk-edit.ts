@@ -91,7 +91,6 @@ export function parsePaste(text: string): string[][] {
   return lines.map((l) => l.split("\t").map((c) => c.trim()));
 }
 
-/** A pasted number as the grid stores it: "1,250" -> "1250", "12%" -> "12", blank stays blank. */
 /**
  * A typed or pasted number, as text, or null when it is not one.
  *
@@ -108,14 +107,21 @@ export function cleanNumber(raw: string): string | null {
   const body = sign ? t.slice(1) : t;
   const [whole, ...rest] = body.split(".");
   if (rest.length > 1 || rest.some((part) => part.includes(",") || part === "")) return null;
-  if (whole.includes(",") && !/^\d{1,3}(,\d{3})+$/.test(whole) && !/^\d{1,2}(,\d{2})+,\d{3}$/.test(whole)) return null;
+  // A thousands group never starts with 0: "0,125" is a decimal comma, not 125.
+  if (whole.includes(",") && !/^[1-9]\d{0,2}(,\d{3})+$/.test(whole) && !/^[1-9]\d?(,\d{2})+,\d{3}$/.test(whole)) return null;
   const n = Number(`${sign}${whole.replace(/,/g, "") || "0"}${rest.length ? `.${rest[0]}` : ""}`);
   return Number.isFinite(n) ? String(n) : null;
 }
 
 /** Why a value was not used, for the message. */
 export function looksLikeDecimalComma(raw: string): boolean {
-  return /^\s*[+-]?\d[\d.]*,\d{1,2}\s*%?\s*$/.test(String(raw)) || /^\s*[+-]?\d{1,3}(\.\d{3})+,\d+\s*$/.test(String(raw));
+  // One comma with digits after it that cleanNumber refused: "12,5", "0,125", "1.250,5".
+  return /^\s*[+-]?\d[\d.]*,\d+\s*%?\s*$/.test(String(raw)) && cleanNumber(raw) === null;
+}
+
+/** The decimal-point form of a refused value, for the message: "1.250,5" -> "1250.5". */
+export function decimalPointHint(raw: string): string {
+  return String(raw).trim().replace(/\./g, "").replace(",", ".");
 }
 
 /**
@@ -128,7 +134,10 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
   const periods = periodsOf(rows);
   const r0 = rows.findIndex((r) => String(r?.metric ?? "") === metric);
   const c0 = periods.indexOf(period);
-  if (r0 < 0 || c0 < 0) return { rows, changed: 0, skipped: block.reduce((n, l) => n + l.length, 0) };
+  if (r0 < 0 || c0 < 0) {
+    // Blank cells are not "skipped" (they are left alone), as on the main path below.
+    return { rows, changed: 0, skipped: block.reduce((n, l) => n + l.filter((c) => String(c).trim() !== "").length, 0) };
+  }
   const next = rows.map((r) => ({ ...r }));
   let changed = 0;
   let skipped = 0;
@@ -192,7 +201,11 @@ export function parseCsv(text: string, delimiter: string = sniffDelimiter(text))
   return out.filter((r) => r.some((c) => c.trim() !== ""));
 }
 
-export type CsvResult = ApplyResult & { unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[] };
+export type CsvResult = ApplyResult & {
+  unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[];
+  /** Columns left out because an earlier column already stands for the same grid period. */
+  samePeriod?: string[];
+};
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 const iso = (y: number, m: number, d: number) => {
@@ -263,9 +276,19 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
   const header = table[0].map((h) => h.trim());
   const periods = new Set(periodsOf(rows));
   const cols = header.slice(1);
-  const keys = cols.map((h) => (h ? periodFor(h, periods) : null));
-  const notDates = cols.filter((h, j) => h && !keys[j] && !headerDate(h));
-  const unknownPeriods = cols.filter((h, j) => h && !keys[j] && headerDate(h));
+  const mapped = cols.map((h) => (h ? periodFor(h, periods) : null));
+  // Two columns that fall in the same grid period (e.g. daily headers in a week grid) would
+  // overwrite each other: the first is used, the others are reported (review on #95).
+  const seen = new Set<string>();
+  const samePeriod: string[] = [];
+  const keys = mapped.map((k, j) => {
+    if (!k) return null;
+    if (seen.has(k)) { samePeriod.push(cols[j]); return null; }
+    seen.add(k);
+    return k;
+  });
+  const notDates = cols.filter((h, j) => h && !mapped[j] && !headerDate(h));
+  const unknownPeriods = cols.filter((h, j) => h && !mapped[j] && headerDate(h));
   const byMetric = new Map(rows.map((r, i) => [String(r?.metric ?? "").trim().toLowerCase(), i]));
   const next = rows.map((r) => ({ ...r }));
   const unknownMetrics: string[] = [];
@@ -288,5 +311,5 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
       row[p] = v;
     });
   });
-  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods, notDates, notUnderstood };
+  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods, notDates, samePeriod, notUnderstood };
 }

@@ -11,7 +11,7 @@
 import { useMemo, useRef, useState } from "react";
 import Modal from "../_components/Modal";
 import { downloadCsv } from "../../lib/csv";
-import { applyCsv, applyValues, fillValues, inputsForCsv, periodsOf, type CellCheck, type FillRule, type Row } from "../../lib/bulk-edit";
+import { applyCsv, decimalPointHint, applyValues, fillValues, inputsForCsv, periodsOf, type CellCheck, type FillRule, type Row } from "../../lib/bulk-edit";
 
 type Props = {
   rows: Row[];
@@ -99,7 +99,8 @@ export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableL
       res.unknownMetrics.length ? `rows not in this grid: ${res.unknownMetrics.slice(0, 5).join(", ")}` : "",
       res.notDates.length ? `column(s) that are not dates: ${res.notDates.slice(0, 3).map((h) => `"${h}"`).join(", ")}` : "",
       res.unknownPeriods.length ? `${res.unknownPeriods.length} column(s) outside the dates shown at ${PER(grain)} level` : "",
-      res.notUnderstood ? `${res.notUnderstood.count} value(s) that could be read two ways (e.g. "${res.notUnderstood.example}": use a decimal point, ${res.notUnderstood.example.replace(",", ".")})` : "",
+      res.samePeriod?.length ? `${res.samePeriod.length} column(s) in a ${PER(grain)} already filled by an earlier column (${res.samePeriod.slice(0, 3).join(", ")})` : "",
+      res.notUnderstood ? `${res.notUnderstood.count} value(s) that could be read two ways (e.g. "${res.notUnderstood.example}": use a decimal point, ${decimalPointHint(res.notUnderstood.example)})` : "",
       res.skipped ? `${res.skipped} cell(s) not typed in (calculated, locked or not a number)` : ""
     ].filter(Boolean);
     if (!res.changed) { onProblem(`No input cell changed.${notes.length ? ` Left out: ${notes.join("; ")}.` : ""}`); return; }

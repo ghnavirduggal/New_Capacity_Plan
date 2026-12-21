@@ -10,7 +10,7 @@ import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { deriveInsights } from "../app/ops/insights.ts";
-import { applyCsv, applyPaste, applyValues, cleanNumber, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
+import { applyCsv, applyPaste, applyValues, cleanNumber, decimalPointHint, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -307,7 +307,7 @@ test("the weekday-cluster insight runs only at Day grain and reads dates as loca
 test("numbers that could be read two ways are refused, not guessed (RB8-8 / RC8-4)", () => {
   const cases = {
     "12.5": "12.5", "1,250": "1250", "1,250.5": "1250.5", "1,25,000": "125000", "1 250": "1250", "-5": "-5", "30%": "30",
-    "12,5": null, "12,50": null, "1.250,5": null, "1,2,3": null, "0x10": null, "1e3": null, "1.2.3": null, "": ""
+    "12,5": null, "12,50": null, "0,125": null, "1.250,5": null, "1,2,3": null, "0x10": null, "1e3": null, "1.2.3": null, "": ""
   };
   for (const [raw, want] of Object.entries(cases)) assert.equal(cleanNumber(raw), want, raw);
 });
@@ -343,4 +343,18 @@ test("a CSV re-saved by Excel still loads: date headers, ';' and tab separators 
   assert.equal(headerDate("13/01/2027"), "2027-01-13");
   assert.equal(headerDate("46391"), "2027-01-04");                       // Excel serial
   assert.deepEqual(parseCsv('a;"b;c"\n1;2'), [["a", "b;c"], ["1", "2"]]);
+});
+
+test("review on #95: same-period columns, hints, blank counts and refused comma values", () => {
+  const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "" }];
+  // Daily headers in a week grid: the first column of the week is used, the rest reported.
+  const daily = applyCsv(rows, "Metric,2027-01-04,2027-01-05,2027-01-11\nTactical Forecast,100,999,200", () => true);
+  assert.deepEqual([daily.rows[0]["2027-01-04"], daily.rows[0]["2027-01-11"]], ["100", "200"]);
+  assert.deepEqual(daily.samePeriod, ["2027-01-05"]);
+  assert.equal(decimalPointHint("1.250,5"), "1250.5");
+  assert.equal(decimalPointHint("12,5"), "12.5");
+  // Anchor not found: blank cells are not counted as skipped.
+  assert.equal(applyPaste(rows, "Nope", "2027-01-04", [["1", "", "2"]], () => true).skipped, 2);
+  // "0,125" is a two-way value, reported as such.
+  assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["0,125"]], () => true).notUnderstood.count, 1);
 });
