@@ -26,6 +26,7 @@ from .. import baselines as bl
 from ..api_route import GuardedRoute
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
+from ..calc.periods import shortfall_stats
 from ..calc.util import to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import TYPE_LABELS, render, scope_matches
@@ -284,17 +285,24 @@ def _kpis(week_upper: list[dict], today: dt.date) -> dict:
         "avg_required": bl._avg([req[w] for w in weeks]),
         "avg_supply": bl._avg([sup.get(w, 0.0) for w in weeks]),
         "avg_over_under": bl._avg(list(gaps.values())),
-        "weeks_short": sum(1 for g in gaps.values() if g < -0.01),
-        "peak_shortfall": round(max([-g for g in gaps.values()] + [0.0]), 2),
+        # What still has to be staffed: from this week on (RB8-4; #75's rule). A plan wholly in
+        # the past keeps its whole span and says so.
+        **_short_stats(gaps, today),
         "next12_avg_gap": bl._avg([gaps[w] for w in nxt]),
     }
 
 
-def _risks(week_upper: list[dict], limit: int = 12) -> list[dict]:
+def _short_stats(gaps: dict[str, float], today: dt.date) -> dict:
+    st = shortfall_stats({w: -g for w, g in gaps.items()}, "week", today)
+    return {"weeks_short": st["periods_short"], "peak_shortfall": st["peak_shortfall"],
+            "short_from": st["from"], "short_whole_plan": st["whole_span"]}
+
+
+def _risks(week_upper: list[dict], today: dt.date, limit: int = 12) -> list[dict]:
     req, sup = bl.req_supply(week_upper)
-    short = [(w, sup.get(w, 0.0) - req[w], req[w], sup.get(w, 0.0)) for w in sorted(req) if sup.get(w, 0.0) - req[w] < -0.01]
-    short.sort(key=lambda x: x[1])
-    return [{"week": w, "gap": round(g, 2), "required": round(r, 2), "supply": round(s, 2)} for w, g, r, s in short[:limit]]
+    st = shortfall_stats({w: req[w] - sup.get(w, 0.0) for w in req}, "week", today)
+    return [{"week": w, "gap": round(-g, 2), "required": round(req[w], 2), "supply": round(sup.get(w, 0.0), 2)}
+            for w, g in st["worst"][:limit]]
 
 
 def _monthly(month_upper: list[dict]) -> list[dict]:
@@ -401,7 +409,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
                   "supply": bl.req_supply(week["upper"])[1]},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, [plan]),
-        "risks": _risks(week["upper"]),
+        "risks": _risks(week["upper"], today),
         "drift": _drift_section(db, plan, decompose=True, fallback=True),
         "notes": _notes(db, plan),
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
@@ -439,7 +447,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         k = _kpis(w["upper"], today)
         d = _drift_section(db, p, decompose=False)
         per_plan.append({"plan": p["plan_name"], "approval": approvals[int(p["id"])], "avg_over_under": k["avg_over_under"],
-                         "weeks_short": k["weeks_short"],
+                         "weeks_short": k["weeks_short"],  # guard: forward (from _kpis)
                          "drift_req": (d or {}).get("totals", {}).get("avg_d_req"), "drift_sup": (d or {}).get("totals", {}).get("avg_d_sup"),
                          "baseline": (d or {}).get("name")})
     counts: dict[str, int] = {}
@@ -456,7 +464,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         "chart": {"periods": sorted(req), "required": req, "supply": sup},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, plans),
-        "risks": _risks(week["upper"]),
+        "risks": _risks(week["upper"], today),
         "plans": per_plan,
         "drift": None,
         "notes": [],

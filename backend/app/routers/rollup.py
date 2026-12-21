@@ -24,6 +24,7 @@ from ..api_route import GuardedRoute
 from ..db import Db, get_db
 from ..scope import name_key
 from ..store import list_plans, text
+from ..calc.periods import shortfall_stats
 from .planning import _norm_grain, portfolio
 
 router = APIRouter(route_class=GuardedRoute)
@@ -124,11 +125,13 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
             n = max(len(tot), 1)
             req = sum(v[0] for v in tot.values()) / n
             sup = sum(v[1] for v in tot.values()) / n
+            ahead = shortfall_stats({d: v[2] for d, v in tot.items()}, grain)
             children.append({
                 "key": key, "value": g["value"], "label": g["label"], "plans": len(ids),
                 "avg_required": round(req, 2), "avg_supply": round(sup, 2), "avg_over_under": round(sup - req, 2),
-                "peak_hiring_need": round(max((v[2] for v in tot.values()), default=0.0), 2),
-                "weeks_short": sum(1 for v in tot.values() if v[2] > 0.01),
+                # What still has to be hired counts from the current period on (RB8-5, #75).
+                "peak_hiring_need": ahead["peak_shortfall"],
+                "weeks_short": ahead["periods_short"],
             })
         children.sort(key=lambda c: (c["avg_over_under"], c["label"]))
 
@@ -136,6 +139,9 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
                   "sub_business_area": p["sub_business_area"], "channel": p["channel"], "location": p["location"], "site": p["site"]}
                  for p in plans]
     n = max(len(periods), 1)
+    # Peak hiring need and periods short count from the current period on (RB8-5; the series
+    # and averages keep every period). A history roll-up has none left: whole span, flagged.
+    ahead = shortfall_stats(dict(zip(periods, series["hiring_need"])), grain)
     return {
         "dimension": dimension,
         "grain": grain,
@@ -149,8 +155,10 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
             "avg_required": round(sum(series["required"]) / n, 2),
             "avg_supply": round(sum(series["supply"]) / n, 2),
             "avg_over_under": round(sum(series["over_under"]) / n, 2),
-            "peak_hiring_need": round(max(series["hiring_need"], default=0.0), 2),
-            "periods_short": sum(1 for v in series["hiring_need"] if v > 0.01),
+            "peak_hiring_need": ahead["peak_shortfall"],
+            "periods_short": ahead["periods_short"],
+            "short_from": ahead["from"],
+            "short_whole_span": ahead["whole_span"],
         },
         "children": children,
         "plan_list": plan_list,

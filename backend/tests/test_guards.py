@@ -18,6 +18,10 @@ helper to use instead.
   never swallowed by "except Exception" (RC7-4: the bell said "no alerts").
 * Forward-looking numbers count the current period and later (calc.periods.forward_start,
   RB7-10/11): a portfolio() call either starts there or is marked "# guard: whole span".
+  Shortfall headlines (weeks / periods short, peak hiring need or shortfall, worst gap, top
+  shortfalls) are computed with calc.periods.shortfall_stats / forward_* nearby, or marked
+  "# guard: forward (...)" / "# guard: whole span (...)": RB8-4/5/7/9 and BB8-1 found five
+  screens #75's call-level guard could not see.
 * Interval rows are sized at their data's own spacing through engine.interval_length (RB7-14,
   RB8-1); a Settings interval length is read directly only where there are no interval rows
   ("# guard: notional interval").
@@ -208,3 +212,23 @@ def test_json_is_parsed_only_by_the_intake_guard():
            if re.search(r"json\.loads\(|\bawait\s+request\.json\(|orjson|ujson", line)
            and "guard: not request data" not in line]
     assert not bad, "parse request JSON with app.api_route.decode_json / read_json: " + ", ".join(bad)
+
+
+def test_shortfall_headlines_count_from_the_current_period():
+    """Every number that says how short a plan is, or where to act, starts at the current period."""
+    pat = re.compile(r"""["'](weeks_short|periods_short|peak_hiring_need|peak_shortfall|worst_gap|top_shortfalls|further_hiring_need)["']\s*:""")
+    helpers = re.compile(r"shortfall_stats\(|forward_keys\(|forward_start\(|_short_stats\(|_need_ahead\(")
+    files: dict[str, list[str]] = {}
+    for path in sorted(APP.rglob("*.py")):
+        files[path.relative_to(APP).as_posix()] = path.read_text().splitlines()
+    bad = []
+    for rel, lines in files.items():
+        if rel == "calc/periods.py":
+            continue
+        for i, line in enumerate(lines):
+            if not pat.search(line) or "guard: forward" in line or "guard: whole span" in line:
+                continue
+            if not any(helpers.search(x) for x in lines[max(0, i - 30):i + 1]):
+                bad.append(f"{rel}:{i + 1}")
+    assert not bad, ("count shortfall headlines from the current period with calc.periods.shortfall_stats, "
+                     "or mark the line '# guard: whole span (why)': " + ", ".join(bad))

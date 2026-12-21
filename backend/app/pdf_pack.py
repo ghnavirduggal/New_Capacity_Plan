@@ -189,12 +189,14 @@ def build_pack(pack: dict) -> bytes:
 
     # ---- KPIs ---------------------------------------------------------------
     k = pack.get("kpis") or {}
+    # Shortfalls count from this week on (RB8-4); a plan wholly in the past shows its whole span.
+    since = "whole plan" if k.get("short_whole_plan") else (f"from {k['short_from']}" if k.get("short_from") else "")
     tiles = [
         ("Average FTE required", num(k.get("avg_required"))),
         ("Average projected supply", num(k.get("avg_supply"))),
         ("Average over/under", num(k.get("avg_over_under"), sign=True)),
-        ("Weeks short", str(k.get("weeks_short", "-"))),
-        ("Peak weekly shortfall", num(k.get("peak_shortfall"))),
+        (f"Weeks short ({since})" if since else "Weeks short", str(k.get("weeks_short", "-"))),
+        (f"Peak weekly shortfall ({since})" if since else "Peak weekly shortfall", num(k.get("peak_shortfall"))),
         ("Next 12 weeks avg gap", num(k.get("next12_avg_gap"), sign=True)),
     ]
     story.append(Paragraph("Key figures", st["h2"]))
@@ -229,7 +231,8 @@ def build_pack(pack: dict) -> bytes:
         story.append(Paragraph("Plans in this roll-up", st["h2"]))
         raw = [[p["plan"], p["approval"], p["avg_over_under"], p["weeks_short"], p.get("drift_req"), p.get("drift_sup")]
                for p in pack["plans"]]
-        rows = [["Plan", "Approval", "Avg over/under", "Weeks short", "Req. vs approved", "Supply vs approved"]] + [
+        rows = [["Plan", "Approval", "Avg over/under", f"Weeks short ({since})" if since else "Weeks short",
+                 "Req. vs approved", "Supply vs approved"]] + [
             [Paragraph(safe(r[0]), st["cell"]), safe(r[1]), num(r[2], sign=True), str(r[3]), num(r[4], sign=True),
              num(r[5], sign=True)] for r in raw]
         story.append(_table(rows, [50 * mm, 20 * mm, 25 * mm, 20 * mm, 32 * mm, 33 * mm], {2, 3, 4, 5}, colour_col=2, raw=raw))
@@ -257,7 +260,7 @@ def build_pack(pack: dict) -> bytes:
 
     # ---- risks -------------------------------------------------------------------
     risks = pack.get("risks") or []
-    story.append(Paragraph("Risks: largest shortfall weeks", st["h2"]))
+    story.append(Paragraph(f"Risks: largest shortfall weeks ({since})" if since else "Risks: largest shortfall weeks", st["h2"]))
     if risks:
         raw = [[r["week"], r["required"], r["supply"], r["gap"]] for r in risks]
         rows = [["Week commencing", "FTE required", "Projected supply", "Shortfall"]] + [

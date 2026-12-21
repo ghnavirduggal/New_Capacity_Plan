@@ -481,7 +481,7 @@ def summarize(inputs: PlanInputs, result: dict) -> dict:
         "avg_required_fte": _avg([req[w] for w in weeks]),
         "avg_supply_fte": _avg([sup.get(w, 0.0) for w in weeks]),
         "avg_over_under": _avg([sup.get(w, 0.0) - req[w] for w in weeks]),
-        "weeks_short": sum(1 for w in weeks if sup.get(w, 0.0) - req[w] < -0.01),
+        "weeks_short": sum(1 for w in weeks if sup.get(w, 0.0) - req[w] < -0.01),  # guard: whole span (a frozen copy of the whole plan)
         "demand": {
             "forecast_volume": _row_sum(fw, "Forecast"),
             "avg_forecast_aht": _row_avg(fw, "Forecast AHT/SUT"),

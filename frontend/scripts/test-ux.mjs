@@ -9,6 +9,7 @@ import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
+import { deriveInsights } from "../app/ops/insights.ts";
 import { applyCsv, applyPaste, applyValues, fillValues, inputsForCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
@@ -290,4 +291,15 @@ test("mouse positions are converted to the chart's own pixels when the page is z
   const plain = { offsetWidth: 800, getBoundingClientRect: () => ({ left: 10, top: 0, width: 800, height: 300 }) };
   assert.equal(localPoint(plain, 410, 0).x, 400);
   assert.equal(zoomOf({ offsetWidth: 0, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }), 1);
+});
+
+test("the weekday-cluster insight runs only at Day grain and reads dates as local days (RB8-9)", () => {
+  const short = (dates) => dates.map((date) => ({ date, gap_fte: 5, required_fte: 10, supply_fte: 5 }));
+  const ids = (summary) => deriveInsights(summary).map((i) => i.id);
+  // Week grain: every period is a Monday, so "clusters on Mondays" says nothing.
+  assert.ok(!ids({ insights: { grain: "W", top_shortfalls: short(["2027-01-04", "2027-01-11", "2027-01-18"]) } }).includes("shortfall-dow"));
+  // Day grain: three Tuesdays out of four is a pattern, named as Tuesday in every time zone.
+  const day = deriveInsights({ insights: { grain: "D", top_shortfalls: short(["2027-01-05", "2027-01-12", "2027-01-19", "2027-01-07"]) } });
+  const dow = day.find((i) => i.id === "shortfall-dow");
+  assert.ok(dow && dow.title.includes("Tuesday"), JSON.stringify(day.map((i) => i.title)));
 });

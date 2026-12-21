@@ -23,3 +23,27 @@ def forward_start(grain: str = "week", today: dt.date | None = None, requested: 
     today = today or engine.TODAY()
     floor = {"month": month_start(today), "day": today}.get(grain, monday(today))
     return requested if requested is not None and requested > floor else floor
+
+
+def forward_keys(keys: list[str], grain: str = "week", today: dt.date | None = None) -> tuple[list[str], bool]:
+    """The period keys (ISO dates) from the current period on, and False. A plan wholly in the
+    past has none left: then all its keys and True ("whole plan", e.g. a history plan's pack)."""
+    first = forward_start(grain, today).isoformat()
+    ahead = [k for k in keys if str(k)[:10] >= first]
+    return (ahead, False) if ahead else (list(keys), True)
+
+
+def shortfall_stats(gaps: dict[str, float], grain: str = "week", today: dt.date | None = None,
+                    tol: float = 0.01) -> dict:
+    """Forward-looking shortfall headline from per-period shortfalls (positive = short), for the
+    numbers RB8-4/5/7/9 found counting past weeks: periods short, peak, the worst periods first.
+    ``from`` is the first period counted; ``whole_span`` says the plan had no current period."""
+    keys, whole = forward_keys(sorted(gaps), grain, today)
+    short = [(k, float(gaps[k] or 0.0)) for k in keys if float(gaps[k] or 0.0) > tol]
+    return {
+        "from": keys[0] if keys else None,
+        "whole_span": whole,
+        "periods_short": len(short),
+        "peak_shortfall": round(max((v for _k, v in short), default=0.0), 2),
+        "worst": sorted(short, key=lambda kv: -kv[1]),
+    }

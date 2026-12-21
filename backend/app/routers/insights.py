@@ -13,7 +13,7 @@ from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
-from ..calc.periods import forward_start
+from ..calc.periods import forward_start, shortfall_stats
 from .planning import lending_groups, portfolio, workforce_preview
 
 router = APIRouter(route_class=GuardedRoute)
@@ -155,8 +155,11 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     gaps = [(p, per[p]["req"] - per[p]["sup"]) for p in eng_periods]
     peak_r = max(eng_periods, key=lambda p: per[p]["req"], default=None)
     peak_s = max(eng_periods, key=lambda p: per[p]["sup"], default=None)
-    worst = max(gaps, key=lambda g: g[1], default=None)
     best = min(gaps, key=lambda g: g[1], default=None)
+    # Where to act counts from the current period on (RB8-9, #75): a shortfall that is over
+    # cannot be fixed, so it is not the "worst shortfall" or a top shortfall.
+    ahead_short = shortfall_stats({p: g for p, g in gaps}, ENGINE_GRAIN[grain])
+    worst = ahead_short["worst"][0] if ahead_short["worst"] and not ahead_short["whole_span"] else None
     ba_labels = sorted(dims["ba"])
     vol_by_period: dict[str, float] = defaultdict(float)
     for r in rows:
@@ -168,8 +171,6 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     ahead_periods = sorted({r["date"] for r in ahead})
     wf = workforce_preview(ahead, {}, len(ahead_periods) or None,
                            groups=lending_groups(db, _filtered_plans(db, f), False))
-    shortfall = wf["org_hiring"]["estimated_shortfall_fte"]
-    surplus = wf["org_hiring"]["estimated_surplus_fte"]
     out = {
         "kpis": {"required_fte": round(avg_req, 2), "supply_fte": round(avg_sup, 2), "gap_fte": round(avg_req - avg_sup, 2)},
         "insights": {
@@ -181,8 +182,11 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
             "peak_supply": {"date": peak_s, "value": round(per[peak_s]["sup"], 2)} if peak_s else {},
             "worst_gap": {"date": worst[0], "value": round(worst[1], 2)} if worst else {},
             "best_gap": {"date": best[0], "value": round(best[1], 2)} if best else {},
-            "top_shortfalls": [{"date": p, "required_fte": round(per[p]["req"], 2), "supply_fte": round(per[p]["sup"], 2),
-                                "gap_fte": round(g, 2)} for p, g in sorted(gaps, key=lambda g: -g[1])[:5] if g > 0],
+            "top_shortfalls": [] if ahead_short["whole_span"] else [
+                {"date": p, "required_fte": round(per[p]["req"], 2), "supply_fte": round(per[p]["sup"], 2),
+                 "gap_fte": round(g, 2)} for p, g in ahead_short["worst"][:5]],
+            "shortfalls_from": None if ahead_short["whole_span"] else ahead_short["from"],
+            "grain": grain,
             "top_volume_days": [{"date": p, "volume": round(v, 0)} for p, v in sorted(vol_by_period.items(), key=lambda kv: -kv[1])[:5] if v],
         },
         "line": {"x": xs, "series": [
@@ -195,8 +199,10 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
         ]},
         "pie": {"labels": sorted(dims["ch"]), "values": [round(avg(dims["ch"][c]), 2) for c in sorted(dims["ch"])]},
         "site": {"labels": sorted(dims["site"]), "values": [round(avg(dims["site"][x]), 2) for x in sorted(dims["site"])]},
+        # One window for all four bars, so Supply + Shortfall - Surplus = Required (RB8-9).
         "waterfall": {"labels": ["Supply", "Shortfall", "Surplus", "Required"],
-                      "values": [round(avg_sup, 2), round(shortfall, 2), round(-surplus, 2), round(avg_req, 2)],
+                      "values": [round(avg_sup, 2), round(max(avg_req - avg_sup, 0.0), 2),
+                                 round(-max(avg_sup - avg_req, 0.0), 2), round(avg_req, 2)],
                       "measure": ["relative", "relative", "relative", "total"]},
         "summary": [{"date": x, "required_fte": round(r_, 2), "supply_fte": round(s_, 2), "gap_fte": round(r_ - s_, 2)}
                     for x, r_, s_ in zip(xs, req_s, sup_s)],

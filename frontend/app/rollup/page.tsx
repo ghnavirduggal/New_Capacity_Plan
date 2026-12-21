@@ -29,7 +29,8 @@ type Rollup = {
   child_level: { key: string; label: string } | null;
   periods: string[];
   series: { required: number[]; supply: number[]; over_under: number[]; hiring_need: number[]; productive_required: number[] };
-  summary: { plans: number; alternatives_excluded?: number; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number };
+  summary: { plans: number; alternatives_excluded?: number; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number;
+    short_from?: string | null; short_whole_span?: boolean };
   children: Child[];
   plan_list: Array<{ id: number; plan_name: string; plan_type: string; business_area: string; sub_business_area: string; channel: string; location: string; site: string }>;
 };
@@ -99,8 +100,9 @@ function RollupView() {
         { label: "Avg required FTE", value: fmt(s.avg_required) },
         { label: "Avg projected supply", value: fmt(s.avg_supply) },
         { label: "Avg net over / under", value: fmt(s.avg_over_under), tone: s.avg_over_under < 0 ? "neg" : "pos" },
-        { label: "Peak hiring need", value: fmt(s.peak_hiring_need), tone: s.peak_hiring_need > 0 ? "neg" : undefined },
-        { label: `${grain === "month" ? "Months" : "Weeks"} short`, value: String(s.periods_short) }
+        // Both count from the current period on (RB8-5); a history roll-up shows its whole span.
+        { label: `Peak hiring need${sinceLabel(s)}`, value: fmt(s.peak_hiring_need), tone: s.peak_hiring_need > 0 ? "neg" : undefined },
+        { label: `${grain === "month" ? "Months" : "Weeks"} short${sinceLabel(s)}`, value: String(s.periods_short) }
       ]
     : [];
 
@@ -186,7 +188,7 @@ function RollupView() {
                 <thead>
                   <tr>
                     <th>{data.child_level.label}</th><th>Plans</th><th>Avg required</th><th>Avg supply</th>
-                    <th>Avg over / under</th><th>Peak hiring need</th><th>{grain === "month" ? "Months" : "Weeks"} short</th>
+                    <th>Avg over / under</th><th>Peak hiring need{data ? sinceLabel(data.summary) : ""}</th><th>{grain === "month" ? "Months" : "Weeks"} short</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -237,6 +239,11 @@ function RollupView() {
       </div>
     </AppShell>
   );
+}
+
+function sinceLabel(s: { short_from?: string | null; short_whole_span?: boolean }) {
+  if (s.short_whole_span) return " (whole plan)";
+  return s.short_from ? ` (from ${s.short_from})` : "";
 }
 
 export default function RollupPage() {
