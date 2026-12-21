@@ -87,3 +87,13 @@ def test_rows_are_sized_at_their_own_spacing(step, selector):
     assert plan.summary.total_agent_hours == pytest.approx(96.0)
     assert plan.settings.interval_minutes == step
     assert bool(plan.notes) == (step != selector)
+
+
+def test_one_stray_gap_does_not_resize_every_row():
+    """30-minute data with one extra row 15 minutes after another stays 30-minute (review on #92)."""
+    from datetime import timedelta
+    start = datetime(2026, 1, 5, 9)
+    rows = [IntervalInput(start=start + timedelta(minutes=30 * i), calls=50, aht_seconds=300) for i in range(16)]
+    rows.append(IntervalInput(start=start + timedelta(minutes=15), calls=1, aht_seconds=300))
+    plan = build_plan(PlanRequest(settings=PlanSettings(interval_minutes=30), intervals=rows))
+    assert plan.settings.interval_minutes == 30 and not plan.notes
