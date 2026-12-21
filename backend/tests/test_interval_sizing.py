@@ -142,5 +142,6 @@ def test_blended_channels_keep_their_own_interval_length():
     dem = Demand()
     _note_spacing(_Ctx(), dem, "Voice", {MON: 15})
     _note_spacing(_Ctx(), dem, "Chat", {MON: 30})
+    _note_spacing(_Ctx(), dem, "Voice", {MON: 30})          # a second Voice queue: the finer one stays
     assert dem.ivl_minutes[MON] == 15                       # the view's grid shows every row
     assert dem.ivl_by_kind[("voice", MON)] == 15 and dem.ivl_by_kind[("chat", MON)] == 30

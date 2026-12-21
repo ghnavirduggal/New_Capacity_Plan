@@ -2158,15 +2158,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!upperKey && !lowerKey) return;
     const upperSig = sig(upperKeys);
     const lowerSig = sig(lowerKeys);
+    let inner = 0;
     const frame = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        // Marked done only once the scroll has run: a frame cancelled by a re-render must
-        // not leave the grid unscrolled.
-        if (!upperCollapsed && upperKey) {
+      inner = window.requestAnimationFrame(() => {
+        // Marked done only once the scroll has run on a drawn grid: a frame cancelled by a
+        // re-render, or a grid not drawn yet, must not leave the view unscrolled.
+        if (!upperCollapsed && upperKey && upperTableRef.current) {
           scrollTableToKey(upperTableRef.current, upperKey);
           done.upper = upperSig;
         }
-        if (lowerKey) {
+        if (lowerKey && lowerTableRef.current) {
           scrollTableToKey(lowerTableRef.current, lowerKey);
           done.lower = lowerSig;
         }
@@ -2174,6 +2175,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     });
     return () => {
       window.cancelAnimationFrame(frame);
+      window.cancelAnimationFrame(inner);
     };
   }, [
     planId,
