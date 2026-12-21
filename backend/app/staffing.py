@@ -60,8 +60,9 @@ def data_interval_minutes(starts: list[datetime]) -> int | None:
         gaps += [int((b - a).total_seconds() // 60) for a, b in zip(ordered, ordered[1:])]
     # The most common gap, not the smallest: one stray pair of rows 15 minutes apart in 30-minute
     # data must not resize every row (each still holds 30 minutes of calls).
-    common = Counter(g for g in gaps if g > 0).most_common(1)
-    gap = common[0][0] if common else None
+    counts = Counter(g for g in gaps if g > 0)
+    # Ties go to the longer gap, whatever order the rows came in.
+    gap = max(counts, key=lambda g: (counts[g], g)) if counts else None
     return gap if gap in (15, 30, 60) else None
 
 

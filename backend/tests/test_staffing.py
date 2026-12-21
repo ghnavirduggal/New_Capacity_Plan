@@ -97,3 +97,11 @@ def test_one_stray_gap_does_not_resize_every_row():
     rows.append(IntervalInput(start=start + timedelta(minutes=15), calls=1, aht_seconds=300))
     plan = build_plan(PlanRequest(settings=PlanSettings(interval_minutes=30), intervals=rows))
     assert plan.settings.interval_minutes == 30 and not plan.notes
+
+
+def test_tied_gaps_do_not_depend_on_row_order():
+    from datetime import timedelta
+    day1 = [datetime(2026, 1, 5, 9) + timedelta(minutes=15 * i) for i in range(3)]      # two 15-min gaps
+    day2 = [datetime(2026, 1, 6, 9) + timedelta(minutes=30 * i) for i in range(3)]      # two 30-min gaps
+    from app.staffing import data_interval_minutes
+    assert data_interval_minutes(day1 + day2) == data_interval_minutes(day2 + day1) == 30
