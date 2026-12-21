@@ -240,3 +240,17 @@ def test_every_gated_route_meets_the_users_own_limit():
     h = auth(make_token(roles=("capacity.admin",)))
     assert c.get("/api/forecast/settings/rules", headers=h).status_code == 200
     assert c.get("/api/forecast/settings/rules", headers=h).status_code == 429
+
+
+def test_push_holds_its_slot_while_it_loads_the_rows():
+    """The API-key push route keeps its large-body slot until the rows are loaded (review on #93)."""
+    big = b"x" * (api_route.LARGE_BODY_THRESHOLD + 1)
+    with api_route.hold_large_body(big, "apikey:9"):
+        assert api_route.large_bodies._count == 1
+        with pytest.raises(Exception) as again:
+            with api_route.hold_large_body(big, "apikey:9"):
+                pass
+        assert again.value.status_code == 429
+    assert api_route.large_bodies._count == 0
+    with api_route.hold_large_body(b"{}", "apikey:9"):        # small bodies take no slot
+        assert api_route.large_bodies._count == 0

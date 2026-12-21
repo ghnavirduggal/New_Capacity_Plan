@@ -130,3 +130,17 @@ def test_blended_fte_demand_reads_each_channel_at_its_own_grain(voice_first):
     res = compute(_fte_plan("Voice, Back Office", 30, demand_rows=rows))
     assert _row(res, "upper", "FTE Required (#)")[MON.isoformat()] == pytest.approx(50.0, abs=0.01)
     assert res["meta"].get("demand_grain") == "interval"
+
+
+def test_blended_channels_keep_their_own_interval_length():
+    """Voice every 15 minutes and Chat every 30 on the same day: each sized at its own length."""
+    from app.calc.engine import Demand, _note_spacing
+    class _Ctx:
+        span = type("S", (), {"days": [MON]})()
+        def settings(self, d):
+            return {"interval_minutes": 30}
+    dem = Demand()
+    _note_spacing(_Ctx(), dem, "Voice", {MON: 15})
+    _note_spacing(_Ctx(), dem, "Chat", {MON: 30})
+    assert dem.ivl_minutes[MON] == 15                       # the view's grid shows every row
+    assert dem.ivl_by_kind[("voice", MON)] == 15 and dem.ivl_by_kind[("chat", MON)] == 30

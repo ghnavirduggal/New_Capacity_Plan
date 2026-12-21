@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import math
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 
 from .erlang import MAX_AGENTS, required_agents
@@ -48,9 +48,9 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
 
 
 def data_interval_minutes(starts: list[datetime]) -> int | None:
-    """The forecast rows' own interval length: the smallest gap between consecutive starts on
+    """The forecast rows' own interval length: the most common gap between consecutive starts on
     the same day, when it is 15, 30 or 60 minutes (the lengths this calculator takes). None for
-    a single row per day or irregular data."""
+    a single row per day or other gaps."""
     by_day: dict[date, list[datetime]] = {}
     for st in starts:
         by_day.setdefault(st.date(), []).append(st)
@@ -58,7 +58,10 @@ def data_interval_minutes(starts: list[datetime]) -> int | None:
     for day_starts in by_day.values():
         ordered = sorted(set(day_starts))
         gaps += [int((b - a).total_seconds() // 60) for a, b in zip(ordered, ordered[1:])]
-    gap = min((g for g in gaps if g > 0), default=None)
+    # The most common gap, not the smallest: one stray pair of rows 15 minutes apart in 30-minute
+    # data must not resize every row (each still holds 30 minutes of calls).
+    common = Counter(g for g in gaps if g > 0).most_common(1)
+    gap = common[0][0] if common else None
     return gap if gap in (15, 30, 60) else None
 
 

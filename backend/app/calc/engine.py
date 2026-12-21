@@ -510,7 +510,8 @@ class Demand:
     fw_day: dict[str, dict[dt.date, float]] = field(default_factory=dict)  # summed metrics
     fw_avg: dict[str, dict[dt.date, tuple[float, float]]] = field(default_factory=dict)  # weighted avgs (sum v*w, sum w)
     interval: dict[dt.date, dict[str, dict[str, float]]] = field(default_factory=dict)   # day -> hh:mm -> metrics
-    ivl_minutes: dict[dt.date, int] = field(default_factory=dict)        # day -> interval length of its data (RB7-14)
+    ivl_minutes: dict[dt.date, int] = field(default_factory=dict)        # day -> finest interval length of its data (RB7-14)
+    ivl_by_kind: dict[tuple[str, dt.date], int] = field(default_factory=dict)   # (channel kind, day) -> that channel's own
     warnings: list[str] = field(default_factory=list)
     grain_in: str = ""
     # Back Office queue inputs
@@ -1059,8 +1060,12 @@ def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, in
     """Record the data's interval length and say when it differs from Settings (RB7-14)."""
     if not spacing:
         return
+    kind = channel_kind(channel)
     for d, m in spacing.items():
+        # The interval view lays out the finest grid so every channel's rows show; sizing and
+        # the service level use each channel's own length (Voice 15 + Chat 30 on one day).
         dem.ivl_minutes[d] = min(m, dem.ivl_minutes.get(d, m))
+        dem.ivl_by_kind[(kind, d)] = m
     setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
     seen = sorted({m for m in spacing.values() if m != setting})
     if seen:
@@ -3270,7 +3275,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
         if p not in wsum:
             continue
         s = ctx.settings(d)
-        ivl_min = interval_length(ctx, d, dem.ivl_minutes)
+        ivl_min = interval_length(ctx, d, {d: dem.ivl_by_kind[(kind, d)]} if (kind, d) in dem.ivl_by_kind else dem.ivl_minutes)
         if kind == "ob":
             target = 1.0 - min(max(_rate(s.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
             sl_sec = OB_ANSWER_SECONDS
