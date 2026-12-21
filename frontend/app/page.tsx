@@ -598,7 +598,8 @@ export default function HomePage() {
     let active = true;
     const candidates = chosenPlan ? [chosenPlan] : rankedPlans.slice(0, 6);
     let primary = candidates[0] ?? null;
-    setShownPlan(null);
+    // Keep showing the previous plan until a new one is chosen (no flicker to an empty plan).
+    if (!primary?.id) setShownPlan(null);
     if (!primary?.id) {
       setKpiLoading(false);
       setKpis(applyHandlingSuffix(kpiCards, handlingCapacitySuffix));

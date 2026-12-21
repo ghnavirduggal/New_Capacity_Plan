@@ -7,11 +7,10 @@ never existed. A deferred constraint trigger makes the commit itself fail here.
 
 from __future__ import annotations
 
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
-pytest.importorskip("psycopg")
+psycopg = pytest.importorskip("psycopg")
 from app.config import Settings  # noqa: E402
 from app.db import create_pool  # noqa: E402
 from app.main import create_app  # noqa: E402
