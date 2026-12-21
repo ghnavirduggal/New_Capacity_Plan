@@ -358,3 +358,16 @@ test("review on #95: same-period columns, hints, blank counts and refused comma 
   // "0,125" is a two-way value, reported as such.
   assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["0,125"]], () => true).notUnderstood.count, 1);
 });
+
+test("review on #95 (2): multi-comma values are named, hints are valid or empty, blank columns claim nothing", () => {
+  const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "" }];
+  for (const v of ["1,250,5", "1,5.5", "12,5%"]) {
+    assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [[v]], () => true).notUnderstood?.count, 1, v);
+  }
+  assert.equal(decimalPointHint("12,5%"), "12.5");
+  assert.equal(decimalPointHint("1,250,5"), "");
+  // Blank Monday column, values in Tuesday's: Tuesday's values load into the week.
+  const res = applyCsv(rows, "Metric,2027-01-04,2027-01-05\nTactical Forecast,,150", () => true);
+  assert.equal(res.rows[0]["2027-01-04"], "150");
+  assert.deepEqual(res.samePeriod, []);
+});

@@ -115,13 +115,20 @@ export function cleanNumber(raw: string): string | null {
 
 /** Why a value was not used, for the message. */
 export function looksLikeDecimalComma(raw: string): boolean {
-  // One comma with digits after it that cleanNumber refused: "12,5", "0,125", "1.250,5".
-  return /^\s*[+-]?\d[\d.]*,\d+\s*%?\s*$/.test(String(raw)) && cleanNumber(raw) === null;
+  // Any number-like value with a comma that cleanNumber refused: "12,5", "0,125", "1.250,5",
+  // "1,250,5", "1,5.5". Named in the message instead of a generic "not a number".
+  const t = String(raw);
+  return t.includes(",") && /^\s*[+-]?[\d.,]*\d[\d.,]*\s*%?\s*$/.test(t) && cleanNumber(t) === null;
 }
 
-/** The decimal-point form of a refused value, for the message: "1.250,5" -> "1250.5". */
+/**
+ * The decimal-point form of a refused value, for the message: "1.250,5" -> "1250.5",
+ * "12,5%" -> "12.5". Empty when there is no single obvious reading ("1,250,5").
+ */
 export function decimalPointHint(raw: string): string {
-  return String(raw).trim().replace(/\./g, "").replace(",", ".");
+  const t = String(raw).trim().replace(/%$/, "").trim();
+  const hint = t.replace(/\./g, "").replace(",", ".");
+  return /^[+-]?\d+(\.\d+)?$/.test(hint) ? hint : "";
 }
 
 /**
@@ -281,8 +288,12 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
   // overwrite each other: the first is used, the others are reported (review on #95).
   const seen = new Set<string>();
   const samePeriod: string[] = [];
+  // An all-blank column does not claim its period (a blank Monday column must not drop the
+  // Tuesday column of the same week).
+  const hasData = (j: number) => table.slice(1).some((line) => (line[j + 1] ?? "").trim() !== "");
   const keys = mapped.map((k, j) => {
     if (!k) return null;
+    if (!hasData(j)) return k;
     if (seen.has(k)) { samePeriod.push(cols[j]); return null; }
     seen.add(k);
     return k;
