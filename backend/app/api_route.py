@@ -19,6 +19,7 @@ push route and JSON files (``read_json``), meets the same bounds:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 from collections.abc import Callable, Coroutine
@@ -142,16 +143,24 @@ def caller_key(request: Request) -> str:
     return f"addr:{request.client.host if request.client else 'unknown'}"
 
 
-async def read_json(body: bytes, who: str) -> Any:
-    """Parse a JSON body from outside under every bound: values, depth and (over 1 MB) a
-    large-body slot held while it parses. Used by GuardedRoute and the API-key push route."""
+@contextlib.contextmanager
+def hold_large_body(body: bytes, who: str):
+    """Hold a large-body slot for a body over 1 MB while the caller parses AND handles it, so
+    the process-wide bound covers the parsed rows too (review on #93)."""
     if len(body) <= LARGE_BODY_THRESHOLD:
-        return await anyio.to_thread.run_sync(decode_json, body)
+        yield
+        return
     large_bodies.take(who)
     try:
-        return await anyio.to_thread.run_sync(decode_json, body)
+        yield
     finally:
         large_bodies.give(who)
+
+
+async def read_json(body: bytes, who: str) -> Any:
+    """Parse a JSON body from outside under every bound: values and depth. The caller holds
+    hold_large_body() around the parse and the handling of the result."""
+    return await anyio.to_thread.run_sync(decode_json, body)
 
 
 class GuardedRoute(APIRoute):
