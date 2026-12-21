@@ -49,6 +49,9 @@ class Settings:
     max_body_bytes: int = 25 * 1024 * 1024
     rate_limit_per_minute: int = 600          # per client address (behind the web proxy: see TRUSTED_PROXY_HOPS)
     rate_limit_per_user_per_minute: int = 600 # per signed-in user / API key, whatever address they use
+    # Ceiling for signed-in requests per (tenant, client address) per minute, counted only after
+    # the caller's own limit admitted them (RA8-1). None = 10 x rate_limit_per_minute; 0 = off.
+    rate_limit_signed_in_per_address_per_minute: int | None = None
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -125,6 +128,9 @@ def load_settings() -> Settings:
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
         rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
+        rate_limit_signed_in_per_address_per_minute=(
+            int(os.environ["RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE"])
+            if os.environ.get("RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE", "").strip() else None),
         **integration_settings(env),
     )
 

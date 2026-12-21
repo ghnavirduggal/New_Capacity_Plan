@@ -23,6 +23,9 @@ helper to use instead.
   ("# guard: notional interval").
 * Every demand row is read at its own grain, channel by channel (RB8-6): no dataset-wide grain
   taken from the first row (rows[0]["_grain"]) unless marked "# guard: one upload".
+* JSON from outside (request bodies, pushed or fetched files) is parsed only by app.api_route
+  (decode_json / read_json): value budget, depth and large-body slots (RA8-2, RA8-3, RA8-7).
+  Other json.loads calls read stored data and are marked "# guard: not request data".
 * A request's transaction commits before its response is sent: get_db is always used with
   scope="function" (RC8-6). With FastAPI's default request scope the commit ran after the
   200, so a failed commit still told the client "saved".
@@ -197,3 +200,11 @@ def test_no_dataset_wide_grain_from_the_first_row():
     bad = [f"{rel}:{n}" for rel, n, line in _lines()
            if re.search(r"""\[0\]\s*(\.get\(|\[)\s*["']_grain["']""", line) and "guard: one upload" not in line]
     assert not bad, "read each row's own _grain (engine._rows_by_grain), not the first row's: " + ", ".join(bad)
+
+
+def test_json_is_parsed_only_by_the_intake_guard():
+    """The push route parsed JSON with plain json.loads, outside the guard (RA8-3)."""
+    bad = [f"{rel}:{n}" for rel, n, line in _lines({"api_route.py"})
+           if re.search(r"json\.loads\(|\bawait\s+request\.json\(|orjson|ujson", line)
+           and "guard: not request data" not in line]
+    assert not bad, "parse request JSON with app.api_route.decode_json / read_json: " + ", ".join(bad)

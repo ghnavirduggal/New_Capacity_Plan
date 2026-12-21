@@ -21,7 +21,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from .. import cron, dq, feeds, ingest, notify
 from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
-from ..api_route import GuardedRoute
+from ..api_route import GuardedRoute, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, text
@@ -169,7 +169,15 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
     from fastapi.concurrency import run_in_threadpool
     from fastapi.responses import JSONResponse
 
-    key_id, key = await run_in_threadpool(_key_auth, request)
+    try:
+        key_id, key = await run_in_threadpool(_key_auth, request)
+    except HTTPException as exc:
+        # Failed keys meet the per-address limit for unsigned traffic; valid keys only their
+        # own limit, so one key flooding from a shared ETL host does not lock out the others (RA8-1).
+        limiter = getattr(request.state, "address_limiter", None)
+        if exc.status_code == 401 and limiter is not None and not limiter.hit(request.client.host if request.client else "unknown"):
+            raise HTTPException(429, "Too many requests", headers={"Retry-After": "60"}) from None
+        raise
     check_identity_rate(request, f"apikey:{key_id}")
     request.state.principal = feeds.key_principal(str(key_id), key["name"], key["kinds"], key["business_areas"], key["tenant_key"])
     body = await request.body()
@@ -183,10 +191,8 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
         # One file at a time per API key, like one per person on the upload page (RA6-1).
         rows = await run_in_threadpool(parse_upload, f"apikey:{key_id}", body, fmt)
     else:
-        try:
-            doc = await run_in_threadpool(json.loads, body or b"{}")
-        except ValueError:
-            raise HTTPException(422, "Body must be JSON (or send a file with ?format=csv|json|xlsx)") from None
+        # The shared intake bounds (values, depth, large-body slot per key): RA8-3.
+        doc = await read_json(body or b"{}", f"apikey:{key_id}")
         if not isinstance(doc, dict):
             raise HTTPException(422, "JSON body must be an object with 'rows'")
         rows = await run_in_threadpool(as_rows, doc.get("rows"))

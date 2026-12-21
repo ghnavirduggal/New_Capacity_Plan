@@ -155,7 +155,10 @@ def require_role(role: str) -> Callable[..., Principal]:
                     "Invalid or expired token",
                     headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
                 ) from None
-        check_identity_rate(request, f"user:{principal.tenant_key}|{principal.issuer}|{principal.subject}")
+        if not getattr(request.state, "rate_checked", False):
+            # The sign-in gate already counted this request against the user's own limit,
+            # before the body was read (RA8-1); only requests it did not see count here.
+            check_identity_rate(request, user_key(principal))
         if not principal.has_at_least(role):
             audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, request.url.path, role)
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
@@ -309,6 +312,11 @@ def too_many_requests() -> HTTPException:
     return HTTPException(429, "Too many requests", headers={"Retry-After": "60"})
 
 
+def user_key(principal: "Principal") -> str:
+    """The per-user rate-limit key, shared by the sign-in gate and require_role (RA8-1)."""
+    return f"user:{principal.tenant_key}|{principal.issuer}|{principal.subject}"
+
+
 def check_identity_rate(request: Request, key: str) -> None:
     """Second limit, per signed-in user or API key (RA-4): changing the client address
     (or the X-Forwarded-For header) does not raise an authenticated caller's budget."""
@@ -316,32 +324,6 @@ def check_identity_rate(request: Request, key: str) -> None:
     if limiter is not None and not limiter.hit(key):
         audit.warning("rate limited identity=%s path=%s", key[:120], request.url.path)
         raise too_many_requests()
-
-
-class RateLimitMiddleware(BaseHTTPMiddleware):
-    """Fixed-window per-client-address limiter.
-
-    In-process only: a defence-in-depth backstop. Production should also rate
-    limit at the API gateway / WAF, which sees all replicas. The client address is
-    what uvicorn derived from X-Forwarded-For sent by the web proxy (one entry,
-    chosen with TRUSTED_PROXY_HOPS); signed-in users and API keys also have their
-    own limit (check_identity_rate).
-    """
-
-    def __init__(self, app, per_minute: int):
-        super().__init__(app)
-        self.per_minute = per_minute
-        self.limiter = FixedWindowLimiter(per_minute)
-
-    async def dispatch(self, request: Request, call_next) -> Response:
-        if self.per_minute <= 0 or request.url.path == "/api/health":
-            return await call_next(request)
-        key = request.client.host if request.client else "unknown"
-        if not self.limiter.hit(key):
-            return JSONResponse(
-                {"detail": "Too many requests"}, status_code=429, headers={"Retry-After": "60"}
-            )
-        return await call_next(request)
 
 
 class AuthGateMiddleware:
@@ -353,11 +335,13 @@ class AuthGateMiddleware:
     before reading) now needs a valid bearer token first; the token is verified in a worker
     thread and the result handed to require_role.
 
-    Review RA7-6: the per-address limit applies to requests that fail to sign in. Behind a
-    load balancer or a corporate NAT every user shares one address, and signed-in users
-    already have a limit of their own (check_identity_rate); they only meet a much higher
-    per-address backstop here. With sign-in disabled (local development) every request
-    counts against the per-address limit, as before.
+    Review RA7-6 / RA8-1: the per-address limit applies to requests that fail to sign in,
+    including tokens that carry no role in this application. Behind a load balancer or a
+    corporate NAT every user shares one address, so a signed-in request first meets its
+    user's own limit, here, before the body is read; only requests that limit admitted count
+    against a much higher ceiling per (tenant, address). One user flooding, or a user of
+    another tenant, can no longer lock out everyone at the same address. With sign-in disabled
+    (local development) every request counts against the per-address limit, as before.
     """
 
     EXEMPT = frozenset({"/api/health"})
@@ -369,7 +353,9 @@ class AuthGateMiddleware:
         self.settings = settings
         self.per_minute = settings.rate_limit_per_minute
         self.address = FixedWindowLimiter(self.per_minute)
-        self.backstop = FixedWindowLimiter(self.per_minute * self.SIGNED_IN_BACKSTOP)
+        ceiling = settings.rate_limit_signed_in_per_address_per_minute
+        self.ceiling = self.per_minute * self.SIGNED_IN_BACKSTOP if ceiling is None else ceiling
+        self.backstop = FixedWindowLimiter(self.ceiling)
 
     @staticmethod
     async def _reply(scope, receive, send, code: int, detail: str, headers: dict[str, str] | None = None) -> None:
@@ -387,6 +373,12 @@ class AuthGateMiddleware:
         limited = self.per_minute > 0
         gated = (not self.settings.auth_disabled and path.startswith("/api/")
                  and not path.startswith(self.EXEMPT_PREFIXES) and scope.get("method") != "OPTIONS")
+        if path.startswith(self.EXEMPT_PREFIXES):
+            # API-key push: the route checks the key first; only failed keys meet this
+            # address limit (integrations.push), valid keys their own (RA8-1).
+            scope.setdefault("state", {})["address_limiter"] = self.address if limited else None
+            await self.app(scope, receive, send)
+            return
         if not gated:
             if limited and not self.address.hit(client):
                 await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
@@ -411,10 +403,25 @@ class AuthGateMiddleware:
             await self._reply(scope, receive, send, 401, "Authentication required" if missing else "Invalid or expired token",
                               {"WWW-Authenticate": "Bearer" if missing else 'Bearer error="invalid_token"'})
             return
-        if limited and not self.backstop.hit(client):
+        if not principal.roles:
+            # Signed in to the organisation but not given this application: limited like
+            # unsigned traffic, never the signed-in buckets (RA8-1).
+            if limited and not self.address.hit(client):
+                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+                return
+            await self._reply(scope, receive, send, 403, "Your account has no access to this application")
+            return
+        identity = getattr(getattr(scope.get("app"), "state", None), "identity_limiter", None)
+        if identity is not None and not identity.hit(user_key(principal)):
+            audit.warning("rate limited identity=%s path=%s", user_key(principal)[:120], path)
             await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
             return
-        scope.setdefault("state", {})["verified_principal"] = principal
+        if limited and self.ceiling > 0 and not self.backstop.hit(f"{principal.tenant_key}|{client}"):
+            await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+            return
+        state = scope.setdefault("state", {})
+        state["verified_principal"] = principal
+        state["rate_checked"] = True
         await self.app(scope, receive, send)
 
 

@@ -107,3 +107,136 @@ def test_signed_in_traffic_from_one_address_has_a_backstop():
     c = _secured(rate_limit_per_minute=2, rate_limit_per_user_per_minute=1000)
     codes = [c.get("/api/me", headers=auth(make_token(sub=f"u{i}"))).status_code for i in range(22)]
     assert codes[:20] == [200] * 20 and set(codes[20:]) == {429}      # 10 x the per-address limit
+
+
+# ---------------------------------------------------------------------------- Round 8: RA8-1, RA8-2, RA8-3, RA8-7
+
+def _no_parse(monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("this body must not be parsed")
+    monkeypatch.setattr(api_route, "parse_json", boom)
+
+
+def test_scalar_flood_is_refused_before_parsing(monkeypatch):
+    """25 MB of short strings counted as 2 nodes and parsed into ~300 MB (RA8-2): values count now."""
+    monkeypatch.setattr(api_route, "JSON_VALUE_BUDGET", 10_000)
+    _no_parse(monkeypatch)
+    c = _secured(max_body_bytes=30 * MB)
+    body = b"[" + b'"ab",' * 20_000 + b'"ab"]'
+    r = c.post("/api/forecast/dataset", content=body, headers={"Content-Type": "application/json", **auth(make_token())})
+    assert r.status_code == 413
+
+
+def test_routes_default_to_2_mb():
+    """Only data uploads take 25 MB; a report or compute route takes at most 2 MB (RA8-2)."""
+    c = _secured(max_body_bytes=30 * MB)
+    h = {"Content-Type": "application/json", **auth(make_token(roles=("capacity.admin",)))}
+    big = b'{"plan_id": 1, "pad": "' + b"x" * (3 * MB) + b'"}'
+    assert c.post("/api/planning/plan/pdf", content=big, headers=h).status_code == 413
+    assert c.post("/api/ops/hub", content=big, headers=h).status_code == 413
+    assert c.post("/api/forecast/dataset", content=big, headers=h).status_code != 413
+
+
+def test_every_large_route_exists_and_is_a_data_upload():
+    app = _secured().app
+
+    def routes(rs):
+        for r in rs:
+            orig = getattr(r, "original_router", None)
+            yield from (routes(orig.routes) if orig is not None else [r])
+    paths = {r.path for r in routes(app.routes) if isinstance(r, APIRoute) and r.body_field is not None}
+    assert api_route.LARGE_BODY_PATHS <= paths, sorted(api_route.LARGE_BODY_PATHS - paths)
+    assert not (api_route.LARGE_BODY_PATHS & SMALL_BODY_PATHS)
+
+
+def test_large_bodies_hold_a_slot(monkeypatch):
+    """At most LARGE_BODY_SLOTS large bodies at once, one per caller: then 503 / 429 (RA8-2)."""
+    slots = api_route._Slots()
+    monkeypatch.setattr(api_route, "LARGE_BODY_SLOTS", 2)
+    slots.take("a")
+    with pytest.raises(Exception) as same:
+        slots.take("a")
+    assert same.value.status_code == 429
+    slots.take("b")
+    with pytest.raises(Exception) as full:
+        slots.take("c")
+    assert full.value.status_code == 503 and full.value.headers["Retry-After"]
+    slots.give("a")
+    slots.take("c")
+
+
+def test_a_large_body_releases_its_slot(monkeypatch):
+    c = _secured(max_body_bytes=30 * MB)
+    h = {"Content-Type": "application/json", **auth(make_token())}
+    big = b"[" + b'{"a": 1},' * 150_000 + b'{"a": 1}]'          # ~1.4 MB: over the slot threshold
+    for _ in range(api_route.LARGE_BODY_SLOTS + 2):
+        r = c.post("/api/forecast/dataset", content=big, headers=h)   # no database here: 503 from the route itself
+        assert "large upload" not in r.text, r.text
+    assert api_route.large_bodies._count == 0
+
+
+def test_realistic_upload_is_accepted():
+    """A real 200,000-row upload (MAX_ROWS) of 8 fields fits the value budget."""
+    row = b'{"date":"2027-01-04","interval":"09:00","volume":12.5,"aht":300,"channel":"Voice","ba":"Retail","sba":"Cards","site":"Leeds"}'
+    body = b"[" + b",".join([row] * 200_000) + b"]"
+    assert api_route.json_values(body) <= api_route.JSON_VALUE_BUDGET
+    assert api_route.json_nodes(body) <= api_route.JSON_NODE_BUDGET
+
+
+@pytest.mark.parametrize("depth", [1_000, 100_000])
+def test_deep_nesting_is_a_422_not_a_500(depth):
+    c = _secured()
+    r = c.post("/api/staffing/interval", content=b"[" * depth + b"]" * depth,
+               headers={"Content-Type": "application/json", **auth(make_token())})
+    assert r.status_code == 422, r.status_code
+
+
+def test_push_json_goes_through_the_intake_guard(monkeypatch):
+    """The API-key push route and JSON files meet the same budget and depth rules (RA8-3, RA8-7)."""
+    from app import fileparse
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as deep:
+        fileparse.parse_table(b"[" * 100_000 + b"]" * 100_000, "json")
+    assert deep.value.status_code == 422
+    monkeypatch.setattr(api_route, "JSON_VALUE_BUDGET", 100)
+    with pytest.raises(HTTPException) as many:
+        fileparse.parse_table(b"[" + b"1," * 200 + b"1]", "json")
+    assert many.value.status_code == 413
+    import asyncio
+    with pytest.raises(HTTPException) as pushed:
+        asyncio.run(api_route.read_json(b"[" + b"1," * 200 + b"1]", "apikey:1"))
+    assert pushed.value.status_code == 413
+
+
+def test_one_user_flooding_does_not_lock_out_the_address():
+    """RA8-1: requests the user's own limit refuses no longer count against the shared address."""
+    c = _secured(rate_limit_per_minute=2, rate_limit_per_user_per_minute=3)
+    flood = [c.get("/api/me", headers=auth(make_token(sub="flooder"))).status_code for _ in range(60)]
+    assert flood[:3] == [200] * 3 and set(flood[3:]) == {429}
+    assert c.get("/api/me", headers=auth(make_token(sub="colleague"))).status_code == 200
+
+
+def test_the_address_ceiling_is_per_tenant():
+    c = _secured(rate_limit_per_minute=1, rate_limit_per_user_per_minute=1000, tenant_claim="tid")
+    a = [c.get("/api/me", headers=auth(make_token(sub=f"a{i}", tid="org-a"))).status_code for i in range(12)]
+    assert a[:10] == [200] * 10 and set(a[10:]) == {429}
+    # Tenant A filling its ceiling does not lock out tenant B at the same address.
+    assert c.get("/api/me", headers=auth(make_token(sub="b0", tid="org-b"))).status_code != 429
+
+
+def test_token_without_a_role_is_refused_at_the_gate(monkeypatch):
+    """A directory user not given this application: 403 before the body, and limited like unsigned."""
+    _no_parse(monkeypatch)
+    c = _secured(rate_limit_per_minute=3, rate_limit_per_user_per_minute=1000)
+    h = {"Content-Type": "application/json", **auth(make_token(roles=()))}
+    codes = [c.post("/api/staffing/interval", content=b'{"calls": 1}', headers=h).status_code for _ in range(5)]
+    assert codes[:3] == [403] * 3 and set(codes[3:]) == {429}
+    assert c.get("/api/me", headers=auth(make_token(sub="real-user"))).status_code == 200
+
+
+def test_every_gated_route_meets_the_users_own_limit():
+    """The rules route had no per-user limit (no require_role): the gate now counts every route."""
+    c = _secured(rate_limit_per_user_per_minute=1)
+    h = auth(make_token(roles=("capacity.admin",)))
+    assert c.get("/api/forecast/settings/rules", headers=h).status_code == 200
+    assert c.get("/api/forecast/settings/rules", headers=h).status_code == 429

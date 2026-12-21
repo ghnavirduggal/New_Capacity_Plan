@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import re
 import threading
 import zipfile
@@ -16,6 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from .api_route import decode_json
 from .store import MAX_ROWS, as_rows
 
 FORMATS = ("csv", "json", "xlsx")
@@ -213,9 +213,11 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
         return as_rows(out)
     if fmt == "json":
         try:
-            doc: Any = json.loads(data.decode("utf-8-sig"))
-        except (UnicodeDecodeError, ValueError):
+            text_bytes = data.decode("utf-8-sig").encode("utf-8")
+        except UnicodeDecodeError:
             raise HTTPException(422, "Not valid UTF-8 JSON") from None
+        # Same value budget and depth handling as request bodies (RA8-3, RA8-7).
+        doc: Any = decode_json(text_bytes)
         if isinstance(doc, dict):
             doc = doc.get("rows", doc.get("data"))
         if not isinstance(doc, list):
