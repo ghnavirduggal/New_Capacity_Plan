@@ -157,7 +157,7 @@ def hold_large_body(body: bytes, who: str):
         large_bodies.give(who)
 
 
-async def read_json(body: bytes, who: str) -> Any:
+async def read_json(body: bytes) -> Any:
     """Parse a JSON body from outside under every bound: values and depth. The caller holds
     hold_large_body() around the parse and the handling of the result."""
     return await anyio.to_thread.run_sync(decode_json, body)

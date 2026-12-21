@@ -194,7 +194,7 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
             rows = await run_in_threadpool(parse_upload, f"apikey:{key_id}", body, fmt)
         else:
             # The shared intake bounds (values, depth): RA8-3.
-            doc = await read_json(body or b"{}", f"apikey:{key_id}")
+            doc = await read_json(body or b"{}")
             if not isinstance(doc, dict):
                 raise HTTPException(422, "JSON body must be an object with 'rows'")
             rows = await run_in_threadpool(as_rows, doc.get("rows"))
