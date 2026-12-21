@@ -4048,9 +4048,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               onChange={handleFilteredChange}
               onPasteBlock={(metric, col, text) => {
                 const res = applyPaste(filteredRows, metric, col, parsePaste(text), canTypeCell);
-                if (!res.changed) { notify("warning", "Nothing pasted: the block only covers calculated or locked cells, or values that are not numbers."); return; }
+                // Values like "12,5" are refused, not guessed (RB8-8): say which and how to fix them.
+                const twoWays = res.notUnderstood
+                  ? ` ${res.notUnderstood.count} value(s) could be read two ways (e.g. "${res.notUnderstood.example}"): use a decimal point.` : "";
+                if (!res.changed) { notify("warning", `Nothing pasted: the block only covers calculated or locked cells, or values that are not numbers.${twoWays}`); return; }
                 handleFilteredChange(res.rows);
-                notify("success", `${res.changed} cell(s) pasted${res.skipped ? `; ${res.skipped} left out (calculated, locked, past the last ${grain} or not a number)` : ""}. Review them and Save.`);
+                notify(twoWays ? "warning" : "success", `${res.changed} cell(s) pasted${res.skipped ? `; ${res.skipped} left out (calculated, locked, past the last ${grain} or not a number)` : ""}.${twoWays} Review them and Save.`);
               }}
               wrapperRef={lowerTableRef}
             />

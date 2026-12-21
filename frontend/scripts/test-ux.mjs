@@ -10,7 +10,7 @@ import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { deriveInsights } from "../app/ops/insights.ts";
-import { applyCsv, applyPaste, applyValues, fillValues, inputsForCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
+import { applyCsv, applyPaste, applyValues, cleanNumber, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -302,4 +302,45 @@ test("the weekday-cluster insight runs only at Day grain and reads dates as loca
   const day = deriveInsights({ insights: { grain: "D", top_shortfalls: short(["2027-01-05", "2027-01-12", "2027-01-19", "2027-01-07"]) } });
   const dow = day.find((i) => i.id === "shortfall-dow");
   assert.ok(dow && dow.title.includes("Tuesday"), JSON.stringify(day.map((i) => i.title)));
+});
+
+test("numbers that could be read two ways are refused, not guessed (RB8-8 / RC8-4)", () => {
+  const cases = {
+    "12.5": "12.5", "1,250": "1250", "1,250.5": "1250.5", "1,25,000": "125000", "1 250": "1250", "-5": "-5", "30%": "30",
+    "12,5": null, "12,50": null, "1.250,5": null, "1,2,3": null, "0x10": null, "1e3": null, "1.2.3": null, "": ""
+  };
+  for (const [raw, want] of Object.entries(cases)) assert.equal(cleanNumber(raw), want, raw);
+});
+
+test("a blank cell in a pasted block leaves the grid cell as it is (RB8-10)", () => {
+  const rows = [{ metric: "Seats Available (#)", "2027-01-04": "20", "2027-01-11": "30", "2027-01-18": "40" }];
+  const res = applyPaste(rows, "Seats Available (#)", "2027-01-04", [["25", "", "45"]], () => true);
+  assert.deepEqual([res.rows[0]["2027-01-04"], res.rows[0]["2027-01-11"], res.rows[0]["2027-01-18"]], ["25", "30", "45"]);
+  assert.equal(res.changed, 2);
+  const comma = applyPaste(rows, "Seats Available (#)", "2027-01-04", [["12,5"]], () => true);
+  assert.equal(comma.changed, 0);
+  assert.deepEqual(comma.notUnderstood, { count: 1, example: "12,5" });
+});
+
+test("a CSV re-saved by Excel still loads: date headers, ';' and tab separators (RC8-5)", () => {
+  const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "" }];
+  const load = (text) => applyCsv(rows, text, () => true);
+  for (const text of [
+    "Metric,2027-01-04,2027-01-11\nTactical Forecast,100,200",
+    "Metric,04/01/2027,11/01/2027\nTactical Forecast,100,200",         // en-GB Excel
+    "Metric,1/4/2027,1/11/2027\nTactical Forecast,100,200",            // en-US Excel
+    "Metric;04.01.2027;11.01.2027\nTactical Forecast;100;200",         // continental Excel
+    "Metric\t2027-01-04\t2027-01-11\nTactical Forecast\t100\t200"     // tab-delimited text
+  ]) {
+    const res = load(text);
+    assert.equal(res.changed, 2, text);
+    assert.deepEqual([res.rows[0]["2027-01-04"], res.rows[0]["2027-01-11"]], ["100", "200"], text);
+  }
+  const odd = load("Metric,foo,2030-01-07\nTactical Forecast,1,2");
+  assert.deepEqual(odd.notDates, ["foo"]);
+  assert.deepEqual(odd.unknownPeriods, ["2030-01-07"]);
+  assert.equal(load("Metric;2027-01-04\nTactical Forecast;200,5").notUnderstood.count, 1);
+  assert.equal(headerDate("13/01/2027"), "2027-01-13");
+  assert.equal(headerDate("46391"), "2027-01-04");                       // Excel serial
+  assert.deepEqual(parseCsv('a;"b;c"\n1;2'), [["a", "b;c"], ["1", "2"]]);
 });
