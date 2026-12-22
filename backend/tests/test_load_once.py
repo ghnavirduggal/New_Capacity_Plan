@@ -57,3 +57,19 @@ def test_dataset_reads_are_scoped():
     text = (APP / "calc" / "loader.py").read_text() + (APP / "scope.py").read_text()
     unscoped = re.findall(r"SELECT scope_key, rows FROM app\.datasets WHERE kind = %s(?! AND)", text)
     assert not unscoped
+
+
+def test_an_emptied_exact_dataset_does_not_hide_a_matching_one():
+    """Review on #120: an exact key storing [] (or a non-list) fell through to nothing."""
+    from app.scope import stored_by_scope
+
+    class FakeDb:
+        data = [("Retail|Cards|Voice", [], 3), ("retail|cards|voice", [{"week": "w"}], 2),
+                ("RETAIL|CARDS|VOICE", "broken", 1)]
+
+        def all(self, sql, params):
+            kind, *rest = params
+            if "scope_key = ANY" in sql:
+                return [{"scope_key": k, "rows": r} for k, r, _ in self.data if k in rest[0]]
+            return [{"scope_key": k} for k, _, _ in sorted(self.data, key=lambda t: -t[2])]
+    assert stored_by_scope(FakeDb(), "k", ["Retail|Cards|Voice", "Other|X|Y"]) == [[{"week": "w"}], None]
