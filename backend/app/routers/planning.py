@@ -17,6 +17,7 @@ import io
 import logging
 import math
 import random
+import statistics
 import uuid
 from typing import Any
 
@@ -1213,12 +1214,12 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     keep = set(live) if live else set(base_all)
     from_week = min(keep) if keep else None
     base = {w: v for w, v in base_all.items() if w in keep}
-    z = {"p50": 0.0, "p75": 0.6745, "p90": 1.2816, "p95": 1.6449}
+    z = {"p50": 0.5, "p75": 0.75, "p90": 0.90, "p95": 0.95}
     out = []
     for p in (list_param(payload, "percentiles") or ["p50", "p75", "p90"])[:6]:
         if p not in z:
             continue
-        mult = 1 + z[p] * cv
+        mult = demand_multiplier(z[p], cv)     # the same demand model as Monte Carlo (RB8-2)
         # P50 (multiplier exactly 1) is the plan itself: reuse it (RC-3; same numbers, tested).
         upper = base_upper if mult == 1 else compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"]
         req = _series(upper, REQ_METRICS)
@@ -1230,28 +1231,79 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
             "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
 
 
+def _sigma(cv: float) -> float:
+    return math.sqrt(math.log(1 + cv * cv))
+
+
+def demand_multiplier(prob: float, cv: float) -> float:
+    """The demand level at a probability, for the Risk Band and Monte Carlo alike (RB8-2):
+    lognormal with median 1 (the plan is the most likely outcome; demand cannot go
+    negative) and coefficient of variation ``cv``. P50 is exactly the plan."""
+    if prob == 0.5:
+        return 1.0
+    return math.exp(_sigma(cv) * statistics.NormalDist().inv_cdf(prob))
+
+
+# Probabilities at which a queue-sized plan is recalculated for Monte Carlo (plus the plan
+# itself at P50): Erlang requirements grow less than in proportion to volume and in whole
+# agents, so scaling the requirement linearly overstated P90 and understated coverage for
+# small queues (RB8-2: 0.80 against 0.95).
+CURVE_PROBS = (0.001, 0.01, 0.05, 0.10, 0.25, 0.75, 0.90, 0.95, 0.99, 0.999)
+
+
+def _curve_value(ms: list[float], vals: list[float], m: float) -> float:
+    """Requirement at demand multiplier m on a monotone piecewise-linear curve; in
+    proportion to m beyond its ends."""
+    if m <= ms[0]:
+        return vals[0] * m / ms[0]
+    if m >= ms[-1]:
+        return vals[-1] * m / ms[-1]
+    j = bisect.bisect_right(ms, m)
+    a, b = ms[j - 1], ms[j]
+    return vals[j - 1] + (vals[j] - vals[j - 1]) * (m - a) / (b - a)
+
+
+def _curve_limit(ms: list[float], vals: list[float], supply: float) -> float:
+    """The largest multiplier whose requirement the supply still covers."""
+    if vals[-1] <= 0:
+        return math.inf
+    if supply < vals[0]:
+        return ms[0] * supply / vals[0] if vals[0] > 0 else math.inf
+    j = next((i for i, v in enumerate(vals) if v > supply), None)
+    if j is None:
+        return ms[-1] * supply / vals[-1]
+    return ms[j - 1] + (supply - vals[j - 1]) * (ms[j] - ms[j - 1]) / (vals[j] - vals[j - 1])
+
+
 def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float, draws: int, seed: int,
-                        from_week: dt.date) -> dict | None:
+                        from_week: dt.date, curve: list[tuple[float, dict[str, float]]] | None = None) -> dict | None:
     """Monte Carlo demand risk, week by week (review RB-9).
 
     Only the current and future weeks count (past weeks cannot be staffed any more). Each
-    draw takes ONE demand multiplier m ~ lognormal(mean 1, CV) and applies it to every
-    week's requirement (a level error that persists, as the Risk Band assumes); the draw
-    is covered when req_w × m ≤ supply_w in EVERY week: a surplus in a quiet week cannot
-    serve a peak week. Returns P(every week covered), per-week coverage, the expected
-    number of short weeks and the required-FTE percentiles of the peak week.
+    draw takes ONE demand multiplier m (demand_multiplier's lognormal, as the Risk Band)
+    and applies it to every week (a level error that persists); the draw is covered when
+    the requirement at m is within supply in EVERY week: a surplus in a quiet week cannot
+    serve a peak week. The requirement at m is req_w x m for a plan that scales in
+    proportion, else read from ``curve``: the plan recalculated at several multipliers
+    (RB8-2). Returns P(every week covered), per-week coverage, the expected number of
+    short weeks and the required-FTE percentiles of the peak week.
     """
     weeks = sorted(w for w in req if dt.date.fromisoformat(w) >= from_week)
     if not weeks or not any(req[w] for w in weeks):
         return None
-    sigma = math.sqrt(math.log(1 + cv * cv))
-    mu = -sigma * sigma / 2
+    sigma = _sigma(cv)
     # Statistical simulation (not security-sensitive); seeded per plan for repeatable results.
     rng = random.Random(seed)  # nosec B311
-    mults = sorted(math.exp(rng.gauss(mu, sigma)) for _ in range(draws))
+    mults = sorted(math.exp(rng.gauss(0.0, sigma)) for _ in range(draws))
     supply = {w: sup.get(w, 0.0) for w in weeks}
-    # Week w is covered by every draw with m <= supply / required (a threshold, as m is common).
-    limit = {w: (supply[w] / req[w]) if req[w] > 0 else math.inf for w in weeks}
+    if curve:
+        ms, line = _curve_lines(req, curve, weeks)
+        req_at = lambda w, m: _curve_value(ms, line[w], m)  # noqa: E731
+        limit = {w: _curve_limit(ms, line[w], supply[w]) for w in weeks}
+    else:
+        req_at = lambda w, m: req[w] * m  # noqa: E731
+        # Week w is covered by every draw with m <= supply / required (a threshold, as m is common).
+        limit = {w: (supply[w] / req[w]) if req[w] > 0 else math.inf for w in weeks}
     covered_w = {w: bisect.bisect_right(mults, limit[w] + 1e-12) / draws for w in weeks}
     all_limit = min(limit.values())
     cover_all = bisect.bisect_right(mults, all_limit + 1e-12) / draws
@@ -1261,15 +1313,20 @@ def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float,
     return {
         "weeks_considered": len(weeks), "first_week": weeks[0], "peak_week": peak,
         "supply": round(supply[peak], 2), "required_peak_base": round(req[peak], 2),
-        "required_p10": round(req[peak] * q(0.10), 2), "required_p50": round(req[peak] * q(0.50), 2),
-        "required_p90": round(req[peak] * q(0.90), 2), "required_p95": round(req[peak] * q(0.95), 2),
-        "required_mean": round(req[peak] * sum(mults) / draws, 2),
+        "required_p10": round(req_at(peak, q(0.10)), 2), "required_p50": round(req_at(peak, q(0.50)), 2),
+        "required_p90": round(req_at(peak, q(0.90)), 2), "required_p95": round(req_at(peak, q(0.95)), 2),
+        "required_mean": round(sum(req_at(peak, m) for m in mults) / draws, 2),
         "coverage_prob": round(cover_all, 4), "shortfall_prob": round(1 - cover_all, 4),
         "expected_short_weeks": round(short_weeks, 2),
+        "requirement_model": "recalculated" if curve else "proportional",
         "coverage_by_week": [{"week": w, "required": round(req[w], 2), "supply": round(supply[w], 2),
-                              "required_p90": round(req[w] * q(0.90), 2), "coverage_prob": round(covered_w[w], 4)}
+                              "required_p90": round(req_at(w, q(0.90)), 2), "coverage_prob": round(covered_w[w], 4)}
                              for w in weeks],
     }
+
+
+def _scales_in_proportion(base: dict[str, float], probe: dict[str, float], m: float, weeks: list[str]) -> bool:
+    return all(abs(probe.get(w, 0.0) - base[w] * m) <= max(0.005 * base[w] * m, 0.01) for w in weeks)
 
 
 @router.post("/api/planning/plan/monte-carlo")
@@ -1278,15 +1335,76 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
     cv, src = _cv(db, payload)
-    res = compute(load_inputs(db, plan), "week")
+    return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
+
+
+def requirement_curve(inputs: Any, req: dict[str, float], cv: float, weeks: list[str]) -> list | None:
+    """None when the plan's requirement scales in proportion to demand (Back Office, FTE
+    demand, billable: one probe proves it and keeps the fast path); else the plan
+    recalculated at the CURVE_PROBS demand levels (queue-sized plans, RB8-2)."""
+    at = lambda m: _series(compute(inputs, "week", whatif={"vol_delta": (m - 1) * 100})["upper"], REQ_METRICS)  # noqa: E731
+    m_hi = demand_multiplier(CURVE_PROBS[-1], cv)
+    probe = at(m_hi)
+    if _scales_in_proportion(req, probe, m_hi, weeks):
+        return None
+    return [(m_hi, probe)] + [(m, at(m)) for m in (demand_multiplier(p, cv) for p in CURVE_PROBS[:-1])]
+
+
+def _curve_lines(req: dict[str, float], curve: list, weeks: list[str]) -> tuple[list[float], dict[str, list[float]]]:
+    pts = sorted([(1.0, req), *curve], key=lambda t: t[0])
+    ms = [m for m, _ in pts]
+    line: dict[str, list[float]] = {}
+    for w in weeks:
+        run, vals = 0.0, []
+        for _m, r in pts:
+            run = max(run, float(r.get(w, 0.0)))        # never less at higher demand
+            vals.append(run)
+        line[w] = vals
+    return ms, line
+
+
+def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
+                 steps: int = 4) -> list:
+    """An Erlang requirement rises in whole-agent steps; between two curve points the step
+    can sit anywhere. Locate it for the week that limits coverage with a few more
+    recalculations (bisection), so P(every week covered) is not read off a straight line."""
+    ms, line = _curve_lines(req, curve, weeks)
+    limits = {w: _curve_limit(ms, line[w], sup.get(w, 0.0)) for w in weeks}
+    w = min(weeks, key=lambda k: limits[k])
+    s = sup.get(w, 0.0)
+    j = next((i for i, v in enumerate(line[w]) if v > s), None)
+    if not j:
+        return curve
+    lo, hi = ms[j - 1], ms[j]
+    out = list(curve)
+    for _ in range(steps):
+        mid = (lo + hi) / 2
+        r = _series(compute(inputs, "week", whatif={"vol_delta": (mid - 1) * 100})["upper"], REQ_METRICS)
+        out.append((mid, r))
+        if float(r.get(w, 0.0)) <= s:
+            lo = mid
+        else:
+            hi = mid
+    return out
+
+
+def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
+    """Monte Carlo for a plan's inputs: the requirement at each demand level is the plan's
+    own, recalculated where it does not scale in proportion (RB8-2)."""
+    res = compute(inputs, "week")
     req = _series(res["upper"], REQ_METRICS)
     sup = _series(res["upper"], ("Projected Supply HC",))
     if not req or not any(req.values()):
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    sim = coverage_simulation(req, sup, cv, draws, pid, monday(engine.TODAY()))
+    this_w = monday(engine.TODAY())
+    live = [w for w in req if dt.date.fromisoformat(w) >= this_w]
+    curve = requirement_curve(inputs, req, cv, live) if live else None
+    if curve:
+        curve = refine_curve(inputs, req, sup, curve, live)
+    sim = coverage_simulation(req, sup, cv, draws, seed, this_w, curve)
     if sim is None:
         return {"status": "no_data", "reason": "No requirement in the current or future weeks of this plan."}
-    return {"status": "ok", "draws": draws, "cv": cv, "cv_source": src, "method": "every_week", **sim}
+    return {"status": "ok", "draws": draws, "cv": cv, "method": "every_week", **sim}
 
 
 @router.post("/api/planning/plan/hiring-plan")
