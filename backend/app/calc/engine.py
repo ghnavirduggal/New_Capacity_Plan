@@ -1154,6 +1154,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
         # deflection are added to the forecast rows first (they are part of the gross).
         deflected = channel in ctx.defl_channels
         fc_rows: list[tuple] = []
+        fc_spacing: dict[dt.date, int] = {}
         # A typed Tactical Forecast and a budget volume are sized exactly like an uploaded volume
         # (RB10-1, RB10-9): they become rows shaped like this channel's forecast (its intervals,
         # else its days, else spread over the week like a weekly upload) and go through the same
@@ -1180,8 +1181,13 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     rows = rows + _alt_volume_rows(ctx, dem, channel, before, fc_rows, typed_ch, True)
             track = which == "forecast" and ctx.defl_active
             odd: dict[dt.date, int] = {}
-            spacing = interval_spacing(rows, odd)
+            # The interval length belongs to an upload (RB11-1): rows copied from the forecast (a
+            # budget, a typed Tactical Forecast) keep the forecast's length, and an uploaded
+            # tactical file keeps its own; neither is re-derived from a mix or a subset (a sparse
+            # budget week was sized at 30 minutes, +20 %; typing one week resized another).
+            spacing = interval_spacing([r for r in rows if not r[2].get("_typed") and which != "budget"], odd)
             if which == "forecast":
+                fc_spacing = spacing
                 _note_spacing(ctx, dem, channel, spacing, odd)
             for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
@@ -1223,7 +1229,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     vol, aht = vol * vm(start), aht * am(start)
                     if start not in span_days:
                         continue
-                    ivl_min = interval_length(ctx, start, spacing)
+                    ivl_min = interval_length(ctx, start, fc_spacing if (which == "budget" or row.get("_typed")) else spacing)
                     eff_aht = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
                     if kind == "ob":
                         occ = frac(s.get("util_ob"), 0.85)
@@ -2693,6 +2699,21 @@ def _sum(bucket: dict[dt.date, float], ids: list[str], grain: str) -> dict[str, 
     return out
 
 
+def period_days(ctx: Ctx, grain: str) -> dict[str, list[str]]:
+    """The first and last day the plan covers in each period: a level (FTE, HC) of a period is
+    the plan's average over those days, so combining plans weights each by its own days
+    (RB11-6: a plan covering 4 days of January added its full level to the month)."""
+    out: dict[str, list[str]] = {}
+    for d in ctx.span.days:
+        p = period_of(d, grain)
+        iso = d.isoformat()
+        if p in out:
+            out[p][1] = iso
+        else:
+            out[p] = [iso, iso]
+    return out
+
+
 def _mean(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str) -> dict[str, float]:
     tot = {i: 0.0 for i in ids}
     cnt = {i: 0 for i in ids}
@@ -3070,7 +3091,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
-                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings},
+                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings,
+                 "period_days": period_days(ctx, grain)},
     }
     queue = _queue_model_meta(ctx)
     if queue:

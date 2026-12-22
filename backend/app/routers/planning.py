@@ -13,6 +13,7 @@ from __future__ import annotations
 import bisect
 import copy
 import datetime as dt
+from collections import defaultdict
 import io
 import json
 import logging
@@ -1006,7 +1007,7 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
 
 # Bumped when the engine's results change for the same inputs, so every stored snapshot is
 # recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r11b"
+ENGINE_VERSION = "2026-12-r11c"
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make
@@ -2233,8 +2234,15 @@ def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
             "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
 
-def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:
-    """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing)."""
+def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None,
+              weight_levels: bool = True) -> list[dict]:
+    """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing).
+
+    At month (and longer) grain a plan's FTE is its average over the days IT covers, so the
+    rows' FTE fields are weighted by those days over the days any listed plan covers (RB11-6):
+    summing the rows of a period gives the combined level (Σ FTE × days / days covered), not
+    a full month for a plan that covers four days of it. ``weight_levels=False`` keeps each
+    plan's own level (rebalancing moves FTE between plans)."""
     out = []
     for p in plans:
         try:
@@ -2259,8 +2267,44 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
                         "productive_fte": prod.get(period), "volume": vol, "aht": aht,
+                        "covered": (res["meta"].get("period_days") or {}).get(period),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
+    if weight_levels and grain not in ("week", "day", "interval"):
+        _weight_levels(out)
     return out
+
+
+_LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
+
+
+def _weight_levels(rows: list[dict]) -> None:
+    """In place: each row's FTE fields × the days its plan covers / the days any plan covers
+    in that period (rows without coverage are left as they are)."""
+    by: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r.get("covered"):
+            by[r["date"]].append(r)
+    for _period, rs in by.items():
+        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
+        union = _union_days(spans)
+        for r, (a, b) in zip(rs, spans):
+            w = ((b - a).days + 1) / union if union else 1.0
+            r["level_weight"] = round(w, 6)
+            for f in _LEVEL_FIELDS:
+                if isinstance(r.get(f), (int, float)):
+                    r[f] = r[f] * w
+
+
+def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
+    union, last = 0, None
+    for a, b in sorted(spans):
+        if last is None or a > last:
+            union += (b - a).days + 1
+            last = b
+        elif b > last:
+            union += (b - last).days
+            last = b
+    return union
 
 
 # How a metric combines across plans in a business-area roll-up.
@@ -2351,6 +2395,30 @@ def _people_rates(results: list[dict], out: dict[str, list[dict]]) -> None:
         set_row("ratio", "Variance", {p: actual_r[p] - planned_r[p] for p in actual_r if p in planned_r})
 
 
+# Rows that are counts over the period (summed whatever the days each plan covers); every other
+# summed row is a level (FTE, HC, seats, gaps), combined over the days covered (RB11-6).
+FLOW_METRICS = frozenset({
+    "Forecast", "Actual Volume", "Tactical Forecast", "Overtime Hours (#)", "Productive Demand Hours (#)",
+    "Total Demand Hours (#)", "In-Office Shrink Hours (#)", "OOO Shrink Hours (#)", "Actual Attrition HC (#)",
+    "Planned Attrition HC (#)", "Actual New Hire HC (#)", "Planned New Hire HC (#)", "Training Start (#)",
+    "Training End (#)", "Nesting Start (#)", "Nesting End (#)", "Projected Handling Capacity (#)",
+})
+
+
+def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period: str) -> float:
+    """Σ level × days covered / days any plan covers, for one period."""
+    spans = []
+    for i, _v in vals:
+        c = covered[i].get(period)
+        if c:
+            spans.append((dt.date.fromisoformat(c[0]), dt.date.fromisoformat(c[1])))
+    if len(spans) != len(vals) or not spans:
+        return sum(v for _, v in vals)
+    num = sum(v * ((b - a).days + 1) for (_, v), (a, b) in zip(vals, spans))
+    union = _union_days(spans)
+    return num / union if union else sum(v for _, v in vals)
+
+
 def combine_plan_results(results: list[dict]) -> dict:
     """Combine computed plans: sum counts, volume-weight AHT, contact-weight service
     measures, FTE-weight other rates."""
@@ -2361,6 +2429,9 @@ def combine_plan_results(results: list[dict]) -> dict:
     for res in results:
         req = _series(res["upper"], REQ_METRICS)
         weights.append(req)
+    # The days each plan covers per period (engine meta), when every plan reports them.
+    covered = [(res.get("meta") or {}).get("period_days") for res in results]
+    covered = covered if covered and all(isinstance(c, dict) for c in covered) else None
     tables = sorted({t for res in results for t in res["tables"]})
     out: dict[str, list[dict]] = {}
     for table in ["upper", *tables]:
@@ -2381,7 +2452,12 @@ def combine_plan_results(results: list[dict]) -> dict:
             row: dict[str, Any] = {"metric": m}
             for p in periods:
                 vals = [(i, lk[m].get(p)) for i, lk in enumerate(lookup) if m in lk and isinstance(lk[m].get(p), (int, float))]
-                if kind == "sum":
+                if kind == "sum" and m not in FLOW_METRICS and covered:
+                    # A level across plans: each plan's average weighted by the days it covers,
+                    # over the days any plan covers (RB11-6, decision). Plans covering the same
+                    # days add up as before.
+                    row[p] = round(level_over_union(vals, covered, p), 2)
+                elif kind == "sum":
                     row[p] = round(sum(v for _, v in vals), 2)
                 elif kind == "aht":
                     vol_m = AHT_VOLUME[m]
@@ -2666,7 +2742,8 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     # so they must not add to the shortfall, the hiring saved or the moves (as Monte Carlo,
     # close-the-gap and the optimiser).
     start = forward_start(grain, requested=to_date(payload.get("start_date")))
-    rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")))
+    # Each plan's own month level (RB11-6): rebalancing moves FTE between individual plans.
+    rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")), weight_levels=False)
     # The cost optimiser's lending rule (RB5-2): same channel and site, or a named
     # cross-skill group; "cross_site" in the policy lets same-channel teams at other sites lend.
     cross_site = bool((policy or {}).get("cross_site"))

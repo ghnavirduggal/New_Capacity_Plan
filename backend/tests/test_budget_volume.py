@@ -189,3 +189,50 @@ def test_budget_on_a_deflected_channel_is_not_deflected():
     assert need(aht_only, [init]) == pytest.approx(need(aht_only, []), abs=0.01)
     volume = [{"week": iso(W[0]), "budget_volume": 2000, "budget_aht_sec": 300}]
     assert need(volume, [init]) == pytest.approx(need(volume, []), abs=0.01)
+
+
+# ---------------------------------------------------------------------------- RB11-1
+
+def _sparse_forecast():
+    """Week 1 a full 15-minute grid, week 2 every other slot (quiet: empty slots left out)."""
+    out = []
+    for wk, step in ((0, 15), (1, 30)):
+        for di in range(5):
+            d = W[wk] + dt.timedelta(days=di)
+            m = 8 * 60
+            while m < 18 * 60:
+                out.append({"date": iso(d), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 20, "aht_sec": 300,
+                            "_grain": "interval"})
+                m += step
+    return out
+
+
+def _tot(rows, w):
+    return sum(r["volume"] for r in rows if dt.date.fromisoformat(r["date"]) - dt.timedelta(days=dt.date.fromisoformat(r["date"]).weekday()) == w)
+
+
+def test_a_budget_on_a_sparse_week_only_is_sized_at_the_forecasts_interval_length():
+    """The budget's own rows (one sparse week) had a 30-minute dominant gap: the same volume as
+    the forecast needed 10.71 FTE against the forecast's 8.93."""
+    fc = _sparse_forecast()
+    both = _run([{"week": iso(w), "budget_volume": _tot(fc, w), "budget_aht_sec": 300} for w in W], {"voice_forecast": fc})
+    one = _run([{"week": iso(W[1]), "budget_volume": _tot(fc, W[1]), "budget_aht_sec": 300}], {"voice_forecast": fc})
+    req = _upper(one, "FTE Required @ Forecast Volume")[iso(W[1])]
+    assert _upper(one, "FTE Over/Under vs Budgeted")[iso(W[1])] == pytest.approx(_upper(both, "FTE Over/Under vs Budgeted")[iso(W[1])])
+    supply = _upper(one, "Projected Supply HC")[iso(W[1])]
+    assert supply - _upper(one, "FTE Over/Under vs Budgeted")[iso(W[1])] == pytest.approx(req, abs=0.01)   # 8.93, not 10.71
+
+
+def test_typing_one_tactical_week_does_not_resize_an_uploaded_tactical_week():
+    """A 15-minute forecast and a 30-minute tactical upload: typing week 1 pooled its 15-minute
+    copies with the uploaded rows, and week 2 (not typed) was resized (-17.86 to -16.07)."""
+    fc = [{"date": iso(W[wk] + dt.timedelta(days=di)), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 20,
+           "aht_sec": 300, "_grain": "interval"} for wk in (0, 1) for di in range(5) for m in range(8 * 60, 18 * 60, 15)]
+    tac = [{"date": iso(W[wk] + dt.timedelta(days=di)), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 40,
+            "aht_sec": 300, "_grain": "interval"} for wk in (0, 1) for di in range(5) for m in range(8 * 60, 18 * 60, 30)]
+    ts = {"voice_forecast": fc, "voice_tactical": tac}
+    plain = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ST, timeseries=ts, roster=ROSTER))
+    typed = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ST, timeseries=ts, roster=ROSTER,
+                               overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}}))
+    metric = next(m["metric"] for m in plain["upper"] if m["metric"].startswith("FTE Over/Under vs Tactical"))
+    assert _upper(typed, metric)[iso(W[1])] == pytest.approx(_upper(plain, metric)[iso(W[1])])

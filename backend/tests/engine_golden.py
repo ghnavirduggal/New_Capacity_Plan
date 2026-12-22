@@ -39,6 +39,9 @@ def cases() -> dict[str, tuple[PlanInputs, str]]:
             for d in range(42)]
     bo = [{"week": w.isoformat(), "items": 9000 + 200 * i, "sut_sec": 240, "_grain": "week"} for i, w in enumerate(W)]
     demand = [{"week": w.isoformat(), "productive_fte": 20 + i} for i, w in enumerate(W)]
+    ivl = [{"date": (w + dt.timedelta(days=d)).isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 15,
+            "aht_sec": 300, "_grain": "interval"}
+           for i, w in enumerate(W[:2]) for d in range(5) for m in range(9 * 60, 13 * 60, 15 if i == 0 else 30)]
     s = lambda d: ST  # noqa: E731
     return {
         "voice_week": (PlanInputs(plan=_plan("Volume Based", "Voice"), settings_for=s,
@@ -49,6 +52,11 @@ def cases() -> dict[str, tuple[PlanInputs, str]]:
                                         timeseries={"bo_forecast": bo}, roster=ROSTER), "week"),
         "fte_demand_week": (PlanInputs(plan=_plan("FTE Demand Based", "Back Office"), settings_for=s,
                                        demand_rows=demand, roster=ROSTER), "week"),
+        # A budget on some weeks only, over a 15-minute interval forecast (RB11-1).
+        "voice_interval_budget": (PlanInputs(plan=_plan("Volume Based", "Voice"), settings_for=s,
+                                             timeseries={"voice_forecast": ivl}, roster=ROSTER,
+                                             budget_rows=[{"week": W[1].isoformat(), "budget_volume": 900,
+                                                           "budget_aht_sec": 300}]), "week"),
     }
 
 
