@@ -1364,6 +1364,11 @@ def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
         vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
         for d_, v in spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays).items():
             out[monday(d_)] = out.get(monday(d_), 0.0) + v
+    # Contacts shifted in from other channels' deflection are part of this channel's forecast
+    # too (review on #115).
+    if channel in ctx.shift_targets:
+        for (d_, _ivl), vals in _shift_in_volumes(ctx, channel).items():
+            out[monday(d_)] = out.get(monday(d_), 0.0) + vals[0]
     return out
 
 
@@ -1418,8 +1423,12 @@ def _alt_volume_rows(ctx: Ctx, dem: Demand, channel: str, before: tuple[dict, di
         days = [w + dt.timedelta(days=i) for i in range(7)]
         ivl_rows = [(d, ivl, row) for d, ivl, row, g in fc_rows if g == "interval" and ivl and monday(d) == w]
         ivl_days = {d for d, _i, _r in ivl_rows}
-        # Forecast volume before the what-if dial (the dial applies to the new rows themselves).
-        day_v = {d: max((f_vol.get(d, 0.0) - vol0.get(d, 0.0)) / max(ctx.vol_mult(d), 1e-9), 0.0)
+        # Forecast volume before the what-if dial and deflection, like the interval rows (raw
+        # forecast rows): the new rows get their own dial; a budget or tactical is not deflected
+        # (review on #115).
+        defl = channel in ctx.defl_channels
+        day_v = {d: max((f_vol.get(d, 0.0) - vol0.get(d, 0.0))
+                        / max(ctx.vol_mult(d) * ((1.0 - ctx.deflection(d, channel)) if defl else 1.0), 1e-9), 0.0)
                  for d in days if d not in ivl_days}
 
         def day_aht(d: dt.date) -> float | None:

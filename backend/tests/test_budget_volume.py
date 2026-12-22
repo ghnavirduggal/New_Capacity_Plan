@@ -171,3 +171,21 @@ def test_typed_tactical_equals_the_same_volume_uploaded_and_follows_the_volume_d
     assert row(typed, metric) == pytest.approx(row(uploaded, metric), abs=0.01)
     dialled = _erl((), fc, overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}}, whatif={"vol_delta": 10})
     assert row(dialled, metric) < row(typed, metric) - 0.5          # more volume, a bigger shortfall
+
+
+def test_budget_on_a_deflected_channel_is_not_deflected():
+    """Review on #115: a budget AHT alone keeps the forecast volume as uploaded (before
+    deflection), and a budget volume is sized the same with or without an initiative."""
+    init = {"id": "b1", "name": "Bot", "channel": "Voice", "start_date": iso(W[0]), "target_pct": 20,
+            "ramp_weeks": 0, "status": "active"}
+    fc = _daily("voice_forecast", 400)
+
+    def need(budget, deflection):
+        res = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ERL, timeseries=fc, budget_rows=budget,
+                                 roster=ROSTER, deflection=deflection))
+        return _need(res)
+
+    aht_only = [{"week": iso(W[0]), "budget_aht_sec": 600}]
+    assert need(aht_only, [init]) == pytest.approx(need(aht_only, []), abs=0.01)
+    volume = [{"week": iso(W[0]), "budget_volume": 2000, "budget_aht_sec": 300}]
+    assert need(volume, [init]) == pytest.approx(need(volume, []), abs=0.01)
