@@ -268,11 +268,14 @@ def test_ops_cost_tab_totals_match_the_plan(client, cost_plan):  # noqa: F811
     fx = cost["fx_to_reporting"]
     row = next(r for r in cost["rows"] if r["metric"] == "Total Cost")
     want = sum(v * fx for k, v in row.items() if k != "metric" and isinstance(v, (int, float)))
+    gap_row = next(r for r in cost["rows"] if r["metric"] == "Cost of FTE Gap")
+    want_gap = sum(v * fx for k, v in gap_row.items() if k != "metric" and isinstance(v, (int, float)))
     d = _cost_tab(client, PLANNER)
     assert d["currency"] == "GBP" and d["hidden_business_areas"] == []
     assert d["total_cost"] == pytest.approx(want, abs=0.05)
+    assert d["gap_cost"] == pytest.approx(want_gap, abs=0.05)
     assert d["breakdown"] == [{"name": "CostBA", "plans": 1, "total_cost": pytest.approx(want, abs=0.05),
-                               "gap_cost": d["gap_cost"]}]
+                               "gap_cost": pytest.approx(want_gap, abs=0.05)}]
     assert [p["plan_id"] for p in d["plans"]] == [cost_plan]
     total_row = next(r for r in d["rows"] if r["metric"] == "Total Cost")
     assert sum(v for k, v in total_row.items() if k != "metric") == pytest.approx(want, abs=0.05)
