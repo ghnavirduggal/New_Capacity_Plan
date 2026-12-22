@@ -123,6 +123,7 @@ type SettingsState = {
   dqStaleDaysForecast: number;
   dqReconcileTolerancePct: number;
   dqMaxYearsAhead: number;
+  uploadDateOrder: "dmy" | "mdy";
   alertBudgetVariancePct: number;
   tlAgentRatio: number;
   workdaysPerWeek: number;
@@ -211,6 +212,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   dqStaleDaysForecast: 0,
   dqReconcileTolerancePct: 1,
   dqMaxYearsAhead: 3,
+  uploadDateOrder: "dmy",
   alertBudgetVariancePct: 10,
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
@@ -734,6 +736,7 @@ export default function SettingsClient({
       dqStaleDaysForecast: Number(data.dq_stale_days_forecast ?? DEFAULT_SETTINGS.dqStaleDaysForecast),
       dqReconcileTolerancePct: Number(data.dq_reconcile_tolerance_pct ?? DEFAULT_SETTINGS.dqReconcileTolerancePct),
       dqMaxYearsAhead: Number(data.dq_max_years_ahead ?? DEFAULT_SETTINGS.dqMaxYearsAhead),
+      uploadDateOrder: String(data.upload_date_order || "").toLowerCase() === "mdy" ? "mdy" : "dmy",
       alertBudgetVariancePct: Number(data.alert_budget_variance_pct ?? DEFAULT_SETTINGS.alertBudgetVariancePct),
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
@@ -800,6 +803,8 @@ export default function SettingsClient({
       dq_stale_days_forecast: settings.dqStaleDaysForecast,
       dq_reconcile_tolerance_pct: settings.dqReconcileTolerancePct,
       dq_max_years_ahead: settings.dqMaxYearsAhead,
+      // Organisation-wide: saved with the global settings only.
+      ...(scopeMode === "global" ? { upload_date_order: settings.uploadDateOrder } : {}),
       alert_budget_variance_pct: settings.alertBudgetVariancePct,
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
@@ -1561,6 +1566,19 @@ export default function SettingsClient({
             <input className="input" type="number" step={1} min={0} value={settings.dqMaxYearsAhead}
               onChange={(event) => setSettings({ ...settings, dqMaxYearsAhead: Number(event.target.value) || 0 })} />
           </div>
+          {scopeMode === "global" ? (
+            <div>
+              <div className="label">Date order of uploads{sourceMarker("upload_date_order")}</div>
+              <select className="input" value={settings.uploadDateOrder} aria-describedby="upload-date-order-note"
+                onChange={(event) => setSettings({ ...settings, uploadDateOrder: event.target.value as typeof settings.uploadDateOrder })}>
+                <option value="dmy">Day/month (03/04/2027 = 3 April)</option>
+                <option value="mdy">Month/day (03/04/2027 = 4 March)</option>
+              </select>
+              <div id="upload-date-order-note" className="forecast-muted" style={{ fontSize: 12 }}>
+                Organisation-wide. Used only for files whose dates all fit both orders; a file with a date such as 13/04 or 04/13 is read in its own order.
+              </div>
+            </div>
+          ) : null}
         </div>
         <div id="settings-supply" style={{ marginTop: 18 }} className="forecast-section-title">
           Supply Planning Defaults

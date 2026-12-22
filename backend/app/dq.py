@@ -46,7 +46,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .calc.util import localize_numbers, monday, pick, to_date, to_float, to_hhmm
+from .calc.util import localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
 
 DEFAULTS = {
@@ -603,7 +603,20 @@ class Gate:
         # their values quoted (RA10-3).
         two_way = ([] if self.spec.personal and not self.spec.values
                    else localize_numbers(raw, quote=not self.spec.personal))
+        # The file's numeric dates in one order (RB10-8): from the file, else the organisation's
+        # setting; a file written in both orders is refused.
+        dates = localize_dates(raw, date_order(db, scope_key))
         self.issues = check_raw(self.spec, raw, self.cfg, today)
+        if dates["conflict"]:
+            ex = "" if self.spec.personal else f" (e.g. {dates['conflict']})"
+            self.issues.append(_issue("date_order", "error",
+                                      f"Dates in this file are written both day-first and month-first{ex}: "
+                                      "write them as yyyy-mm-dd."))
+        elif dates["assumed"]:
+            self.issues.append(_issue("date_order", "warning",
+                                      "Every date in this file could be day/month or month/day; read as "
+                                      + ("month/day" if dates["order"] == "mdy" else "day/month")
+                                      + " (Settings › Data quality › Date order of uploads)."))
         if two_way:
             self.issues.append(_issue("number_format", "error",
                                       f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
@@ -618,6 +631,17 @@ class Gate:
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
+
+
+def date_order(db: Db | None, scope_key: str = "global") -> str:
+    """The organisation's order for upload dates that fit both readings (RB10-8): "dmy"
+    (day/month, the default) or "mdy"."""
+    if db is None:
+        return "dmy"
+    from .calc.loader import make_settings_resolver
+
+    v = str(make_settings_resolver(db, ["global"])(dt.date.today()).get("upload_date_order") or "dmy")
+    return v if v in ("dmy", "mdy") else "dmy"
 
 
 def _latest_plan_end(db: Db, scope_key: str) -> dt.date | None:
