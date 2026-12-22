@@ -47,3 +47,9 @@ def test_column_saved_before_the_rule_change_is_masked():
     stored = frozenset({_norm("Advisor ID"), _norm("Postal Code")})
     assert not is_visible_column("Advisor ID", stored)
     assert not is_visible_column("Postal Code", stored)
+
+
+def test_hash_reads_as_number():
+    """Review on #98: "Desk #" is allowed like "Desk No"; a person's number and a bare "#" are not."""
+    assert admin_column_allowed("Desk #") and admin_column_allowed("Queue #")
+    assert not admin_column_allowed("Emp #") and not admin_column_allowed("Staff #") and not admin_column_allowed("#")

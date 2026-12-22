@@ -273,7 +273,10 @@ def admin_column_allowed(key: Any) -> bool:
     """May a tenant admin make this column visible to viewers? The ONE rule used when the
     list is saved (sort_extra_columns) and when rows are read (is_visible_column)."""
     words = _words(key)
-    return bool(words) and not is_pii_column(key) and all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in words)
+    # "#" reads as "number" ("Desk #" like "Desk No"); a person's number ("Emp #") is refused by
+    # is_pii_column, and a header needs at least one real word.
+    named = [w for w in words if w != "#"]
+    return bool(named) and not is_pii_column(key) and all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in named)
 
 
 class Access:
