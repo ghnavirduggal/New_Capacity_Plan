@@ -360,7 +360,9 @@ export function detectDateOrder(headers: string[], periods: Set<string>): DateOr
   const fit = (o: DateOrder) => {
     const keys = dated.map((h) => periodFor(h, periods, o)).filter((k): k is string => k !== null);
     if (!keys.length) return -1;
-    return keys.every((k, i) => i === 0 || k >= keys[i - 1]) ? new Set(keys).size : -1;
+    if (!keys.every((k, i) => i === 0 || k >= keys[i - 1])) return -1;
+    // A header an order cannot place on the grid counts against it (review on #107).
+    return new Set(keys).size - (dated.length - keys.length);
   };
   const a = fit("dm");
   const b = fit("md");

@@ -516,3 +516,15 @@ test("review on #107: one extra or out-of-grid column does not flip a US file to
   const res = applyCsv(rows, csv, () => true);
   periods.forEach((p, i) => assert.equal(res.rows[0][p], String(i + 1), p));
 });
+
+
+test("review on #107 (2): the order that places most headers off the grid does not win on one", () => {
+  // A January day grid with headers 1/1 .. 1/12/2027: month-first places all 12 (Jan 1-12);
+  // day-first places only "1/1" (the others are Feb-Dec 1st, off the grid).
+  const periods = [];
+  for (let d = Date.UTC(2027, 0, 1); d < Date.UTC(2027, 1, 1); d += 86400000) periods.push(new Date(d).toISOString().slice(0, 10));
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const heads = Array.from({ length: 12 }, (_v, i) => `1/${i + 1}/2027`);
+  const res = applyCsv(rows, `Metric,${heads.join(",")}\nTactical Forecast,${heads.map((_h, i) => i + 1).join(",")}`, () => true);
+  heads.forEach((_h, i) => assert.equal(res.rows[0][periods[i]], String(i + 1), periods[i]));
+});

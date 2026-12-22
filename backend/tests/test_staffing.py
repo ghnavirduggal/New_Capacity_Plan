@@ -139,3 +139,12 @@ def test_staffing_partial_edge_weeks_of_a_7_day_operation_are_scaled():
                                   intervals=sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))))
     assert plan.summary.required_fte == pytest.approx(full.summary.required_fte, rel=0.01)
     assert any("scaled up" in n for n in plan.notes) and not any("weekday(s)" in n for n in plan.notes)
+
+
+
+def test_staffing_interior_gap_is_not_filled():
+    """Review on #107: a missing day inside the upload (a holiday) is not filled with an average."""
+    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=21, weekly_calls=7000))
+            if r.start.date() != date(2026, 1, 14)]          # the middle week's Wednesday is closed
+    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+    assert plan.summary.required_fte == pytest.approx(max(w.required_fte for w in plan.weekly if w.days_covered == 7))
