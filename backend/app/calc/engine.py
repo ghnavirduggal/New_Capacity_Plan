@@ -137,6 +137,18 @@ INPUT_METRICS = {
     "bva": {"Budgeted FTE (#)"},
 }
 
+# Input rows measured in whole percent, whatever their name (RB10-7 / RC10-2): "12%" typed or
+# pasted there is 12. The grid's Shrinkage and Efficiency rows carry no "%" in their names, so a
+# rule on the name alone read "12%" as 0.12. Mirrored in frontend/lib/bulk-edit.ts; both are
+# checked against tests/fixtures/percent_rows.json.
+PERCENT_METRICS = frozenset({"Shrinkage", "Efficiency", "Planned Shrinkage %", "Planned Attrition %"})
+
+
+def is_percent_metric(metric: str) -> bool:
+    m = str(metric).strip()
+    return m in PERCENT_METRICS or m.endswith("%") or "(%)" in m or "%)" in m
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
     "hours_per_fte": None,          # not used for FTE: a day is plan FT weekly hours / working days

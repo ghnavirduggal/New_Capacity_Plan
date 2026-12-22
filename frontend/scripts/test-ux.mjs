@@ -237,9 +237,11 @@ test("pasting an Excel block fills down and right, skipping calculated rows (bul
   const r = applyPaste(bulkRows(), "Seats Available (#)", BW[1], block, ok);
   assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[0][p]), ["1250", "13", "14"]);
   assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[1][p]), [9, 9, 9]);       // calculated: untouched
-  assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[2][p]), ["11", "11", ""]); // "abc" refused
-  assert.equal(r.changed, 5);
+  // "abc" is not a number; "11%" in a row not measured in percent is refused (RB10-7).
+  assert.deepEqual([BW[1], BW[2], BW[3]].map((p) => r.rows[2][p]), ["11", "", ""]);
+  assert.equal(r.changed, 4);
   assert.equal(r.skipped, 4);
+  assert.deepEqual(r.percentRefused, { count: 1, example: "11%" });
 });
 
 test("input rows round-trip through CSV; unknown rows and weeks are reported (bulk edit)", async () => {
@@ -371,7 +373,8 @@ test("review on #95: same-period columns, hints, blank counts and refused comma 
 
 test("review on #95 (2): multi-comma values are named, hints are valid or empty, blank columns claim nothing", () => {
   const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "" }];
-  assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["12,5%"]], () => true).rows[0]["2027-01-04"], "12.5");
+  const pct = [{ metric: "Shrinkage", "2027-01-04": "" }];
+  assert.equal(applyPaste(pct, "Shrinkage", "2027-01-04", [["12,5%"]], () => true).rows[0]["2027-01-04"], "12.5");
   for (const v of ["1,250,5", "1,5.5"]) {
     assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [[v]], () => true).notUnderstood?.count, 1, v);
   }
@@ -599,6 +602,28 @@ test("RC9-8: unclear typed values are named before Save", async () => {
     c: { metric: "Seats", period: "2027-01-18", value: "" } } };
   const out = unreadableEdits(pending, (raw) => cleanNumberIn(raw.replace(/%$/, ""), null));
   assert.deepEqual(out, ['Seats 2027-01-04: "1.250"']);
+});
+
+test("RB10-7: one percent-row list; % pasted into other rows is refused", async () => {
+  const { PERCENT_ROWS, isPercentRow, misplacedPercent } = await import("../lib/bulk-edit.ts");
+  const { applyPaste } = await import("../lib/bulk-edit.ts");
+  const { unreadableEdits } = await import("../lib/grid-edits.ts");
+  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
+  const fx = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/percent_rows.json"), "utf8"));
+  assert.deepEqual([...PERCENT_ROWS].sort(), fx.percent_rows);
+  assert.ok(isPercentRow("Shrinkage") && isPercentRow("Occupancy (%)") && !isPercentRow("Billable Hours"));
+  const rows = [{ metric: "Shrinkage", "2027-01-04": "" }, { metric: "Billable Hours", "2027-01-04": "" }];
+  const res = applyPaste(rows, "Shrinkage", "2027-01-04", [["12%"], ["400%"]], () => true);
+  assert.equal(res.rows[0]["2027-01-04"], "12");
+  assert.equal(res.rows[1]["2027-01-04"], "");
+  assert.deepEqual(res.percentRefused, { count: 1, example: "400%" });
+  // A % pasted onto a cell that is not typed in (calculated or locked) is skipped, not "refused".
+  const locked = applyPaste(rows, "Billable Hours", "2027-01-04", [["12%"]], () => false);
+  assert.equal(locked.percentRefused, undefined);
+  assert.equal(locked.skipped, 1);
+  const clean = (raw, metric) => misplacedPercent(metric, raw) ? { value: null, ambiguous: false } : cleanNumberIn(raw.replace(/%$/, ""), null);
+  const pending = { fw: { a: { metric: "Shrinkage", period: "2027-01-04", value: "12%" }, b: { metric: "Billable Hours", period: "2027-01-04", value: "12%" } } };
+  assert.deepEqual(unreadableEdits(pending, clean), ['Billable Hours 2027-01-04: "12%"']);
 });
 
 test("RA10-2: number checks on pasted text stay linear on long cells", async () => {

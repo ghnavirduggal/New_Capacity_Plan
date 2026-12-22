@@ -18,7 +18,7 @@ import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePa
 import EditableTable from "../_components/EditableTable";
 import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
-import { applyPaste, cleanNumberIn, parsePaste } from "../../lib/bulk-edit";
+import { applyPaste, cleanNumberIn, misplacedPercent, parsePaste } from "../../lib/bulk-edit";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -1927,9 +1927,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const saveAll = useCallback(async (): Promise<boolean> => {
     if (!planId || isRollup) return false;
     // A typed value that could be read two ways is named before anything is saved (RC9-8).
-    const unclear = unreadableEdits(pendingEditsRef.current, (raw) => cleanNumberIn(raw.replace(/%$/, ""), null));
+    // "12%" is read in its row's unit; a % in a row not measured in percent is refused (RB10-7).
+    const unclear = unreadableEdits(pendingEditsRef.current, (raw, metric) =>
+      misplacedPercent(metric, raw) ? { value: null, ambiguous: false } : cleanNumberIn(raw.replace(/%$/, ""), null));
     if (unclear.length) {
-      notify("warning", `Not saved: ${unclear.length} value(s) could be read two ways or are not numbers (${unclear.slice(0, 2).join("; ")}). Type them without thousands separators, e.g. 1250 or 1.25.`);
+      notify("warning", `Not saved: ${unclear.length} value(s) are not numbers this grid can read (${unclear.slice(0, 2).join("; ")}). Type plain numbers, e.g. 1250 or 1.25; % only in percent rows such as Shrinkage.`);
       return false;
     }
     setLoading(true);
@@ -4096,8 +4098,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               onPasteBlock={(metric, col, text) => {
                 const res = applyPaste(filteredRows, metric, col, parsePaste(text), canTypeCell);
                 // Values like "12,5" are refused, not guessed (RB8-8): say which and how to fix them.
-                const twoWays = res.notUnderstood
-                  ? ` ${res.notUnderstood.count} value(s) could be read two ways (e.g. "${res.notUnderstood.example}"): write it with a decimal point and no thousands separators (e.g. 1250 or 1.25).` : "";
+                const twoWays = (res.notUnderstood
+                  ? ` ${res.notUnderstood.count} value(s) could be read two ways (e.g. "${res.notUnderstood.example}"): write it with a decimal point and no thousands separators (e.g. 1250 or 1.25).` : "")
+                  + (res.percentRefused ? ` ${res.percentRefused.count} value(s) with % left out (e.g. "${res.percentRefused.example}"): % is only for percent rows such as Shrinkage; type the number without %.` : "");
                 if (!res.changed) { notify("warning", `Nothing pasted: the block only covers calculated or locked cells, or values that are not numbers.${twoWays}`); return; }
                 handleFilteredChange(res.rows);
                 notify(twoWays ? "warning" : "success", `${res.changed} cell(s) pasted${res.skipped ? `; ${res.skipped} left out (calculated, locked, past the last ${grain} or not a number)` : ""}.${twoWays} Review them and Save.`);

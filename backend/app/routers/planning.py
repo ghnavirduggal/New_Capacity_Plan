@@ -686,7 +686,7 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
             try:
                 # The same rule as paste and CSV (RC9-8): "12,5" is 12.5, "1.250" is refused with
                 # a hint, "12%" in a % row is 12.
-                num = parse_user_number(val, None, percent_unit=_percent_row(metric))
+                num = _grid_number(metric, val)
             except AmbiguousNumber as e:
                 raise grain_edit.GrainEditError(f"{e} ({metric}, {period.isoformat()})") from None
             if num is None:
@@ -763,7 +763,7 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
             if col == "metric" or to_date(col) is None:
                 continue
             try:
-                new = parse_user_number(val, None, percent_unit=_percent_row(str(metric)))   # RC9-8
+                new = _grid_number(str(metric), val)   # RC9-8
             except AmbiguousNumber as e:
                 raise HTTPException(422, f"{e} ({metric}, {col})") from None
             if new is None and str(val if val is not None else "").strip() == "":
@@ -2654,11 +2654,14 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE  # noqa: E402
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
 
 
-def _percent_row(metric: str) -> bool:
-    """A row measured in whole percent ("Planned Shrinkage %", "Occupancy (%)"): "12%" typed there
-    is 12, not 0.12 (RC9-8)."""
-    m = metric.strip()
-    return m.endswith("%") or "(%)" in m or "%)" in m
+def _grid_number(metric: str, val: Any) -> float | None:
+    """A typed or uploaded grid value in its row's unit (RC9-8, RB10-7): "12%" in a percent row
+    (engine.is_percent_metric, e.g. "Shrinkage") is 12; a "%" in any other row is refused, since
+    "12%" of hours or calls has no meaning there and paste used to read it as 12."""
+    pct_row = engine.is_percent_metric(metric)
+    if not pct_row and isinstance(val, str) and val.strip().endswith("%"):
+        raise AmbiguousNumber(f"'{val.strip()[:40]}': % is only for percent rows, type the number without %")
+    return parse_user_number(val, None, percent_unit=pct_row)
 
 
 def _safe_cell(v: Any) -> Any:
