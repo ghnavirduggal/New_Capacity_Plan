@@ -378,7 +378,7 @@ def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
             if isinstance(v, str) and v.strip():
                 cols.setdefault(k, []).append(v)
     date_cols = [k for k, vs in cols.items()
-                 if all(len(v) <= 12 and _NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
+                 if all(len(v.strip()) <= 12 and _NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
     values = [v for k in date_cols for v in cols[k]]
     if not values:
         return {"order": None, "conflict": None, "assumed": False}
@@ -397,7 +397,8 @@ def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
                 continue
             a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
             day, month = (a, b) if order == "dmy" else (b, a)
-            year = y + 2000 if y < 100 else y
+            # Two-digit years as strptime reads them: 69-99 are 1969-1999, 00-68 are 2000-2068.
+            year = y if y >= 100 else (1900 + y if y >= 69 else 2000 + y)
             try:
                 r[k] = dt.date(year, month, day).isoformat()
             except ValueError:

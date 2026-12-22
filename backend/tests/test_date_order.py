@@ -68,3 +68,10 @@ def test_upload_previews_are_for_planners(client):  # noqa: F811
     assert client.post("/api/uploads/timeseries/preview", headers=BOB, json=body).status_code == 403
     assert client.post("/api/demand/preview", headers=BOB, json={"scope": {}, "rows": []}).status_code == 403
     assert client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body).status_code == 200
+
+
+def test_padded_cells_and_two_digit_years():
+    """Review on #116: spaces around a date, and 19xx two-digit years."""
+    rows = [{"date": "  01/13/27 "}, {"date": "02/01/95"}]
+    assert localize_dates(rows)["order"] == "mdy"
+    assert [r["date"] for r in rows] == ["2027-01-13", "1995-02-01"]
