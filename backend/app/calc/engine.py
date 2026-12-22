@@ -1213,7 +1213,8 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             "contacts": vol * cr, "agents": res.agents, "traffic": res.traffic,
                             "aht": max(eff_aht, 1.0), "sl_seconds": sl_sec, "sl_req": res.service_level,
                             "occupancy": res.occupancy, "patience": qa[0] if qa is not None else None,
-                            "ab_req": res.prob_abandon if qa is not None else None, "minutes": ivl_min}
+                            "ab_req": res.prob_abandon if qa is not None else None, "minutes": ivl_min,
+                            "fte": (res.agents + dial_agents) / (1 - shr)}
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -3420,7 +3421,8 @@ def _spread_coarse_queues(slots: dict[str, dict], grid: int) -> dict[str, dict]:
                 continue
             h, m = (int(x) for x in start.split(":")[:2])
             agents = float(q.get("agents") or 0.0)
-            fte_per_agent = (vals.get("FTE Required (#)", 0.0) / vals["Agents Required (#)"]) if vals.get("Agents Required (#)") else 1.0
+            # This channel's own FTE per agent (its own shrinkage), not the blended slot's.
+            fte_per_agent = (float(q["fte"]) / agents) if agents and q.get("fte") is not None else 1.0
             share = {"Forecast": float(q.get("contacts") or 0.0)}
             sub = {**q, "contacts": float(q.get("contacts") or 0.0) / n}
             out[start]["_queues"][ch] = sub

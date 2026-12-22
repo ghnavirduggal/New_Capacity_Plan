@@ -200,3 +200,16 @@ def test_interval_view_blended_mixed_spacing_is_flat():
     assert fc["08:00"] == pytest.approx(10 + 20 / 2) and fc["08:15"] == pytest.approx(10 + 20 / 2)
     day = _row(compute(inp, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
     assert day > 0                                       # day totals are unchanged by the view
+
+
+def test_spread_queue_uses_its_own_shrinkage():
+    """Review on #111: the spread FTE used the blended slot's FTE per agent, not the coarse channel's."""
+    from app.calc.engine import _spread_coarse_queues
+    slots = {"08:00": {"Agents Required (#)": 10.0, "FTE Required (#)": 10 / 0.7 + 4 / 0.5, "Forecast": 30.0,
+                       "_queues": {"Voice": {"agents": 6.0, "contacts": 10.0, "minutes": 15, "fte": 6 / 0.7},
+                                   "Chat": {"agents": 4.0, "contacts": 20.0, "minutes": 30, "fte": 4 / 0.5}}},
+             "08:15": {"Agents Required (#)": 6.0, "FTE Required (#)": 6 / 0.7, "Forecast": 10.0,
+                       "_queues": {"Voice": {"agents": 6.0, "contacts": 10.0, "minutes": 15, "fte": 6 / 0.7}}}}
+    out = _spread_coarse_queues(slots, 15)
+    assert out["08:15"]["FTE Required (#)"] == pytest.approx(6 / 0.7 + 4 / 0.5)
+    assert out["08:00"]["Forecast"] == pytest.approx(20) and out["08:15"]["Forecast"] == pytest.approx(20)

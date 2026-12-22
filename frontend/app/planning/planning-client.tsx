@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
 import Modal from "../_components/Modal";
@@ -44,7 +44,7 @@ type PlanSummary = {
   // Week by week (RB5-11): the worst week and how many of the next weeks are short.
   worst?: number | null; weeks_short?: number; short?: boolean;
   // RC9-11: calculated before its inputs last changed; refreshed in the background.
-  stale?: boolean; computed_at?: string | null;
+  stale?: boolean; computed_at?: string | null; refreshable?: boolean;
 };
 type WorkspaceSummary = {
   plans: Record<string, PlanSummary>;
@@ -266,24 +266,33 @@ export default function PlanningClient() {
     void loadBusinessAreas();
   }, [loadBusinessAreas]);
 
-  const loadSummary = useCallback(async (refreshStale = true) => {
-    try {
+  const loadSummary = useCallback(async () => {
+    const read = async () => {
       const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${apiStatus(statusFilter)}`);
       const plansById = res.plans ?? {};
       setSummary({ plans: plansById, business_areas: res.business_areas ?? {} });
-      // Cards calculated before their data or settings last changed show "updating" and are
-      // recalculated in the background (RC9-11), at most 20 per request; then reread once.
-      const stale = Object.entries(plansById).filter(([, v]) => v?.stale).map(([id]) => Number(id)).slice(0, 20);
-      if (refreshStale && stale.length) {
-        await apiPost("/api/planning/workspace-refresh", { plan_ids: stale });
-        await loadSummaryRef.current?.(false);
-      }
+      return Object.entries(plansById).filter(([, v]) => v?.stale && v?.refreshable).map(([id]) => Number(id));
+    };
+    let stale: number[];
+    try {
+      stale = await read();
     } catch {
-      setSummary((prev) => prev ?? { plans: {}, business_areas: {} });
+      setSummary({ plans: {}, business_areas: {} });
+      return;
+    }
+    // Cards calculated before their data or settings last changed show "updating" and are
+    // recalculated in the background (RC9-11), 20 per request, while each batch makes progress.
+    for (let round = 0; stale.length && round < 10; round += 1) {
+      try {
+        const res = await apiPost<{ refreshed?: number }>("/api/planning/workspace-refresh", { plan_ids: stale.slice(0, 20) });
+        const before = stale.length;
+        stale = await read();
+        if (!res?.refreshed || stale.length >= before) break;      // nothing more this caller can refresh
+      } catch {
+        break;                                                     // the cards keep saying "updating"
+      }
     }
   }, [statusFilter]);
-  const loadSummaryRef = useRef<((refreshStale?: boolean) => Promise<void>) | null>(null);
-  loadSummaryRef.current = loadSummary;
 
   useEffect(() => {
     void loadSummary();
@@ -694,7 +703,11 @@ export default function PlanningClient() {
             <span className="wsx-gap" title={"Average FTE over/under for the next 4 weeks"
               + (sm.weeks_short ? `; ${sm.weeks_short} of them short, the worst by ${fmtGap(sm.worst ?? 0)} FTE` : "")}>
               Gap <b className={sm.gap < 0 ? "neg" : "pos"}>{fmtGap(sm.gap)} FTE</b>
-              {sm.stale ? <span className="wsx-worst muted" title={sm.computed_at ? `Calculated ${ago(sm.computed_at)}; inputs changed since` : undefined}> · updating</span> : null}
+              {sm.stale ? (
+                <span className="wsx-worst muted" title={sm.computed_at ? `Calculated ${ago(sm.computed_at)}; inputs changed since` : undefined}>
+                  {sm.refreshable ? " · updating" : ` · calculated ${sm.computed_at ? ago(sm.computed_at) : "earlier"}`}
+                </span>
+              ) : null}
               {sm.weeks_short && typeof sm.worst === "number" ? (
                 <span className="wsx-worst"> · {sm.weeks_short} wk short, worst <b className="neg">{fmtGap(sm.worst)}</b></span>
               ) : null}

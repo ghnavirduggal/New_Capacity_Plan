@@ -77,3 +77,11 @@ def test_feed_csv_with_semicolons_is_read_and_localised():
     assert [r["Net FTE"] for r in rows] == ["1.250", "12,5"]
     assert localize_numbers(rows) == [] and [r["Net FTE"] for r in rows] == [1250.0, 12.5]
     assert [r["a"] for r in parse_table(b"a,b\n1,2\n", "csv")] == ["1"]          # comma files unchanged
+
+
+def test_comma_locale_percent_cells_keep_their_value():
+    """Review on #111: "30,5%" in a comma-locale file was left as text and read as nothing."""
+    from app.calc.util import localize_numbers
+    rows = [{"shrink": "30,5%"}, {"shrink": "12,5"}]
+    assert localize_numbers(rows) == []
+    assert rows[0]["shrink"] == "30.5%" and to_float(rows[0]["shrink"]) == pytest.approx(0.305)

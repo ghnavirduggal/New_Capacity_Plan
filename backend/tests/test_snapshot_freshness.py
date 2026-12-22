@@ -46,3 +46,22 @@ def test_workspace_marks_stale_cards_and_refreshes_them(client):  # noqa: F811
     # Opening a month view (a calculated snapshot, not an input) does not make the card stale.
     client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "month"})
     assert card()["stale"] is False
+
+
+def test_engine_version_bump_marks_cards_stale(client, monkeypatch):  # noqa: F811
+    """Review on #111: the Workspace compared only the date in the snapshot key."""
+    from app.routers import planning
+    pid = new_plan(client, ALICE, name="rc9-11 engine").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    card = lambda: client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]  # noqa: E731
+    assert card()["stale"] is False
+    monkeypatch.setattr(planning, "ENGINE_VERSION", "next")
+    assert card()["stale"] is True
+
+
+def test_viewer_cards_are_not_refreshable(client):  # noqa: F811
+    pid = new_plan(client, ALICE, name="rc9-11 viewer").json()["id"]
+    as_viewer = client.get("/api/planning/workspace-summary", headers=BOB).json()["plans"]
+    as_planner = client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"]
+    assert as_planner[str(pid)]["refreshable"] is True
+    assert as_viewer[str(pid)]["refreshable"] is False                # BOB views Retail, cannot write it

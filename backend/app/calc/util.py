@@ -334,6 +334,7 @@ def localize_numbers(rows: list[dict]) -> list[str]:
         except AmbiguousNumber:
             ambiguous.append(f"{str(k)[:40]} '{v.strip()[:20]}'")
             continue
-        if locale == "comma" and f is not None and not v.strip().endswith("%"):
-            r[k] = f
+        if locale == "comma" and f is not None:
+            # A percent keeps its sign, so the reader still divides by 100 ("30,5%" -> "30.5%").
+            r[k] = f"{format(f * 100, '.12g')}%" if v.strip().endswith("%") else f
     return ambiguous

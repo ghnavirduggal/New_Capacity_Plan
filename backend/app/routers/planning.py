@@ -175,6 +175,7 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
     ids = [int(p["id"]) for p in plans]
     saved: dict[tuple[int, str], Any] = {}
     changed: dict[int, Any] = {}
+    writable: set[int] = set()
     if ids:
         for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s)"
                         " AND name IN ('upper', 'approval', 'snapshot_meta')", (ids,)):
@@ -188,6 +189,8 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
                         " WHERE p.id = ANY(%s) GROUP BY p.id, p.updated_at",
                         (list(_SNAPSHOT_TABLE_NAMES), _SNAPSHOT_SUFFIXED, ids)):
             changed[int(r["id"])] = max((x for x in (r["at"], shared) if x is not None), default=None)
+        writable = {int(r["id"]) for r in db.all("SELECT id FROM unnest(%s::bigint[]) AS id"
+                                                 " WHERE app.can_access_plan(id, 'capacity.planner')", (ids,))}
     today = dt.date.today()
     out: dict[str, dict] = {}
     by_ba: dict[str, dict] = {}
@@ -199,10 +202,13 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
         meta = saved.get((pid, "snapshot_meta"))
         meta = meta if isinstance(meta, dict) else {}
         at = _parse_ts(meta.get("at"))
-        key_day = str(meta.get("key") or "").split("|")[1:2]
+        key_parts = str(meta.get("key") or "").split("|")[1:3]
         stale = (not at or (changed.get(pid) is not None and changed[pid] > at)
-                 or key_day != [engine.TODAY().isoformat()])
-        out[str(pid)] = {"approval": st, **g, "stale": bool(stale), "computed_at": meta.get("at")}
+                 or key_parts != [engine.TODAY().isoformat(), ENGINE_VERSION])
+        # "refreshable": this caller may recalculate the card (planners); a viewer's stale card
+        # says when it was calculated instead of "updating".
+        out[str(pid)] = {"approval": st, **g, "stale": bool(stale), "computed_at": meta.get("at"),
+                         "refreshable": pid in writable}
         ba = text(p.get("business_area")) or "Unassigned"
         b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
         b["plans"] += 1
@@ -1008,12 +1014,15 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     # Costs only for planners/admins of the plan's business area; never saved with the
     # snapshot (plan tables are readable by viewers).
     show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
+    # The snapshot key is taken BEFORE the run: an input that changes meanwhile then makes the
+    # saved snapshot stale (recalculated on the next read), never wrongly "fresh".
+    key_before = _snapshot_key(db, plan) if suffix == "" else None
     result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     if payload.get("persist", True) and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
         if suffix == "":
-            _save_week_snapshot(db, plan, record, _snapshot_key(db, plan))      # with its key (RC9-11)
+            _save_week_snapshot(db, plan, record, key_before)                    # with its key (RC9-11)
         else:
             for k, rows in record["tables"].items():
                 save_snapshot_table(db, pid, f"{k}{suffix}", rows)
