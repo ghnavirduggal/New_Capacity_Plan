@@ -38,3 +38,18 @@ def test_rollup_pdf_does_not_net_teams():
     assert len(risks) == 4 and all(r["gap"] == pytest.approx(-10) for r in risks)
     # Without the per-plan shortfall the old pack said "0 weeks short, no risks".
     assert g._kpis(week["upper"], TODAY)["weeks_short"] == 0 and g._risks(week["upper"], TODAY) == []
+
+
+def test_monte_carlo_peak_p90_is_the_highest_week_at_p90():
+    """RB9-2: the peak tiles used the plan's peak week; with Erlang steps another week can be
+    one agent higher at P90 (Risk Band peak 12.50 vs MC tile 10.71)."""
+    from app.routers.planning import coverage_simulation
+
+    req = {W[0]: 10.0, W[1]: 10.0}
+    sup = {W[0]: 20.0, W[1]: 20.0}
+    # Week 2 steps up at higher demand (an Erlang step); week 1 stays put.
+    curve = [(1.0, {W[0]: 10.0, W[1]: 10.0}), (1.2, {W[0]: 10.0, W[1]: 12.5})]
+    r = coverage_simulation(req, sup, 0.3, 2000, 1, MON, curve)
+    p90 = {c["week"]: c["required_p90"] for c in r["coverage_by_week"]}
+    assert r["required_p90"] == pytest.approx(max(p90.values()))
+    assert r["peak_week_p90"] == max(p90, key=p90.get)

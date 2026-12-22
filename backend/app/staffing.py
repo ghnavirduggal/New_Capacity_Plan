@@ -150,13 +150,22 @@ def build_plan(request: PlanRequest) -> PlanResponse:
     total_agent_hours = sum(d.agent_hours for d in daily)
     total_scheduled = sum(d.scheduled_hours for d in daily)
     peak = max(results, key=lambda r: r.agents_required)
-    # Headline FTE is the peak full-week requirement; if no week is fully
-    # covered, scale the partial data to a 7-day equivalent.
+    # Headline FTE is the peak full-week requirement. A day with no rows inside the upload's
+    # own date range is a closed day (a Mon-Fri operation), not missing data (RB9-8): only an
+    # upload shorter than a week is scaled to a 7-day equivalent, and it says so.
     full_weeks = [w for w in weekly if w.days_covered == 7]
+    span_days = (daily[-1].date - daily[0].date).days + 1 if daily else 0
     if full_weeks:
         required_fte = max(w.required_fte for w in full_weeks)
+    elif span_days >= 7:
+        required_fte = max(w.required_fte for w in weekly)
+        open_days = max(w.days_covered for w in weekly)
+        notes.append(f"Weeks in this forecast have up to {open_days} working days; the headline is the busiest week, "
+                     "with no work assumed on the other days.")
     else:
         required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
+        notes.append(f"The forecast covers {span_days} day(s), less than a week: the headline scales them to a "
+                     "7-day week. Upload a full week for a weekly figure.")
 
     summary = PlanSummary(
         total_calls=total_calls,

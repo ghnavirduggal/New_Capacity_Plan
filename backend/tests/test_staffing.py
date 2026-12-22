@@ -86,7 +86,7 @@ def test_rows_are_sized_at_their_own_spacing(step, selector):
     assert plan.summary.peak_agents == 12
     assert plan.summary.total_agent_hours == pytest.approx(96.0)
     assert plan.settings.interval_minutes == step
-    assert bool(plan.notes) == (step != selector)
+    assert any("minutes apart" in n for n in plan.notes) == (step != selector)
 
 
 def test_one_stray_gap_does_not_resize_every_row():
@@ -96,7 +96,7 @@ def test_one_stray_gap_does_not_resize_every_row():
     rows = [IntervalInput(start=start + timedelta(minutes=30 * i), calls=50, aht_seconds=300) for i in range(16)]
     rows.append(IntervalInput(start=start + timedelta(minutes=15), calls=1, aht_seconds=300))
     plan = build_plan(PlanRequest(settings=PlanSettings(interval_minutes=30), intervals=rows))
-    assert plan.settings.interval_minutes == 30 and not plan.notes
+    assert plan.settings.interval_minutes == 30 and not any("minutes apart" in n for n in plan.notes)
 
 
 def test_tied_gaps_do_not_depend_on_row_order():
@@ -105,3 +105,24 @@ def test_tied_gaps_do_not_depend_on_row_order():
     day2 = [datetime(2026, 1, 6, 9) + timedelta(minutes=30 * i) for i in range(3)]      # two 30-min gaps
     from app.staffing import data_interval_minutes
     assert data_interval_minutes(day1 + day2) == data_interval_minutes(day2 + day1) == 30
+
+
+def _mon_fri(weeks: int):
+    rows = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=7 * weeks, weekly_calls=7000))
+    return [r for r in rows if r.start.weekday() < 5]          # a Monday-Friday operation
+
+
+def test_staffing_headline_mon_fri_not_extrapolated():
+    """RB9-8: two Mon-Fri weeks said 32.0 FTE (x 7/5) while the weekly table said 22.86."""
+    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=_mon_fri(2)))
+    assert all(w.days_covered == 5 for w in plan.weekly)
+    assert plan.summary.required_fte == pytest.approx(max(w.required_fte for w in plan.weekly))
+    assert any("working days" in n for n in plan.notes)
+
+
+def test_staffing_headline_three_days_scaled_with_note():
+    rows = [r for r in _mon_fri(1) if r.start.weekday() < 3]
+    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+    scheduled = sum(d.scheduled_hours for d in plan.daily)
+    assert plan.summary.required_fte == pytest.approx(scheduled / 3 * 7 / 37.5)
+    assert any("less than a week" in n for n in plan.notes)

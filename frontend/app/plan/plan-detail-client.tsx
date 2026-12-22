@@ -510,6 +510,8 @@ type RiskPercentile = {
 };
 
 type RiskBand = {
+  status?: "ok" | "no_data";
+  reason?: string;
   cv: number;
   cv_source: string;
   percentiles: RiskPercentile[];
@@ -2582,7 +2584,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const cvNum = Number(riskCv);
       if (riskCv.trim() && Number.isFinite(cvNum) && cvNum > 0) body.cv = cvNum;
       const res = await apiPost<RiskBand>("/api/planning/plan/risk-band", body);
-      setRiskBand(res);
+      // A plan wholly in the past has nothing left to staff (RB9-10), as Monte Carlo says.
+      if (res?.status === "no_data") notify("warning", res.reason || "This plan has no current or future weeks.");
+      setRiskBand(res?.status === "no_data" ? null : res);
     } catch (error: any) {
       notify("error", error?.message || "Could not compute risk band.");
     } finally {
