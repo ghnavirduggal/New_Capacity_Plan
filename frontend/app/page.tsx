@@ -1,5 +1,6 @@
 "use client";
 
+import { pickKpiColumns } from "../lib/home-kpi";
 import Link from "next/link";
 import React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -17,12 +18,15 @@ type PlanRecord = {
   channel?: string;
   plan_type?: string;
   status?: string;
+  site?: string;
   start_week?: string;
   end_week?: string;
   owner?: string;
   created_by?: string;
   updated_at?: string;
 };
+
+const PLAN_STATUS_LABEL: Record<string, string> = { current: "Plan of record", draft: "Draft", alternative: "Alternative", history: "History" };
 
 
 type KpiCard = {
@@ -252,42 +256,6 @@ function filterDateColumnsByRange(columns: string[], from?: string, to?: string)
   });
 }
 
-function pickActualColumns(columns: string[]) {
-  if (!columns.length) return { current: null as string | null, previous: null as string | null };
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const dated = columns
-    .map((col) => ({ col, date: parseDateKey(col) }))
-    .filter((item) => item.date)
-    .sort((a, b) => (a.date!.getTime() - b.date!.getTime()));
-  if (!dated.length) {
-    const current = columns[columns.length - 1] || null;
-    const previous = columns.length > 1 ? columns[columns.length - 2] : null;
-    return { current, previous };
-  }
-  const actuals = dated.filter((item) => item.date!.getTime() <= today.getTime());
-  const usable = actuals.length ? actuals : dated;
-  const current = actuals.length ? usable[usable.length - 1]?.col ?? null : null;
-  const previous = actuals.length && usable.length > 1 ? usable[usable.length - 2]?.col ?? null : null;
-  return { current, previous };
-}
-
-function formatDateKey(date: Date) {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
-}
-
-function startOfWeekMonday(date: Date) {
-  const day = date.getDay();
-  const diff = (day + 6) % 7;
-  const monday = new Date(date);
-  monday.setDate(date.getDate() - diff);
-  monday.setHours(0, 0, 0, 0);
-  return monday;
-}
-
 function pickMetricRow(rows: Array<Record<string, any>>, keys: string[]) {
   const lowerKeys = keys.map((key) => key.toLowerCase());
   return rows.find((row) => {
@@ -319,8 +287,11 @@ function metricDelta(
   const row = pickMetricRow(rows, metricKeys);
   if (!row) return null;
   const columns = extractDateColumns([row]);
-  const currentKey = currentColumn || columns[columns.length - 1];
-  const previousKey = previousColumn || columns[columns.length - 2];
+  // A caller that names its columns gets exactly those: no fallback to the last two columns,
+  // which compared a future plan's first week with one three years later (RC9-1).
+  const named = currentColumn !== undefined;
+  const currentKey = named ? currentColumn : columns[columns.length - 1];
+  const previousKey = named ? previousColumn : columns[columns.length - 2];
   if (!currentKey || !previousKey) return null;
   const current = toNumber(row[currentKey]);
   const previous = toNumber(row[previousKey]);
@@ -675,36 +646,12 @@ export default function HomePage() {
 
           const actualColumnsAll = extractDateColumns([...fw, ...upper, ...shr, ...attr, ...nh]);
           const actualColumns = filterDateColumnsByRange(actualColumnsAll, dateFrom, dateTo);
-          let { current: lastActualCol, previous: prevActualCol } = pickActualColumns(actualColumns);
-          if (!lastActualCol) {
-            const today = new Date();
-            const thisWeek = startOfWeekMonday(today);
-            const prevWeek = new Date(thisWeek);
-            prevWeek.setDate(thisWeek.getDate() - 7);
-            const todayKey = formatDateKey(thisWeek);
-            const prevKey = formatDateKey(prevWeek);
-            const available = new Set(actualColumns);
-            if (available.has(todayKey)) lastActualCol = todayKey;
-            if (available.has(prevKey)) prevActualCol = prevKey;
-            if (!lastActualCol && actualColumns.length) {
-              const sorted = actualColumns.slice().sort();
-              const past = sorted.filter((col) => {
-                const dt = parseDateKey(col);
-                return dt ? dt.getTime() <= today.getTime() : false;
-              });
-              lastActualCol = past[past.length - 1] || sorted[0] || null;
-              const idx = lastActualCol ? sorted.indexOf(lastActualCol) : -1;
-              prevActualCol = idx > 0 ? sorted[idx - 1] : null;
-            }
-          }
-          const kpiMeta =
-            lastActualCol && prevActualCol
-              ? `${lastActualCol} Actual vs ${prevActualCol}`
-              : lastActualCol
-                ? `${lastActualCol} Actual`
-                : dateFrom || dateTo
-                  ? "No data in selected range"
-                  : "Plan detail";
+          // One rule for the cards' columns (RC9-1): no fallback to another column, no "Actual"
+          // label on a week still ahead.
+          const picked = pickKpiColumns(actualColumns);
+          const lastActualCol = picked.current;
+          const prevActualCol = picked.previous;
+          const kpiMeta = lastActualCol ? picked.label : dateFrom || dateTo ? "No data in selected range" : "Plan detail";
 
           const staffingValue = metricValue(
             upper,
@@ -807,6 +754,7 @@ export default function HomePage() {
             {
               title: "Attrition",
               value: formatValue(attrValue),
+              suffix: "%",
               delta: formatDelta(attrDelta, "%"),
               meta: kpiMeta,
               tone: "peach",
@@ -840,6 +788,7 @@ export default function HomePage() {
                 {
                   title: "Service Level",
                   value: formatValue(slValue),
+                  suffix: "%",
                   delta: formatDelta(slDelta, "%"),
                   meta: kpiMeta,
                   tone: "teal",
@@ -1347,10 +1296,10 @@ export default function HomePage() {
                   <table className="table plans-table">
                     <thead>
                       <tr>
-                        <th>Business Area</th>
+                        <th>Plan</th>
                         <th>Last Updated</th>
                         <th>Coverage Dates</th>
-                        <th>Scenario</th>
+                        <th>Plan type</th>
                         <th>Owner</th>
                         <th />
                       </tr>
@@ -1359,12 +1308,16 @@ export default function HomePage() {
                       {visiblePlans.map((plan) => (
                         <tr key={plan.id ?? plan.plan_name}>
                           <td>
-                            <div className="plan-title">{plan.business_area || plan.plan_name || "Plan"}</div>
-                            <div className="plan-subtitle">{plan.sub_business_area || plan.channel || ""}</div>
+                            {/* Name, scope and status, so two plans in one business area can be told apart (RC9-5). */}
+                            <div className="plan-title">{plan.plan_name || plan.business_area || "Plan"}</div>
+                            <div className="plan-subtitle">
+                              {[[plan.business_area, plan.sub_business_area].filter(Boolean).join(" › "), plan.channel, plan.site].filter(Boolean).join(" · ")}
+                              {plan.status ? ` · ${PLAN_STATUS_LABEL[plan.status] ?? plan.status}` : ""}
+                            </div>
                           </td>
                           <td>{timeAgo(plan.updated_at)}</td>
                           <td>{formatRange(plan.start_week, plan.end_week)}</td>
-                          <td>{plan.plan_type || plan.status || "Forecast"}</td>
+                          <td>{plan.plan_type || "Forecast"}</td>
                           <td>{plan.owner || plan.created_by ? resolveUser(plan.owner || plan.created_by).name : "-"}</td>
                           <td>
                             {plan.id ? (
