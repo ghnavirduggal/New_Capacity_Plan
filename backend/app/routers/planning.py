@@ -28,7 +28,7 @@ from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import Busy, TooMany, cached_compute as compute
-from ..calc.periods import forward_start
+from ..calc.periods import forward_start, shortfall_stats
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
@@ -125,14 +125,14 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
     start = monday(today).isoformat()
     keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
     if not keys:
-        return {"gap": None, "required": None, "weeks": 0, "worst": None, "weeks_short": 0, "short": False}
+        return {"gap": None, "required": None, "weeks": 0, "worst": None, "weeks_short": 0, "short": False}  # guard: forward (no weeks)
     # Week by week (review RB5-11): a surplus in a later week cannot cover a short week, so
     # "short" means ANY of these weeks is short; the net average alone hid -8, -8, +9, +9.
     short_keys = [k for k in keys if gap[k] < -SHORT_TOLERANCE_FTE]
     return {"gap": round(sum(gap[k] for k in keys) / len(keys), 1),
             "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 1) if req else None,
             "weeks": len(keys), "from": keys[0], "to": keys[-1],
-            "worst": round(min(gap[k] for k in keys), 1), "weeks_short": len(short_keys), "short": bool(short_keys)}
+            "worst": round(min(gap[k] for k in keys), 1), "weeks_short": len(short_keys), "short": bool(short_keys)}  # guard: forward (next weeks from this Monday)
 
 
 SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal) on
@@ -1151,7 +1151,7 @@ def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
     sup = _series(upper, ("Projected Supply HC",))
     weeks = sorted(req)
     if not weeks:
-        return {"avg_required": None, "avg_supply": None, "avg_over_under": None, "peak_hiring_need": None, "weeks_short": 0}
+        return {"avg_required": None, "avg_supply": None, "avg_over_under": None, "peak_hiring_need": None, "weeks_short": 0}  # guard: forward (no weeks)
     gaps = [sup.get(w, 0.0) - req[w] for w in weeks]
     saved = _series(upper, (engine.FTE_SAVED_ROW,))
     extra = {"avg_fte_saved": round(sum(saved.get(w, 0.0) for w in weeks) / len(weeks), 2)} if saved else {}
@@ -1159,9 +1159,14 @@ def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
         "avg_required": round(sum(req.values()) / len(weeks), 2),
         "avg_supply": round(sum(sup.get(w, 0.0) for w in weeks) / len(weeks), 2),
         "avg_over_under": round(sum(gaps) / len(weeks), 2),
-        "peak_hiring_need": round(max(max(-g for g in gaps), 0.0), 2),
-        "weeks_short": sum(1 for g in gaps if g < -0.01), **extra,
+        # From this week on, like every other hiring need (BB8-1, #75).
+        **_need_ahead({w: req[w] - sup.get(w, 0.0) for w in weeks}), **extra,
     }
+
+
+def _need_ahead(short: dict[str, float], grain: str = "week") -> dict:
+    st = shortfall_stats(short, grain)
+    return {"peak_hiring_need": st["peak_shortfall"], "weeks_short": st["periods_short"]}
 
 
 # ---------------------------------------------------------------------------
@@ -1488,7 +1493,11 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     req, sup, ot_hours, weeks, lead = hc["req"], hc["sup"], hc["ot_hours"], hc["weeks"], hc["lead"]
     attr_source, attr_by_week, model, limits = hc["attr_source"], hc["attr_by_week"], hc["model"], hc["limits"]
     keep, ramp_weeks, existing, wk_dates = hc["keep"], hc["ramp_weeks"], hc["existing"], hc["wk_dates"]
-    shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) for w in weeks]
+    # Weeks already over can no longer be staffed: they are not a hiring need, a "too soon"
+    # warning or an unclosed gap (RB8-7, #75). The arrays stay aligned for the chart.
+    first_open = forward_start("week", today).isoformat()
+    shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) if str(w)[:10] >= first_open else 0.0
+                 for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
                        counts_nesting=True)
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]

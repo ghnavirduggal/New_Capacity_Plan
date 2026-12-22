@@ -357,7 +357,7 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     base = {"currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "reporting_currency": cfg.reporting_currency(),
             "fx_to_reporting": cfg.fx(cur), "from_week": this_w.isoformat(), "weeks": future,
             "gap_fte": {w: r(gap[w], 2) for w in future}, "gap_fte_weeks": r(sum(gap.values()), 2),
-            "weeks_short": sum(1 for g in gap.values() if g > 0), "ft_weekly_hours": ft_hours}
+            "weeks_short": sum(1 for g in gap.values() if g > 0), "ft_weekly_hours": ft_hours}  # guard: forward (future weeks only)
     if not any(rt[w].weekly is not None for w in future):
         return {**base, "status": "not_configured",
                 "reason": "No loaded cost per FTE is set for this plan's business area or site (Settings › Cost)."}

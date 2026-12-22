@@ -90,3 +90,57 @@ def test_ops_lending_insight_follows_the_lending_rule(client):
     assert org["lending_rule"] == "optimiser groups"
     assert org["potential_hiring_saved_fte"] == 0 == rb["org_hiring"]["potential_hiring_saved_fte"]
     assert not ops["workforce"]["rebalancing"]
+
+
+# ---- Round 8 (RB8-4, RB8-5, RB8-7, RB8-9, BB8-1): the screens #75 missed ----------------------
+# One plan, short by 10 FTE in the 4 past weeks only, exactly staffed from this week on: every
+# forward-looking headline below is 0 / none (hand calc: required 50 = supply 50 from this week).
+
+@pytest.fixture(scope="module")
+def past_only(client):
+    return _plan(client, "Fwd8", "PastOnly", "Back Office", "S", lambda i: 60 if i < 4 else 50, 50, "F8")
+
+
+def test_pdf_pack_counts_shortfalls_from_this_week(client, past_only, monkeypatch):
+    """RB8-4: the leadership pack listed the 4 past weeks as risks (Weeks short 4, peak 10)."""
+    from app import pdf_pack
+    seen = {}
+    monkeypatch.setattr(pdf_pack, "build_pack", lambda pack: seen.update(pack) or b"%PDF-1.4 test")
+    assert client.post("/api/planning/plan/pdf", headers=DAVE, json={"plan_id": past_only}).status_code == 200
+    assert seen["kpis"]["weeks_short"] == 0 and seen["kpis"]["peak_shortfall"] == 0
+    assert seen["kpis"]["short_from"] == forward_start("week").isoformat()
+    assert seen["risks"] == []
+
+
+def test_rollup_peak_need_and_periods_short_start_this_week(client, past_only):
+    """RB8-5: the roll-up tiles said peak hiring need 10, periods short 4; the series keeps history."""
+    r = client.post("/api/planning/rollup/hierarchy", headers=DAVE,
+                    json={"dimension": "business", "path": {"ba": "Fwd8"}}).json()
+    assert r["summary"]["peak_hiring_need"] == 0 and r["summary"]["periods_short"] == 0
+    assert max(r["series"]["hiring_need"]) == pytest.approx(10.0, abs=0.05)     # the past is still charted
+    assert all(c["peak_hiring_need"] == 0 and c["weeks_short"] == 0 for c in r["children"])
+
+
+def test_scenario_compare_need_starts_this_week(client, past_only):
+    """BB8-1: the compare columns said peak hiring need 10, weeks short 4."""
+    r = client.post("/api/planning/plan/scenarios/compare", headers=DAVE, json={"plan_id": past_only}).json()
+    base = r["columns"][0]["summary"]
+    assert base["peak_hiring_need"] == 0 and base["weeks_short"] == 0
+
+
+def test_hiring_solver_ignores_weeks_already_over(client, past_only):
+    """RB8-7: the solver said 4 weeks short and warned "too soon" about weeks already gone."""
+    r = client.post("/api/planning/plan/hiring-plan", headers=DAVE, json={"plan_id": past_only}).json()
+    assert r["summary"]["weeks_short_before"] == 0 and r["too_soon_weeks"] == []
+    assert r["summary"]["first_uncoverable_week"] is None
+
+
+def test_ops_worst_shortfall_is_ahead(client, past_only):
+    """RB8-9: "Worst shortfall: <a past week> ... a targeted fix there" for a shortfall that is over."""
+    d = client.post("/api/ops/hub", headers=DAVE, json={"tab": "capacity", "filters": {
+        "ba": ["Fwd8"], "start_date": START.isoformat(), "end_date": (START + dt.timedelta(weeks=7)).isoformat(),
+        "grain": "W"}}).json()["data"]
+    ins = d["insights"]
+    assert ins["top_shortfalls"] == [] and ins["worst_gap"] == {}
+    wf = d["waterfall"]["values"]
+    assert wf[0] + wf[1] + wf[2] == pytest.approx(wf[3], abs=0.02)      # Supply + Shortfall - Surplus = Required

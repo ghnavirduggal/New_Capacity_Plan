@@ -89,7 +89,10 @@ function downsample(values: number[], target: number): number[] {
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function weekdayOf(dateStr: string): string | null {
-  const d = new Date(dateStr);
+  // Read "YYYY-MM-DD" as a local date: new Date("2026-11-16") is UTC midnight, which is a
+  // Sunday evening in the Americas (RB8-9).
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr);
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(dateStr);
   return Number.isNaN(d.getTime()) ? null : WEEKDAYS[d.getDay()];
 }
 
@@ -227,11 +230,14 @@ export function deriveInsights(summary: any): Insight[] {
         id: "shortfall-peak",
         severity: "warning",
         icon: "🎯",
-        title: `Worst shortfall: ${worst.date} (${fmt(num(worst.gap_fte), 0)} FTE)`,
+        title: `Worst shortfall ahead: ${worst.date} (${fmt(num(worst.gap_fte), 0)} FTE)`,
         detail: `The single worst period carries ${fmt(worstShare, 0)}% of the listed shortfall — a targeted fix there has outsized impact.`
       });
     }
-    const dows = shortfalls.map((s) => weekdayOf(String(s.date))).filter(Boolean) as string[];
+    // Only day periods have a meaningful weekday: weeks all start on Monday, months on the 1st,
+    // so at Week grain this always said "Mondays" (RB8-9).
+    const dayGrain = String(ins.grain ?? "D").toUpperCase() === "D";
+    const dows = (dayGrain ? shortfalls.map((s) => weekdayOf(String(s.date))) : []).filter(Boolean) as string[];
     const counts: Record<string, number> = {};
     dows.forEach((d) => (counts[d] = (counts[d] ?? 0) + 1));
     const dominant = Object.entries(counts).sort((a, b) => b[1] - a[1])[0];
