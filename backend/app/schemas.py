@@ -3,29 +3,35 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
-class PlanSettings(BaseModel):
+class RequestModel(BaseModel):
+    """Every model read from a request: no inf/NaN (RC9-7: an infinite AHT or call count gave a
+    500 deep in the Erlang code). Response models keep the plain BaseModel."""
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class PlanSettings(RequestModel):
     """Assumptions applied across the whole plan."""
 
     interval_minutes: Literal[15, 30, 60] = 30
     aht_seconds: float = Field(300, gt=0, le=86_400, description="Default average handle time")
     sl_target: float = Field(0.8, gt=0, lt=1, description="Service level target, e.g. 0.8 for 80%")
-    sl_seconds: float = Field(20, ge=0, description="Answer-within threshold for the SL target")
+    sl_seconds: float = Field(20, ge=0, le=3_600, description="Answer-within threshold for the SL target")
     max_occupancy: float = Field(0.85, gt=0, le=1)
     shrinkage: float = Field(0.30, ge=0, lt=1, description="Fraction of paid time not available for contacts")
-    hours_per_fte_week: float = Field(37.5, gt=0)
-    available_fte: float | None = Field(None, ge=0, description="Current headcount (FTE) for gap analysis")
+    hours_per_fte_week: float = Field(37.5, gt=0, le=168)
+    available_fte: float | None = Field(None, ge=0, le=1_000_000, description="Current headcount (FTE) for gap analysis")
 
 
-class IntervalInput(BaseModel):
+class IntervalInput(RequestModel):
     start: datetime
     calls: float = Field(ge=0, le=1_000_000)
     aht_seconds: float | None = Field(None, gt=0, le=86_400, description="Overrides the default AHT for this interval")
 
 
-class PlanRequest(BaseModel):
+class PlanRequest(RequestModel):
     settings: PlanSettings = PlanSettings()
     intervals: list[IntervalInput] = Field(min_length=1, max_length=20_000)
 
@@ -93,12 +99,12 @@ class PlanResponse(BaseModel):
     notes: list[str] = []
 
 
-class SingleIntervalRequest(BaseModel):
-    calls: float = Field(ge=0)
-    aht_seconds: float = Field(gt=0)
+class SingleIntervalRequest(RequestModel):
+    calls: float = Field(ge=0, le=1_000_000)
+    aht_seconds: float = Field(gt=0, le=86_400)
     interval_minutes: Literal[15, 30, 60] = 30
     sl_target: float = Field(0.8, gt=0, lt=1)
-    sl_seconds: float = Field(20, ge=0)
+    sl_seconds: float = Field(20, ge=0, le=3_600)
     max_occupancy: float = Field(0.85, gt=0, le=1)
     shrinkage: float = Field(0.30, ge=0, lt=1)
 
@@ -113,14 +119,16 @@ class SingleIntervalResponse(BaseModel):
     prob_wait: float
 
 
-class SampleForecastRequest(BaseModel):
+class SampleForecastRequest(RequestModel):
     start_date: date
     days: int = Field(7, ge=1, le=91)
-    weekly_calls: float = Field(10_000, gt=0)
+    # One interval holds at most 1,000,000 calls (IntervalInput); 10 M a week keeps the busiest
+    # sample interval well inside it (RC9-7: 1e8 a week gave a 500).
+    weekly_calls: float = Field(10_000, gt=0, le=10_000_000)
     interval_minutes: Literal[15, 30, 60] = 30
     open_hour: int = Field(8, ge=0, le=23)
     close_hour: int = Field(20, ge=1, le=24)
-    aht_seconds: float = Field(300, gt=0)
+    aht_seconds: float = Field(300, gt=0, le=86_400)
 
     @model_validator(mode="after")
     def _hours(self) -> "SampleForecastRequest":

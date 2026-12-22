@@ -272,3 +272,16 @@ def test_push_holds_its_slot_while_it_loads_the_rows(monkeypatch):
     assert r.status_code == 200, r.text
     assert seen == {"held_while_loading": True, "second_push": 429}
     assert "apikey:9" not in api_route.large_bodies._busy
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/staffing/sample", {"start_date": "2027-01-04", "weekly_calls": 1e8}),
+    ("/api/staffing/interval", {"calls": 100, "aht_seconds": "Infinity"}),
+    ("/api/staffing/interval", {"calls": 1e300, "aht_seconds": 300}),
+    ("/api/staffing/plan", {"intervals": [{"start": "2027-01-04T09:00:00", "calls": "NaN"}]}),
+])
+def test_staffing_extreme_inputs_are_422(path, body):
+    """RC9-7: 1e8 calls a week or an infinite AHT/call count gave a 500 with a traceback."""
+    c = _secured()
+    r = c.post(path, json=body, headers=auth(make_token()))
+    assert r.status_code == 422, (path, r.status_code, r.text[:200])
