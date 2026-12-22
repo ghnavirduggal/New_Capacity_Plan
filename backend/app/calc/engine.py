@@ -1325,6 +1325,47 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     _typed_tactical(ctx, dem, typed_tac)
 
 
+def _erlang_budget_week(ctx: Ctx, channel: str, kind: str, week: dt.date, vol_b: float,
+                        aht_b: float | None) -> dict[dt.date, float] | None:
+    """Total hours (shrinkage included) a budget week's volume needs, sized per interval with
+    the same Erlang (C, or A where set) as the forecast: the forecast's own interval shape is
+    scaled to the budget volume (and the budget AHT, where given). None when the week has no
+    interval forecast rows (the caller then scales linearly). What-if dials and deflection do
+    not apply: the budget is what was budgeted."""
+    _g, rows = _rows_by_grain(_ts_rows(ctx, channel, "forecast"))
+    week_rows = [(d, ivl, row) for d, ivl, row, grain in rows if grain == "interval" and ivl and monday(d) == week]
+    if not week_rows:
+        return None
+    spacing = interval_spacing([(d, ivl, row, "interval") for d, ivl, row in week_rows])
+    vols, ahts = [], []
+    for d, _ivl, row in week_rows:
+        s = ctx.settings(d)
+        vols.append(to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0)
+        ahts.append(to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None) or default_aht(s, channel))
+    week_vol = sum(vols)
+    if week_vol <= 0:
+        return None
+    vol_scale = vol_b / week_vol
+    avg_aht = sum(v * a for v, a in zip(vols, ahts)) / week_vol
+    aht_scale = (aht_b / avg_aht) if (aht_b and avg_aht) else 1.0
+    out: dict[dt.date, float] = {}
+    for (d, _ivl, _row), v, a in zip(week_rows, vols, ahts):
+        s = ctx.settings(d)
+        ivl_min = interval_length(ctx, d, spacing)
+        eff_aht = a * aht_scale / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
+        occ = max(frac(s.get("occupancy_cap_voice" if kind == "voice" else "util_chat"), 0.85), 0.05)
+        sl_t = frac(s.get("target_sl"), 0.8) or 0.8
+        sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
+        qa = erlang_a_params(s, kind)
+        if qa is not None:
+            res = required_agents_a(v * vol_scale, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1], occ,
+                                    with_asa=False)
+        else:
+            res = required_agents(v * vol_scale, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, occ)
+        out[d] = out.get(d, 0.0) + res.agents * ivl_min / 60.0 / (1 - ctx.shrink(d, channel))
+    return out
+
+
 def _channel_rows(ctx: Ctx, channel: str) -> list[dict]:
     """This channel's budget rows. Rows the loader tagged with another channel are left
     out; untagged rows (older baselines) count for every channel."""
@@ -1385,6 +1426,15 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
                     dem.add(dem.budget_total_hours, d, ch_h[d] * aht_b / fa)
             continue
         if week_h > 1e-9 and week_v > 1e-9:
+            # Queues are not linear (RB9-9): a Voice/Chat week with interval rows is re-sized
+            # through Erlang at the budget volume, so the same budget needs the same FTE
+            # whatever the forecast is. Other kinds scale linearly, which is exact for them.
+            resized = _erlang_budget_week(ctx, channel, kind, w, vol_b, aht_b) if kind in ("voice", "chat") else None
+            if resized is not None:
+                for d, h in resized.items():
+                    if d in span_days:
+                        dem.add(dem.budget_total_hours, d, h)
+                continue
             scale = vol_b / week_v
             for d in days:
                 if d in span_days and ch_h[d] > 0:

@@ -83,3 +83,19 @@ def test_blended_plan_sizes_each_channels_budget_volume():
     supply = _upper(res, "Projected Supply HC")[iso(W[0])]
     got = _upper(res, "FTE Over/Under vs Budgeted")[iso(W[0])]
     assert got == pytest.approx(supply - _fte(10000, 300) - _fte(1000, 600), abs=0.02)
+
+
+def test_budget_requirement_independent_of_forecast_erlang():
+    """RB9-9: a Voice budget was sized by scaling the forecast's Erlang hours in proportion, so
+    the same budget needed 8.93 to 14.29 FTE depending on the forecast. It is now re-sized
+    through Erlang: the same budget needs the same FTE whatever the forecast."""
+    def interval_ts(per_ivl):
+        return {"voice_forecast": [{"date": iso(W[0] + dt.timedelta(days=d)), "interval": f"{h:02d}:{m:02d}",
+                                    "volume": per_ivl, "aht_sec": 300, "_grain": "interval"}
+                                   for d in range(5) for h in range(8, 18) for m in (0, 30)]}
+    budget = [{"week": iso(W[0]), "budget_volume": 2000, "budget_aht_sec": 300}]
+    need = [20 - _upper(_run(budget, interval_ts(v)), "FTE Over/Under vs Budgeted")[iso(W[0])] for v in (10, 20, 40)]
+    assert need[0] == pytest.approx(need[1], abs=0.01) and need[1] == pytest.approx(need[2], abs=0.01)
+    # 2,000 calls over 100 half-hours = 20 per interval: the forecast of 20 needs exactly the same.
+    same = _upper(_run(budget, interval_ts(20)), "FTE Required @ Forecast Volume")[iso(W[0])]
+    assert need[1] == pytest.approx(same, abs=0.01)
