@@ -41,7 +41,8 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
       // A choice that no longer fits the others (e.g. Site after Location changed) is cleared.
       // Plan type and business area are faceted too (RC10-5): a type no matching plan has read 0s.
       const lists: Partial<Record<keyof HubFilters, string[]>> = {
-        ba: o.business_areas, sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites, plan_type: o.plan_types ?? []
+        ba: o.business_areas, sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites,
+        ...(o.plan_types ? { plan_type: o.plan_types } : {})       // an older API without the list clears nothing
       };
       const stale = (Object.keys(lists) as Array<keyof HubFilters>).filter((k) => value[k] && !lists[k]!.includes(value[k] as string));
       if (stale.length) onChange({ ...value, ...Object.fromEntries(stale.map((k) => [k, undefined])) });

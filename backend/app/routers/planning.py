@@ -1557,8 +1557,8 @@ def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curv
         lo = demand_multiplier(0.001, cv) if cv else hi / 2
         r_lo = at(lo)
         out.append((lo, r_lo))
-        if short(r_lo):
-            return out                               # short even at the 0.1 % demand level
+        if short(r_lo):                              # short even at the 0.1 % demand level
+            return _refine_weeks(at, req, sup, out, weeks, week_steps)
     for _ in range(steps):
         mid = (lo + hi) / 2
         r = at(mid)

@@ -639,3 +639,14 @@ def test_shrinkage_percent_rows_follow_the_hours_and_reach_the_plan():
     res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=shr))
     assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(12)
     assert row(res, "shr", "Overall Shrinkage %")[iso(W0)] == pytest.approx((1 - 0.88 * 0.92) * 100)
+
+
+def test_shrinkage_percent_strings_and_hours_precedence():
+    """Review on #119: "12%" strings in %-only rows, and hours win within a period."""
+    pct = [{"week": iso(W0), "program": "Retail", "ooo_pct": "12%", "ino_pct": "8%"}]
+    res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=pct))
+    assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(12)
+    both = pct + [{"week": iso(W0), "program": "Retail", "base_hours": 400,
+                   "ooo_hours": 20, "ino_hours": 0}]
+    res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=both))
+    assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(5)          # 20 / 400 h

@@ -126,5 +126,7 @@ def test_per_week_coverage_matches_a_dense_grid():
     dense = [(m, {k: v for k, v in row(compute(inp, "week", whatif={"vol_delta": (m - 1) * 100}), "upper", M).items()
                   if k != "metric"}) for m in [1 + i * 0.005 for i in range(-40, 81)]]
     want = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, dense)["coverage_by_week"]
+    assert got and len(got) == len(want) == 4
     for g, w in zip(got, want):
+        assert g["week"] == w["week"]
         assert g["coverage_prob"] == pytest.approx(w["coverage_prob"], abs=0.05), (g, w)

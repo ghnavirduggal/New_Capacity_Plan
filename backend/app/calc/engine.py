@@ -66,6 +66,7 @@ from .util import (
     hhmm_minutes,
     monday,
     month_start,
+    pct_float,
     pick,
     plan_channels,
     r,
@@ -3180,14 +3181,15 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
     base_h = {p: 0.0 for p in ids}
     ttw_h = {p: 0.0 for p in ids}   # back office: in-office % is over time-to-work hours
     # Rows with percentages only (no hours): averaged where a period has no hours at all (RB10-6:
-    # they were saved and charted on the Shrinkage page but never reached a plan).
+    # they were saved and charted on the Shrinkage page but never reached a plan). Where a period
+    # has hours, the hours win: a percentage cannot be weighted against them (review on #119).
     pct_only: dict[str, list[tuple[float | None, float | None]]] = {p: [] for p in ids}
     for row in shrinkage_rows_for(ctx.plan, ctx.channels, ctx.inputs.shrinkage_weekly):
         w = to_date(pick(row, "week", "date"))
         if not w:
             continue
         if not (to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0):
-            po, pi = to_float(pick(row, "ooo_pct")), to_float(pick(row, "ino_pct"))
+            po, pi = pct_float(pick(row, "ooo_pct")), pct_float(pick(row, "ino_pct"))
             if po is not None or pi is not None:
                 days = [monday(w) + dt.timedelta(days=i) for i in range(7)] if grain == "day" else [monday(w)]
                 for d_ in days:
