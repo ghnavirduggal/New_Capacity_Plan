@@ -1213,7 +1213,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             "contacts": vol * cr, "agents": res.agents, "traffic": res.traffic,
                             "aht": max(eff_aht, 1.0), "sl_seconds": sl_sec, "sl_req": res.service_level,
                             "occupancy": res.occupancy, "patience": qa[0] if qa is not None else None,
-                            "ab_req": res.prob_abandon if qa is not None else None}
+                            "ab_req": res.prob_abandon if qa is not None else None, "minutes": ivl_min}
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -3405,12 +3405,49 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     return out
 
 
+def _spread_coarse_queues(slots: dict[str, dict], grid: int) -> dict[str, dict]:
+    """The interval view lays out the finest grid of the day (e.g. Voice every 15 minutes); a
+    coarser channel's row (Chat every 30) covers several of its slots. Its levels (agents, FTE,
+    traffic) apply in each slot it spans and its counts (contacts) are split between them
+    (RB9-4: Chat counted only in its start slot, so the requirement saw-toothed 14.29 / 8.57)."""
+    if not slots or not any(q.get("minutes", grid) > grid for v in slots.values() for q in (v.get("_queues") or {}).values()):
+        return slots
+    out = {k: {**v, "_queues": dict(v.get("_queues") or {})} for k, v in slots.items()}
+    for start, vals in slots.items():
+        for ch, q in (vals.get("_queues") or {}).items():
+            n = int(q.get("minutes", grid)) // grid
+            if n <= 1:
+                continue
+            h, m = (int(x) for x in start.split(":")[:2])
+            agents = float(q.get("agents") or 0.0)
+            fte_per_agent = (vals.get("FTE Required (#)", 0.0) / vals["Agents Required (#)"]) if vals.get("Agents Required (#)") else 1.0
+            share = {"Forecast": float(q.get("contacts") or 0.0)}
+            sub = {**q, "contacts": float(q.get("contacts") or 0.0) / n}
+            out[start]["_queues"][ch] = sub
+            for row, total in share.items():
+                if row in out[start]:
+                    out[start][row] -= total * (n - 1) / n
+            for k in range(1, n):
+                t = h * 60 + m + k * grid
+                key = f"{t // 60:02d}:{t % 60:02d}"
+                slot = out.setdefault(key, {"_queues": {}})
+                slot.setdefault("_queues", {})[ch] = sub
+                slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + agents
+                slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + agents * fte_per_agent
+                slot["_traffic"] = slot.get("_traffic", 0.0) + float(q.get("traffic") or 0.0)
+                slot["Forecast"] = slot.get("Forecast", 0.0) + share["Forecast"] / n
+                for row in ("Occupancy", "SL at Required Staffing", "_aht", "_sl_seconds", "Forecast AHT/SUT"):
+                    if row not in slot and row in vals:
+                        slot[row] = vals[row]
+    return out
+
+
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     s = ctx.settings(day)
     ivl_min = interval_length(ctx, day, dem.ivl_minutes)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
-    slots = dem.interval.get(day, {})
+    slots = _spread_coarse_queues(dem.interval.get(day, {}), ivl_min)
     # Scheduled agents per interval from the shift roster, if one is loaded.
     scheduled = _scheduled_agents(ctx, day, ids, ivl_min)
     shr = ctx.shrink(day)
