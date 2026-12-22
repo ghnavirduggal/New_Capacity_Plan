@@ -1007,7 +1007,7 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
 
 # Bumped when the engine's results change for the same inputs, so every stored snapshot is
 # recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r11c"
+ENGINE_VERSION = "2026-12-r11d"
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make
@@ -1817,6 +1817,26 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
                     k *= 1 - attr_by_week[wj.isoformat()]
             return k * share(start, week) + nest(start, week)
 
+    def in_production(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
+        production day, with no SDA ramp-up loss (people are paid in full while ramping)."""
+        prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
+        return sum(1 for i in range(7) if week + dt.timedelta(days=i) >= prod_s) / 7.0
+
+    if attr_source == "tenure":
+        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
+            curve = model.survival(start)
+            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * in_production(start, week)
+    else:
+        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
+            """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
+            (nesting weeks are paid as trainee weeks) and no SDA share."""
+            k = throughput(start)
+            for wj in wk_dates:
+                if prod < wj <= week:
+                    k *= 1 - attr_by_week[wj.isoformat()]
+            return k * in_production(start, week)
+
     # Weeks after the production week before a graduate counts in full (mid-week start,
     # SDA ramp-up): the solver starts classes that much earlier when it can.
     ramp_weeks = 0
@@ -1869,7 +1889,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     return {"today": today, "today_w": today_w, "tw": tw, "nw": nw, "buffer": buffer, "res": res, "req": req,
             "sup": sup, "ot_hours": ot_hours, "weeks": weeks, "lead": lead, "attr_source": attr_source,
-            "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs,
+            "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs, "paid": paid,
             "throughput": throughput, "ramp_weeks": ramp_weeks, "existing": existing, "wk_dates": wk_dates,
             "settings_now": s_now,
             # Hours one FTE can work each week (paid hours less closed holidays): overtime and
@@ -1894,7 +1914,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) if str(w)[:10] >= first_open else 0.0
                  for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
-                       counts_nesting=True)
+                       counts_nesting=True, paid=hc["paid"])
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.
@@ -1927,7 +1947,8 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     if not h["weeks"]:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
     today = engine.TODAY()
-    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
+    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "added_paid": h["out"].get("added_paid"),
+              "residual": h["residual"],
               "classes": h["classes"], "too_soon": h["too_soon"]}
     out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
                     h["tw"], h["nw"], h["ot_hours"], avail_hours=h.get("avail"))

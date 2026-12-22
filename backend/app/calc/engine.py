@@ -710,7 +710,9 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
        ("open_hours_per_day", "bo_hours_per_day", "ob_hours_per_day")},
     "hours_per_fte": (0.0, 24.0, "num", "0-24 hours"),
     **{k: (1, 7, "int", "a whole number of days from 1 to 7") for k in ("workdays_per_week", "bo_workdays_per_week")},
-    "bo_tat_days": (1, 365, "num", "1-365 days"),
+    # The engine works a TAT of at most 60 working days (tat_window); longer was accepted and
+    # silently capped (RB11-11, decision: the rule says 60).
+    "bo_tat_days": (1, 60, "num", "1-60 working days"),
     "bo_opening_backlog": (0, 1e9, "num", "0 or more"),
     "chat_concurrency": (1, 10, "num", "1-10"),
     **{k: (0, 52, "int", "a whole number of weeks from 0 to 52") for k in ("nesting_weeks", "sda_weeks")},
@@ -858,7 +860,7 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
     days from its arrival), so it is spread evenly over that window and nothing is
     older than the TAT when it is done. Arrival days before the plan start use the
     uploaded data; where there is none (and no opening backlog is set) they are
-    assumed to run at the first plan day's rate, so the plan does not start with an
+    assumed to run like the same weekday of the plan's first week (RB11-7), so the plan does not start with an
     artificial dip. An opening backlog is cleared evenly over the first TAT window.
     """
     span = ctx.span.days
@@ -883,10 +885,15 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
             n_max = tat_window(s0)
             arrivals = dict(hours)
             if opening is None and hours:
+                # Days before the plan arrive like the SAME WEEKDAY of the plan's first week
+                # (RB11-7: they all copied the first day, so a Monday peak was copied onto every
+                # pre-plan day and week 1 needed 12.5 % more than the same week later).
+                first_week = {d.weekday(): hours.get(d, 0.0) for d in (first + dt.timedelta(days=k) for k in range(7))
+                              if d <= last and ctx.is_workday(d, workdays)}
                 for i in range(1, n_max * 7 + 1):
                     d = first - dt.timedelta(days=i)
                     if d not in arrivals and ctx.is_workday(d, workdays):
-                        arrivals[d] = hours.get(first_wd, 0.0)
+                        arrivals[d] = first_week.get(d.weekday(), hours.get(first_wd, 0.0))
             for a, h in arrivals.items():
                 if a > last or not h:
                     continue
@@ -3589,8 +3596,11 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
         if d != day or ch in have or q["agents"] <= 0:
             continue
         n, mins = int(q["slots"]), int(q["minutes"])
+        # The whole open day fits before midnight: a late first slot moves the block earlier
+        # (RB11-12: starting at 18:00 cut a 10-hour day at midnight, 600 of 840 contacts).
+        start = max(min(h0 * 60 + m0, 24 * 60 - n * mins), 0)
         for k in range(n):
-            tm = h0 * 60 + m0 + k * mins
+            tm = start + k * mins
             if tm >= 24 * 60:
                 break
             key = f"{tm // 60:02d}:{tm % 60:02d}"

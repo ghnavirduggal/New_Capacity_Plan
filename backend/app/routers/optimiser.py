@@ -215,7 +215,11 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
                 week=s.isoformat(), start_date=sd.isoformat(), production_week=(s + dt.timedelta(weeks=lead)).isoformat(),
                 coef=coef, train_weeks=[(s + dt.timedelta(weeks=k)).isoformat() for k in range(tw)],
                 per_hire=rs.per_hire * fx, trainee_pay=(tw + tp_train * nw) * w_s,
-                production_pay=sum(a * weekly[w] for w, a in coef.items()), graduates_per_starter=tp_train * tp_nest))
+                # Production pay from graduates paid in production (RB11-5): coef is OUTPUT, which
+                # also counts nesting weeks (paid in trainee_pay) and leaves out the SDA ramp.
+                production_pay=sum(hc["paid"](s, s + dt.timedelta(weeks=lead), dt.date.fromisoformat(w)) * weekly[w]
+                                   for w in coef if dt.date.fromisoformat(w) >= s + dt.timedelta(weeks=lead)),
+                graduates_per_starter=tp_train * tp_nest))
         s += dt.timedelta(weeks=1)
     s_now = hc["settings_now"]
     locked_list = policy.get("lock_critical_teams") if isinstance(policy.get("lock_critical_teams"), list) \
