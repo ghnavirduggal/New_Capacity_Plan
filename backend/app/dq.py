@@ -292,6 +292,11 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         hi = today.replace(year=today.year + ahead)
     except ValueError:  # 29 Feb
         hi = today + dt.timedelta(days=365 * ahead)
+    # A plan may run past the window (a 3-year plan created before it starts): its own weeks
+    # are always accepted (RC9-9: the last weeks of a 3-year plan were refused).
+    plan_end = cfg.get("_plan_end")
+    if isinstance(plan_end, dt.date) and plan_end + dt.timedelta(days=6) > hi:
+        hi = plan_end + dt.timedelta(days=6)
     for n, row in enumerate(rows, start=1):
         d = None
         if spec.dates:
@@ -370,7 +375,8 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         note = f" {spec.dup_note}" if spec.dup_severity != "error" and spec.dup_note else ""
         issues.append(_issue("duplicates", spec.dup_severity, f"{len(dups)} duplicate row(s): {dups[0]}.{note}", dups))
     if out_of_range:
-        issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}.", out_of_range))
+        issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}"
+                             " (Settings › Data quality › Reject dates more than N years ahead / back).", out_of_range))
     return issues
 
 
@@ -589,7 +595,7 @@ class Gate:
     def __init__(self, db: Db, kind: str, scope_key: str, raw: list[dict], today: dt.date | None = None):
         self.db, self.kind, self.scope_key, self.raw, self.today = db, kind, scope_key, raw, today
         self.spec = spec_for(kind)
-        self.cfg = thresholds(db, scope_key)
+        self.cfg = {**thresholds(db, scope_key), "_plan_end": _latest_plan_end(db, scope_key)}
         self.issues = check_raw(self.spec, raw, self.cfg, today)
         self.bas = row_business_areas(self.spec, scope_key, raw)
         if status_of(self.issues) == "blocked":
@@ -601,6 +607,16 @@ class Gate:
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
+
+
+def _latest_plan_end(db: Db, scope_key: str) -> dt.date | None:
+    """The last week of the current plans an upload for this scope can feed: the scope's business
+    area (the first part of a hierarchy key), or every plan for an organisation-wide upload.
+    Only plans the caller can read (RLS)."""
+    ba = scope_key.split("|", 1)[0] if "|" in scope_key and not scope_key.startswith("location|") else None
+    row = db.one("SELECT max(end_week) AS e FROM app.plans WHERE status = 'current'"
+                 " AND (%s::text IS NULL OR lower(business_area) = lower(%s))", (ba, ba))
+    return to_date((row or {}).get("e"))
 
 
 def start(db: Db, kind: str, scope_key: str, raw: list[dict]) -> Gate:

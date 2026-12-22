@@ -308,3 +308,17 @@ def test_duplicate_messages_never_quote_per_agent_identity_values(kind):
         assert secret not in text, (kind, secret)
     msg = warnings(iss, "duplicates")[0]["message"].lower()
     assert "row 2 repeats row 1" in msg and "same" in msg   # columns are named, values are not
+
+
+def test_dq_date_range_allows_plan_end():
+    """RC9-9: a 3-year plan created before it starts runs past "3 years ahead"; its own last
+    weeks were refused. The window reaches the end of the plans in scope, and the message
+    names the setting."""
+    spec = dq.spec_for("ts_voice_forecast")
+    end = dt.date(2029, 12, 24)                                   # > TODAY + 3 years
+    rows = [{"date": "2029-12-27", "interval": "09:00", "volume": 1, "aht_sec": 300}]
+    blocked = errors(dq.check_raw(spec, rows, CFG, TODAY), "date_range")
+    assert blocked and "Reject dates more than" in blocked[0]["message"]
+    assert not errors(dq.check_raw(spec, rows, {**CFG, "_plan_end": end}, TODAY), "date_range")
+    later = [{"date": "2030-01-07", "interval": "09:00", "volume": 1, "aht_sec": 300}]
+    assert errors(dq.check_raw(spec, later, {**CFG, "_plan_end": end}, TODAY), "date_range")
