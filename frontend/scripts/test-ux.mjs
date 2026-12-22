@@ -426,3 +426,11 @@ test("RC8-1 guard: pointer and box positions go through lib/zoom (screen vs CSS 
 test("RC8-8: next dev does not write upgrade instructions into AGENTS.md", () => {
   assert.match(readFileSync(join(FRONT, "next.config.js"), "utf8"), /agentUpgrade:\s*false/);
 });
+
+test("RD9-3: the word-cell rule wins over the centring rule (more specific and later)", () => {
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  const centre = css.indexOf(".table td:not(:first-child) {");
+  const words = css.indexOf(".table td.cell-text:not(:first-child)");
+  assert.ok(centre >= 0 && words > centre, "the cell-text rule must come after the centring rule");
+  assert.doesNotMatch(css, /\.table td\.cell-text\s*\{/, "a bare .table td.cell-text loses to .table td:not(:first-child)");
+});
