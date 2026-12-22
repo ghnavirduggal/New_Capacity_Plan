@@ -12,7 +12,7 @@ import { apiGet, apiPost } from "../../lib/api";
  * in change history and in baselines. Columns holding personal details cannot be added.
  */
 
-type Resp = { columns: string[]; built_in: string[]; can_edit: boolean };
+type Resp = { columns: string[]; built_in: string[]; can_edit: boolean; words?: string[] };
 
 export default function ViewerColumnsSettings() {
   const { notify } = useToast();
@@ -110,7 +110,15 @@ export default function ViewerColumnsSettings() {
           </div>
           <p className="forecast-muted" style={{ fontSize: 12 }}>
             Columns with personal details (names, employee ids, managers or team leads, contact details, dates of birth) cannot be added.
+            Every word of a column's header must also be a recognised work attribute (such as site, team, skill, shift, queue,
+            tenure, grade, wave, code, name or start); other columns stay hidden from viewers, and planners still see them.
           </p>
+          {data.words?.length ? (
+            <details style={{ fontSize: 12 }}>
+              <summary>Recognised work-attribute words</summary>
+              <p className="forecast-muted" style={{ marginTop: 4 }}>{data.words.filter((w) => w.length > 1).join(", ")}</p>
+            </details>
+          ) : null}
           {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
         </>
       ) : null}

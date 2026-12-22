@@ -89,7 +89,7 @@ def is_visible_column(key: Any, extra: frozenset[str] | set[str] = frozenset()) 
     k = _norm(key)
     # The roster's real header is judged (review RA7-1), by the same rule as at save time:
     # "Lin E M Gr" saved as an extra column must not show the roster's "Line Mgr".
-    return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and not is_pii_column(key)))
+    return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and admin_column_allowed(key)))
 
 
 def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
@@ -97,11 +97,18 @@ def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset(
 
 
 def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
-    """Tenant-admin input -> (accepted column names, refused personal-detail names)."""
+    """Tenant-admin input -> (accepted column names, refused names)."""
+    ok, personal, unknown = sort_extra_columns(cols)
+    return ok, personal + unknown
+
+
+def sort_extra_columns(cols: Any) -> tuple[list[str], list[str], list[str]]:
+    """Tenant-admin input -> (accepted, refused as personal details, refused as not a known work attribute)."""
     if not isinstance(cols, list):
-        return [], []
+        return [], [], []
     ok: list[str] = []
-    refused: list[str] = []
+    personal: list[str] = []
+    unknown: list[str] = []
     seen: set[str] = set()
     for c in cols:
         name = str(c or "").strip()[:200]
@@ -109,8 +116,13 @@ def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
         if not k or k in seen:
             continue
         seen.add(k)
-        (refused if is_pii_column(name) else ok).append(name)   # words of the header as typed (RA6-4)
-    return ok, refused
+        if is_pii_column(name):                    # words of the header as typed (RA6-4)
+            personal.append(name)
+        elif not admin_column_allowed(name):
+            unknown.append(name)
+        else:
+            ok.append(name)
+    return ok, personal, unknown
 
 
 def tenant_visible_columns(db: Any) -> frozenset[str]:
@@ -154,7 +166,16 @@ SENSITIVE_PARTS = ("payroll", "personnel", "login", "username", "userid", "natio
 SENSITIVE_WORDS = {"upn", "sam", "ssn", "nino", "nin", "dob", "age", "gender", "sex", "race", "religion", "ethnicity",
                    "pay", "wage", "wages", "bonus", "salary", "visa", "bank", "iban", "tel", "ext", "extension", "phone",
                    "mobile", "email", "mail", "boss", "manager", "mgr", "supervisor", "brid", "union", "dbs", "sick",
-                   "health", "medical", "vehicle", "windows", "nationality", "birthday"}
+                   "health", "medical", "vehicle", "windows", "nationality", "birthday",
+                   # round 8 (RA8-4): contact-centre agent words, identity / telephony platforms,
+                   # national ids, home address, family, age, health and access cards
+                   "advisor", "adviser", "advisors", "rep", "csr", "operator", "okta", "aad", "azure", "slack",
+                   "salesforce", "five9", "talkdesk", "zendesk", "workstation", "initials", "maiden", "middle",
+                   "family", "surname", "social", "sin", "aadhaar", "pan", "uan", "pf", "cpf", "dni", "nif", "pesel",
+                   "nric", "tfn", "bsn", "tax", "zip", "postal", "street", "house", "town", "nok", "kin", "spouse",
+                   "partner", "dependant", "dependants", "dependent", "dependents", "guardian", "children", "carer",
+                   "card", "badge", "old", "fit", "principal", "coach", "buddy", "mentor", "trainer", "alias",
+                   "handle", "nick", "callsign", "payslip"}
 ACCOUNT_WORDS = {"domain", "ad", "network", "windows", "genesys", "avaya", "login", "user", "system", "dialler", "dialer"}
 
 
@@ -217,6 +238,45 @@ def _word_pii(key: Any) -> bool:
     if words and words[-1] in ID_SUFFIXES and (set(words[:-1]) & PERSON_WORDS or len(words) == 1):
         return True
     return k in {"employeeno", "employeenumber", "empno", "staffno", "staffnumber", "agentno", "payrollno"}
+
+
+# Review RA8-4: the columns a tenant admin adds for viewers are judged by an ALLOW-LIST
+# of work-attribute words, like the built-in fields, instead of only a growing list of
+# personal words (RA5-2 -> RA6-4 -> RA7-1 each found new person words). A column is
+# accepted only if every word of its header is in this vocabulary (or a number) AND
+# is_pii_column does not refuse it. Unusual non-personal headers ("Floor Plan") are
+# refused until their words are added here; planners still see them.
+VIEWER_COLUMN_WORDS = frozenset({
+    # organisation and work entities
+    "site", "shift", "skill", "skills", "skillset", "team", "queue", "class", "cost", "centre", "center", "cc",
+    "campaign", "position", "org", "organisation", "organization", "unit", "requisition", "req", "job", "grade",
+    "location", "region", "area", "zone", "country", "city", "state", "language", "languages", "lob", "channel",
+    "program", "programme", "project", "wave", "batch", "cohort", "vendor", "agency", "contract", "department",
+    "dept", "function", "product", "brand", "segment", "journey", "division", "pod", "squad", "tier", "group",
+    "desk", "client", "line", "business", "media", "licence", "license", "seat", "rota", "pattern", "floor",
+    "building", "bay", "hub", "grid", "service", "escalation", "routing", "profile", "account", "portfolio", "market",
+    "sub", "role", "level", "band", "category", "type", "kind", "mode", "model", "format",
+    # work attributes and periods
+    "name", "code", "id", "no", "number", "ref", "status", "flag", "indicator", "months", "weeks", "days", "hours",
+    "start", "end", "month", "week", "day", "date", "year", "quarter", "tenure", "proficiency", "training", "nesting",
+    "break", "breaks", "lunch", "ratio", "target", "capacity", "count", "headcount", "fte", "percent",
+    "pct", "rate", "split", "mix", "priority", "sla", "handling", "contact", "contacts", "work", "working", "worker",
+    "from", "home", "remote", "hybrid", "office", "onsite", "offshore", "nearshore", "lead", "time", "notice",
+    "period", "payments", "inbound", "outbound", "voice", "chat", "back", "front", "text", "review",
+    "next", "last", "current", "previous", "planned", "actual", "forecast", "budget", "set", "pref",
+    "preference", "eligible", "eligibility", "certified", "certification", "accreditation",
+    "of", "and", "or", "the", "in", "per", "to", "by", "s",
+})
+
+
+def admin_column_allowed(key: Any) -> bool:
+    """May a tenant admin make this column visible to viewers? The ONE rule used when the
+    list is saved (sort_extra_columns) and when rows are read (is_visible_column)."""
+    words = _words(key)
+    # "#" reads as "number" ("Desk #" like "Desk No"); a person's number ("Emp #") is refused by
+    # is_pii_column, and a header needs at least one real word.
+    named = [w for w in words if w != "#"]
+    return bool(named) and not is_pii_column(key) and all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in named)
 
 
 class Access:
