@@ -38,7 +38,7 @@ def test_small_queue_is_recalculated_and_matches_the_risk_band():
     inp = voice(20)
     res = planning.plan_coverage(inp, 0.2, 4000, 1)
     assert res["requirement_model"] == "recalculated"
-    assert res["coverage_prob"] == 0.0 or res["supply"] == 0.0             # no roster: never covered
+    assert res["supply"] == 0.0 and res["coverage_prob"] == 0.0            # no roster: never covered
     m90 = planning.demand_multiplier(0.9, 0.2)
     band_p90 = row(compute(inp, "week", whatif={"vol_delta": (m90 - 1) * 100}), "upper", M)[iso(W0)]
     assert res["required_p90"] == pytest.approx(band_p90, abs=1.0)      # within one agent step
