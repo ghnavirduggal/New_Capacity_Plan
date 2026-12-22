@@ -422,8 +422,12 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     ag_opt = _option("agency", "Agency / outsourced", ag_cost, ag_cov, gap,
                      {"hours": r(sum(ag_cov[w] * ah(w) for w in future), 1), "hourly_rate": r(rt[future[0]].agency_hourly, 2),
                       "lead_weeks": rt[future[0]].agency_lead_weeks})
+    # A tenant (or site) that uses no third-party staff sets no agency rate: agency is then not
+    # offered at all, rather than shown as an option that is never available. A rate set for
+    # some weeks only keeps the option, marked unavailable, so the missing weeks are visible.
+    agency_offered = any(rt[w].agency_hourly is not None for w in future)
     if not ag_ok:
-        ag_opt.update({"available": False, "reason": "No agency rate is set (Settings › Cost)."})
+        ag_opt.update({"available": False, "reason": "No agency rate is set for every short week (Settings › Cost)."})
 
     # (d) blend: hire if it is cheaper per FTE-week covered than the cheapest stop-gap,
     # then fill what is left each week with the cheaper of overtime (to its cap) and agency.
@@ -438,7 +442,7 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     if unmet_penalty is not None and hire_fw > 0 and hire_cost / hire_fw > unmet_penalty:
         use_hire = False
     parts = {"hiring": {"fte_weeks": 0.0, "cost": 0.0}, "overtime": {"fte_weeks": 0.0, "cost": 0.0},
-             "agency": {"fte_weeks": 0.0, "cost": 0.0}}
+             **({"agency": {"fte_weeks": 0.0, "cost": 0.0}} if agency_offered else {})}
     blend_cov = {w: 0.0 for w in future}
     if use_hire:
         parts["hiring"] = {"fte_weeks": hire_fw, "cost": hire_cost}
@@ -466,14 +470,15 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
                         {"parts": {k: {"fte_weeks": r(v["fte_weeks"], 2), "cost": r(v["cost"], 2)} for k, v in parts.items()},
                          "uses_hiring": use_hire,
                          "note": ("Hires where that is cheaper per FTE-week than the cheapest stop-gap, then fills each week "
-                                  "with the cheaper of overtime (up to its cap) and agency.")})
-    options = [hire_opt, ot_opt, ag_opt, blend_opt]
+                                  + ("with the cheaper of overtime (up to its cap) and agency." if agency_offered
+                                     else "with overtime (up to its cap)."))})
+    options = [hire_opt, ot_opt, *([ag_opt] if agency_offered else []), blend_opt]
     fx = cfg.fx(cur)
     for o in options:
         o["cost_reporting"] = r(o["cost"] * fx, 2) if fx is not None and o["cost"] is not None else None
     avail = [o for o in options if o.get("available", True) and o["fte_weeks_covered"] > 0]
     cheapest = min(avail, key=lambda o: o["cost"] / o["fte_weeks_covered"])["key"] if avail else None
-    return {**base, "status": "ok", "options": options, "cheapest_per_fte_week": cheapest}
+    return {**base, "status": "ok", "options": options, "cheapest_per_fte_week": cheapest, "agency_offered": agency_offered}
 
 
 def _option(key: str, label: str, cost: float, covered: dict[str, float], gap: dict[str, float], detail: dict) -> dict:

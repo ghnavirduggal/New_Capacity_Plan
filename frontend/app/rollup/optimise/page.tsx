@@ -48,6 +48,8 @@ type Result = {
   };
   plans: PlanOut[];
   loans: Array<{ from: string; to: string; fte_weeks_lent: number; effective_fte_weeks: number; peak_fte: number; weeks: Array<{ week: string }> }>;
+  /** False when no plan has an agency rate (a captive operation): agency is left out of the page. */
+  agency_offered?: boolean;
   unmet: Array<{ plan: string; from_week: string; to_week: string; weeks: string[]; fte_weeks: number; peak_fte: number; binding: string[] }>;
   comparison: {
     plan_by_plan_cost: number | null; plan_by_plan_uncovered_fte_weeks: number | null; optimiser_cost: number;
@@ -180,6 +182,9 @@ function OptimiseView() {
   }, [ba, sba, channel, site, coverage, levers, unmetMode, penalty, crossSite, loanCost, setLoading]);
 
   const cur = result?.currency || "GBP";
+  // No agency rate on any plan (a captive operation): agency is not a lever at all.
+  const agency = result?.agency_offered !== false;
+  const levs = LEVERS.filter((l) => agency || l.key !== "agency");
   const money = (v: number | null | undefined) => fmtMoney(v, cur);
   const s = result?.summary;
   const cmp = result?.comparison;
@@ -316,7 +321,7 @@ function OptimiseView() {
           <div className="opt-filters" style={{ marginTop: 12 }}>
             <div role="group" aria-label="Levers the optimiser may use" className="hub-chips">
               <span className="forecast-muted" style={{ fontSize: 13 }}>Levers:</span>
-              {LEVERS.map((l) => (
+              {levs.map((l) => (
                 <button key={l.key} type="button" className="hub-chip" aria-pressed={levers[l.key]}
                   onClick={() => setLevers({ ...levers, [l.key]: !levers[l.key] })}>
                   {levers[l.key] ? "✓ " : ""}{l.label}
@@ -382,7 +387,7 @@ function OptimiseView() {
                 <div className={`rollup-tile ${s.unmet_fte_weeks > 0 ? "neg" : ""}`}><span>Unmet FTE-weeks</span><strong>{num(s.unmet_fte_weeks)}</strong></div>
                 <div className="rollup-tile"><span>New starters (classes)</span><strong>{s.starters} ({s.classes})</strong></div>
                 <div className="rollup-tile"><span>Overtime hours</span><strong>{num(s.overtime_hours, 0)}</strong></div>
-                <div className="rollup-tile"><span>Agency FTE-weeks</span><strong>{num(s.agency_fte_weeks)}</strong></div>
+                {agency ? <div className="rollup-tile"><span>Agency FTE-weeks</span><strong>{num(s.agency_fte_weeks)}</strong></div> : null}
                 <div className="rollup-tile"><span>FTE-weeks lent</span><strong>{num(s.lent_fte_weeks)}</strong></div>
               </div>
               <p className="forecast-muted" style={{ fontSize: 13, margin: "10px 0 0" }}>
@@ -421,10 +426,10 @@ function OptimiseView() {
               <BarChart
                 height={240}
                 data={{
-                  labels: LEVERS.map((l) => l.label),
+                  labels: levs.map((l) => l.label),
                   series: [
-                    { name: "Optimiser", values: LEVERS.map((l) => s.cost_by_lever[l.key] ?? 0) },
-                    { name: "Plan by plan", values: LEVERS.map((l) => baseParts[l.key] ?? 0) }
+                    { name: "Optimiser", values: levs.map((l) => s.cost_by_lever[l.key] ?? 0) },
+                    { name: "Plan by plan", values: levs.map((l) => baseParts[l.key] ?? 0) }
                   ]
                 }}
                 valueFormatter={(v) => money(v)}
@@ -434,7 +439,7 @@ function OptimiseView() {
                   <caption className="sr-only">Cost and FTE-weeks covered by lever</caption>
                   <thead><tr><th>Lever</th><th>Optimiser cost</th><th>FTE-weeks covered</th><th>Plan-by-plan cost</th></tr></thead>
                   <tbody>
-                    {LEVERS.map((l) => (
+                    {levs.map((l) => (
                       <tr key={l.key}>
                         <td>{l.label}{levers[l.key] ? "" : " (off)"}</td>
                         <td>{money(s.cost_by_lever[l.key])}</td>
@@ -480,7 +485,7 @@ function OptimiseView() {
                   <thead>
                     <tr>
                       <th>Plan</th><th>Status</th><th>Gap FTE-wks</th><th>Classes to start</th><th>Overtime h</th>
-                      <th>Agency FTE-wks</th><th>Borrowed / lent</th><th>Unmet FTE-wks</th><th>Cost</th>
+                      {agency ? <th>Agency FTE-wks</th> : null}<th>Borrowed / lent</th><th>Unmet FTE-wks</th><th>Cost</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -498,7 +503,7 @@ function OptimiseView() {
                           )) : "—"}
                         </td>
                         <td>{num(p.overtime_hours, 0)}</td>
-                        <td>{num(p.agency_fte_weeks)}</td>
+                        {agency ? <td>{num(p.agency_fte_weeks)}</td> : null}
                         <td>{num(p.borrowed_fte_weeks)} / {num(p.lent_fte_weeks)}</td>
                         <td className={p.unmet_fte_weeks > 0 ? "cell-neg" : ""}>{num(p.unmet_fte_weeks)}</td>
                         <td>{money(p.total_cost)}</td>
@@ -512,12 +517,12 @@ function OptimiseView() {
                   <summary>Week by week: {p.plan_name}</summary>
                   <div className="table-wrap">
                     <table className="table rollup-table">
-                      <thead><tr><th>Week</th><th>Gap FTE</th><th>Hires</th><th>Overtime h</th><th>Agency FTE</th><th>Borrowed</th><th>Lent</th><th>Unmet</th></tr></thead>
+                      <thead><tr><th>Week</th><th>Gap FTE</th><th>Hires</th><th>Overtime h</th>{agency ? <th>Agency FTE</th> : null}<th>Borrowed</th><th>Lent</th><th>Unmet</th></tr></thead>
                       <tbody>
                         {p.weeks.map((w) => (
                           <tr key={w.week}>
                             <td>{fmtWeek(w.week)}</td><td>{num(w.gap_fte, 2)}</td><td>{num(w.hires_fte, 2)}</td><td>{num(w.overtime_hours, 1)}</td>
-                            <td>{num(w.agency_fte, 2)}</td><td>{num(w.borrowed_fte, 2)}</td><td>{num(w.lent_fte, 2)}</td>
+                            {agency ? <td>{num(w.agency_fte, 2)}</td> : null}<td>{num(w.borrowed_fte, 2)}</td><td>{num(w.lent_fte, 2)}</td>
                             <td className={w.unmet_fte > 0.01 ? "cell-neg" : ""}>{num(w.unmet_fte, 2)}</td>
                           </tr>
                         ))}

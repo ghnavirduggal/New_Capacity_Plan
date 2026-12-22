@@ -37,6 +37,8 @@ type GapResult = {
   weeks_short?: number;
   options?: GapOption[];
   cheapest_per_fte_week?: string | null;
+  /** False when no agency rate is set (a captive operation): agency is not offered. */
+  agency_offered?: boolean;
   training_weeks?: number;
   nesting_weeks?: number;
 };
@@ -92,7 +94,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
   return (
     <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
-          <h3 id="gap-title">Close the gap: hiring vs overtime vs agency</h3>
+          <h3 id="gap-title">Close the gap: hiring vs overtime{res?.agency_offered ? " vs agency" : ""}</h3>
           <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />

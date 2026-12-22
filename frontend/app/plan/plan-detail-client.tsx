@@ -3942,7 +3942,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 {viewLevel === "plan" && !isRollup && planCost?.configured && planId ? (
                   <>
                     {" · "}
-                    <button type="button" className="link-button" onClick={() => setGapOpen(true)}>Close the gap: hiring vs overtime vs agency</button>
+                    <button type="button" className="link-button" onClick={() => setGapOpen(true)}>Close the gap</button>
                   </>
                 ) : null}
               </p>
