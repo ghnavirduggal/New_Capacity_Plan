@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 from collections import defaultdict
+from itertools import islice
 from typing import Any
 
 from fastapi import HTTPException
@@ -548,19 +549,33 @@ def roster_template(start: dt.date, end: dt.date, sample: bool) -> list[dict]:
     return [r1, r2]
 
 
-def roster_wide_to_long(rows: list[dict]) -> list[dict]:
-    out = []
+def roster_wide_to_long(rows: list[dict], limit: int | None = None) -> list[dict]:
+    """The long form (one row per person per dated column) of a wide roster. Each distinct
+    header is read as a date once, not once per cell (RA9-7: 73 us per non-date column, for
+    every row). ``limit`` stops building after that many rows (a preview)."""
+    return list(islice(_roster_long_iter(rows), limit)) if limit is not None else list(_roster_long_iter(rows))
+
+
+def roster_long_count(rows: list[dict]) -> int:
+    """How many long rows a wide roster makes, without building them."""
+    return sum(1 for _ in _roster_long_iter(rows))
+
+
+def _roster_long_iter(rows: list[dict]):
+    dates: dict[str, str | None] = {}
     for row in rows:
         ids = {c: row.get(c, "") for c in ROSTER_ID_COLS if c in row}
         for k, v in row.items():
             if k in ROSTER_ID_COLS:
                 continue
-            d = to_date(k)
+            if k not in dates:
+                d = to_date(k) if any(ch.isdigit() for ch in str(k)) else None
+                dates[k] = d.isoformat() if d else None
+            day = dates[k]
             entry = str(v or "").strip()
-            if d is None or not entry:
+            if day is None or not entry:
                 continue
-            out.append({**ids, "date": d.isoformat(), "entry": entry, "is_leave": entry.lower() in LEAVE})
-    return out
+            yield {**ids, "date": day, "entry": entry, "is_leave": entry.lower() in LEAVE}
 
 
 # ---------------------------------------------------------------------------
