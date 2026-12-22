@@ -41,7 +41,7 @@ async function supplyDemand(page, path) {
   });
   if (info.n < 2) return;
   const box = await plot.boundingBox();
-  if (!box) { problems.push(`${path}: the chart has no size on screen`); return true; }
+  if (!box) { problems.push(`${path}: the chart has no size on screen`); return false; }
   const scale = box.width / info.width;                     // screen px per chart px (the zoom)
   const plotW = info.width - PAD_LEFT - PAD_RIGHT;
   const step = (plotW / (info.n - 1)) * scale;
@@ -99,7 +99,7 @@ async function visit(path, fn) {
     return await fn(page, path);
   } catch (e) {
     problems.push(`${path}: ${e.message.split("\n")[0]}`);
-    return true;
+    return false;   // recorded; try the next plan
   } finally {
     await page.close();
   }
