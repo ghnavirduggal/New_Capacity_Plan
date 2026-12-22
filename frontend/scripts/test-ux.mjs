@@ -707,3 +707,14 @@ test("A plan the caller cannot change is read-only (RC11-3)", () => {
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
   assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 3, "New plan buttons need planner rights");
 });
+
+test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isLocked=\{isLocked\} \/>/);
+  for (const h of ["handleApplyWhatIf = async () => {", "handleClearWhatIf = async () => {", "handleApplyScenario = async (scenario: SavedScenario) => {"]) {
+    const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
+    assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);
+  }
+  assert.match(src, /setConflictAsk\(\(prev\) => \{ prev\?\.answer\(false\); return \{ message, answer \}; \}\)/);
+  assert.match(src, /useEffect\(\(\) => \(\) => conflictAskRef\.current\?\.answer\(false\), \[\]\)/);
+});

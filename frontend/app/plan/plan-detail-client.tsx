@@ -1914,8 +1914,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
    * question opens on Cancel: Enter in the browser's confirm discarded the planner's changes
    * (RC11-9). */
   const [conflictAsk, setConflictAsk] = useState<{ message: string; answer: (yes: boolean) => void } | null>(null);
+  // Leaving the page with the question open settles it as "keep mine", so the save never hangs.
+  const conflictAskRef = useRef(conflictAsk);
+  conflictAskRef.current = conflictAsk;
+  useEffect(() => () => conflictAskRef.current?.answer(false), []);
   const resolveRosterConflict = useCallback(async (message: string) => {
-    const reload = await new Promise<boolean>((answer) => setConflictAsk({ message, answer }));
+    // A second conflict while the dialog is open settles the first as "keep mine" (review on #125).
+    const reload = await new Promise<boolean>((answer) => setConflictAsk((prev) => { prev?.answer(false); return { message, answer }; }));
     setConflictAsk(null);
     if (!reload || !planId) {
       notify("warning", "Roster not saved: it was changed by someone else. Reload the plan to see their changes.");
@@ -2414,8 +2419,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleApplyWhatIf = async () => {
-    if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", lockedReason);
+    // A what-if is a personal view, open to read-only users too; only History is locked (review on #125).
+    if (!planId || isRollup || isHistory) {
+      if (isHistory) notify("warning", lockedReason);
       return;
     }
     setLoading(true);
@@ -2436,8 +2442,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleClearWhatIf = async () => {
-    if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", lockedReason);
+    // A what-if is a personal view, open to read-only users too; only History is locked (review on #125).
+    if (!planId || isRollup || isHistory) {
+      if (isHistory) notify("warning", lockedReason);
       return;
     }
     setLoading(true);
@@ -2553,8 +2560,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleApplyScenario = async (scenario: SavedScenario) => {
-    if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", lockedReason);
+    // A what-if is a personal view, open to read-only users too; only History is locked (review on #125).
+    if (!planId || isRollup || isHistory) {
+      if (isHistory) notify("warning", lockedReason);
       return;
     }
     setScenarioBusy(true);
@@ -4079,7 +4087,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div>
           ) : activeConfig.key === "drift" && planId && !isRollup ? (
-            <BaselinesDriftPanel planId={planId} isLocked={isHistory} />
+            <BaselinesDriftPanel planId={planId} isLocked={isLocked} />
           ) : activeConfig.key === "history" && planId && !isRollup ? (
             <HistoryPanel planId={planId} />
           ) : isRollup ? (
