@@ -566,10 +566,11 @@ def get_roster(db: Db = Depends(get_db, scope="function")) -> dict:
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long"))
+    # The cap holds whether the long form is sent or built here (review on #108).
+    if len(long) > MAX_ROSTER_LONG_ROWS or (not long and domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS):
+        raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
+                                 "Split it by site or business area and upload each part.")
     if not long:
-        if domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
-            raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
-                                     "Split it by site or business area and upload each part.")
         long = domain.roster_wide_to_long(wide)
     _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
     if wide:

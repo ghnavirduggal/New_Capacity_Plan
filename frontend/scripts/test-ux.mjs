@@ -431,11 +431,14 @@ test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formul
   const { csvField, toCsv } = await import("../lib/csv.ts");
   for (const v of ["Retail;=1+1", "Retail\t=1+1", "Retail|=1+1", "a; +SUM(A1)"]) {
     const f = csvField(v);
-    assert.ok(f.startsWith("\"'"), `${JSON.stringify(v)} -> ${f}`);       // quoted and neutralised
+    assert.ok(f.startsWith("\""), `${JSON.stringify(v)} -> ${f}`);                // quoted
+    // Split on any separator, ignoring quotes: no piece starts a formula.
+    for (const piece of f.replace(/^"|"$/g, "").split(/[;\t|]/)) assert.ok(!/^\s*[=+\-@]/.test(piece), `${v}: ${piece}`);
   }
   assert.equal(csvField("Retail;Cards"), "\"Retail;Cards\"");
   assert.equal(csvField("12.5"), "12.5");
-  assert.equal(toCsv([{ n: "x;=1" }]).split("\n")[1], "\"'x;=1\"");
+  assert.equal(csvField("=1+1"), "'=1+1");
+  assert.equal(toCsv([{ n: "x;=1" }]).split("\n")[1], "\"x;'=1\"");
   // One rule: no page builds CSV lines itself.
   const own = sources(join(FRONT, "app")).filter((p) => /text\/csv/.test(readFileSync(p, "utf8")) && /\.join\(","\)/.test(readFileSync(p, "utf8"))
     && !/csvField/.test(readFileSync(p, "utf8")));

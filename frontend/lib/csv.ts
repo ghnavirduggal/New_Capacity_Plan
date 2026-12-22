@@ -6,11 +6,13 @@
  * CR) is prefixed with a single quote, unless it is a plain number.
  */
 export function neutralizeCsv(value: string): string {
-  if (/^(?:[\t\r\n]|\s*[=+\-@])/.test(value) && !/^-?\d+(\.\d+)?(e-?\d+)?$/i.test(value)) return `'${value}`;
+  let out = value;
   // A reader whose list separator is ";" (continental Excel), tab or "|" and that ignores quotes
-  // starts a new cell there: "Retail;=1+1" would become a live formula (RA9-6).
-  if (/[;\t|]\s*[=+\-@]/.test(value)) return `'${value}`;
-  return value;
+  // starts a new cell there: "Retail;=1+1" would become a live formula (RA9-6). Each trigger
+  // after a separator gets its own quote (review on #108), so every piece is inert.
+  out = out.replace(/([;\t|])(\s*)([=+\-@])/g, "$1$2'$3");
+  if (/^(?:[\t\r\n]|\s*[=+\-@])/.test(out) && !/^-?\d+(\.\d+)?(e-?\d+)?$/i.test(out)) return `'${out}`;
+  return out;
 }
 
 /**

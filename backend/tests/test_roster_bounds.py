@@ -71,3 +71,16 @@ def test_export_stringifies_legacy_nested_cells():
     from app.routers.planning import _safe_cell
     assert _safe_cell(["x", 1]) == '["x", 1]'
     assert _safe_cell({"a": "=1+1"}) == '{"a": "=1+1"}'
+
+
+def test_roster_save_caps_a_supplied_long_form(client, monkeypatch):  # noqa: F811
+    """Review on #108: a long array sent directly skipped the cap."""
+    monkeypatch.setattr(data, "MAX_ROSTER_LONG_ROWS", 5)
+    long = [{"BRID": f"P{i}", "date": "2027-01-01", "entry": "Shift"} for i in range(6)]
+    r = client.post("/api/forecast/roster", headers=ERIN, json={"wide": _wide(1, 1), "long": long})
+    assert r.status_code == 413
+
+
+def test_roster_long_count_matches_the_expansion():
+    rows = _wide(7, 4) + [{"BRID": "X", "Notes": "a", "2027-01-01": ""}]
+    assert domain.roster_long_count(rows) == len(domain.roster_wide_to_long(rows)) == 28

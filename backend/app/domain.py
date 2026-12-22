@@ -557,8 +557,18 @@ def roster_wide_to_long(rows: list[dict], limit: int | None = None) -> list[dict
 
 
 def roster_long_count(rows: list[dict]) -> int:
-    """How many long rows a wide roster makes, without building them."""
-    return sum(1 for _ in _roster_long_iter(rows))
+    """How many long rows a wide roster makes, without building them (no row dicts)."""
+    dates: dict[str, bool] = {}
+    n = 0
+    for row in rows:
+        for k, v in row.items():
+            if k in ROSTER_ID_COLS:
+                continue
+            if k not in dates:
+                dates[k] = any(ch.isdigit() for ch in str(k)) and to_date(k) is not None
+            if dates[k] and str(v or "").strip():
+                n += 1
+    return n
 
 
 def _roster_long_iter(rows: list[dict]):

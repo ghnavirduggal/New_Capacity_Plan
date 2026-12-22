@@ -404,7 +404,10 @@ def test_push_accepts_large_csv(env):
     assert len(csv) > 3 * 1024 * 1024
     r = env.c.post("/api/feeds/push/fte_demand?business_area=Retail&sub_business_area=Cards&channel=Voice&format=csv",
                    headers={"X-API-Key": secret, "Content-Type": "text/csv"}, content=csv)
-    assert r.status_code != 413, r.text
+    # The push handler read every row (its run report), so the body was not refused for size;
+    # the padding rows repeat, so data quality then blocks them (422), as for any upload.
+    body = r.json()
+    assert r.status_code in (200, 422) and body.get("rows_in") == 100_000 and body.get("run_id"), r.text[:300]
 
 
 def test_body_limit_413_is_json(env):
