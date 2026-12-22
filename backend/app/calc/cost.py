@@ -309,7 +309,9 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     budget = {p: (cs.budget_fte[p] * rate_sum[p]) if p in cs.budget_fte else None for p in ids}
     # Actual cost is a flow to date (RB10-2): the period in progress counts only the days up to
     # today, so day, week and month totals agree; its budget side is taken over the same days.
-    actual = {p: (cs.actual_fte[p] * rate_to_date[p]) if cs.actual_fte.get(p) is not None else None for p in ids}
+    # A period with no day up to today has no actual cost yet: blank, not 0 (review on #118).
+    actual = {p: (cs.actual_fte[p] * rate_to_date[p]) if cs.actual_fte.get(p) is not None and rate_to_date[p] > 0 else None
+              for p in ids}
     var = {p: (actual[p] - cs.budget_fte[p] * rate_to_date[p]) if actual[p] is not None and p in cs.budget_fte else None
            for p in ids}
     data = {"Supply Cost": only(supply_c), "Overtime Cost": only(ot_c), "Hiring Cost": only(hire_c), "Total Cost": only(total),

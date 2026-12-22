@@ -408,3 +408,17 @@ def test_actual_cost_is_a_flow_to_date(monkeypatch):
     for grain in totals:
         assert totals[grain][0] == pytest.approx(3000, abs=0.5), (grain, totals)
         assert totals[grain][1] == pytest.approx(3000 - 3600, abs=0.5), (grain, totals)
+
+
+def test_a_period_after_today_has_no_actual_cost():
+    """Review on #118: a period with no day up to today read Actual Cost 0, not blank."""
+    from app.calc.cost import CostSeries, plan_cost
+    days = [W0 + dt.timedelta(days=i) for i in range(14)]
+    ids = [iso(W0), iso(W1)]
+    cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, ft_hours=40,
+                    production={d: 10.0 for d in days}, trainees={}, hires={}, ot_hours={}, required={p: 10.0 for p in ids},
+                    supply={p: 10.0 for p in ids}, budget_fte={p: 12.0 for p in ids}, actual_fte={p: 10.0 for p in ids},
+                    today=W0 + dt.timedelta(days=2))
+    rows = {r["metric"]: r for r in plan_cost(cfg(**RATES), cs)["rows"]}
+    assert rows["Actual Cost"][iso(W0)] == pytest.approx(3000) and rows["Actual Cost"][iso(W1)] is None
+    assert rows["Actual vs Budget Cost"][iso(W1)] is None

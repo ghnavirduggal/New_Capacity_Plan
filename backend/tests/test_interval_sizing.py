@@ -233,3 +233,15 @@ def test_sparse_day_keeps_the_files_spacing():
     written, _w = day_req(full + sparse + zeros)
     assert left_out == pytest.approx(written, abs=0.01)
     assert not any("every 30 minutes" in w for w in warnings)
+
+
+def test_odd_day_in_a_file_with_a_length_is_still_reported():
+    """Review on #118: a 20-minute day inside a 15-minute file took the file's length silently."""
+    day0 = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6, "aht_sec": 300,
+             "_grain": "interval"} for m in range(8 * 60, 18 * 60, 15)]
+    day1 = [{"date": (MON + dt.timedelta(days=1)).isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6,
+             "aht_sec": 300, "_grain": "interval"} for m in range(8 * 60, 18 * 60, 20)]
+    res = compute(PlanInputs(plan=_plan("Voice"), settings_for=lambda d: {"shrinkage_pct": 0.3, "interval_minutes": 30},
+                             timeseries={"voice_forecast": day0 + day1}))
+    assert any("every 20 minutes" in w and "file's own length (15 minutes)" in w for w in res["meta"]["warnings"])
+

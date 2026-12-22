@@ -1068,10 +1068,13 @@ def interval_spacing(rows: list[tuple], odd: dict[dt.date, int] | None = None) -
         gap = dominant_gap([mins])
         if gap in INTERVAL_LENGTHS:
             out[d] = min(gap, file_gap) if file_gap else gap
-        elif file_gap:
-            out[d] = file_gap
-        elif gap is not None and odd is not None:
+            continue
+        # A day spaced at a length the plan does not take (20, 45 minutes) is still reported
+        # (review on #118), and sized at the file's length when there is one.
+        if gap is not None and odd is not None:
             odd[d] = gap
+        if file_gap:
+            out[d] = file_gap
     return out
 
 
@@ -1090,8 +1093,11 @@ def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, in
     when it is a length the engine does not take (RB9-3: 20-minute rows were sized silently)."""
     if odd:
         setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
+        file_len = sorted({spacing[d] for d in odd if d in spacing})
+        used = (f"the file's own length ({file_len[0]} minutes) was used for those days" if file_len
+                else f"Settings ({setting}) were used for those days")
         msg = (f"{channel} interval rows are every {', '.join(map(str, sorted(set(odd.values()))))} minutes, which is not "
-               f"an interval length the plan takes (5, 10, 15, 30 or 60); Settings ({setting}) were used for those days.")
+               f"an interval length the plan takes (5, 10, 15, 30 or 60); {used}.")
         if msg not in dem.warnings:
             dem.warnings.append(msg)
     if not spacing:
