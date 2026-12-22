@@ -44,6 +44,14 @@ def to_date(value: Any) -> dt.date | None:
     return None
 
 
+def pct_float(value: Any) -> float | None:
+    """A column measured in whole percent (attrition_pct, ooo_pct, ...): "26%" and 26 are both
+    26 (RB10-6). to_float reads "26%" as the fraction 0.26, which these columns would take as
+    0.26 % (a weekly attrition of 26 % became almost none, adding phantom supply)."""
+    f = to_float(value)
+    return f * 100 if f is not None and isinstance(value, str) and value.strip().endswith("%") else f
+
+
 def to_float(value: Any, default: float | None = None) -> float | None:
     """A stored or internal number. Text is read with a decimal point; thousands commas only
     where they cannot be a decimal comma ("1,250", "1,25,000"). A decimal-comma value ("12,5",

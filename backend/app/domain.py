@@ -20,6 +20,7 @@ from .calc.util import (
     canon_channel,
     detect_grain,
     monday,
+    pct_float,
     pick,
     to_date,
     to_float,
@@ -388,9 +389,9 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
             "ooo_hours": to_float(pick(row, "ooo_hours", "ooo hours")),
             "ino_hours": to_float(pick(row, "ino_hours", "in office hours", "in_office_hours")),
             "base_hours": to_float(pick(row, "base_hours", "base hours")),
-            "ooo_pct": to_float(pick(row, "ooo_pct", "ooo %", "ooo shrinkage %")),
-            "ino_pct": to_float(pick(row, "ino_pct", "ino %", "in-office shrinkage %")),
-            "overall_pct": to_float(pick(row, "overall_pct", "overall %", "overall shrinkage %")),
+            "ooo_pct": pct_float(pick(row, "ooo_pct", "ooo %", "ooo shrinkage %")),
+            "ino_pct": pct_float(pick(row, "ino_pct", "ino %", "in-office shrinkage %")),
+            "overall_pct": pct_float(pick(row, "overall_pct", "overall %", "overall shrinkage %")),
         }
         base = rec["base_hours"]
         if rec["ooo_pct"] is None and base and rec["ooo_hours"] is not None:
@@ -491,7 +492,7 @@ def normalize_attrition_weekly(rows: list[dict]) -> list[dict]:
             "program": str(pick(row, "program", "business area") or "All"),
             "leavers_fte": to_float(pick(row, "leavers_fte", "leavers")),
             "avg_active_fte": to_float(pick(row, "avg_active_fte", "active_fte", "headcount")),
-            "attrition_pct": to_float(pick(row, "attrition_pct", "attrition %", "attrition")),
+            "attrition_pct": pct_float(pick(row, "attrition_pct", "attrition %", "attrition")),
         })
     return out
 

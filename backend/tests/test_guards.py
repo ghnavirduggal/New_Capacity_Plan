@@ -257,3 +257,11 @@ def test_image_python_is_the_tested_python():
     image = set(re.findall(r"FROM python:(\d+\.\d+)", (root / "backend/Dockerfile").read_text()))
     ci = set(re.findall(r'python-version:\s*"(\d+\.\d+)"', (root / ".github/workflows/ci.yml").read_text()))
     assert image and image == ci, (image, ci)
+
+
+def test_whole_percent_upload_columns_use_pct_float():
+    """RB10-6: a whole-percent upload column read with to_float takes "26%" as 0.26 %."""
+    text = (APP / "domain.py").read_text() if "APP" in globals() else (Path(__file__).resolve().parents[1] / "app" / "domain.py").read_text()
+    bad = re.findall(r'"(\w+_pct)": to_float\(', text)
+    # The FTE-demand shrinkage column is a fraction or a percent (> 1 is divided by 100), so "12%" -> 0.12 is right.
+    assert set(bad) <= {"shrinkage_pct"}, bad
