@@ -85,7 +85,7 @@ def test_contact_means_words_never_last():
     """RA10-1: no allowed word turns a means of contact into a visible column."""
     from app.access import VIEWER_COLUMN_WORDS, admin_column_allowed
     for w in sorted(VIEWER_COLUMN_WORDS):
-        for tail in ("Contact", "Contacts", "Account"):
+        for tail in ("Contact", "Contacts", "Account", "Contact 2", "Account 01"):
             assert not admin_column_allowed(f"{w} {tail}"), f"{w} {tail}"
         if w not in {"service", "product"}:
             assert not admin_column_allowed(f"{w} Line"), f"{w} Line"

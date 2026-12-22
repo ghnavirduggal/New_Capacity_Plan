@@ -290,7 +290,9 @@ def admin_column_allowed(key: Any) -> bool:
     # A header that ENDS in a means-of-contact word names a phone, e-mail or account
     # ("Home Contact", "Work Line", "Account"), RA10-1. Not last, the word is a work attribute
     # ("Contact Type", "Line of Business"); "Service Line" and "Product Line" are work streams.
-    last, prev = named[-1], (named[-2] if len(named) > 1 else None)
+    # Digits are skipped: "Home Contact 2" is still a contact (review on #112).
+    core = [w for w in named if not w.isdigit()]
+    last, prev = (core[-1] if core else None), (core[-2] if len(core) > 1 else None)
     if last in CONTACT_TAILS and not (last in {"line", "lines"} and prev in LINE_OK_AFTER):
         return False
     return True
