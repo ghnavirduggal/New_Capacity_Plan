@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import random
+import re
 import statistics
 import uuid
 from typing import Any
@@ -36,7 +37,7 @@ from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import AmbiguousNumber, monday, parse_user_number, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -249,6 +250,27 @@ def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
     )
 
 
+KNOWN_CHANNELS = ("Voice", "Chat", "Back Office", "Outbound", "Blended")
+
+
+def _plan_hours(data: dict) -> tuple[float, float]:
+    """Full- and part-time weekly hours (RC10-10): a blank or 0 used to become 40 silently, and
+    81-200 h reached the user as "The data conflicts with existing records". The defaults
+    apply only when the field is not sent; part-time cannot exceed full-time."""
+    out = []
+    for key, label, default in (("ft_weekly_hours", "Full-time weekly hours", 40.0), ("pt_weekly_hours", "Part-time weekly hours", 20.0)):
+        if key not in data:
+            out.append(default)
+            continue
+        v = to_float(data.get(key))
+        if v is None or not (0 < v <= 80):
+            raise HTTPException(422, f"{label} must be a number above 0 and at most 80")
+        out.append(float(v))
+    if out[1] > out[0]:
+        raise HTTPException(422, "Part-time weekly hours cannot be more than full-time weekly hours")
+    return out[0], out[1]
+
+
 DEFINITION_FIELDS = ("business_area", "sub_business_area", "channel", "location", "site", "org", "business_entity",
                      "plan_name", "plan_type", "start_week", "end_week", "ft_weekly_hours", "pt_weekly_hours")
 
@@ -325,7 +347,11 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
         raise HTTPException(422, "plan_name is required")
     start, end = to_date(data.get("start_week")), to_date(data.get("end_week"))
     if not start:
-        raise HTTPException(422, "start_week is required")
+        given = data.get("start_week")
+        raise HTTPException(422, "start_week is required" if given in (None, "")
+                            else "start_week is not a valid date: write it as yyyy-mm-dd")
+    if data.get("end_week") not in (None, "") and not end:
+        raise HTTPException(422, "end_week is not a valid date: write it as yyyy-mm-dd")
     end = end or start + dt.timedelta(weeks=51)  # default: a 52-week plan
     start, end = monday(start), monday(end)
     if end < start:
@@ -335,6 +361,12 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     if channels is None and isinstance(data.get("channel"), list):
         channels = data.get("channel")
     channel = ", ".join(line(c, 60) for c in channels[:10] if line(c, 60)) if channels else line(data.get("channel"), 400)
+    # A channel the calculation does not know would be sized as Back Office without a word
+    # (RC10-10): refused, naming the ones it knows.
+    unknown = [c for c in re.split(r"[,;]", channel) if c.strip() and canon_channel(c) not in KNOWN_CHANNELS]
+    if unknown:
+        raise HTTPException(422, f"Unknown channel '{unknown[0].strip()[:40]}': use one of {', '.join(KNOWN_CHANNELS)}")
+    ft_h, pt_h = _plan_hours(data)
     is_current = bool(data.get("is_current", True))
     status = "current" if is_current else (text(data.get("status")) or "draft")
     if status not in ("current", "draft"):
@@ -346,7 +378,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     values = (ba, _known_spelling(db, "sub_business_area", line(data.get("sub_business_area"))), channel,
               _known_spelling(db, "location", line(data.get("location"))), _known_spelling(db, "site", line(data.get("site"))),
               line(data.get("org")), line(data.get("business_entity")), name, ptype, start, end,
-              to_float(data.get("ft_weekly_hours"), 40.0) or 40.0, to_float(data.get("pt_weekly_hours"), 20.0) or 20.0,
+              ft_h, pt_h,
               status, is_current)
     if data.get("id"):
         existing = get_plan(db, data["id"])

@@ -1931,7 +1931,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const unclear = unreadableEdits(pendingEditsRef.current, (raw, metric) =>
       misplacedPercent(metric, raw) ? { value: null, ambiguous: false } : cleanNumberIn(raw.replace(/%$/, ""), null));
     if (unclear.length) {
-      notify("warning", `Not saved: ${unclear.length} value(s) are not numbers this grid can read (${unclear.slice(0, 2).join("; ")}). Type plain numbers, e.g. 1250 or 1.25; % only in percent rows such as Shrinkage.`);
+      notify("warning", `Not saved: ${unclear.length} value(s) are not numbers this grid can read (${unclear.slice(0, 2).join("; ")}${unclear.length > 2 ? `; and ${unclear.length - 2} more` : ""}). Type plain numbers, e.g. 1250 or 1.25; % only in percent rows such as Shrinkage.`);
       return false;
     }
     setLoading(true);

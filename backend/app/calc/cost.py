@@ -267,6 +267,7 @@ class CostSeries:
     actual_fte: dict[str, float | None]
     gap_week: dict[dt.date, float] | None = None   # max(required - supply, 0) per week (keyed by Monday)
     saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week (keyed by Monday)
+    today: dt.date | None = None            # actual cost counts days up to and including today
 
 
 def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
@@ -275,6 +276,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     rate_day = {d: rates(cfg.settings_for(d), cs.ft_hours) for d in cs.days}
     priced = {p: False for p in ids}
     rate_sum = {p: 0.0 for p in ids}
+    rate_to_date = {p: 0.0 for p in ids}
     supply_c = {p: 0.0 for p in ids}
     ot_c = {p: 0.0 for p in ids}
     hire_c = {p: 0.0 for p in ids}
@@ -289,6 +291,8 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
             continue
         priced[p] = True
         rate_sum[p] += rt.daily
+        if cs.today is None or d <= cs.today:
+            rate_to_date[p] += rt.daily
         supply_c[p] += cs.production.get(d, 0.0) * rt.daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
         hire_c[p] += cs.trainees.get(d, 0.0) * rt.daily + cs.hires.get(d, 0.0) * rt.per_hire
@@ -303,8 +307,13 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     gap = gap_c if cs.gap_week is not None else \
         {p: max(cs.required.get(p, 0.0) - cs.supply.get(p, 0.0), 0.0) * rate_sum[p] for p in ids}
     budget = {p: (cs.budget_fte[p] * rate_sum[p]) if p in cs.budget_fte else None for p in ids}
-    actual = {p: (cs.actual_fte[p] * rate_sum[p]) if cs.actual_fte.get(p) is not None else None for p in ids}
-    var = {p: (actual[p] - budget[p]) if actual[p] is not None and budget[p] is not None else None for p in ids}
+    # Actual cost is a flow to date (RB10-2): the period in progress counts only the days up to
+    # today, so day, week and month totals agree; its budget side is taken over the same days.
+    # A period with no day up to today has no actual cost yet: blank, not 0 (review on #118).
+    actual = {p: (cs.actual_fte[p] * rate_to_date[p]) if cs.actual_fte.get(p) is not None and rate_to_date[p] > 0 else None
+              for p in ids}
+    var = {p: (actual[p] - cs.budget_fte[p] * rate_to_date[p]) if actual[p] is not None and p in cs.budget_fte else None
+           for p in ids}
     data = {"Supply Cost": only(supply_c), "Overtime Cost": only(ot_c), "Hiring Cost": only(hire_c), "Total Cost": only(total),
             "Cost of FTE Gap": only(gap), "Budgeted Cost": only(budget), "Actual Cost": only(actual),
             "Actual vs Budget Cost": only(var)}

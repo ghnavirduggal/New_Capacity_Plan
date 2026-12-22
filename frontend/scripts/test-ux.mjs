@@ -637,3 +637,13 @@ test("RA10-2: number checks on pasted text stay linear on long cells", async () 
     assert.ok(performance.now() - t0 < 200, `slow on ${s.slice(0, 6)}… (${s.length} chars)`);
   }
 });
+
+test("RC10-3: staffing calculator limits read in the units on screen", async () => {
+  const { limitMessage } = await import("../lib/staffing-limits.ts");
+  assert.equal(limitMessage("sl_target", 0.8), "");
+  assert.equal(limitMessage("sl_target", 1), "Service level target: must be above 0% and below 100%");
+  assert.equal(limitMessage("shrinkage", 0.995), "");
+  assert.match(limitMessage("hours_per_fte_week", 200), /at most 168 h\/week/);
+  assert.equal(limitMessage("available_fte", null), "");
+  assert.match(limitMessage("aht_seconds", NaN), /enter a number/);
+});

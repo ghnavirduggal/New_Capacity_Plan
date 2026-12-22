@@ -8,6 +8,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiPost, apiPostForm } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
+import { limitMessage } from "../../lib/staffing-limits";
 
 /** Staffing Calculator: interval-level Erlang C requirement for a call forecast. */
 
@@ -51,11 +52,15 @@ function nextMonday() {
   return d.toISOString().slice(0, 10);
 }
 
-function Field({ label, value, onChange, step = 1, suffix }: { label: string; value: number | ""; onChange: (v: number) => void; step?: number; suffix?: string }) {
+function Field({ label, value, onChange, step = 1, suffix, error }: { label: string; value: number | ""; onChange: (v: number) => void; step?: number; suffix?: string; error?: string }) {
+  const id = `f-${label.replace(/\W+/g, "-").toLowerCase()}`;
   return (
     <div>
       <div className="label">{label}{suffix ? ` (${suffix})` : ""}</div>
-      <input className="input" type="number" step={step} value={value} onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))} />
+      <input className="input" type="number" step={step} value={value} aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-err` : undefined}
+        onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))} />
+      {error ? <div id={`${id}-err`} className="uploads-warn" role="alert" style={{ fontSize: 12 }}>{error}</div> : null}
     </div>
   );
 }
@@ -72,7 +77,10 @@ export default function StaffingPage() {
   const [aht, setAht] = useState(300);
   const [single, setSingle] = useState<Single | null>(null);
 
-  const valid = Object.entries(s).every(([k, v]) => (k === "available_fte" && v === null) || Number.isFinite(v as number));
+  const errors = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, limitMessage(k, v as number | null)])) as Record<string, string>;
+  const valid = Object.entries(s).every(([k, v]) => (k === "available_fte" && v === null) || Number.isFinite(v as number))
+    && Object.values(errors).every((e) => !e);
+  const [quickError, setQuickError] = useState("");
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((prev) => ({ ...prev, [k]: v }));
 
   const run = useCallback(async (rows: Interval[], settings: Settings) => {
@@ -122,12 +130,15 @@ export default function StaffingPage() {
   };
 
   useEffect(() => {
-    if (!(calls >= 0) || !(aht > 0) || !valid) return;
+    const bad = limitMessage("calls", calls) || limitMessage("aht_seconds", aht) || (!valid ? "Fix the settings above first." : "");
+    if (bad) { setQuickError(bad); return; }
     const t = setTimeout(() => {
       apiPost<Single>("/api/staffing/interval", {
         calls, aht_seconds: aht, interval_minutes: s.interval_minutes, sl_target: s.sl_target, sl_seconds: s.sl_seconds,
         max_occupancy: s.max_occupancy, shrinkage: s.shrinkage
-      }).then(setSingle).catch(() => setSingle(null));
+      }).then((r) => { setSingle(r); setQuickError(""); })
+        // Keep the last result (greyed) and say why, instead of blanking (RC10-3).
+        .catch((e: any) => setQuickError(e?.message || "Could not calculate this interval."));
     }, 300);
     return () => clearTimeout(t);
   }, [calls, aht, s, valid]);
@@ -172,13 +183,13 @@ export default function StaffingPage() {
                 <option value={15}>15 minutes</option><option value={30}>30 minutes</option><option value={60}>60 minutes</option>
               </select>
             </div>
-            <Field label="Default AHT" suffix="sec" value={s.aht_seconds} onChange={(v) => set("aht_seconds", v)} />
-            <Field label="Service level target" suffix="%" step={0.5} value={Math.round(s.sl_target * 1000) / 10} onChange={(v) => set("sl_target", v / 100)} />
-            <Field label="Answered within" suffix="sec" value={s.sl_seconds} onChange={(v) => set("sl_seconds", v)} />
-            <Field label="Max occupancy" suffix="%" value={Math.round(s.max_occupancy * 1000) / 10} onChange={(v) => set("max_occupancy", v / 100)} />
-            <Field label="Shrinkage" suffix="%" value={Math.round(s.shrinkage * 1000) / 10} onChange={(v) => set("shrinkage", v / 100)} />
-            <Field label="Hours per FTE" suffix="h/week" step={0.5} value={s.hours_per_fte_week} onChange={(v) => set("hours_per_fte_week", v)} />
-            <Field label="Current headcount" suffix="FTE" step={0.5} value={s.available_fte ?? ""} onChange={(v) => set("available_fte", Number.isNaN(v) ? null : v)} />
+            <Field error={errors.aht_seconds} label="Default AHT" suffix="sec" value={s.aht_seconds} onChange={(v) => set("aht_seconds", v)} />
+            <Field error={errors.sl_target} label="Service level target" suffix="%" step={0.5} value={Math.round(s.sl_target * 1000) / 10} onChange={(v) => set("sl_target", v / 100)} />
+            <Field error={errors.sl_seconds} label="Answered within" suffix="sec" value={s.sl_seconds} onChange={(v) => set("sl_seconds", v)} />
+            <Field error={errors.max_occupancy} label="Max occupancy" suffix="%" value={Math.round(s.max_occupancy * 1000) / 10} onChange={(v) => set("max_occupancy", v / 100)} />
+            <Field error={errors.shrinkage} label="Shrinkage" suffix="%" value={Math.round(s.shrinkage * 1000) / 10} onChange={(v) => set("shrinkage", v / 100)} />
+            <Field error={errors.hours_per_fte_week} label="Hours per FTE" suffix="h/week" step={0.5} value={s.hours_per_fte_week} onChange={(v) => set("hours_per_fte_week", v)} />
+            <Field error={errors.available_fte} label="Current headcount" suffix="FTE" step={0.5} value={s.available_fte ?? ""} onChange={(v) => set("available_fte", Number.isNaN(v) ? null : v)} />
           </div>
 
           <div className="label" style={{ fontWeight: 600, margin: "16px 0 8px" }}>Call forecast</div>
@@ -262,12 +273,15 @@ export default function StaffingPage() {
             <Field label="Calls in interval" value={calls} onChange={setCalls} />
             <Field label="AHT" suffix="sec" value={aht} onChange={setAht} />
           </div>
+          {quickError ? <div className="uploads-warn" role="alert">{quickError}</div> : null}
           {single ? (
+            <div style={quickError ? { opacity: 0.5 } : undefined} aria-hidden={quickError ? true : undefined}>
             <DataTable data={[{
               "Agents required": single.agents_required, "Incl. shrinkage": single.agents_scheduled.toFixed(1),
               "Service level": pct(single.service_level), ASA: `${single.asa_seconds.toFixed(1)} s`, Occupancy: pct(single.occupancy),
               Workload: `${single.workload_erlangs.toFixed(2)} Erl`
             }]} />
+            </div>
           ) : null}
         </section>
       </div>

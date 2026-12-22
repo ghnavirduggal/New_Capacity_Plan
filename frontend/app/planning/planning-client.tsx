@@ -1122,6 +1122,9 @@ export default function PlanningClient() {
                     <input
                       className="input"
                       type="number"
+                      min={0.5}
+                      max={80}
+                      step={0.5}
                       value={planForm.ft_weekly_hours}
                       onChange={(event) =>
                         setPlanForm((prev) => ({ ...prev, ft_weekly_hours: Number(event.target.value) }))
@@ -1133,6 +1136,9 @@ export default function PlanningClient() {
                     <input
                       className="input"
                       type="number"
+                      min={0.5}
+                      max={80}
+                      step={0.5}
                       value={planForm.pt_weekly_hours}
                       onChange={(event) =>
                         setPlanForm((prev) => ({ ...prev, pt_weekly_hours: Number(event.target.value) }))
