@@ -363,13 +363,15 @@ def detect_date_order(values: Iterable[str]) -> str | None:
     return "conflict" if dm and md else "dmy" if dm else "mdy" if md else None
 
 
-def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
+def localize_dates(rows: list[dict], default_order: str = "dmy", headers: bool = False) -> dict:
     """Read a whole uploaded file's numeric dates in ONE order (RB10-8): a US file (01/13/2027)
     was read day-first value by value, so 132 days of a year landed on other dates. The order
     comes from the file itself; a file whose dates all fit both orders uses ``default_order``
     (the organisation's setting, day-first unless set). A column is read only when every value
     in it is such a date, so numbers are never taken for dates. Cells are rewritten in place as
-    yyyy-mm-dd. Returns {"order": used, "conflict": example or None, "assumed": bool}."""
+    yyyy-mm-dd. With ``headers`` (a shift schedule, one column per day), numeric date HEADERS
+    are read with the values in the same order and renamed (RB11-10). Returns {"order": used,
+    "conflict": example or None, "assumed": bool}."""
     cols: dict[str, list[str]] = {}
     for r in rows:
         if not isinstance(r, dict):
@@ -380,6 +382,9 @@ def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
     date_cols = [k for k, vs in cols.items()
                  if all(len(v.strip()) <= 12 and _NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
     values = [v for k in date_cols for v in cols[k]]
+    head = sorted({k for r in rows if isinstance(r, dict) for k in r
+                   if isinstance(k, str) and len(k.strip()) <= 12 and _NUMERIC_DATE.fullmatch(k.strip())}) if headers else []
+    values += head
     if not values:
         return {"order": None, "conflict": None, "assumed": False}
     found = detect_date_order(values)
@@ -403,7 +408,30 @@ def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
                 r[k] = dt.date(year, month, day).isoformat()
             except ValueError:
                 pass                      # left as written: the date check names it
+    if head:
+        renamed = {k: _iso_in(k, order) for k in head}
+        for r in rows:
+            if isinstance(r, dict) and any(k in r for k in renamed):
+                items = [(renamed.get(k) or k, v) for k, v in r.items()]
+                r.clear()
+                for k, v in items:
+                    if k not in r or not str(r[k] or "").strip():
+                        r[k] = v
     return {"order": order, "conflict": None, "assumed": found is None}
+
+
+def _iso_in(text: str, order: str) -> str | None:
+    """A numeric date read in ``order`` as yyyy-mm-dd (None when it is no real date)."""
+    m = _NUMERIC_DATE.fullmatch(text.strip())
+    if not m:
+        return None
+    a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
+    day, month = (a, b) if order == "dmy" else (b, a)
+    year = y if y >= 100 else (1900 + y if y >= 69 else 2000 + y)
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError:
+        return None
 
 
 def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:

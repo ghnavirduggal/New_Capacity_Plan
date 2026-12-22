@@ -26,7 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from .. import notify
+from .. import dq, notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
@@ -37,7 +37,7 @@ from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -879,6 +879,13 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             _check_table_version(db, pid, name, payload.get("base_version"))
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
+        if name in ("emp", "nh_classes"):
+            # An uploaded roster's dates in one order for the whole file, as every other upload
+            # (RB11-10: "03/04/2030" was 3 April but "03/14/2030" 14 March in the same file).
+            dates = localize_dates(rows, dq.date_order(db))
+            if dates["conflict"]:
+                raise HTTPException(422, "Dates in this roster are written both day-first and month-first: "
+                                         "write them as yyyy-mm-dd.")
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
         if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):

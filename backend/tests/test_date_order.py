@@ -5,6 +5,7 @@ now read in ONE order, decided by the file, else by the organisation's setting."
 from __future__ import annotations
 
 import datetime as dt
+import json
 
 from app.calc.util import detect_date_order, localize_dates
 from tests.test_api_db import ALICE, DAVE, client  # noqa: F401
@@ -75,3 +76,70 @@ def test_padded_cells_and_two_digit_years():
     rows = [{"date": "  01/13/27 "}, {"date": "02/01/95"}]
     assert localize_dates(rows)["order"] == "mdy"
     assert [r["date"] for r in rows] == ["2027-01-13", "1995-02-01"]
+
+
+# ---------------------------------------------------------------------------- RB11-10
+
+def test_shift_schedule_date_headers_follow_the_file_order(client):  # noqa: F811
+    """A US schedule: headers 01/01..01/14 used to land on the 1st of February..December."""
+    days = [dt.date(2030, 1, 1) + dt.timedelta(days=i) for i in range(14)]
+    wide = [{"BRID": "P1", "Business Area": "Retail", **{_us(d): "09:00-17:00" for d in days}}]
+    assert client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide}).status_code == 200
+    long = client.post("/api/forecast/roster/normalize", headers=ALICE, json={"rows": wide}).json()["rows"]
+    assert sorted({r["date"] for r in long}) == [d.isoformat() for d in days]
+    saved = client.get("/api/forecast/roster", headers=DAVE).json()["wide"][0]
+    assert {k for k in saved if k[:4] == "2030"} == {d.isoformat() for d in days}
+
+
+def test_ambiguous_schedule_headers_use_the_setting(client):  # noqa: F811
+    assert client.post("/api/forecast/settings", headers=DAVE,
+                       json={"scope": {}, "settings": {"upload_date_order": "mdy"}}).status_code == 200
+    try:
+        wide = [{"BRID": "P1", "Business Area": "Retail", "03/04/2030": "09:00-17:00"}]
+        r = client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide})
+        assert r.status_code == 200 and any(i["check"] == "date_order" for i in r.json()["data_quality"]["issues"])
+        assert "2030-03-04" in client.get("/api/forecast/roster", headers=DAVE).json()["wide"][0]
+    finally:
+        client.post("/api/forecast/settings", headers=DAVE, json={"scope": {}, "settings": {"upload_date_order": None}})
+
+
+def test_mixed_order_schedule_is_refused(client):  # noqa: F811
+    wide = [{"BRID": "P1", "Business Area": "Retail", "13/01/2030": "09:00-17:00", "01/14/2030": "09:00-17:00"}]
+    r = client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide})
+    assert r.status_code == 422, r.text
+
+
+def test_us_holidays_land_on_their_own_day(client):  # noqa: F811
+    rows = [{"date": "07/04/2030", "name": "Independence Day"}, {"date": "07/13/2030", "name": "Other"}]
+    r = client.post("/api/forecast/holidays", headers=DAVE, json={"scope": {}, "rows": rows})
+    assert r.status_code == 200, r.text
+    assert [x["date"] for x in r.json()["rows"]] == ["2030-07-04", "2030-07-13"]
+
+
+def test_raw_shrinkage_and_leaver_files_read_one_order(client):  # noqa: F811
+    raw = [{"date": "01/02/2030", "activity": "Training", "hours": "2", "business area": "Retail"},
+           {"date": "01/13/2030", "activity": "Training", "hours": "1", "business area": "Retail"}]
+    r = client.post("/api/forecast/shrinkage/raw", headers=DAVE, json={"kind": "voice", "rows": raw})
+    assert r.status_code == 200, r.text
+    assert [x["date"] for x in r.json()["raw"]] == ["2030-01-02", "2030-01-13"]     # not 1 Feb
+    leavers = [{"termination date": "01/02/2030", "business area": "Retail"}, {"termination date": "01/31/2030", "business area": "Retail"}]
+    r = client.post("/api/forecast/attrition/raw", headers=DAVE, json={"rows": leavers, "scope": {}})
+    assert r.status_code == 200, r.text
+    body = json.dumps(r.json())
+    assert "2029-12-31" in body and "2030-01-28" in body      # 2 Jan and 31 Jan, not 1 Feb
+
+
+def test_dry_run_and_save_agree_on_a_mixed_order_file(client):  # noqa: F811
+    rows = [{"date": "13/01/2030", "volume": 10, "aht_sec": 300}, {"date": "01/14/2030", "volume": 10, "aht_sec": 300}]
+    scope = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
+    pv = client.post("/api/dq/check", headers=ALICE, json={"kind": "volume_forecast", "scope": scope, "rows": rows}).json()
+    assert pv["status"] == "blocked" and any(i["check"] == "date_order" for i in pv["issues"]), pv
+
+
+def test_plan_roster_dates_are_read_in_one_order(client):  # noqa: F811
+    from tests.test_api_db import new_plan
+    pid = new_plan(client, ALICE, name="rb11-10 roster").json()["id"]
+    emp = [{"brid": "A1", "role": "Agent", "hire_date": "03/04/2030"}, {"brid": "A2", "role": "Agent", "hire_date": "03/14/2030"}]
+    assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": emp}).status_code == 200
+    rows = client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=ALICE).json()["rows"]
+    assert [r["hire_date"] for r in rows] == ["2030-03-04", "2030-03-14"]

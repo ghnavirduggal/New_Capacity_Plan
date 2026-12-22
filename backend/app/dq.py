@@ -87,6 +87,7 @@ class Spec:
     dup_severity: str = "error"                       # severity of duplicate rows on the key
     dup_note: str = ""                                # explanation appended to a duplicates warning
     ba_fields: tuple[str, ...] = ()                   # business-area column aliases (tenant-wide files)
+    date_headers: bool = False                        # dates are column headers (shift schedule)
 
 
 TS_VALUES = {
@@ -146,7 +147,7 @@ SPECS: dict[str, Spec] = {
     "roster_wide": Spec(
         label="Shift schedule", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id", "agent id")},
         required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}, personal=True,
-        ba_fields=("business area", "business_area")),
+        ba_fields=("business area", "business_area"), date_headers=True),
     "new_hire": Spec(
         label="New-hire classes", need_value=False, key=("class_reference",),
         key_aliases={"class_reference": ("class_reference", "class reference")},
@@ -601,26 +602,8 @@ class Gate:
         # A personal file with no number columns (headcount, shift schedule) is not read for numbers
         # at all: its phone numbers and dotted dates are text. Other personal files never have
         # their values quoted (RA10-3).
-        two_way = ([] if self.spec.personal and not self.spec.values
-                   else localize_numbers(raw, quote=not self.spec.personal))
-        # The file's numeric dates in one order (RB10-8): from the file, else the organisation's
-        # setting; a file written in both orders is refused.
-        dates = localize_dates(raw, date_order(db, scope_key))
-        self.issues = check_raw(self.spec, raw, self.cfg, today)
-        if dates["conflict"]:
-            ex = "" if self.spec.personal else f" (e.g. {dates['conflict']})"
-            self.issues.append(_issue("date_order", "error",
-                                      f"Dates in this file are written both day-first and month-first{ex}: "
-                                      "write them as yyyy-mm-dd."))
-        elif dates["assumed"]:
-            self.issues.append(_issue("date_order", "warning",
-                                      "Every date in this file could be day/month or month/day; read as "
-                                      + ("month/day" if dates["order"] == "mdy" else "day/month")
-                                      + " (Settings › Data quality › Date order of uploads)."))
-        if two_way:
-            self.issues.append(_issue("number_format", "error",
-                                      f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
-                                      "without thousands separators, or with a decimal point.", two_way[:50]))
+        extra = prepare(db, self.spec, scope_key, raw)
+        self.issues = check_raw(self.spec, raw, self.cfg, today) + extra
         self.bas = row_business_areas(self.spec, scope_key, raw)
         if status_of(self.issues) == "blocked":
             raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None, self.bas))
@@ -631,6 +614,38 @@ class Gate:
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
+
+
+def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[dict]:
+    """Read an uploaded file's numbers and dates the one way every check and save reads them
+    (in place), and return the blocking or warning issues that come from it. Run FIRST on the
+    raw rows, by the upload gate and by the dry run (RB11-10: the dry run and five upload
+    routes read dates value by value).
+
+    - Numbers in the file's own locale (RC9-8): "1.250" in a file that also has "12,5" is 1250;
+      a value that still reads two ways blocks the upload. A personal file with no number
+      columns (headcount, shift schedule) is not read for numbers at all: its phone numbers and
+      dotted dates are text. Other personal files never have their values quoted (RA10-3).
+    - Numeric dates in one order (RB10-8): from the file, else the organisation's setting; a
+      file written in both orders is refused. A shift schedule's date headers are read too."""
+    two_way = ([] if spec.personal and not spec.values else localize_numbers(raw, quote=not spec.personal))
+    dates = localize_dates(raw, date_order(db, scope_key), headers=spec.date_headers)
+    issues: list[dict] = []
+    if dates["conflict"]:
+        ex = "" if spec.personal else f" (e.g. {dates['conflict']})"
+        issues.append(_issue("date_order", "error",
+                             f"Dates in this file are written both day-first and month-first{ex}: "
+                             "write them as yyyy-mm-dd."))
+    elif dates["assumed"]:
+        issues.append(_issue("date_order", "warning",
+                             "Every date in this file could be day/month or month/day; read as "
+                             + ("month/day" if dates["order"] == "mdy" else "day/month")
+                             + " (Settings › Data quality › Date order of uploads)."))
+    if two_way:
+        issues.append(_issue("number_format", "error",
+                             f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
+                             "without thousands separators, or with a decimal point.", two_way[:50]))
+    return issues
 
 
 def date_order(db: Db | None, scope_key: str = "global") -> str:

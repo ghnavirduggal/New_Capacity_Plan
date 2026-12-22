@@ -628,6 +628,9 @@ function toDate(value?: string) {
     const dt = new Date(`${raw.slice(0, 10)}T00:00:00`);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
+  // An all-number date (03/04/2030) is not guessed here: JavaScript reads it month-first while
+  // the server reads a whole file in one order and saves yyyy-mm-dd (RB11-10).
+  if (/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(raw)) return null;
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return null;
   return dt;
