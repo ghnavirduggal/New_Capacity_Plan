@@ -418,22 +418,27 @@ export default function PlanningClient() {
     const sites = new Set<string>();
     let gap = 0;
     let gapPlans = 0;
+    let alternatives = 0;
     const short: PlanRecord[] = [];
     const pending: PlanRecord[] = [];
     plans.forEach((p) => {
       const ch = channelLabel(p);
       byChannel.set(ch, (byChannel.get(ch) ?? 0) + 1);
       if (p.site?.trim()) sites.add(p.site.trim());
+      if (isPending(p)) pending.push(p);
+      // The gap totals the plans of record only (RC10-4): a Save-As alternative is another
+      // version of the same scope, so adding it in counted that scope's gap twice.
+      if (p.status !== "current") { if (p.status !== "history") alternatives += 1; return; }
       const g = sumOf(p).gap;
       if (typeof g === "number") { gap += g; gapPlans += 1; }
       if (isShort(p)) short.push(p);
-      if (isPending(p)) pending.push(p);
     });
     return {
       channels: [...byChannel.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} ${c}`).join(" · "),
       sites: [...sites].sort(),
       gap: gapPlans ? gap : null,
       gapPlans,
+      alternatives,
       short,
       pending
     };
@@ -815,9 +820,11 @@ export default function PlanningClient() {
                     <small>Next 4 wks FTE gap</small>
                     <div className={kpis.gap === null ? "" : kpis.gap < 0 ? "neg" : "pos"}>{kpis.gap === null ? "—" : fmtGap(kpis.gap)}</div>
                     <em className={kpis.short.length ? "neg" : ""}>
-                      {kpis.gap === null ? "No plan calculated yet"
-                        : kpis.short.length ? `${kpis.short.length} plan${kpis.short.length === 1 ? "" : "s"} short`
-                        : `${kpis.gapPlans} plan${kpis.gapPlans === 1 ? "" : "s"} calculated, none short`}
+                      {statusFilter === "history" ? "History plans are not totalled"
+                        : kpis.gap === null ? "No plan of record calculated yet"
+                        : kpis.short.length ? `${kpis.short.length} plan${kpis.short.length === 1 ? "" : "s"} of record short`
+                        : `${kpis.gapPlans} plan${kpis.gapPlans === 1 ? "" : "s"} of record, none short`}
+                      {statusFilter !== "history" && kpis.alternatives ? ` · ${kpis.alternatives} alternative${kpis.alternatives === 1 ? "" : "s"} not counted` : ""}
                     </em>
                   </div>
                   <div className="wsx-kpi">
