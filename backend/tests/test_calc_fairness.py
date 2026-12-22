@@ -18,9 +18,8 @@ from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fix
 @pytest.fixture
 def fresh(monkeypatch):
     cache.clear()
-    monkeypatch.setattr(cache, "_slots", threading.BoundedSemaphore(2))
+    monkeypatch.setattr(cache, "_fair", cache._FairSlots(2))
     monkeypatch.setattr(cache, "_active", cache.Counter())
-    monkeypatch.setattr(cache, "_waiting", 0)
     monkeypatch.setattr(cache, "fingerprint", lambda inputs: str(inputs))
     yield
     cache.clear()
@@ -53,18 +52,18 @@ def test_a_caller_gets_429_beyond_its_share(fresh, monkeypatch):
 def test_a_full_queue_is_refused_at_once(fresh, monkeypatch):
     monkeypatch.setattr(engine, "compute", lambda inputs, **k: {})
     monkeypatch.setattr(cache, "_caller", lambda: None)
-    slots = threading.BoundedSemaphore(1)
-    slots.acquire()
-    monkeypatch.setattr(cache, "_slots", slots)
+    slots = cache._FairSlots(1)
+    slots._take("held", "held|x")                      # the only slot is taken
+    monkeypatch.setattr(cache, "_fair", slots)
     monkeypatch.setattr(cache, "QUEUE", 0)
     monkeypatch.setattr(cache, "WAIT_SECONDS", 30)
     started = time.perf_counter()
     with pytest.raises(cache.Busy):
         cache.cached_compute("A")
     assert time.perf_counter() - started < 0.5
-    slots.release()
+    slots.release("held|x")
     assert cache.cached_compute("A") == {}
-    assert cache._waiting == 0
+    assert not cache._fair.waiters
 
 
 def test_requests_without_a_caller_are_not_capped(fresh, monkeypatch):

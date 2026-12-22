@@ -52,6 +52,11 @@ class Settings:
     # Ceiling for signed-in requests per (tenant, client address) per minute, counted only after
     # the caller's own limit admitted them (RA8-1). None = 10 x rate_limit_per_minute; 0 = off.
     rate_limit_signed_in_per_address_per_minute: int | None = None
+    # Requests in progress at once (RA11-5: one viewer's 45 parallel computes took every worker
+    # thread and pool connection; another tenant waited 15 s). Checked at sign-in, before the
+    # request takes a thread or a connection. 0 = off.
+    inflight_per_user: int = 8
+    inflight_per_tenant: int = 24
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -128,6 +133,8 @@ def load_settings() -> Settings:
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
         rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
+        inflight_per_user=int(os.environ.get("INFLIGHT_PER_USER", 8)),
+        inflight_per_tenant=int(os.environ.get("INFLIGHT_PER_TENANT", 24)),
         rate_limit_signed_in_per_address_per_minute=(
             int(os.environ["RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE"])
             if os.environ.get("RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE", "").strip() else None),

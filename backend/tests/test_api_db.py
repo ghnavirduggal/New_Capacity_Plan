@@ -519,7 +519,7 @@ def test_viewers_read_own_business_areas_without_personal_details(client):
     assert [x["Business Area"] for x in r["wide"]] == ["PiiBA"] and r["pii_hidden"] is True
     assert r["wide"][0]["BRID"] == "" and r["wide"][0]["Name"] == "" and r["wide"][0]["Team Manager"] == ""
     assert r["wide"][0][MON] == "09:00-17:00"            # the schedule itself is still there
-    assert {x["Business Area"] for x in r["long"]} == {"PiiBA"} and all(x["BRID"] == "" for x in r["long"])
+    assert "long" not in r and r["total"] == 1           # the long form is never sent (RA11-9)
     r = client.get("/api/forecast/roster", headers=PII_PLANNER).json()
     by = {x["Business Area"]: x for x in r["wide"]}
     assert set(by) == {"PiiBA", "OtherBA"}

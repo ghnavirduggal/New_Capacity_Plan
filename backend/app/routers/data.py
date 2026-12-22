@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Upl
 from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
-from ..access import access, access_for, visible_rows
+from ..access import access, access_for, canonical_columns, visible_rows
 from ..api_route import GuardedRoute
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
@@ -508,7 +508,8 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
 
 @router.post("/api/forecast/headcount")
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    rows = as_rows(payload.get("rows"))
+    # One spelling for the columns read by name (RA11-4: "Business area" made every row untagged).
+    rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_BA_FIELDS[:3])
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
     if rows:
         dq.start(db, "headcount", "global", rows).finish(rows)
@@ -580,17 +581,18 @@ ROSTER_BA_FIELDS = ("Business Area", "business_area")
 
 
 @router.get("/api/forecast/roster")
-def get_roster(db: Db = Depends(get_db, scope="function")) -> dict:
-    acc = access_for(db)
-    wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
-    long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
-    return {"wide": wide, "long": long, "pii_hidden": h1 or h2}
+def get_roster(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, scope="function")) -> dict:
+    """The first ``rows`` rows of the saved shift schedule the caller may see, and how many
+    there are. Not the long form (RA11-9: up to 500,000 person-day rows, ~0.5 GB per request
+    for any viewer); the calculation reads that itself."""
+    wide, hidden = visible_rows(ds_get(db, "roster_wide", "global"), access_for(db), ROSTER_BA_FIELDS)
+    return {"wide": wide[:rows], "total": len(wide), "pii_hidden": hidden}
 
 
 @router.post("/api/forecast/roster")
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    wide = as_rows(payload.get("wide"), 20000)
-    long = as_rows(payload.get("long"))
+    wide = canonical_columns(as_rows(payload.get("wide"), 20000), domain.ROSTER_ID_COLS)
+    long = canonical_columns(as_rows(payload.get("long")), domain.ROSTER_ID_COLS)
     # The cap holds whether the long form is sent or built here (review on #108).
     if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
         raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "

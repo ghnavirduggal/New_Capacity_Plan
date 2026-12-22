@@ -112,7 +112,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         const r = await apiGet<{ rows: any[]; pii_hidden?: boolean }>("/api/forecast/headcount?rows=50");
         setCurrent({ rows: r.rows ?? [], piiHidden: Boolean(r.pii_hidden) });
       } else if (item === "shift") {
-        const r = await apiGet<{ wide: any[]; long: any[]; pii_hidden?: boolean }>("/api/forecast/roster");
+        const r = await apiGet<{ wide: any[]; total?: number; pii_hidden?: boolean }>("/api/forecast/roster");
         setCurrent({ rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden) });
       }
     } catch {
