@@ -97,3 +97,26 @@ Line Number
 Account ID
 Profile ID
 Home City
+# RA10-1: means-of-contact words last, and numbers after business/contract/service
+Contact
+Contacts
+Home Contact
+Work Contact
+Lead Contact
+Escalation Contact
+Line
+Work Line
+Home Line
+Office Line
+Business Line
+Business Number
+Service Number
+Contract Number
+Account
+Home Account
+HomeContact
+home_contact
+Home Contact 2
+Work Line 1
+Contact 2
+Account 01

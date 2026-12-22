@@ -257,3 +257,39 @@ def test_image_python_is_the_tested_python():
     image = set(re.findall(r"FROM python:(\d+\.\d+)", (root / "backend/Dockerfile").read_text()))
     ci = set(re.findall(r'python-version:\s*"(\d+\.\d+)"', (root / ".github/workflows/ci.yml").read_text()))
     assert image and image == ci, (image, ci)
+
+
+def test_regexes_are_linear():
+    """RA10-2: every module-level pattern in app/ runs in bounded time on user-controlled text.
+    A pattern with overlapping runs around a required character backtracks polynomially: the
+    round-9 number pattern took 35 s on a 900-character cell of spaces and digits, holding the
+    whole API. The shapes below are 300-1,000 characters: a linear pattern does each in well under
+    a millisecond, the old one took seconds."""
+    import importlib
+    import pkgutil
+    import time
+
+    import app
+
+    patterns = {}
+    for mod in pkgutil.walk_packages(app.__path__, "app."):
+        m = importlib.import_module(mod.name)
+        for name, obj in vars(m).items():
+            if isinstance(obj, re.Pattern):
+                patterns[f"{mod.name}.{name}"] = obj
+    assert len(patterns) > 10
+    k = 300
+    corpus = []
+    for a, b in [(" ", "1"), ("1", " "), (".", "1"), (",", "1"), ("1", "."), ("a", " "), ("-", "1"), ("0", ":")]:
+        corpus += [a * k + b * k + a * k + "x", (a + b) * k + "\x00", b * 3 * k + "!"]
+    slow = []
+    for name, pat in patterns.items():
+        for s in corpus:
+            s = s if isinstance(pat.pattern, str) else s.encode()
+            t0 = time.perf_counter()
+            pat.search(s)
+            pat.fullmatch(s)
+            if time.perf_counter() - t0 > 0.05:
+                slow.append(f"{name} on {s[:6]!r}... ({len(s)} chars)")
+                break
+    assert not slow, "backtracking pattern(s): " + "; ".join(slow)

@@ -174,8 +174,9 @@ export function cleanNumberIn(raw: string, locale: NumberLocale | "mixed" | null
 export function looksLikeDecimalComma(raw: string): boolean {
   // Any number-like value with a comma that cleanNumber refused: "12,5", "0,125", "1.250,5",
   // "1,250,5", "1,5.5". Named in the message instead of a generic "not a number".
-  const t = String(raw);
-  return t.includes(",") && /^\s*[+-]?[\d.,]*\d[\d.,]*\s*%?\s*$/.test(t) && cleanNumber(t) === null;
+  // One class under one star, with a length cap: linear on any pasted text (RA10-2's twin).
+  const t = String(raw).trim();
+  return t.length <= 40 && t.includes(",") && /^[+-]?[\d.,]+\s?%?$/.test(t) && /\d/.test(t) && cleanNumber(t) === null;
 }
 
 /**

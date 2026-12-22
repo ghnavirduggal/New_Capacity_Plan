@@ -769,3 +769,17 @@ def test_upload_non_workbook_xlsx_422(client):
     r = client.post("/api/forecast/ingest/original", headers=ALICE,
                     files={"file": ("fake.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
     assert r.status_code == 422 and "xlsx" in r.json()["detail"]
+
+
+def test_headcount_with_dotted_dates_and_phones_is_accepted_and_never_quoted(client):
+    """RA10-3: a headcount file's dotted dates of birth and phone numbers are text, not two-way
+    numbers: the upload is accepted and no data-quality message quotes them to a viewer."""
+    hc = [{"BRID": "D1", "Full Name": "Dee Doe", "Date of Birth": "01.02.1990", "Home Phone": "0141.555.01.01",
+           "Journey": "PiiBA", "Position Group": "Voice"},
+          {"BRID": "D2", "Full Name": "Del Doe", "Date of Birth": "12.11.1985", "Home Phone": "1,5", "Journey": "PiiBA",
+           "Position Group": "Voice"}]
+    r = client.post("/api/forecast/headcount", headers=DAVE, json={"rows": hc})
+    assert r.status_code == 200, r.text
+    st = client.get("/api/dq/status", headers=PII_VIEWER).text
+    for v in ("01.02.1990", "12.11.1985", "0141.555", "Dee Doe"):
+        assert v not in st
