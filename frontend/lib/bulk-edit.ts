@@ -59,12 +59,31 @@ export type ApplyResult = {
   rows: Row[]; changed: number; skipped: number;
   /** Values refused because they could be read two ways ("12,5"): an example for the message. */
   notUnderstood?: { count: number; example: string };
+  /** Values with a "%" pasted into a row not measured in percent (RB10-7): refused. */
+  percentRefused?: { count: number; example: string };
 };
 
 function noteRefused(acc: { count: number; example: string } | undefined, raw: string) {
   const next = acc ?? { count: 0, example: raw.trim() };
   next.count += 1;
   return next;
+}
+
+/**
+ * Plan input rows measured in whole percent whatever their name (RB10-7 / RC10-2): "12%" typed
+ * or pasted there is 12. A "%" in any other row is refused. Mirrors the backend's
+ * engine.PERCENT_METRICS; both are checked against backend/tests/fixtures/percent_rows.json.
+ */
+export const PERCENT_ROWS: ReadonlySet<string> = new Set(["Efficiency", "Planned Attrition %", "Planned Shrinkage %", "Shrinkage"]);
+
+export function isPercentRow(metric: string): boolean {
+  const m = String(metric).trim();
+  return PERCENT_ROWS.has(m) || m.endsWith("%") || m.includes("(%)") || m.includes("%)");
+}
+
+/** A "%" typed or pasted where it means nothing (hours, calls): refused, not silently dropped. */
+export function misplacedPercent(metric: string, raw: string): boolean {
+  return String(raw).trim().endsWith("%") && !isPercentRow(metric);
 }
 
 /** New rows with ``values`` written into ``metric`` where the cell may be typed. */
@@ -208,6 +227,7 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
   let changed = 0;
   let skipped = 0;
   let notUnderstood: ApplyResult["notUnderstood"];
+  let percentRefused: ApplyResult["percentRefused"];
   const locale = detectNumberLocale(block.flat());
   block.forEach((line, i) => {
     const row = next[r0 + i];
@@ -217,6 +237,8 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
       // A blank cell in the copied block leaves the grid cell as it is, as CSV upload does
       // (RB8-10: it cleared typed overrides at Week and made Month/Day saves fail).
       if (String(raw).trim() === "") return;
+      // Only cells that would be written report a misplaced % (review on #114); others are skipped.
+      if (row && p && canEdit(m, p) && misplacedPercent(m, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
       const { value: v, ambiguous } = cleanNumberIn(raw, locale);
       if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (!row || !p || v === null || v === "" || !canEdit(m, p)) { skipped += 1; return; }
@@ -224,7 +246,7 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
       row[p] = v;
     });
   });
-  return { rows: next, changed, skipped, notUnderstood };
+  return { rows: next, changed, skipped, notUnderstood, percentRefused };
 }
 
 /** The input rows for a CSV download (Metric, then one column per period), for downloadCsv. */
@@ -414,6 +436,7 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
   let changed = 0;
   let skipped = 0;
   let notUnderstood: ApplyResult["notUnderstood"];
+  let percentRefused: ApplyResult["percentRefused"];
   table.slice(1).forEach((line) => {
     const name = (line[0] ?? "").trim();
     const idx = byMetric.get(name.toLowerCase());
@@ -423,6 +446,7 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
     keys.forEach((p, j) => {
       const raw = (line[j + 1] ?? "").trim();
       if (raw === "" || !p) return;
+      if (canEdit(metric, p) && misplacedPercent(metric, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
       const { value: v, ambiguous } = cleanNumberIn(raw, locale);
       if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (v === null || v === "" || !canEdit(metric, p)) { skipped += 1; return; }
@@ -430,5 +454,5 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
       row[p] = v;
     });
   });
-  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods, notDates, samePeriod, notUnderstood };
+  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods, notDates, samePeriod, notUnderstood, percentRefused };
 }

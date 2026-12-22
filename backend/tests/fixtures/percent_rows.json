@@ -1,0 +1,4 @@
+{
+  "_comment": "Plan input rows measured in whole percent whatever their name (RB10-7). backend app/calc/engine.py PERCENT_METRICS and frontend lib/bulk-edit.ts PERCENT_ROWS must both equal this list.",
+  "percent_rows": ["Efficiency", "Planned Attrition %", "Planned Shrinkage %", "Shrinkage"]
+}

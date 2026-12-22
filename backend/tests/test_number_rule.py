@@ -87,6 +87,42 @@ def test_comma_locale_percent_cells_keep_their_value():
     assert rows[0]["shrink"] == "30.5%" and to_float(rows[0]["shrink"]) == pytest.approx(0.305)
 
 
+def test_percent_rows_are_one_list():
+    """RB10-7: the grid's percent rows come from one list, shared with the frontend."""
+    from app.calc import engine
+    fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "percent_rows.json").read_text())
+    assert sorted(engine.PERCENT_METRICS) == fixture["percent_rows"]
+    # Every input row the engine reads as a percentage is in it (or carries % in its name).
+    inputs = set().union(*engine.INPUT_METRICS.values())
+    assert {"Shrinkage", "Efficiency"} <= {m for m in inputs if engine.is_percent_metric(m)}
+    # A row without "%" in its name is a percent row only through the list (review on #114).
+    unnamed = {m for m in inputs if engine.is_percent_metric(m) and "%" not in m}
+    assert unnamed <= set(engine.PERCENT_METRICS)
+
+
+@pytest.mark.parametrize("metric,typed,want", [
+    ("Shrinkage", "12%", 12.0), ("Shrinkage", "12", 12.0), ("Efficiency", "85%", 85.0),
+    ("Planned Shrinkage %", "12%", 12.0), ("Billable Hours", "400", 400.0)])
+def test_typed_percent_reads_in_the_rows_unit(metric, typed, want):
+    from app.routers.planning import _grid_number
+    assert _grid_number(metric, typed) == pytest.approx(want)
+
+
+@pytest.mark.parametrize("metric", ["Billable Hours", "AHT/SUT", "Tactical Forecast", "Training"])
+def test_percent_sign_refused_outside_percent_rows(metric):
+    from app.routers.planning import _grid_number
+    with pytest.raises(AmbiguousNumber, match="only for percent rows"):
+        _grid_number(metric, "12%")
+
+
+@pytest.mark.parametrize("field,norm", [("attrition_pct", "normalize_attrition_weekly"), ("ooo_pct", "normalize_shrink_weekly"),
+                                        ("ino_pct", "normalize_shrink_weekly"), ("overall_pct", "normalize_shrink_weekly")])
+def test_percent_upload_columns_read_12pct_as_12(field, norm):
+    """RB10-6: whole-percent upload columns read "12%" as 12, like 12."""
+    from app import domain
+    rows = getattr(domain, norm)([{"week": "2027-01-04", field: "12%"}, {"week": "2027-01-11", field: "12"}])
+    assert [r[field] for r in rows] == [pytest.approx(12.0), pytest.approx(12.0)]
+
 def test_numberish_is_linear_and_personal_cells_are_never_quoted():
     """RA10-2 / RA10-3."""
     import time
