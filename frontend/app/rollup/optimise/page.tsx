@@ -97,6 +97,9 @@ function OptimiseView() {
   const [site, setSite] = useState(params.get("site") ?? "");
   const [coverageText, setCoverageText] = useState("100");
   const [levers, setLevers] = useState<Record<LeverKey, boolean>>({ hiring: true, overtime: true, agency: true, lending: true });
+  // Remembered for the business area across setting changes (which clear the result), so the
+  // Agency chip does not come back between runs in a captive operation (RD9-5).
+  const [agencyKnown, setAgencyKnown] = useState<boolean | null>(null);
   const [unmetMode, setUnmetMode] = useState<"cover_all" | "priced">("cover_all");
   const [penaltyText, setPenaltyText] = useState("2000");
   const [crossSite, setCrossSite] = useState(false);
@@ -132,6 +135,7 @@ function OptimiseView() {
     setResult(null);
     setError(null);
     setApplied(null);
+    setAgencyKnown(null);
     if (!ba) {
       setPlans([]);
       return;
@@ -171,6 +175,7 @@ function OptimiseView() {
         setError(res.reason || "Nothing to optimise.");
       } else {
         setResult(res);
+        if (typeof res?.agency_offered === "boolean") setAgencyKnown(res.agency_offered);
       }
     } catch (e: any) {
       setResult(null);
@@ -183,7 +188,7 @@ function OptimiseView() {
 
   const cur = result?.currency || "GBP";
   // No agency rate on any plan (a captive operation): agency is not a lever at all.
-  const agency = result?.agency_offered !== false;
+  const agency = (result?.agency_offered ?? agencyKnown) !== false;
   const levs = LEVERS.filter((l) => agency || l.key !== "agency");
   const money = (v: number | null | undefined) => fmtMoney(v, cur);
   const s = result?.summary;
@@ -272,7 +277,7 @@ function OptimiseView() {
           </div>
           <p className="forecast-muted" style={{ margin: "8px 0 12px" }}>
             Looks at every current plan in the business area together and finds the cheapest way to cover each week: new-hire
-            classes, overtime, agency and lending spare people between compatible teams. Running it changes nothing; costs are
+            classes, overtime{agency ? ", agency" : ""} and lending spare people between compatible teams. Running it changes nothing; costs are
             in the reporting currency and visible to planners and admins of the business area only.
           </p>
 
@@ -633,7 +638,7 @@ function OptimiseView() {
                 </p>
               ) : null}
               <p className="forecast-muted" style={{ fontSize: 13 }}>
-                Agency and loans between teams are recommendations only (no input row): arrange them separately.
+                {agency ? "Agency and loans" : "Loans"} between teams are recommendations only (no input row): arrange them separately.
               </p>
               {noRights.length ? (
                 <p role="alert" className="cell-neg">You need planner rights for every plan listed; ask a planner of those plans.</p>

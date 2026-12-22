@@ -129,6 +129,9 @@ class Levers:
     overtime: bool = True
     agency: bool = True
     lending: bool = True
+    # False when no plan in the run has an agency rate (a captive operation, RD9-5): agency is
+    # then not a lever at all, so no unmet reason mentions it.
+    agency_offered: bool = True
 
 
 def _compatible(d: PlanModel, q: PlanModel) -> bool:
@@ -589,7 +592,9 @@ def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, l
     elif unmet_penalty is not None:
         why.append("overtime costs more than the unmet penalty")
     # Agency.
-    if not levers.agency:
+    if not levers.agency_offered:
+        pass
+    elif not levers.agency:
         why.append("agency switched off")
     elif (pid, w) not in g_of:
         why.append(p.agency_why.get(w) or "agency not available")

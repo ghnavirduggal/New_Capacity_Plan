@@ -101,3 +101,12 @@ def test_filter_choices_fit_every_other_filter(client, hub_plans):  # noqa: F811
         d = hub(client, "capacity", sba="Loans", site=s)
         assert d["plans"] and d["kpis"]["required_fte"] == pytest.approx(20, abs=0.01)
     assert hub(client, "capacity", sba="Cards", site="Leeds")["kpis"]["required_fte"] == pytest.approx(30, abs=0.01)
+
+
+@pytest.mark.parametrize("grain", ["D", "W", "M", "Q", "Y"])
+@pytest.mark.parametrize("tab", ["budget", "attrition_shrinkage"])
+def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # noqa: F811
+    """Review on #109: the Cost tab's day/quarter/year grains must not leak into the Budget and
+    Attrition & Shrinkage tabs (their engine grain is week, or month for M/Q/Y)."""
+    d = hub(client, tab, grain=grain)
+    assert d["breakdown"], (tab, grain)

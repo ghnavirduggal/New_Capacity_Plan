@@ -61,3 +61,22 @@ def test_day_grain_table_and_breakdowns_match_week(client, plans):
     assert as_table(day) == as_table(week)             # Day used to show 35.71 required for 50 (weekends averaged in)
     assert day["breakdowns"] == week["breakdowns"]
     assert day["kpis"] == week["kpis"]
+
+
+def test_total_calls_count_only_days_in_range(monkeypatch):
+    """RD9-1's rule for flows: at Week grain the whole edge weeks' calls were counted."""
+    import datetime as _dt
+
+    from app.routers import insights
+    lo, hi = _dt.date(2027, 1, 6), _dt.date(2027, 1, 19)          # Wed .. Tue: 14 days
+    days = [{"date": (_dt.date(2027, 1, 4) + _dt.timedelta(days=i)).isoformat(), "ch": "Voice", "volume": 100.0,
+             "required_fte": 1.0, "supply_fte": 1.0, "ba": "B", "site": "S", "aht": 300} for i in range(21)]
+    weeks = [{"date": d, "ch": "Voice", "volume": 700.0, "required_fte": 1.0, "supply_fte": 1.0, "ba": "B", "site": "S",
+              "aht": 300} for d in ("2027-01-04", "2027-01-11", "2027-01-18")]
+    monkeypatch.setattr(insights, "_rows", lambda db, f, grain="day": days)
+    monkeypatch.setattr(insights, "workforce_preview", lambda *a, **k: {})
+    monkeypatch.setattr(insights, "lending_groups", lambda *a, **k: {})
+    monkeypatch.setattr(insights, "_filtered_plans", lambda *a, **k: [])
+    f = {"start_date": lo.isoformat(), "end_date": hi.isoformat(), "grain": "W"}
+    out = insights.ops_summary(None, f, weeks)
+    assert out["insights"]["total_calls"] == 1400
