@@ -32,8 +32,8 @@ samples/    Example files
 
 ## Run locally
 
-Requires Python 3.12+, Node 22.6+ (the web unit tests use `--experimental-strip-types`; 20.9+ runs the
-app) and PostgreSQL 15+. Sign-in is disabled **for local development
+Requires Python 3.12+, Node 24 LTS (the web image and CI use it; 22.6+ still runs the web unit tests,
+which use `--experimental-strip-types`) and PostgreSQL 15+. Sign-in is disabled **for local development
 only**: the API refuses to start that way unless `APP_ENV=development`.
 
 **1. Database** (one-off, with an admin connection):
@@ -265,7 +265,7 @@ archived) and makes the same guarantees, which `tests/test_pilot_config.py` chec
   too slow), so the app shows a plain message;
 * it runs as a non-root user with a read-only file system and no capabilities.
 
-All three third-party images (PostgreSQL, Caddy, nginx) are built from `deploy/images`: the upstream image, pinned by digest, with its packages patched (see `deploy/images/README.md`). CI scans them with Trivy, like the app images. Building needs the Alpine package repositories, as the app images do; with a mirror, set `POSTGRES_IMAGE` / `NGINX_IMAGE` (and `CADDY_IMAGE` / `GOLANG_IMAGE` for Caddy) in `.env`.
+All three third-party images (PostgreSQL, Caddy, nginx) are built from `deploy/images`: the upstream image, pinned by digest, with its packages patched (see `deploy/images/README.md`). CI scans them with Trivy, like the app images, on every change and weekly; Dependabot keeps each pinned base current. Building needs the Alpine package repositories, as the app images do; with a mirror, set `POSTGRES_IMAGE` / `NGINX_IMAGE` (and `CADDY_IMAGE` / `GOLANG_IMAGE` for Caddy) in `.env`.
 
 Local stack:
 
