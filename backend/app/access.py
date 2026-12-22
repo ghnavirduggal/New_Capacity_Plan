@@ -276,7 +276,31 @@ def admin_column_allowed(key: Any) -> bool:
     # "#" reads as "number" ("Desk #" like "Desk No"); a person's number ("Emp #") is refused by
     # is_pii_column, and a header needs at least one real word.
     named = [w for w in words if w != "#"]
-    return bool(named) and not is_pii_column(key) and all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in named)
+    if not named or is_pii_column(key) or not all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in named):
+        return False
+    # Position matters, not just the words (RA9-1): an identifier word ("ID", "Name", "Number",
+    # "#") is allowed only right after a word naming a thing of the organisation ("Site Code",
+    # "Desk #", "Class Reference"), never after a person-ish word ("Home Number", "Lead ID",
+    # "Account Number", "Contact Name") or at the start. "Home" + a place is an address.
+    for i, w in enumerate(words):
+        if w in ID_TAILS and (i == 0 or words[i - 1] not in ENTITY_HEADS):
+            return False
+        if w == "home" and i + 1 < len(words) and words[i + 1] in HOME_PLACES:
+            return False
+    return True
+
+
+ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
+HOME_PLACES = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town", "postcode"})
+ENTITY_HEADS = frozenset({
+    "site", "shift", "skill", "skillset", "team", "queue", "class", "cost", "centre", "center", "cc", "campaign",
+    "position", "org", "organisation", "organization", "unit", "requisition", "req", "job", "grade", "location", "region",
+    "area", "zone", "country", "city", "state", "language", "lob", "channel", "program", "programme", "project", "wave",
+    "batch", "cohort", "vendor", "agency", "contract", "department", "dept", "function", "product", "brand", "segment",
+    "journey", "division", "pod", "squad", "tier", "group", "desk", "client", "business", "seat", "rota", "pattern",
+    "floor", "building", "bay", "hub", "grid", "service", "escalation", "routing", "portfolio", "market", "role", "level",
+    "band", "category", "type", "media", "status",
+})
 
 
 class Access:

@@ -144,7 +144,9 @@ def test_every_large_route_exists_and_is_a_data_upload():
         for r in rs:
             orig = getattr(r, "original_router", None)
             yield from (routes(orig.routes) if orig is not None else [r])
-    paths = {r.path for r in routes(app.routes) if isinstance(r, APIRoute) and r.body_field is not None}
+    # A route that reads its raw body (the API-key push: CSV, xlsx or JSON) counts as an upload too.
+    paths = {r.path for r in routes(app.routes) if isinstance(r, APIRoute)
+             and (r.body_field is not None or r.path == "/api/feeds/push/{kind}")}
     assert api_route.LARGE_BODY_PATHS <= paths, sorted(api_route.LARGE_BODY_PATHS - paths)
     assert not (api_route.LARGE_BODY_PATHS & SMALL_BODY_PATHS)
 

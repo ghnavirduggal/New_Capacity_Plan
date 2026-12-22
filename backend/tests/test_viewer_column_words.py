@@ -53,3 +53,29 @@ def test_hash_reads_as_number():
     """Review on #98: "Desk #" is allowed like "Desk No"; a person's number and a bare "#" are not."""
     assert admin_column_allowed("Desk #") and admin_column_allowed("Queue #")
     assert not admin_column_allowed("Emp #") and not admin_column_allowed("Staff #") and not admin_column_allowed("#")
+
+
+# ---- RA9-1: identifier words need an organisation word before them ----
+
+import pytest as _pytest
+
+from app.access import ENTITY_HEADS, VIEWER_COLUMN_WORDS
+from app.access import admin_column_allowed as _allowed
+
+
+@_pytest.mark.parametrize("head", ["home", "work", "lead", "previous", "account", "contact", "licence", "license", "line", "profile"])
+@_pytest.mark.parametrize("tail", ["name", "id", "number", "no", "#", "code", "ref"])
+def test_person_head_identifier_tails_refused(head, tail):
+    assert not _allowed(f"{head.title()} {tail.title()}")
+
+
+def test_every_non_entity_word_refuses_identifier_tails():
+    """Guard: a new vocabulary word that is not an organisation thing can never head an ID."""
+    leaks = [f"{w} {t}" for w in VIEWER_COLUMN_WORDS - ENTITY_HEADS for t in ("ID", "Name", "Number")
+             if _allowed(f"{w} {t}")]
+    assert leaks == []
+
+
+def test_org_identifiers_still_allowed():
+    for col in ("Site Code", "Desk #", "Team Name", "Queue ID", "Home Site", "Shift Code"):
+        assert _allowed(col), col

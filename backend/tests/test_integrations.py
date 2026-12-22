@@ -393,3 +393,26 @@ def test_preferences_are_private_and_validated(env):
     assert env.c.get("/api/notifications/outbox?all=true", headers=OTHER_TENANT).json()["messages"] == []
     r = env.c.post("/api/notifications/test", headers=VIEWER)
     assert r.json()["queued"] == 2
+
+
+def test_push_accepts_large_csv(env):
+    """RA9-2: the push route was left in the 2 MB tier by #93 (a 2.25 MB CSV got a plain-text
+    413); it takes the same 25 MB as the upload page now, and any route-tier 413 is JSON."""
+    secret = make_key(env, ["fte_demand"], ["Retail"]).json()["secret"]
+    pad = "\n".join(f"{(MON + dt.timedelta(weeks=i % 3)).isoformat()},{8 + i % 3},{'x' * 20}" for i in range(100_000))
+    csv = "Week Start,Net FTE,Comment\n" + pad
+    assert len(csv) > 3 * 1024 * 1024
+    r = env.c.post("/api/feeds/push/fte_demand?business_area=Retail&sub_business_area=Cards&channel=Voice&format=csv",
+                   headers={"X-API-Key": secret, "Content-Type": "text/csv"}, content=csv)
+    # The push handler read every row (its run report), so the body was not refused for size;
+    # the padding rows repeat, so data quality then blocks them (422), as for any upload.
+    assert r.status_code in (200, 422), r.text[:300]
+    body = r.json()
+    assert body.get("rows_in") == 100_000 and body.get("run_id"), r.text[:300]
+
+
+def test_body_limit_413_is_json(env):
+    r = env.c.post("/api/planning/plan/whatif", headers={**TADMIN, "Content-Type": "application/json"},
+                   content=b"{" + b" " * (3 * 1024 * 1024) + b"}")
+    assert r.status_code == 413
+    assert r.headers["content-type"].startswith("application/json") and "too large" in r.json()["detail"]
