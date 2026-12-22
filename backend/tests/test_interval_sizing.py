@@ -213,3 +213,23 @@ def test_spread_queue_uses_its_own_shrinkage():
     out = _spread_coarse_queues(slots, 15)
     assert out["08:15"]["FTE Required (#)"] == pytest.approx(6 / 0.7 + 4 / 0.5)
     assert out["08:00"]["Forecast"] == pytest.approx(20) and out["08:15"]["Forecast"] == pytest.approx(20)
+
+
+def test_sparse_day_keeps_the_files_spacing():
+    """RB10-10 (decision: one length per upload): a quiet day whose empty 15-minute slots were
+    left out read as 30-minute data (+33 %), with a warning that the data was every 30 minutes."""
+    days = [MON + dt.timedelta(days=i) for i in range(2)]
+    full = [{"date": days[0].isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6, "aht_sec": 300,
+             "_grain": "interval"} for m in range(8 * 60, 18 * 60, 15)]
+    sparse = [{"date": days[1].isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 3, "aht_sec": 300,
+               "_grain": "interval"} for m in range(8 * 60, 10 * 60, 30)]
+    zeros = [{**r, "interval": f"{int(r['interval'][:2]):02d}:{int(r['interval'][3:]) + 15:02d}", "volume": 0} for r in sparse]
+    s = {"shrinkage_pct": 0.3, "interval_minutes": 30}
+    p = {**_plan("Voice"), "end_week": MON.isoformat()}
+    def day_req(rows):
+        res = compute(PlanInputs(plan=p, settings_for=lambda d: s, timeseries={"voice_forecast": rows}), "day")
+        return _row(res, "upper", "FTE Required @ Forecast Volume")[days[1].isoformat()], res["meta"]["warnings"]
+    left_out, warnings = day_req(full + sparse)
+    written, _w = day_req(full + sparse + zeros)
+    assert left_out == pytest.approx(written, abs=0.01)
+    assert not any("every 30 minutes" in w for w in warnings)

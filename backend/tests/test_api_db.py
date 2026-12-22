@@ -783,3 +783,21 @@ def test_headcount_with_dotted_dates_and_phones_is_accepted_and_never_quoted(cli
     st = client.get("/api/dq/status", headers=PII_VIEWER).text
     for v in ("01.02.1990", "12.11.1985", "0141.555", "Dee Doe"):
         assert v not in st
+
+
+@pytest.mark.parametrize("body,msg", [
+    ({"ft_weekly_hours": 0}, "Full-time weekly hours must be"),
+    ({"ft_weekly_hours": ""}, "Full-time weekly hours must be"),
+    ({"ft_weekly_hours": 200}, "Full-time weekly hours must be"),
+    ({"ft_weekly_hours": 37.5, "pt_weekly_hours": 40}, "cannot be more than full-time"),
+    ({"start_week": "2027-13-01"}, "not a valid date"),
+    ({"channels": ["Telepathy"]}, "Unknown channel 'Telepathy'"),
+])
+def test_plan_form_is_validated_with_clear_messages(client, body, msg):
+    """RC10-10: 0 or blank hours became 40 silently, 200 h read 'data conflicts with existing
+    records', part-time above full-time and unknown channels were accepted."""
+    base = {"business_area": "Retail", "sub_business_area": "Cards", "channels": ["Voice"], "plan_name": "rc10-10 check",
+            "plan_type": "Volume Based", "start_week": MON, "ft_weekly_hours": 40, "pt_weekly_hours": 20,
+            "is_current": False, "location": "UK", "site": "Leeds"}
+    r = client.post("/api/planning/plan", headers=ALICE, json={**base, **body})
+    assert r.status_code == 422 and msg in r.text, r.text

@@ -389,3 +389,22 @@ def test_zero_agency_rate_rejected_and_flag_validated():
     clean, errs = validate_settings({"agency_available": "false"}, tenant_wide=False)
     assert errs == [] and clean == {"agency_available": False}
     assert validate_settings({"agency_available": "maybe"}, tenant_wide=False)[1]
+
+
+def test_actual_cost_is_a_flow_to_date(monkeypatch):
+    """RB10-2: Actual Cost for the period in progress multiplied the actual FTE by the rate for
+    every day of the period, so the same plan read 3,000 at Day grain, 7,000 at Week and 25,000
+    at Month. It counts the days up to today, so every grain agrees."""
+    monkeypatch.setattr(engine, "TODAY", lambda: W0 + dt.timedelta(days=2))     # Wednesday of W0
+    budget = [{"week": iso(w), "budget_headcount": 12} for w in (W0, W1)]
+    totals = {}
+    for grain in ("day", "week", "month"):
+        res = compute(plan_inputs(cost=cfg(**RATES), budget=budget), grain)
+        act = crow(res, "Actual Cost")
+        var = crow(res, "Actual vs Budget Cost")
+        totals[grain] = (sum(v for k, v in act.items() if k != "metric" and v),
+                         sum(v for k, v in var.items() if k != "metric" and v))
+    # 10 FTE x 100 a day x 3 days (Mon-Wed) = 3,000; budget 12 over the same days = 3,600.
+    for grain in totals:
+        assert totals[grain][0] == pytest.approx(3000, abs=0.5), (grain, totals)
+        assert totals[grain][1] == pytest.approx(3000 - 3600, abs=0.5), (grain, totals)
