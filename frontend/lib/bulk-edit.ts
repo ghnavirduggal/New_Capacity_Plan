@@ -163,6 +163,9 @@ export function cleanNumberIn(raw: string, locale: NumberLocale | "mixed" | null
     return { value: v, ambiguous: v === null && /^[+-]?[\d.,]+$/.test(t) };
   }
   if (DOT_THOUSANDS.test(t)) return { value: null, ambiguous: true };
+  // A value that can only be a decimal comma ("12,5", "0,125", "1.250,5") is its own evidence,
+  // as for a one-cell block (RC9-8: the same rule as the backend's parse_user_number).
+  if (detectNumberLocale([raw]) === "comma") return { value: commaNumber(t), ambiguous: false };
   const v = cleanNumber(raw);
   return { value: v, ambiguous: v === null && looksLikeDecimalComma(raw) };
 }

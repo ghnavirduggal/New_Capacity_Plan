@@ -233,3 +233,20 @@ def test_day_level_typed_into_a_blank_week_reads_back_as_typed(env):
     # A week that already has a value keeps the existing rule (moves by change / working days).
     _cells(c, pid, "seat", "day", ("Seats Available (#)", "2027-03-09", 105))
     assert _overrides(env, pid, "seat")["Seats Available (#)"]["2027-03-08"] == 101.0
+
+
+def test_typed_values_follow_the_one_number_rule(env):
+    """RC9-8: typed "12,5" was saved as 125, "1.250" as 1.25 and "12%" in a % row as 0.12."""
+    c = env.c
+    pid = make_plan(c, name="rc9-8 typed", start="2027-03-01", weeks=4)
+    seats = "Seats Available (#)"
+    assert _cells(c, pid, "seat", "week", (seats, "2027-03-08", "12,5")).status_code == 200
+    assert _overrides(env, pid, "seat")[seats]["2027-03-08"] == 12.5
+    r = _cells(c, pid, "seat", "week", (seats, "2027-03-15", "1.250"))
+    assert r.status_code == 422 and "1.250" in r.json()["detail"] and "1250" in r.json()["detail"]
+    pa = "Planned Attrition %"
+    assert _cells(c, pid, "attr", "week", (pa, "2027-03-08", "12%")).status_code == 200
+    assert _overrides(env, pid, "attr")[pa]["2027-03-08"] == 12
+    r = c.post("/api/planning/plan/table", headers=ALICE, json={
+        "plan_id": pid, "name": "seat", "rows": [{"metric": seats, "2027-03-22": "1.250"}]})
+    assert r.status_code == 422

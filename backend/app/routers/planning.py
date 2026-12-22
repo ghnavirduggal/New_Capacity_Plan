@@ -29,14 +29,14 @@ from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
-from ..calc.cache import Busy, TooMany, cached_compute as compute
+from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
 from ..calc.periods import forward_start, shortfall_stats
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import AmbiguousNumber, monday, parse_user_number, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -140,6 +140,32 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
 SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal) on
 
 
+def _parse_ts(v: Any) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(v)) if v else None
+    except ValueError:
+        return None
+
+
+WORKSPACE_REFRESH_LIMIT = 20
+
+
+@router.post("/api/planning/workspace-refresh")
+def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    """Recalculate the stale cards the Workspace shows as updating (RC9-11), at most 20 per call.
+    Each goes through current_snapshot, so a card whose inputs did not change is not recomputed;
+    plans the caller cannot write are skipped (their readers get live numbers on open)."""
+    ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
+    done = 0
+    for pid in ids:
+        plan = get_plan(db, int(pid))
+        if plan.get("status") == "history" or not _can_write_plan(db, int(pid)):
+            continue
+        current_snapshot(db, plan, "upper")
+        done += 1
+    return {"refreshed": done}
+
+
 @router.get("/api/planning/workspace-summary")
 def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, scope="function")) -> dict:
     """Card data for the Planning Workspace: per plan approval state and the FTE gap
@@ -148,10 +174,23 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
     plans = list_plans(db, status=status)
     ids = [int(p["id"]) for p in plans]
     saved: dict[tuple[int, str], Any] = {}
+    changed: dict[int, Any] = {}
+    writable: set[int] = set()
     if ids:
-        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s) AND name IN ('upper', 'approval')",
-                        (ids,)):
+        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s)"
+                        " AND name IN ('upper', 'approval', 'snapshot_meta')", (ids,)):
             saved[(int(r["plan_id"]), r["name"])] = r["rows"]
+        # When anything a card depends on last changed (RC9-11): shared data and settings, the
+        # plan itself, its own input tables. A card computed before that is shown as updating.
+        shared = db.one("SELECT greatest((SELECT max(updated_at) FROM app.datasets), (SELECT max(updated_at) FROM app.cost_settings),"
+                        " (SELECT max(updated_at) FROM app.hiring_actuals)) AS at")["at"]
+        for r in db.all("SELECT p.id, greatest(p.updated_at, max(t.updated_at)) AS at FROM app.plans p"
+                        " LEFT JOIN app.plan_tables t ON t.plan_id = p.id AND NOT (t.name = ANY(%s) OR t.name ~ %s)"
+                        " WHERE p.id = ANY(%s) GROUP BY p.id, p.updated_at",
+                        (list(_SNAPSHOT_TABLE_NAMES), _SNAPSHOT_SUFFIXED, ids)):
+            changed[int(r["id"])] = max((x for x in (r["at"], shared) if x is not None), default=None)
+        writable = {int(r["id"]) for r in db.all("SELECT id FROM unnest(%s::bigint[]) AS id"
+                                                 " WHERE app.can_access_plan(id, 'capacity.planner')", (ids,))}
     today = dt.date.today()
     out: dict[str, dict] = {}
     by_ba: dict[str, dict] = {}
@@ -160,7 +199,16 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
         appr = saved.get((pid, "approval")) or {}
         g = _gap_next_weeks(saved.get((pid, "upper")), today)
         st = str(appr.get("status") or "draft") if isinstance(appr, dict) else "draft"
-        out[str(pid)] = {"approval": st, **g}
+        meta = saved.get((pid, "snapshot_meta"))
+        meta = meta if isinstance(meta, dict) else {}
+        at = _parse_ts(meta.get("at"))
+        key_parts = str(meta.get("key") or "").split("|")[1:3]
+        stale = (not at or (changed.get(pid) is not None and changed[pid] > at)
+                 or key_parts != [engine.TODAY().isoformat(), ENGINE_VERSION])
+        # "refreshable": this caller may recalculate the card (planners); a viewer's stale card
+        # says when it was calculated instead of "updating".
+        out[str(pid)] = {"approval": st, **g, "stale": bool(stale), "computed_at": meta.get("at"),
+                         "refreshable": pid in writable}
         ba = text(p.get("business_area")) or "Unassigned"
         b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
         b["plans"] += 1
@@ -559,8 +607,9 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
 
 @router.get("/api/planning/plan/table")
 def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function")) -> dict:
-    get_plan(db, plan_id)
-    rows = load_table(db, plan_id, name[:90])
+    plan = get_plan(db, plan_id)
+    # Week snapshots (Home cards, the plan page's first paint) are never stale (RC9-11).
+    rows = current_snapshot(db, plan, name) if name in SNAPSHOT_NAMES else load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
@@ -624,10 +673,13 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                 raise grain_edit.GrainEditError(f"'{metric[:80]}' is not an input of this grid")
             period = grain_edit.parse_period(grain, cell.get("period"), cal)
             val = cell.get("value")
-            num = to_float(val)
-            if num is None or not math.isfinite(num):
-                if str(val if val is not None else "").strip() != "":
-                    raise grain_edit.GrainEditError(f"'{str(val)[:40]}' is not a number ({metric}, {period.isoformat()})")
+            try:
+                # The same rule as paste and CSV (RC9-8): "12,5" is 12.5, "1.250" is refused with
+                # a hint, "12%" in a % row is 12.
+                num = parse_user_number(val, None, percent_unit=_percent_row(metric))
+            except AmbiguousNumber as e:
+                raise grain_edit.GrainEditError(f"{e} ({metric}, {period.isoformat()})") from None
+            if num is None:
                 if grain != "week":
                     raise grain_edit.GrainEditError("A value can only be cleared at week grain")
                 num = None
@@ -700,8 +752,11 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
         for col, val in row.items():
             if col == "metric" or to_date(col) is None:
                 continue
-            new = to_float(val)
-            if new is None and str(val or "").strip() == "":
+            try:
+                new = parse_user_number(val, None, percent_unit=_percent_row(str(metric)))   # RC9-8
+            except AmbiguousNumber as e:
+                raise HTTPException(422, f"{e} ({metric}, {col})") from None
+            if new is None and str(val if val is not None else "").strip() == "":
                 if (ov.get(metric) or {}).get(col) is not None:
                     out[(metric, col)] = None
             elif new is not None:
@@ -872,6 +927,62 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
+# Bumped when the engine's results change for the same inputs, so every stored snapshot is
+# recalculated on its next read (RC9-11).
+ENGINE_VERSION = "2026-12-r9"
+SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
+_SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
+# Month/day/interval snapshots ("upper_month", "fw_day_2027-01-04"...): calculated, not inputs.
+_SNAPSHOT_SUFFIXED = "^(" + "|".join(sorted(SNAPSHOT_NAMES)) + ")_"
+
+
+def _snapshot_key(db: Db, plan: dict) -> str | None:
+    """What a stored week snapshot was calculated from: the inputs' fingerprint (data, settings,
+    overrides, holidays...), today (forward-only rules) and the engine version (RC9-11)."""
+    fp = cache_fingerprint(load_inputs(db, plan))
+    return f"{fp}|{engine.TODAY().isoformat()}|{ENGINE_VERSION}" if fp else None
+
+
+def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, started: dt.datetime) -> None:
+    """``started``: when the calculation began, before its inputs were read. An input changed
+    after that is newer than the snapshot, so the Workspace shows the card as stale."""
+    pid = int(plan["id"])
+    for k, rows in record["tables"].items():
+        save_snapshot_table(db, pid, k, rows)
+    save_snapshot_table(db, pid, "upper", record["upper"])
+    # Re-checked after the run: if the inputs moved meanwhile (an edit committed during it),
+    # the snapshot is saved unstamped, so every reader and the Workspace treat it as stale.
+    if key is not None and _snapshot_key(db, plan) != key:
+        key = None
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def current_snapshot(db: Db, plan: dict, name: str) -> list:
+    """A week snapshot (upper or a lower grid) that is never stale (RC9-11): a stored snapshot is
+    a cache of compute(inputs, "week"), valid only while its key matches. On a mismatch it is
+    recalculated (cached_compute) and, for writers, stored again, whoever reads it. History
+    plans keep their frozen snapshot. No writer (uploads, settings, scope, Apply...) has to
+    remember to invalidate anything."""
+    pid = int(plan["id"])
+    stored = load_table(db, pid, name)
+    if plan.get("status") == "history":
+        return stored if isinstance(stored, list) else []
+    started = _now()
+    key = _snapshot_key(db, plan)
+    meta = load_table(db, pid, "snapshot_meta")
+    if key and isinstance(meta, dict) and meta.get("key") == key and isinstance(stored, list) and stored:
+        return stored
+    record = _run(db, plan, "week")
+    if _can_write_plan(db, pid):
+        _save_week_snapshot(db, plan, record, key, started)
+    rows = record["upper"] if name == "upper" else record["tables"].get(name)
+    return rows if isinstance(rows, list) else []
+
+
 def _can_write_plan(db: Db, pid: int) -> bool:
     """Planner (or higher) in THIS plan's business area (the RLS rule for plan tables)."""
     row = db.one("SELECT app.can_access_plan(%s, 'capacity.planner') AS ok", (pid,))
@@ -914,13 +1025,20 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     # Costs only for planners/admins of the plan's business area; never saved with the
     # snapshot (plan tables are readable by viewers).
     show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
+    # The snapshot key is taken BEFORE the run: an input that changes meanwhile then makes the
+    # saved snapshot stale (recalculated on the next read), never wrongly "fresh".
+    started = _now()
+    key_before = _snapshot_key(db, plan) if suffix == "" else None
     result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     if payload.get("persist", True) and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
-        for k, rows in record["tables"].items():
-            save_snapshot_table(db, pid, f"{k}{suffix}", rows)
-        save_snapshot_table(db, pid, f"upper{suffix}", record["upper"])
+        if suffix == "":
+            _save_week_snapshot(db, plan, record, key_before, started)           # with its key (RC9-11)
+        else:
+            for k, rows in record["tables"].items():
+                save_snapshot_table(db, pid, f"{k}{suffix}", rows)
+            save_snapshot_table(db, pid, f"upper{suffix}", record["upper"])
     meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif), "cost_visible": show_cost}
     if grain == "day":
         # RC5-11: rate rows cannot be typed on these days (the grid shows them read-only).
@@ -1201,6 +1319,11 @@ def _cv(db: Db, payload: dict) -> tuple[float, str]:
 
 @router.post("/api/planning/plan/risk-band")
 def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    with analysis_lane():                      # never takes the grid's calculation share (RC9-4)
+        return _risk_band(payload, db)
+
+
+def _risk_band(payload: dict, db: Db) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     cv, src = _cv(db, payload)
@@ -1255,7 +1378,9 @@ def demand_multiplier(prob: float, cv: float) -> float:
 # itself at P50): Erlang requirements grow less than in proportion to volume and in whole
 # agents, so scaling the requirement linearly overstated P90 and understated coverage for
 # small queues (RB8-2: 0.80 against 0.95).
-CURVE_PROBS = (0.001, 0.01, 0.05, 0.10, 0.25, 0.75, 0.90, 0.95, 0.99, 0.999)
+# Demand levels the plan is recalculated at (RC9-4: 10 levels made a cold run 2-11 s). The tiles'
+# own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
+CURVE_PROBS = (0.10, 0.90, 0.95, 0.999)
 
 
 def _curve_value(ms: list[float], vals: list[float], m: float) -> float:
@@ -1315,7 +1440,10 @@ def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float,
     all_limit = min(limit.values())
     cover_all = bisect.bisect_right(mults, all_limit + 1e-12) / draws
     short_weeks = sum(1 - covered_w[w] for w in weeks)
-    q = lambda p: mults[min(int(p * draws), draws - 1)]  # noqa: E731
+    # The tiles' percentiles are the demand model's exact ones, as in the Risk Band, so P50 is the
+    # plan itself (RC9-4: the sample quantile of 2,000 draws was ~0.3 % off). The draws give the
+    # probabilities and the mean.
+    q = lambda p: demand_multiplier(p, cv)  # noqa: E731
     peak = max(weeks, key=lambda w: (req[w], req[w] - supply[w]))   # the week with the highest requirement
     # Peak at a percentile: the highest week at that demand level, which need not be the plan's
     # peak week (Erlang steps one week up first; RB9-2). The Risk Band's peak works the same way.
@@ -1347,7 +1475,8 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
     cv, src = _cv(db, payload)
-    return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
+    with analysis_lane():
+        return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
 
 
 def requirement_curve(inputs: Any, req: dict[str, float], cv: float, weeks: list[str]) -> list | None:
@@ -1376,27 +1505,40 @@ def _curve_lines(req: dict[str, float], curve: list, weeks: list[str]) -> tuple[
 
 
 def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
-                 steps: int = 4) -> list:
-    """An Erlang requirement rises in whole-agent steps; between two curve points the step
-    can sit anywhere. Locate it for the week that limits coverage with a few more
-    recalculations (bisection), so P(every week covered) is not read off a straight line."""
-    ms, line = _curve_lines(req, curve, weeks)
-    limits = {w: _curve_limit(ms, line[w], sup.get(w, 0.0)) for w in weeks}
-    w = min(weeks, key=lambda k: limits[k])
-    s = sup.get(w, 0.0)
-    j = next((i for i, v in enumerate(line[w]) if v > s), None)
-    if not j:
-        return curve
-    lo, hi = ms[j - 1], ms[j]
+                 steps: int = 4, cv: float | None = None) -> list:
+    """An Erlang requirement rises in whole-agent steps; between two curve points the step can
+    sit anywhere. Locate the demand level where the FIRST week runs short with a few more
+    recalculations: bisection on "any week short", across all weeks (RB9-1: bisecting only the
+    week that looked binding on straight lines overstated P(every week covered))."""
+    def short(r: dict[str, float]) -> bool:
+        return any(float(r.get(w, 0.0)) > sup.get(w, 0.0) + 1e-9 for w in weeks)
+
+    def at(m: float) -> dict[str, float]:
+        return _series(compute(inputs, "week", whatif={"vol_delta": (m - 1) * 100})["upper"], REQ_METRICS)
+
     out = list(curve)
+    pts = sorted([(1.0, req), *curve], key=lambda t: t[0])
+    bad = [m for m, r in pts if short(r)]
+    if not bad:
+        return out                                   # covered up to the far tail
+    hi = min(bad)
+    ok = [m for m, r in pts if m < hi and not short(r)]
+    if ok:
+        lo = max(ok)
+    else:
+        lo = demand_multiplier(0.001, cv) if cv else hi / 2
+        r_lo = at(lo)
+        out.append((lo, r_lo))
+        if short(r_lo):
+            return out                               # short even at the 0.1 % demand level
     for _ in range(steps):
         mid = (lo + hi) / 2
-        r = _series(compute(inputs, "week", whatif={"vol_delta": (mid - 1) * 100})["upper"], REQ_METRICS)
+        r = at(mid)
         out.append((mid, r))
-        if float(r.get(w, 0.0)) <= s:
-            lo = mid
-        else:
+        if short(r):
             hi = mid
+        else:
+            lo = mid
     return out
 
 
@@ -1412,7 +1554,7 @@ def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
     live = [w for w in req if dt.date.fromisoformat(w) >= this_w]
     curve = requirement_curve(inputs, req, cv, live) if live else None
     if curve:
-        curve = refine_curve(inputs, req, sup, curve, live)
+        curve = refine_curve(inputs, req, sup, curve, live, cv=cv)
     sim = coverage_simulation(req, sup, cv, draws, seed, this_w, curve)
     if sim is None:
         return {"status": "no_data", "reason": "No requirement in the current or future weeks of this plan."}
@@ -1421,6 +1563,11 @@ def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
 
 @router.post("/api/planning/plan/hiring-plan")
 def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    with analysis_lane():                      # never takes the grid's calculation share (RC9-4)
+        return _hiring_plan(payload, db)
+
+
+def _hiring_plan(payload: dict, db: Db) -> dict:
     """Constraint-aware hiring solver: schedule classes so that graduates reach
     production by each week with a shortfall, after training + nesting lead time,
     within the site's hiring limits (Settings › Hiring limits). Read-only: it never
@@ -2480,6 +2627,13 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE  # noqa: E402
 
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def _percent_row(metric: str) -> bool:
+    """A row measured in whole percent ("Planned Shrinkage %", "Occupancy (%)"): "12%" typed there
+    is 12, not 0.12 (RC9-8)."""
+    m = metric.strip()
+    return m.endswith("%") or "(%)" in m or "%)" in m
 
 
 def _safe_cell(v: Any) -> Any:

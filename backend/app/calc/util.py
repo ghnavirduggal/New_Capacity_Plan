@@ -45,6 +45,10 @@ def to_date(value: Any) -> dt.date | None:
 
 
 def to_float(value: Any, default: float | None = None) -> float | None:
+    """A stored or internal number. Text is read with a decimal point; thousands commas only
+    where they cannot be a decimal comma ("1,250", "1,25,000"). A decimal-comma value ("12,5",
+    "0,5", "1.250,5") is not a number here (RC9-8: it used to become 125, 5 or 1.2505); request
+    text goes through parse_user_number, which reads the file's locale or refuses with a hint."""
     if value is None or value == "":
         return default
     if isinstance(value, bool):
@@ -52,17 +56,106 @@ def to_float(value: Any, default: float | None = None) -> float | None:
     if isinstance(value, (int, float)):
         f = float(value)
         return default if math.isnan(f) or math.isinf(f) else f
-    s = str(value).strip().replace(",", "")
+    s = str(value).strip()
     pct = s.endswith("%")
     if pct:
-        s = s[:-1]
-    try:
-        f = float(s)
-    except ValueError:
-        return default
-    if math.isnan(f) or math.isinf(f):
+        s = s[:-1].strip()
+    f = _point_number(s)
+    if f is None:
         return default
     return f / 100 if pct else f
+
+
+_NUM_BODY = re.compile(r"^[+-]?[\d.,]+$")
+_POINT_GROUPS = re.compile(r"^[1-9]\d{0,2}(,\d{3})+$|^[1-9]\d?(,\d{2})+,\d{3}$")   # 1,250 / 1,25,000
+_DOT_THOUSANDS = re.compile(r"^[+-]?[1-9]\d{0,2}\.\d{3}$")                         # 1.250: 1.25 or 1250
+
+
+def _point_number(s: str) -> float | None:
+    """Decimal-point reading (UK/India); None for anything that is not one, decimal commas included.
+    Mirrors frontend lib/bulk-edit.ts cleanNumber."""
+    t = re.sub(r"[\s\u00a0\u202f']", "", s)
+    if not t or not _NUM_BODY.match(t):
+        try:                                   # "1e3", "inf" and the like: plain float() rules
+            f = float(t)
+        except ValueError:
+            return None
+        return None if math.isnan(f) or math.isinf(f) else f
+    sign = t[0] if t[0] in "+-" else ""
+    body = t[1:] if sign else t
+    whole, _, rest = body.partition(".")
+    if "." in rest or "," in rest or (body.endswith(".")):
+        return None
+    if "," in whole and not _POINT_GROUPS.match(whole):
+        return None
+    try:
+        return float(f"{sign}{whole.replace(',', '') or '0'}{'.' + rest if rest else ''}")
+    except ValueError:
+        return None
+
+
+def _comma_number(t: str) -> float | None:
+    """Decimal-comma reading (continental): "1.250,5" = 1250.5, "12,5" = 12.5."""
+    if not re.match(r"^[+-]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$", t):
+        return None
+    return float(t.replace(".", "").replace(",", "."))
+
+
+def detect_number_locale(values: Any) -> str | None:
+    """"comma", "point", "mixed" or None from evidence in the values themselves (mirrors frontend
+    detectNumberLocale): "12,5", "0,125", "1.250,5" can only be decimal commas; "12.5", "0.125",
+    "1,250.5" only decimal points."""
+    comma = point = False
+    for v in values:
+        if not isinstance(v, str):
+            continue
+        t = re.sub(r"[\s\u00a0\u202f']", "", v).rstrip("%")
+        if re.match(r"^[+-]?\d+,(\d{1,2}|\d{4,})$", t) or re.match(r"^[+-]?0,\d+$", t) \
+                or re.match(r"^[+-]?\d{1,3}(\.\d{3})+,\d+$", t):
+            comma = True
+        if re.match(r"^[+-]?\d+\.(\d{1,2}|\d{4,})$", t) or re.match(r"^[+-]?0\.\d+$", t) \
+                or re.match(r"^[+-]?\d{1,3}(,\d{3})+\.\d+$", t):
+            point = True
+    return "mixed" if comma and point else "comma" if comma else "point" if point else None
+
+
+class AmbiguousNumber(ValueError):
+    """Text that could be read two ways ("1.250": 1.25 or 1250) or is not a number at all."""
+
+
+def parse_user_number(value: Any, locale: str | None = None, percent_unit: bool = False) -> float | None:
+    """A number typed, pasted or uploaded by a person (RC9-8), the same rule as the frontend's
+    cleanNumberIn. None for blank. Raises AmbiguousNumber with a hint for text that is not a
+    number or could be read two ways in this locale. A trailing % is the number itself in a
+    row measured in percent (``percent_unit``: "12%" = 12), else a fraction (0.12)."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return None
+    if isinstance(value, bool):
+        raise AmbiguousNumber("true/false is not a number")
+    if isinstance(value, (int, float)):
+        f = float(value)
+        if math.isnan(f) or math.isinf(f):
+            raise AmbiguousNumber("not a finite number")
+        return f
+    raw = str(value).strip()
+    pct = raw.endswith("%")
+    t = re.sub(r"[\s\u00a0\u202f']", "", raw[:-1] if pct else raw)
+    point, comma = _point_number(t), (_comma_number(t) if _NUM_BODY.match(t or "x") else None)
+    if locale == "comma":
+        f = comma
+    elif locale == "point":
+        f = point
+    elif locale == "mixed":
+        if point is not None and comma is not None and abs(point - comma) > 1e-12:
+            raise AmbiguousNumber(f"'{raw[:40]}' could be read two ways: write it without thousands separators")
+        f = point if point is not None else comma
+    else:
+        if _DOT_THOUSANDS.match(t):
+            raise AmbiguousNumber(f"'{raw[:40]}' could be {point:g} or {comma:g}: type {t}0 for {point:g}, or {comma:g}")
+        f = point if point is not None else comma         # "12,5" can only be 12.5
+    if f is None:
+        raise AmbiguousNumber(f"'{raw[:40]}' is not a number")
+    return f if (not pct or percent_unit) else f / 100
 
 
 def frac(value: Any, default: float) -> float:
@@ -220,3 +313,28 @@ def plain_copy(x):
     if callable(x) and not dataclasses.is_dataclass(x):
         return x                      # the settings resolver: a function, shared as before
     return copy.deepcopy(x)
+
+
+_NUMBERISH = re.compile(r"^\s*[+-]?[\d.,\s\u00a0\u202f']*\d[\d.,\s\u00a0\u202f']*%?\s*$")
+
+
+def localize_numbers(rows: list[dict]) -> list[str]:
+    """Read a whole uploaded file's numbers in its own locale (RC9-8, RB9-7's rule on the server):
+    when the file shows a decimal comma ("12,5", "1.250,5"), its number-like text cells are
+    converted in place ("1.250" -> 1250.0); a cell that still reads two ways is left as it is and
+    named in the returned list (the caller refuses the upload with it). Other cells are untouched,
+    so to_float reads them as before."""
+    cells = [(r, k, v) for r in rows if isinstance(r, dict) for k, v in r.items()
+             if isinstance(v, str) and _NUMBERISH.match(v) and any(ch in v for ch in ".,")]
+    locale = detect_number_locale(v for _r, _k, v in cells)
+    ambiguous: list[str] = []
+    for r, k, v in cells:
+        try:
+            f = parse_user_number(v, locale)
+        except AmbiguousNumber:
+            ambiguous.append(f"{str(k)[:40]} '{v.strip()[:20]}'")
+            continue
+        if locale == "comma" and f is not None:
+            # A percent keeps its sign, so the reader still divides by 100 ("30,5%" -> "30.5%").
+            r[k] = f"{format(f * 100, '.12g')}%" if v.strip().endswith("%") else f
+    return ambiguous

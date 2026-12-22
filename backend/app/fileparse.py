@@ -200,7 +200,9 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
         except UnicodeDecodeError:
             raise HTTPException(422, "CSV must be UTF-8") from None
         sample = text[:4096]
-        delim = "\t" if sample.split("\n", 1)[0].count("\t") > sample.split("\n", 1)[0].count(",") else ","
+        # Comma, tab or semicolon (continental Excel's CSV, RC9-8): whichever the header line has most of.
+        head = sample.split("\n", 1)[0]
+        delim = max(("\t", ";", ","), key=lambda d: (head.count(d), d == ","))
         reader = csv.DictReader(io.StringIO(text), delimiter=delim)
         if len(reader.fieldnames or []) > MAX_COLUMNS:
             raise _too_big(f"{len(reader.fieldnames or []):,} columns")

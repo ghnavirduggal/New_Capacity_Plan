@@ -37,7 +37,7 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, monday, pick, to_date, to_float
+from ..calc.util import canon_channel, localize_numbers, monday, pick, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..security import ROLE_PLANNER, Principal, require_role
 from ..scope import name_key, same_name
@@ -86,6 +86,16 @@ def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba:
 # ---------------------------------------------------------------------------
 # Settings & holidays
 # ---------------------------------------------------------------------------
+
+
+def _localized(raw: list[dict]) -> list[dict]:
+    """A preview reads the file's numbers exactly as its upload will (RC9-8): in the file's own
+    locale, refusing values that could be read two ways."""
+    two_way = localize_numbers(raw)
+    if two_way:
+        raise HTTPException(422, f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
+                                 "without thousands separators, or with a decimal point.")
+    return raw
 
 
 def _refuse_empty_replace(db: Db, kind: str, key: str, rows: list, payload: dict) -> None:
@@ -441,7 +451,7 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 
 @router.post("/api/uploads/timeseries/preview")
 def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
-    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), as_rows(payload.get("rows")))
+    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), _localized(as_rows(payload.get("rows"))))
     return {"rows": rows[:200], "count": len(rows)}
 
 
@@ -859,7 +869,7 @@ def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db, scope="f
         raise HTTPException(422, "default_shrinkage_pct must be a number") from None
     if ds_ is not None and ds_ > 1:
         ds_ /= 100.0
-    rows, grain = domain.normalize_demand(as_rows(payload.get("rows")), ch, ds_)
+    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows"))), ch, ds_)
     return {"rows": rows[:5000], "grain": grain, "count": len(rows)}
 
 

@@ -68,3 +68,22 @@ export function saveBodies(planId: number, grain: string, pending: PendingEdits)
       cells: Object.values(cells).map((c) => ({ metric: c.metric, period: c.period, value: c.value }))
     }));
 }
+
+
+/**
+ * Typed values that could be read two ways ("1.250": 1.25 or 1250) or are not numbers, named
+ * before Save (RC9-8): the same rule as paste, CSV and the server. "12,5" is 12.5, "12%" is
+ * fine (the server reads it in the row's unit).
+ */
+export function unreadableEdits(pending: PendingEdits, clean: (raw: string) => { value: string | null; ambiguous: boolean }): string[] {
+  const out: string[] = [];
+  for (const cells of Object.values(pending)) {
+    for (const c of Object.values(cells)) {
+      const raw = String(c.value ?? "").trim();
+      if (raw === "") continue;
+      const r = clean(raw);
+      if (r.value === null) out.push(`${c.metric} ${c.period}: "${raw}"`);
+    }
+  }
+  return out;
+}

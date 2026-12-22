@@ -180,3 +180,36 @@ def test_one_spacing_rule_for_engine_and_calculator():
     for fn in (interval_spacing, staffing.data_interval_minutes):
         src = inspect.getsource(fn)
         assert "dominant_gap(" in src and "min(gaps)" not in src, fn.__name__
+
+
+def test_interval_view_blended_mixed_spacing_is_flat():
+    """RB9-4: Voice every 15 minutes + Chat every 30: the chat requirement counted only in its
+    start slot, so the view saw-toothed (14.29 / 8.57). Every 15-minute slot carries both."""
+    voice = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 10, "aht_sec": 300,
+              "_grain": "interval"} for m in range(8 * 60, 10 * 60, 15)]
+    chat = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 20, "aht_sec": 300,
+             "_grain": "interval"} for m in range(8 * 60, 10 * 60, 30)]
+    s = {"shrinkage_pct": 0.3, "interval_minutes": 30}
+    p = {**_plan("Voice"), "channel": "Voice, Chat"}
+    inp = PlanInputs(plan=p, settings_for=lambda d: s, timeseries={"voice_forecast": voice, "chat_forecast": chat})
+    iv = compute(inp, "interval", interval_date=MON.isoformat())
+    req = {k: v for k, v in _row(iv, "upper", "FTE Required (#)").items() if k != "metric" and v}
+    slots = ["08:00", "08:15", "08:30", "08:45"]
+    assert len({round(req[k], 2) for k in slots}) == 1, {k: req[k] for k in slots}
+    fc = _row(iv, "fw", "Forecast")
+    assert fc["08:00"] == pytest.approx(10 + 20 / 2) and fc["08:15"] == pytest.approx(10 + 20 / 2)
+    day = _row(compute(inp, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
+    assert day > 0                                       # day totals are unchanged by the view
+
+
+def test_spread_queue_uses_its_own_shrinkage():
+    """Review on #111: the spread FTE used the blended slot's FTE per agent, not the coarse channel's."""
+    from app.calc.engine import _spread_coarse_queues
+    slots = {"08:00": {"Agents Required (#)": 10.0, "FTE Required (#)": 10 / 0.7 + 4 / 0.5, "Forecast": 30.0,
+                       "_queues": {"Voice": {"agents": 6.0, "contacts": 10.0, "minutes": 15, "fte": 6 / 0.7},
+                                   "Chat": {"agents": 4.0, "contacts": 20.0, "minutes": 30, "fte": 4 / 0.5}}},
+             "08:15": {"Agents Required (#)": 6.0, "FTE Required (#)": 6 / 0.7, "Forecast": 10.0,
+                       "_queues": {"Voice": {"agents": 6.0, "contacts": 10.0, "minutes": 15, "fte": 6 / 0.7}}}}
+    out = _spread_coarse_queues(slots, 15)
+    assert out["08:15"]["FTE Required (#)"] == pytest.approx(6 / 0.7 + 4 / 0.5)
+    assert out["08:00"]["Forecast"] == pytest.approx(20) and out["08:15"]["Forecast"] == pytest.approx(20)

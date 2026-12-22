@@ -579,3 +579,24 @@ test("RC9-6: Help describes the Home cards' plan picker and the paste/CSV locale
   assert.match(help, /decimal comma/);
   assert.doesNotMatch(help, /rolled up across plans\./);
 });
+
+test("RC9-8: the frontend number rule matches the backend's (shared cases)", async () => {
+  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
+  const { cases } = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/number_cases.json"), "utf8"));
+  for (const c of cases) {
+    const r = cleanNumberIn(c.raw, c.locale);
+    if (c.want === null) assert.ok(r.value === null, `${c.raw}|${c.locale}: ${JSON.stringify(r)}`);
+    else assert.equal(Number(r.value), c.want, `${c.raw}|${c.locale}`);
+  }
+});
+
+test("RC9-8: unclear typed values are named before Save", async () => {
+  const { unreadableEdits } = await import("../lib/grid-edits.ts");
+  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
+  const pending = { seat: {
+    a: { metric: "Seats", period: "2027-01-04", value: "1.250" },
+    b: { metric: "Seats", period: "2027-01-11", value: "12,5" },
+    c: { metric: "Seats", period: "2027-01-18", value: "" } } };
+  const out = unreadableEdits(pending, (raw) => cleanNumberIn(raw.replace(/%$/, ""), null));
+  assert.deepEqual(out, ['Seats 2027-01-04: "1.250"']);
+});
