@@ -148,13 +148,31 @@ def build_plan(request: PlanRequest) -> PlanResponse:
     # upload shorter than a week is scaled to a 7-day equivalent, and it says so.
     full_weeks = [w for w in weekly if w.days_covered == 7]
     span_days = (daily[-1].date - daily[0].date).days + 1 if daily else 0
+    # The operation's open weekdays are the ones the upload has rows for anywhere. A week cut
+    # by the upload's start or end misses open weekdays: it is scaled up to them (review on
+    # #107: Wednesday to the next Friday of a 7-day operation). A weekday never present is closed.
+    open_weekdays = {d.date.weekday() for d in daily}
     if full_weeks:
         required_fte = max(w.required_fte for w in full_weeks)
     elif span_days >= 7:
-        required_fte = max(w.required_fte for w in weekly)
-        open_days = max(w.days_covered for w in weekly)
-        notes.append(f"Weeks in this forecast have up to {open_days} working days; the headline is the busiest week, "
-                     "with no work assumed on the other days.")
+        # A missing open weekday is filled with that weekday's average from the rest of the upload
+        # (weekdays and weekends differ, so a plain day-count scale would overstate).
+        by_wd: dict[int, list[float]] = {}
+        covered: dict[date, set[int]] = {}
+        for d in daily:
+            by_wd.setdefault(d.date.weekday(), []).append(d.scheduled_hours)
+            covered.setdefault(d.date - timedelta(days=d.date.weekday()), set()).add(d.date.weekday())
+        mean_wd = {wd: sum(v) / len(v) for wd, v in by_wd.items()}
+
+        def scaled(w) -> float:
+            missing = open_weekdays - covered.get(w.week_start, set())
+            return (w.scheduled_hours + sum(mean_wd[wd] for wd in missing)) / s.hours_per_fte_week
+        required_fte = max(scaled(w) for w in weekly)
+        if len(open_weekdays) < 7:
+            notes.append(f"This forecast has rows on {len(open_weekdays)} weekday(s); the headline is the busiest week, "
+                         "with no work assumed on the other days.")
+        if any(w.days_covered < len(open_weekdays) for w in weekly):
+            notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
         required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
         notes.append(f"The forecast covers {span_days} day(s), less than a week: the headline scales them to a "

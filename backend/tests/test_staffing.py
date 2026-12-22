@@ -117,7 +117,7 @@ def test_staffing_headline_mon_fri_not_extrapolated():
     plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=_mon_fri(2)))
     assert all(w.days_covered == 5 for w in plan.weekly)
     assert plan.summary.required_fte == pytest.approx(max(w.required_fte for w in plan.weekly))
-    assert any("working days" in n for n in plan.notes)
+    assert any("weekday(s)" in n for n in plan.notes)
 
 
 def test_staffing_headline_three_days_scaled_with_note():
@@ -126,3 +126,16 @@ def test_staffing_headline_three_days_scaled_with_note():
     scheduled = sum(d.scheduled_hours for d in plan.daily)
     assert plan.summary.required_fte == pytest.approx(scheduled / 3 * 7 / 37.5)
     assert any("less than a week" in n for n in plan.notes)
+
+
+
+def test_staffing_partial_edge_weeks_of_a_7_day_operation_are_scaled():
+    """Review on #107: Wednesday to the next Friday of a 7-day operation has no full week; each
+    cut-off week is scaled to the 7 open weekdays instead of read as closed days."""
+    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+            if date(2026, 1, 7) <= r.start.date() <= date(2026, 1, 16)]
+    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+    full = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5),
+                                  intervals=sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))))
+    assert plan.summary.required_fte == pytest.approx(full.summary.required_fte, rel=0.01)
+    assert any("scaled up" in n for n in plan.notes) and not any("weekday(s)" in n for n in plan.notes)

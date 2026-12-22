@@ -506,3 +506,13 @@ test("RB9-7: number locale is read from the block or file itself", () => {
   assert.deepEqual(cleanNumberIn("1.250,5", "comma"), { value: "1250.5", ambiguous: false });
   assert.equal(cleanNumberIn("1,250", "mixed").ambiguous, true);
 });
+
+
+test("review on #107: one extra or out-of-grid column does not flip a US file to day-first", () => {
+  const periods = weekGrid(2027);
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const heads = [...periods.map(usHeader), "1/3/2028", "Comment"];
+  const csv = `Metric,${heads.join(",")}\nTactical Forecast,${periods.map((_p, i) => i + 1).join(",")},9,x`;
+  const res = applyCsv(rows, csv, () => true);
+  periods.forEach((p, i) => assert.equal(res.rows[0][p], String(i + 1), p));
+});

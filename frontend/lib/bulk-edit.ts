@@ -354,10 +354,13 @@ export function detectDateOrder(headers: string[], periods: Set<string>): DateOr
   if (dm !== md) return dm ? "dm" : "md";
   if (dm && md) return null;                                  // contradictory: each header on its own
   if (nums.every((m) => m[1] === m[2])) return "dm";          // 01/01, 02/02: the same either way
+  // Judge the order on the numeric date headers that land on the grid: a non-date column or a
+  // date outside the grid must not make both orders "unfit" (review on #107).
+  const dated = headers.filter((h) => NUMERIC_DATE.test(String(h).trim()));
   const fit = (o: DateOrder) => {
-    const keys = headers.map((h) => periodFor(h, periods, o));
-    const ok = keys.every((k) => k !== null) && keys.every((k, i) => i === 0 || (k as string) >= (keys[i - 1] as string));
-    return ok ? new Set(keys).size : -1;
+    const keys = dated.map((h) => periodFor(h, periods, o)).filter((k): k is string => k !== null);
+    if (!keys.length) return -1;
+    return keys.every((k, i) => i === 0 || k >= keys[i - 1]) ? new Set(keys).size : -1;
   };
   const a = fit("dm");
   const b = fit("md");
