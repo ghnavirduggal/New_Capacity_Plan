@@ -323,24 +323,43 @@ def plain_copy(x):
     return copy.deepcopy(x)
 
 
-_NUMBERISH = re.compile(r"^\s*[+-]?[\d.,\s\u00a0\u202f']*\d[\d.,\s\u00a0\u202f']*%?\s*$")
+# One character class under one star, with a length cap: linear on any input (RA10-2). The
+# earlier pattern had overlapping runs around a required digit and took minutes on a 900-character
+# cell of spaces and digits, holding the whole API.
+NUMBER_CELL_MAX = 40
+_NUMBER_CHARS = re.compile(r"[+-]?[\d.,\s\u00a0\u202f']+%?")
+# dd.mm.yyyy / yyyy.mm.dd: a date written with dots, never a number (RA10-3: a continental date of
+# birth is not refused as a two-way number).
+_DOTTED_DATE = re.compile(r"\d{1,4}\.\d{1,2}\.\d{2,4}")
 
 
-def localize_numbers(rows: list[dict]) -> list[str]:
+def numberish(v: Any) -> bool:
+    """A text cell that looks like a number with a separator ("1.250", "12,5%"), cheaply."""
+    if not isinstance(v, str):
+        return False
+    s = v.strip()
+    if not s or len(s) > NUMBER_CELL_MAX or ("." not in s and "," not in s):
+        return False
+    return (_NUMBER_CHARS.fullmatch(s) is not None and any(c.isdigit() for c in s)
+            and _DOTTED_DATE.fullmatch(s) is None)
+
+
+def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:
     """Read a whole uploaded file's numbers in its own locale (RC9-8, RB9-7's rule on the server):
     when the file shows a decimal comma ("12,5", "1.250,5"), its number-like text cells are
     converted in place ("1.250" -> 1250.0); a cell that still reads two ways is left as it is and
     named in the returned list (the caller refuses the upload with it). Other cells are untouched,
-    so to_float reads them as before."""
-    cells = [(r, k, v) for r in rows if isinstance(r, dict) for k, v in r.items()
-             if isinstance(v, str) and _NUMBERISH.match(v) and any(ch in v for ch in ".,")]
-    locale = detect_number_locale(v for _r, _k, v in cells)
+    so to_float reads them as before. With quote=False (personal files) a cell is named by its
+    column and row, never by its value (RA10-3)."""
+    cells = [(i, r, k, v) for i, r in enumerate(rows, start=1) if isinstance(r, dict) for k, v in r.items()
+             if numberish(v)]
+    locale = detect_number_locale(v for _i, _r, _k, v in cells)
     ambiguous: list[str] = []
-    for r, k, v in cells:
+    for i, r, k, v in cells:
         try:
             f = parse_user_number(v, locale)
         except AmbiguousNumber:
-            ambiguous.append(f"{str(k)[:40]} '{v.strip()[:20]}'")
+            ambiguous.append(f"{str(k)[:40]} '{v.strip()[:20]}'" if quote else f"{str(k)[:40]} (row {i})")
             continue
         if locale == "comma" and f is not None:
             # A percent keeps its sign, so the reader still divides by 100 ("30,5%" -> "30.5%").

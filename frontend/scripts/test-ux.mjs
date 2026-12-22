@@ -617,7 +617,23 @@ test("RB10-7: one percent-row list; % pasted into other rows is refused", async 
   assert.equal(res.rows[0]["2027-01-04"], "12");
   assert.equal(res.rows[1]["2027-01-04"], "");
   assert.deepEqual(res.percentRefused, { count: 1, example: "400%" });
+  // A % pasted onto a cell that is not typed in (calculated or locked) is skipped, not "refused".
+  const locked = applyPaste(rows, "Billable Hours", "2027-01-04", [["12%"]], () => false);
+  assert.equal(locked.percentRefused, undefined);
+  assert.equal(locked.skipped, 1);
   const clean = (raw, metric) => misplacedPercent(metric, raw) ? { value: null, ambiguous: false } : cleanNumberIn(raw.replace(/%$/, ""), null);
   const pending = { fw: { a: { metric: "Shrinkage", period: "2027-01-04", value: "12%" }, b: { metric: "Billable Hours", period: "2027-01-04", value: "12%" } } };
   assert.deepEqual(unreadableEdits(pending, clean), ['Billable Hours 2027-01-04: "12%"']);
+});
+
+test("RA10-2: number checks on pasted text stay linear on long cells", async () => {
+  const { looksLikeDecimalComma, cleanNumberIn, detectNumberLocale } = await import("../lib/bulk-edit.ts");
+  assert.equal(looksLikeDecimalComma("12,5"), true);
+  assert.equal(looksLikeDecimalComma("12,5 %"), true);
+  assert.equal(looksLikeDecimalComma("abc"), false);
+  for (const s of ["1".repeat(100000) + "x", ",".repeat(50000) + "1".repeat(50000) + "x", " ".repeat(50000) + "1,".repeat(25000) + "x"]) {
+    const t0 = performance.now();
+    looksLikeDecimalComma(s); cleanNumberIn(s, null); detectNumberLocale([s]);
+    assert.ok(performance.now() - t0 < 200, `slow on ${s.slice(0, 6)}… (${s.length} chars)`);
+  }
 });

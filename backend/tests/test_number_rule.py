@@ -95,7 +95,9 @@ def test_percent_rows_are_one_list():
     # Every input row the engine reads as a percentage is in it (or carries % in its name).
     inputs = set().union(*engine.INPUT_METRICS.values())
     assert {"Shrinkage", "Efficiency"} <= {m for m in inputs if engine.is_percent_metric(m)}
-    assert not {m for m in inputs if engine.is_percent_metric(m)} - set(engine.PERCENT_METRICS)
+    # A row without "%" in its name is a percent row only through the list (review on #114).
+    unnamed = {m for m in inputs if engine.is_percent_metric(m) and "%" not in m}
+    assert unnamed <= set(engine.PERCENT_METRICS)
 
 
 @pytest.mark.parametrize("metric,typed,want", [
@@ -120,3 +122,16 @@ def test_percent_upload_columns_read_12pct_as_12(field, norm):
     from app import domain
     rows = getattr(domain, norm)([{"week": "2027-01-04", field: "12%"}, {"week": "2027-01-11", field: "12"}])
     assert [r[field] for r in rows] == [pytest.approx(12.0), pytest.approx(12.0)]
+
+def test_numberish_is_linear_and_personal_cells_are_never_quoted():
+    """RA10-2 / RA10-3."""
+    import time
+
+    from app.calc.util import localize_numbers, numberish
+    for s in ["1" * 100000 + "x", " " * 50000 + "1" * 50000 + " " * 50000 + "x", "1 " * 50000 + "x", "." * 50000 + "1%x"]:
+        t0 = time.perf_counter()
+        localize_numbers([{"v": s}, {"v": "12,5"}])
+        assert time.perf_counter() - t0 < 0.05
+    assert numberish("1.250,5") and numberish(" 12,5% ") and not numberish("01.02.1990") and not numberish("a,b")
+    assert localize_numbers([{"Rate": "980"}, {"Rate": "1.250"}], quote=False) == ["Rate (row 2)"]
+    assert localize_numbers([{"Rate": "980"}, {"Rate": "1.250"}]) == ["Rate '1.250'"]

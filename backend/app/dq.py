@@ -598,7 +598,11 @@ class Gate:
         self.cfg = {**thresholds(db, scope_key), "_plan_end": _latest_plan_end(db, scope_key)}
         # The file's numbers in its own locale, before any check reads them (RC9-8): "1.250" in a
         # file that also has "12,5" is 1250; a value that still reads two ways blocks the upload.
-        two_way = localize_numbers(raw)
+        # A personal file with no number columns (headcount, shift schedule) is not read for numbers
+        # at all: its phone numbers and dotted dates are text. Other personal files never have
+        # their values quoted (RA10-3).
+        two_way = ([] if self.spec.personal and not self.spec.values
+                   else localize_numbers(raw, quote=not self.spec.personal))
         self.issues = check_raw(self.spec, raw, self.cfg, today)
         if two_way:
             self.issues.append(_issue("number_format", "error",

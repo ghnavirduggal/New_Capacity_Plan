@@ -193,8 +193,9 @@ export function cleanNumberIn(raw: string, locale: NumberLocale | "mixed" | null
 export function looksLikeDecimalComma(raw: string): boolean {
   // Any number-like value with a comma that cleanNumber refused: "12,5", "0,125", "1.250,5",
   // "1,250,5", "1,5.5". Named in the message instead of a generic "not a number".
-  const t = String(raw);
-  return t.includes(",") && /^\s*[+-]?[\d.,]*\d[\d.,]*\s*%?\s*$/.test(t) && cleanNumber(t) === null;
+  // One class under one star, with a length cap: linear on any pasted text (RA10-2's twin).
+  const t = String(raw).trim();
+  return t.length <= 40 && t.includes(",") && /^[+-]?[\d.,]+\s?%?$/.test(t) && /\d/.test(t) && cleanNumber(t) === null;
 }
 
 /**
@@ -236,7 +237,8 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
       // A blank cell in the copied block leaves the grid cell as it is, as CSV upload does
       // (RB8-10: it cleared typed overrides at Week and made Month/Day saves fail).
       if (String(raw).trim() === "") return;
-      if (row && misplacedPercent(m, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
+      // Only cells that would be written report a misplaced % (review on #114); others are skipped.
+      if (row && p && canEdit(m, p) && misplacedPercent(m, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
       const { value: v, ambiguous } = cleanNumberIn(raw, locale);
       if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (!row || !p || v === null || v === "" || !canEdit(m, p)) { skipped += 1; return; }
@@ -444,7 +446,7 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
     keys.forEach((p, j) => {
       const raw = (line[j + 1] ?? "").trim();
       if (raw === "" || !p) return;
-      if (misplacedPercent(metric, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
+      if (canEdit(metric, p) && misplacedPercent(metric, raw)) { percentRefused = noteRefused(percentRefused, raw); return; }
       const { value: v, ambiguous } = cleanNumberIn(raw, locale);
       if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (v === null || v === "" || !canEdit(metric, p)) { skipped += 1; return; }
