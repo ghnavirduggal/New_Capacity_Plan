@@ -115,7 +115,7 @@ export default function EditableTable({
                 return (
                 <Fragment key={col}>
                 <td data-col={col} aria-colindex={colIndex(win, drawnIdx)} title={locked ?? undefined}
-                  className={[locked ? "cell-locked" : "", drawnIdx > 0 && !(rowEditable && editableSet.has(col)) && isTextCell(row?.[col]) ? "cell-text" : ""].filter(Boolean).join(" ") || undefined}>
+                  className={[locked ? "cell-locked" : "", drawnIdx > 0 && !(rowEditable && editableSet.has(col) && !locked) && isTextCell(row?.[col]) ? "cell-text" : ""].filter(Boolean).join(" ") || undefined}>
                   {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"

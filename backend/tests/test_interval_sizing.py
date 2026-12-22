@@ -145,3 +145,38 @@ def test_blended_channels_keep_their_own_interval_length():
     _note_spacing(_Ctx(), dem, "Voice", {MON: 30})          # a second Voice queue: the finer one stays
     assert dem.ivl_minutes[MON] == 15                       # the view's grid shows every row
     assert dem.ivl_by_kind[("voice", MON)] == 15 and dem.ivl_by_kind[("chat", MON)] == 30
+
+
+# ---- Round 9 (RB9-3): one rule for the data's own spacing (the most common gap) ----
+
+def test_interval_spacing_ignores_one_stray_row():
+    """One row 15 minutes off a 30-minute grid made the whole day 15-minute: Monday 10.71 -> 9.02
+    and the interval view 8.57 -> 14.29 per slot with empty :15/:45 slots."""
+    times = [f"{m // 60:02d}:{m % 60:02d}" for m in range(9 * 60, 17 * 60, 30)] + ["12:15"]
+    assert interval_spacing([(MON, t, {}, "interval") for t in times]) == {MON: 30}
+    base = _voice(30, 30)
+    stray = _voice(30, 30)
+    stray.timeseries["voice_forecast"].append({"date": MON.isoformat(), "interval": "12:15", "volume": 1, "aht_sec": 300,
+                                                "_grain": "interval"})
+    want = _row(compute(base, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
+    day = compute(stray, "day")
+    got = _row(day, "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
+    assert want <= got <= want * 1.02                       # one extra call, not a different interval length
+    assert not any("every 15 minutes" in w for w in day["meta"]["warnings"])
+
+
+def test_twenty_minute_rows_warn():
+    """20 minutes is not an interval length the plan takes: the day used Settings silently."""
+    day = compute(_voice(20, 30), "day")
+    assert any("every 20 minutes" in w and "Settings (30)" in w for w in day["meta"]["warnings"])
+
+
+def test_one_spacing_rule_for_engine_and_calculator():
+    """The engine and the staffing calculator both use calc.intervals.dominant_gap (RB8-3 fixed
+    the calculator only, RB9-3 found the engine still on the smallest gap)."""
+    import inspect
+
+    from app import staffing
+    for fn in (interval_spacing, staffing.data_interval_minutes):
+        src = inspect.getsource(fn)
+        assert "dominant_gap(" in src and "min(gaps)" not in src, fn.__name__

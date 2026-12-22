@@ -11,6 +11,7 @@ here or is marked "# guard: whole span".
 from __future__ import annotations
 
 import datetime as dt
+from typing import Iterable
 
 from .util import monday, month_start
 
@@ -31,6 +32,18 @@ def forward_keys(keys: list[str], grain: str = "week", today: dt.date | None = N
     first = forward_start(grain, today).isoformat()
     ahead = [k for k in keys if str(k)[:10] >= first]
     return (ahead, False) if ahead else (list(keys), True)
+
+
+def portfolio_shortfall(rows: Iterable[dict], key: str = "date", req: str = "required_fte",
+                        sup: str = "supply_fte") -> dict[str, float]:
+    """Shortfall of several plans per period: each plan's own shortfall, added up (RB9-5).
+    Staff are not banked across teams: one team's surplus does not cover another team's
+    shortfall (the Roll-up page and _scope_balance rule). ``rows`` are per plan per period."""
+    out: dict[str, float] = {}
+    for r in rows:
+        k = r[key]
+        out[k] = out.get(k, 0.0) + max(float(r.get(req) or 0.0) - float(r.get(sup) or 0.0), 0.0)
+    return out
 
 
 def flow_in_range(day_values: dict[str, float], lo: dt.date, hi: dt.date, grain: str) -> dict[str, float]:

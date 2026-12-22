@@ -12,7 +12,7 @@ import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { deriveInsights } from "../app/ops/insights.ts";
-import { applyCsv, applyPaste, applyValues, cleanNumber, decimalPointHint, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
+import { applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, decimalPointHint, detectNumberLocale, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -319,9 +319,12 @@ test("a blank cell in a pasted block leaves the grid cell as it is (RB8-10)", ()
   const res = applyPaste(rows, "Seats Available (#)", "2027-01-04", [["25", "", "45"]], () => true);
   assert.deepEqual([res.rows[0]["2027-01-04"], res.rows[0]["2027-01-11"], res.rows[0]["2027-01-18"]], ["25", "30", "45"]);
   assert.equal(res.changed, 2);
+  // "12,5" can only be a decimal comma, so it says the block is continental (RB9-7 supersedes
+  // RB8-8's refusal); "1,250" beside "12.5" and "12,5" could be either, and is refused.
   const comma = applyPaste(rows, "Seats Available (#)", "2027-01-04", [["12,5"]], () => true);
-  assert.equal(comma.changed, 0);
-  assert.deepEqual(comma.notUnderstood, { count: 1, example: "12,5" });
+  assert.equal(comma.rows[0]["2027-01-04"], "12.5");
+  const mixed = applyPaste(rows, "Seats Available (#)", "2027-01-04", [["12,5", "12.5", "1,250"]], () => true);
+  assert.deepEqual(mixed.notUnderstood, { count: 1, example: "1,250" });
 });
 
 test("a CSV re-saved by Excel still loads: date headers, ';' and tab separators (RC8-5)", () => {
@@ -341,7 +344,12 @@ test("a CSV re-saved by Excel still loads: date headers, ';' and tab separators 
   const odd = load("Metric,foo,2030-01-07\nTactical Forecast,1,2");
   assert.deepEqual(odd.notDates, ["foo"]);
   assert.deepEqual(odd.unknownPeriods, ["2030-01-07"]);
-  assert.equal(load("Metric;2027-01-04\nTactical Forecast;200,5").notUnderstood.count, 1);
+  // A ';' file is continental Excel: "200,5" is 200.5 there (RB9-7), and "1,250" is 1.25.
+  assert.equal(load("Metric;2027-01-04\nTactical Forecast;200,5").rows[0]["2027-01-04"], "200.5");
+  assert.equal(load("Metric;2027-01-04\nTactical Forecast;1,250").rows[0]["2027-01-04"], "1.25");
+  // A ',' file with both decimal kinds refuses the value that reads two ways.
+  const both = load("Metric,2027-01-04,2027-01-11\nTactical Forecast,\"1,250\",12.5\nTactical Forecast,\"12,5\",");
+  assert.deepEqual(both.notUnderstood, { count: 1, example: "1,250" });
   assert.equal(headerDate("13/01/2027"), "2027-01-13");
   assert.equal(headerDate("46391"), "2027-01-04");                       // Excel serial
   assert.deepEqual(parseCsv('a;"b;c"\n1;2'), [["a", "b;c"], ["1", "2"]]);
@@ -357,13 +365,14 @@ test("review on #95: same-period columns, hints, blank counts and refused comma 
   assert.equal(decimalPointHint("12,5"), "12.5");
   // Anchor not found: blank cells are not counted as skipped.
   assert.equal(applyPaste(rows, "Nope", "2027-01-04", [["1", "", "2"]], () => true).skipped, 2);
-  // "0,125" is a two-way value, reported as such.
-  assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["0,125"]], () => true).notUnderstood.count, 1);
+  // "0,125" can only be a decimal comma (a thousands group never starts with 0): 0.125 (RB9-7).
+  assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["0,125"]], () => true).rows[0]["2027-01-04"], "0.125");
 });
 
 test("review on #95 (2): multi-comma values are named, hints are valid or empty, blank columns claim nothing", () => {
   const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "" }];
-  for (const v of ["1,250,5", "1,5.5", "12,5%"]) {
+  assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [["12,5%"]], () => true).rows[0]["2027-01-04"], "12.5");
+  for (const v of ["1,250,5", "1,5.5"]) {
     assert.equal(applyPaste(rows, "Tactical Forecast", "2027-01-04", [[v]], () => true).notUnderstood?.count, 1, v);
   }
   assert.equal(decimalPointHint("12,5%"), "12.5");
@@ -425,6 +434,97 @@ test("RC8-1 guard: pointer and box positions go through lib/zoom (screen vs CSS 
 
 test("RC8-8: next dev does not write upgrade instructions into AGENTS.md", () => {
   assert.match(readFileSync(join(FRONT, "next.config.js"), "utf8"), /agentUpgrade:\s*false/);
+});
+
+test("RD9-3: the word-cell rule wins over the centring rule (more specific and later)", () => {
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  const centre = css.indexOf(".table td:not(:first-child) {");
+  const words = css.indexOf(".table td.cell-text:not(:first-child)");
+  assert.ok(centre >= 0 && words > centre, "the cell-text rule must come after the centring rule");
+  assert.doesNotMatch(css, /\.table td\.cell-text\s*\{/, "a bare .table td.cell-text loses to .table td:not(:first-child)");
+});
+
+
+// ---- Round 9: one date order and one number locale per file or block (RB9-6, RB9-7) ----
+
+const weekGrid = (year) => {
+  const out = [];
+  let d = new Date(Date.UTC(year, 0, 1));
+  while (d.getUTCDay() !== 1) d = new Date(d.getTime() + 86400000);
+  for (; d.getUTCFullYear() === year; d = new Date(d.getTime() + 7 * 86400000)) out.push(d.toISOString().slice(0, 10));
+  return out;
+};
+const usHeader = (iso) => `${+iso.slice(5, 7)}/${+iso.slice(8, 10)}/${iso.slice(0, 4)}`;
+
+test("RB9-6: a US Excel round trip of a 2027 week grid maps all 52 columns", () => {
+  const periods = weekGrid(2027);
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const csv = `Metric,${periods.map(usHeader).join(",")}\nTactical Forecast,${periods.map((_p, i) => i + 1).join(",")}`;
+  const res = applyCsv(rows, csv, () => true);
+  assert.equal(res.changed, periods.length);
+  periods.forEach((p, i) => assert.equal(res.rows[0][p], String(i + 1), p));
+});
+
+test("RB9-6: a US Excel round trip of a full-year day grid maps all 365 columns", () => {
+  const periods = [];
+  for (let d = Date.UTC(2027, 0, 1); new Date(d).getUTCFullYear() === 2027; d += 86400000) periods.push(new Date(d).toISOString().slice(0, 10));
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const csv = `Metric,${periods.map(usHeader).join(",")}\nTactical Forecast,${periods.map((_p, i) => i + 1).join(",")}`;
+  const res = applyCsv(rows, csv, () => true);
+  assert.equal(res.changed, 365);
+  periods.forEach((p, i) => assert.equal(res.rows[0][p], String(i + 1), p));
+});
+
+test("RB9-6: a file whose dates read both ways onto the grid is refused, not swapped", () => {
+  const periods = weekGrid(2027);
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const res = applyCsv(rows, "Metric,01/11/2027\nTactical Forecast,5", () => true);    // 11 Jan or 1 Nov: both Mondays
+  assert.equal(res.ambiguousDates, true);
+  assert.equal(res.changed, 0);
+});
+
+test("RB9-7: number locale is read from the block or file itself", () => {
+  assert.equal(detectNumberLocale(["980", "12,5"]), "comma");
+  assert.equal(detectNumberLocale(["980", "12.5"]), "point");
+  assert.equal(detectNumberLocale(["980", "1.250"]), null);
+  assert.equal(detectNumberLocale(["980"], { delimiter: ";" }), "comma");
+  assert.equal(detectNumberLocale(["980"], { headers: ["04.01.2027"] }), "comma");
+  assert.equal(detectNumberLocale(["12,5", "12.5"]), "mixed");
+  // German semicolon CSV: 1.250 is 1250 and 1,250 is 1.25.
+  const rows = [{ metric: "Tactical Forecast", "2027-01-04": "", "2027-01-11": "", "2027-01-18": "", "2027-01-25": "" }];
+  const de = applyCsv(rows, "Metric;04.01.2027;11.01.2027;18.01.2027;25.01.2027\nTactical Forecast;980;1.250;2.400;1,250", () => true);
+  assert.deepEqual(["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"].map((p) => de.rows[0][p]), ["980", "1250", "2400", "1.25"]);
+  // A pasted block with nothing to settle it: "1.250" could be 1.25 or 1250, so it is refused.
+  const paste = applyPaste(rows, "Tactical Forecast", "2027-01-04", [["980", "1.250", "2.400"]], () => true);
+  assert.equal(paste.rows[0]["2027-01-04"], "980");
+  assert.equal(paste.notUnderstood.count, 2);
+  assert.equal(decimalPointHint("1.250"), "");
+  // UK decimals keep working where the block shows the decimal point.
+  const uk = applyPaste(rows, "Tactical Forecast", "2027-01-04", [["0.125", "1.125", "12.5"]], () => true);
+  assert.deepEqual(["2027-01-04", "2027-01-11", "2027-01-18"].map((p) => uk.rows[0][p]), ["0.125", "1.125", "12.5"]);
+  assert.deepEqual(cleanNumberIn("1,250", null), { value: "1250", ambiguous: false });   // round-8 rule kept
+  assert.deepEqual(cleanNumberIn("1.250,5", "comma"), { value: "1250.5", ambiguous: false });
+  assert.equal(cleanNumberIn("1,250", "mixed").ambiguous, true);
+});
+
+
+test("review on #107: one extra or out-of-grid column does not flip a US file to day-first", () => {
+  const periods = weekGrid(2027);
+  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
+  const heads = [...periods.map(usHeader), "1/3/2028", "Comment"];
+  const csv = `Metric,${heads.join(",")}\nTactical Forecast,${periods.map((_p, i) => i + 1).join(",")},9,x`;
+  const res = applyCsv(rows, csv, () => true);
+  periods.forEach((p, i) => assert.equal(res.rows[0][p], String(i + 1), p));
+});
+
+
+test("review on #107 (2): headers an order cannot place count against it", async () => {
+  const { detectDateOrder } = await import("../lib/bulk-edit.ts");
+  // A January 2027 week grid. Month-first places 1/4 .. 1/7 (one week) and drops 4/1, 11/1;
+  // day-first places 4/1, 11/1 (two weeks) and drops the four others. On distinct weeks alone
+  // day-first would win (2 vs 1); counting the dropped headers, month-first does (-1 vs -2).
+  const periods = new Set(["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"]);
+  assert.equal(detectDateOrder(["1/4/2027", "1/5/2027", "1/6/2027", "1/7/2027", "4/1/2027", "11/1/2027"], periods), "md");
 });
 
 test("word cells: only cells with letters left-align; numbers, money, times and dashes stay centred", async () => {

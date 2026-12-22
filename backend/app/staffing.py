@@ -8,6 +8,7 @@ import math
 from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 
+from .calc.intervals import dominant_gap
 from .erlang import MAX_AGENTS, required_agents
 from .schemas import (
     DailyResult,
@@ -48,21 +49,13 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
 
 
 def data_interval_minutes(starts: list[datetime]) -> int | None:
-    """The forecast rows' own interval length: the most common gap between consecutive starts on
-    the same day, when it is 15, 30 or 60 minutes (the lengths this calculator takes). None for
-    a single row per day or other gaps."""
-    by_day: dict[date, list[datetime]] = {}
+    """The forecast rows' own interval length (calc.intervals.dominant_gap: the most common gap
+    on the same day), when it is 15, 30 or 60 minutes (the lengths this calculator takes). None
+    for a single row per day or other gaps."""
+    by_day: dict[date, list[int]] = {}
     for st in starts:
-        by_day.setdefault(st.date(), []).append(st)
-    gaps = []
-    for day_starts in by_day.values():
-        ordered = sorted(set(day_starts))
-        gaps += [int((b - a).total_seconds() // 60) for a, b in zip(ordered, ordered[1:])]
-    # The most common gap, not the smallest: one stray pair of rows 15 minutes apart in 30-minute
-    # data must not resize every row (each still holds 30 minutes of calls).
-    counts = Counter(g for g in gaps if g > 0)
-    # Ties go to the longer gap, whatever order the rows came in.
-    gap = max(counts, key=lambda g: (counts[g], g)) if counts else None
+        by_day.setdefault(st.date(), []).append(st.hour * 60 + st.minute)
+    gap = dominant_gap(by_day.values())
     return gap if gap in (15, 30, 60) else None
 
 
@@ -150,13 +143,48 @@ def build_plan(request: PlanRequest) -> PlanResponse:
     total_agent_hours = sum(d.agent_hours for d in daily)
     total_scheduled = sum(d.scheduled_hours for d in daily)
     peak = max(results, key=lambda r: r.agents_required)
-    # Headline FTE is the peak full-week requirement; if no week is fully
-    # covered, scale the partial data to a 7-day equivalent.
+    # Headline FTE is the peak full-week requirement. A day with no rows inside the upload's
+    # own date range is a closed day (a Mon-Fri operation), not missing data (RB9-8): only an
+    # upload shorter than a week is scaled to a 7-day equivalent, and it says so.
     full_weeks = [w for w in weekly if w.days_covered == 7]
+    span_days = (daily[-1].date - daily[0].date).days + 1 if daily else 0
+    # The operation's open weekdays are the ones the upload has rows for anywhere. A week cut
+    # by the upload's start or end misses open weekdays: it is scaled up to them (review on
+    # #107: Wednesday to the next Friday of a 7-day operation). A weekday never present is closed.
+    open_weekdays = {d.date.weekday() for d in daily}
     if full_weeks:
         required_fte = max(w.required_fte for w in full_weeks)
+    elif span_days >= 7:
+        # A missing open weekday is filled with that weekday's average from the rest of the upload
+        # (weekdays and weekends differ, so a plain day-count scale would overstate).
+        by_wd: dict[int, list[float]] = {}
+        covered: dict[date, set[int]] = {}
+        for d in daily:
+            by_wd.setdefault(d.date.weekday(), []).append(d.scheduled_hours)
+            covered.setdefault(d.date - timedelta(days=d.date.weekday()), set()).add(d.date.weekday())
+        mean_wd = {wd: sum(v) / len(v) for wd, v in by_wd.items()}
+
+        # Only open weekdays that fall BEFORE the first or AFTER the last uploaded date are cut off
+        # by the upload's range and filled; a day missing inside the range (a holiday, an empty
+        # day) stays as uploaded, also inside the first or last week (review on #107).
+        first_d, last_d = daily[0].date, daily[-1].date
+
+        def fill_days(w) -> list[int]:
+            cut = [w.week_start + timedelta(days=i) for i in range(7)]
+            return [d.weekday() for d in cut if (d < first_d or d > last_d) and d.weekday() in open_weekdays]
+
+        def scaled(w) -> float:
+            return (w.scheduled_hours + sum(mean_wd[wd] for wd in fill_days(w))) / s.hours_per_fte_week
+        required_fte = max(scaled(w) for w in weekly)
+        if len(open_weekdays) < 7:
+            notes.append(f"This forecast has rows on {len(open_weekdays)} weekday(s); the headline is the busiest week, "
+                         "with no work assumed on the other days.")
+        if any(fill_days(w) for w in weekly):
+            notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
         required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
+        notes.append(f"The forecast covers {span_days} day(s), less than a week: the headline scales them to a "
+                     "7-day week. Upload a full week for a weekly figure.")
 
     summary = PlanSummary(
         total_calls=total_calls,

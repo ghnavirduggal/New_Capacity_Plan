@@ -95,12 +95,16 @@ export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableL
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) { onProblem("That file is larger than 2 MB; download the inputs again and edit that file."); return; }
     const res = applyCsv(rows, await file.text(), canEdit);
+    if (res.ambiguousDates) {
+      onProblem("Nothing loaded: the date headers could be day/month or month/day. Save the file with dates as yyyy-mm-dd (as downloaded) and upload it again.");
+      return;
+    }
     const notes = [
       res.unknownMetrics.length ? `rows not in this grid: ${res.unknownMetrics.slice(0, 5).join(", ")}` : "",
       res.notDates.length ? `column(s) that are not dates: ${res.notDates.slice(0, 3).map((h) => `"${h}"`).join(", ")}` : "",
       res.unknownPeriods.length ? `${res.unknownPeriods.length} column(s) outside the dates shown at ${PER(grain)} level` : "",
       res.samePeriod?.length ? `${res.samePeriod.length} column(s) in a ${PER(grain)} already filled by an earlier column (${res.samePeriod.slice(0, 3).join(", ")})` : "",
-      res.notUnderstood ? `${res.notUnderstood.count} value(s) that could be read two ways (e.g. "${res.notUnderstood.example}": use a decimal point${decimalPointHint(res.notUnderstood.example) ? `, ${decimalPointHint(res.notUnderstood.example)}` : " and no thousands separators"})` : "",
+      res.notUnderstood ? `${res.notUnderstood.count} value(s) that could be read two ways (e.g. "${res.notUnderstood.example}": write it with a decimal point${decimalPointHint(res.notUnderstood.example) ? `, ${decimalPointHint(res.notUnderstood.example)}` : " and no thousands separators, e.g. 1250 or 1.25"})` : "",
       res.skipped ? `${res.skipped} cell(s) not typed in (calculated, locked or not a number)` : ""
     ].filter(Boolean);
     if (!res.changed) { onProblem(`No input cell changed.${notes.length ? ` Left out: ${notes.join("; ")}.` : ""}`); return; }

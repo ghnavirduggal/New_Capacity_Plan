@@ -756,16 +756,17 @@ summary:focus-visible,
   text-align: left;
 }
 
-/* A cell holding words rather than a number (a status, a name, a class reference) reads from
-   the left like the row names; numbers stay centred. */
-.table td.cell-text { text-align: left; }
-
 .table td:not(:first-child) {
   text-align: center;
   border-right: 1px solid var(--border);
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
+
+/* A cell holding words rather than a number (a status, a name, a class reference) reads from
+   the left like the row names; numbers stay centred. More specific than the rule above and
+   after it, so it wins (RD9-3). */
+.table td.cell-text:not(:first-child) { text-align: left; }
 
 .table th {
   font-weight: 700;

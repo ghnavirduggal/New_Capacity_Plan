@@ -13,7 +13,7 @@ from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
-from ..calc.periods import forward_start, shortfall_stats
+from ..calc.periods import forward_start, portfolio_shortfall, shortfall_stats
 from .planning import lending_groups, portfolio, workforce_preview
 
 router = APIRouter(route_class=GuardedRoute)
@@ -158,7 +158,9 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     best = min(gaps, key=lambda g: g[1], default=None)
     # Where to act counts from the current period on (RB8-9, #75): a shortfall that is over
     # cannot be fixed, so it is not the "worst shortfall" or a top shortfall.
-    ahead_short = shortfall_stats({p: g for p, g in gaps}, ENGINE_GRAIN[grain])
+    # Each plan's own shortfall, added up (RB9-5): a surplus in one team (or one business area,
+    # channel or site in a wide filter) cannot staff another team's shortfall.
+    ahead_short = shortfall_stats(portfolio_shortfall(rows), ENGINE_GRAIN[grain])
     worst = ahead_short["worst"][0] if ahead_short["worst"] and not ahead_short["whole_span"] else None
     ba_labels = sorted(dims["ba"])
     if grain != "D":

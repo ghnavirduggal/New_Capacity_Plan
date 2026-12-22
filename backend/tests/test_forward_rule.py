@@ -144,3 +144,12 @@ def test_ops_worst_shortfall_is_ahead(client, past_only):
     assert ins["top_shortfalls"] == [] and ins["worst_gap"] == {}
     wf = d["waterfall"]["values"]
     assert wf[0] + wf[1] + wf[2] == pytest.approx(wf[3], abs=0.02)      # Supply + Shortfall - Surplus = Required
+
+
+def test_risk_band_past_plan_no_data(client):
+    """RB9-10: a plan wholly in the past showed demand uplifts beside FTE equal to the baseline
+    (the demand dial applies from this week on). It now says there is nothing to staff."""
+    pid = _plan(client, "Fwd9", "AllPast", "Back Office", "S", lambda i: 60, 50, "F9",
+                start=START - dt.timedelta(weeks=20), weeks=4)
+    r = client.post("/api/planning/plan/risk-band", headers=DAVE, json={"plan_id": pid, "cv": 0.1}).json()
+    assert r["status"] == "no_data" and r["percentiles"] == [] and r["past_plan"] is True

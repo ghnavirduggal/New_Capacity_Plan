@@ -26,7 +26,7 @@ from .. import baselines as bl
 from ..api_route import GuardedRoute
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
-from ..calc.periods import shortfall_stats
+from ..calc.periods import portfolio_shortfall, shortfall_stats
 from ..calc.util import to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import TYPE_LABELS, render, scope_matches
@@ -275,7 +275,9 @@ def plan_history(plan_id: int, type: str | None = None, user: str | None = None,
 REQ_METRICS = bl.REQ_METRICS
 
 
-def _kpis(week_upper: list[dict], today: dt.date) -> dict:
+def _kpis(week_upper: list[dict], today: dt.date, short: dict[str, float] | None = None) -> dict:
+    """``short``: per-week shortfall of several plans (periods.portfolio_shortfall) for a
+    roll-up pack, so one team's surplus does not hide another team's shortfall (RB9-5)."""
     req, sup = bl.req_supply(week_upper)
     weeks = sorted(req)
     gaps = {w: sup.get(w, 0.0) - req[w] for w in weeks}
@@ -287,7 +289,7 @@ def _kpis(week_upper: list[dict], today: dt.date) -> dict:
         "avg_over_under": bl._avg(list(gaps.values())),
         # What still has to be staffed: from this week on (RB8-4; #75's rule). A plan wholly in
         # the past keeps its whole span and says so.
-        **_short_stats(gaps, today),
+        **_short_stats({w: -short.get(w, 0.0) for w in weeks} if short is not None else gaps, today),
         "next12_avg_gap": bl._avg([gaps[w] for w in nxt]),
     }
 
@@ -298,9 +300,9 @@ def _short_stats(gaps: dict[str, float], today: dt.date) -> dict:
             "short_from": st["from"], "short_whole_plan": st["whole_span"]}
 
 
-def _risks(week_upper: list[dict], today: dt.date, limit: int = 12) -> list[dict]:
+def _risks(week_upper: list[dict], today: dt.date, limit: int = 12, short: dict[str, float] | None = None) -> list[dict]:
     req, sup = bl.req_supply(week_upper)
-    st = shortfall_stats({w: req[w] - sup.get(w, 0.0) for w in req}, "week", today)
+    st = shortfall_stats(short if short is not None else {w: req[w] - sup.get(w, 0.0) for w in req}, "week", today)
     return [{"week": w, "gap": round(-g, 2), "required": round(req[w], 2), "supply": round(sup.get(w, 0.0), 2)}
             for w, g in st["worst"][:limit]]
 
@@ -363,6 +365,16 @@ def _drift_section(db: Db, plan: dict, decompose: bool, fallback: bool = False) 
 
 
 ROLLUP_REQ = ("FTE Required (#)", "FTE Required @ Forecast Volume", "Headcount Required With Shrinkage (#)")
+
+
+def _plans_shortfall(results: list[dict]) -> dict[str, float]:
+    """Weeks short / peak / risks of a roll-up pack add each plan's own shortfall (RB9-5): the
+    summed rows net one team's surplus against another's shortfall, which cannot be staffed."""
+    rows = []
+    for res in results:
+        req, sup = bl.req_supply(_total_rows(res["upper"]))
+        rows += [{"date": k, "required_fte": req[k], "supply_fte": sup.get(k, 0.0)} for k in req]
+    return portfolio_shortfall(rows)
 
 
 def _total_rows(upper: list[dict]) -> list[dict]:
@@ -439,6 +451,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         months.append(compute(inputs, "month"))
     # Requirement and supply summed across plans (canonical totals when plan types are mixed).
     week = {"upper": _total_rows(combine_plan_results(weeks)["upper"])}
+    short = _plans_shortfall(weeks)
     month = {"upper": _total_rows(combine_plan_results(months)["upper"])}
     today = dt.date.today()
     approvals = {int(p["id"]): (_approval(db, int(p["id"])).get("status") or "draft") for p in plans}
@@ -460,11 +473,11 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         "scope": [("Business area", ba), ("Plans", str(len(plans))),
                   ("Approval", ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))],
         "approval": None,
-        "kpis": _kpis(week["upper"], today),
+        "kpis": _kpis(week["upper"], today, short),
         "chart": {"periods": sorted(req), "required": req, "supply": sup},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, plans),
-        "risks": _risks(week["upper"], today),
+        "risks": _risks(week["upper"], today, short=short),
         "plans": per_plan,
         "drift": None,
         "notes": [],

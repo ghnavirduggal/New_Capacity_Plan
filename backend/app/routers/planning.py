@@ -1212,7 +1212,13 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     # A plan wholly in the past keeps all its weeks.
     this_w = monday(engine.TODAY()).isoformat()
     live = [w for w in base_all if w >= this_w]
-    keep = set(live) if live else set(base_all)
+    if not live:
+        # The demand dial applies from this week on, so every percentile of a plan wholly in
+        # the past would equal the baseline beside a demand uplift (RB9-10). Say so, as
+        # Monte Carlo does.
+        return {"status": "no_data", "reason": "This plan has no current or future weeks to staff.",
+                "cv": cv, "cv_source": src, "percentiles": [], "past_plan": True}
+    keep = set(live)
     from_week = min(keep) if keep else None
     base = {w: v for w, v in base_all.items() if w in keep}
     z = {"p50": 0.5, "p75": 0.75, "p90": 0.90, "p95": 0.95}
@@ -1228,7 +1234,7 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
         out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
     bvals = list(base.values())
-    return {"cv": cv, "cv_source": src, "percentiles": out, "from_week": from_week, "past_plan": not live,
+    return {"status": "ok", "cv": cv, "cv_source": src, "percentiles": out, "from_week": from_week, "past_plan": False,
             "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
 
 
@@ -1311,12 +1317,17 @@ def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float,
     short_weeks = sum(1 - covered_w[w] for w in weeks)
     q = lambda p: mults[min(int(p * draws), draws - 1)]  # noqa: E731
     peak = max(weeks, key=lambda w: (req[w], req[w] - supply[w]))   # the week with the highest requirement
+    # Peak at a percentile: the highest week at that demand level, which need not be the plan's
+    # peak week (Erlang steps one week up first; RB9-2). The Risk Band's peak works the same way.
+    peak_at = lambda m: max(req_at(w, m) for w in weeks)  # noqa: E731
+    peak_p90 = max(weeks, key=lambda w: (req_at(w, q(0.90)), w == peak))
     return {
         "weeks_considered": len(weeks), "first_week": weeks[0], "peak_week": peak,
         "supply": round(supply[peak], 2), "required_peak_base": round(req[peak], 2),
-        "required_p10": round(req_at(peak, q(0.10)), 2), "required_p50": round(req_at(peak, q(0.50)), 2),
-        "required_p90": round(req_at(peak, q(0.90)), 2), "required_p95": round(req_at(peak, q(0.95)), 2),
-        "required_mean": round(sum(req_at(peak, m) for m in mults) / draws, 2),
+        "peak_week_p90": peak_p90,
+        "required_p10": round(peak_at(q(0.10)), 2), "required_p50": round(peak_at(q(0.50)), 2),
+        "required_p90": round(peak_at(q(0.90)), 2), "required_p95": round(peak_at(q(0.95)), 2),
+        "required_mean": round(sum(peak_at(m) for m in mults) / draws, 2),
         "coverage_prob": round(cover_all, 4), "shortfall_prob": round(1 - cover_all, 4),
         "expected_short_weeks": round(short_weeks, 2),
         "requirement_model": "recalculated" if curve else "proportional",

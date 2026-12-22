@@ -103,6 +103,14 @@ def test_filter_choices_fit_every_other_filter(client, hub_plans):  # noqa: F811
     assert hub(client, "capacity", sba="Cards", site="Leeds")["kpis"]["required_fte"] == pytest.approx(30, abs=0.01)
 
 
+def test_ops_top_shortfalls_not_netted(client, hub_plans):  # noqa: F811
+    """RB9-5: Loans is 10 FTE short and Cards 5 FTE over every week; the worst shortfall is
+    Loans' 10, not the net 5 (Cards' surplus cannot staff a Voice team)."""
+    ins = hub(client, "capacity")["insights"]
+    assert ins["worst_gap"]["value"] == pytest.approx(10, abs=0.01)
+    assert ins["top_shortfalls"] and all(t["gap_fte"] == pytest.approx(10, abs=0.01) for t in ins["top_shortfalls"])
+
+
 @pytest.mark.parametrize("grain", ["D", "W", "M", "Q", "Y"])
 @pytest.mark.parametrize("tab", ["budget", "attrition_shrinkage"])
 def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # noqa: F811
