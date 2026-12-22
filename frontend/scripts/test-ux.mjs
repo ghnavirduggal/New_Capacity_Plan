@@ -637,3 +637,11 @@ test("RA10-2: number checks on pasted text stay linear on long cells", async () 
     assert.ok(performance.now() - t0 < 200, `slow on ${s.slice(0, 6)}… (${s.length} chars)`);
   }
 });
+
+test("RC10-8: the Interval view opens on the first slot with demand", async () => {
+  const { firstBusySlot, slotKeys } = await import("../lib/interval-scroll.ts");
+  const rows = [{ metric: "FTE Required (#)", "00:00": 0, "07:30": "", "08:00": 12.5, "08:30": 13 }, { metric: "Forecast", "00:00": null, "08:00": 40 }];
+  assert.deepEqual(slotKeys(rows), ["00:00", "07:30", "08:00", "08:30"]);
+  assert.equal(firstBusySlot(rows), "08:00");
+  assert.equal(firstBusySlot([{ metric: "x", "00:00": 0 }]), null);
+});

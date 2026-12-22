@@ -251,7 +251,9 @@ def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = 
     uniq = lambda ps, k: sorted({p[k] for p in ps if p.get(k)})  # noqa: E731
     channels = sorted({c.strip() for p in matching("ch") for c in p["channel"].split(",") if c.strip()})
     return {"business_areas": uniq(matching("ba"), "business_area"), "sub_business_areas": uniq(matching("sba"), "sub_business_area"),
-            "channels": channels, "locations": uniq(matching("loc"), "location"), "sites": uniq(matching("site"), "site")}
+            "channels": channels, "locations": uniq(matching("loc"), "location"), "sites": uniq(matching("site"), "site"),
+            # Plan type is faceted too (RC10-5): a type no matching plan has is not offered.
+            "plan_types": uniq(matching("plan_type"), "plan_type")}
 
 
 @router.post("/api/forecast/ops/summary")

@@ -118,3 +118,14 @@ def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # no
     Attrition & Shrinkage tabs (their engine grain is week, or month for M/Q/Y)."""
     d = hub(client, tab, grain=grain)
     assert d["breakdown"], (tab, grain)
+
+
+def test_plan_type_choices_are_faceted(client, hub_plans):  # noqa: F811
+    """RC10-5: Plan type offered every type, so one no matching plan had showed 0 FTE as data."""
+    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "HubBA"})
+    assert r.status_code == 200, r.text
+    types = r.json()["plan_types"]
+    assert types and set(types) <= {"Volume Based", "Billable Hours Based", "FTE Based", "FTE Based Billable Transaction",
+                                    "FTE Demand Based"}
+    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "No such area"})
+    assert r.json()["plan_types"] == []

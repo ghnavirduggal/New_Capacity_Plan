@@ -105,3 +105,26 @@ def test_coverage_bisects_on_every_week_not_one_guess():
                   if k != "metric"}) for m in [1 + i * 0.01 for i in range(-20, 41)]]
     want = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, dense)["coverage_prob"]
     assert got == pytest.approx(want, abs=0.03)
+
+
+def test_per_week_coverage_matches_a_dense_grid():
+    """RB10-3 (decision: a few extra recalculations): with four curve points each week's
+    coverage was read off a straight line across a whole Erlang step (0.59 where the truth was
+    0.89). Every week now matches a dense grid closely."""
+    vols = [20, 21, 22, 23]
+    rows = [{"date": iso(W0 + dt.timedelta(weeks=k, days=d)), "interval": f"{h:02d}:{m:02d}", "volume": v,
+             "aht_sec": 300, "_grain": "interval"}
+            for k, v in enumerate(vols) for d in range(5) for h in range(8, 18) for m in (0, 30)]
+    inp = inputs(plan("Volume Based", weeks=4, channel="Voice"), timeseries={"voice_forecast": rows})
+    base = compute(inp, "week")
+    req = {k: v for k, v in row(base, "upper", M).items() if k != "metric"}
+    sup = {w: v * 1.12 for w, v in req.items()}
+    weeks = list(req)
+    curve = planning.requirement_curve(inp, req, 0.15, weeks)
+    curve = planning.refine_curve(inp, req, sup, curve, weeks, cv=0.15)
+    got = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, curve)["coverage_by_week"]
+    dense = [(m, {k: v for k, v in row(compute(inp, "week", whatif={"vol_delta": (m - 1) * 100}), "upper", M).items()
+                  if k != "metric"}) for m in [1 + i * 0.005 for i in range(-40, 81)]]
+    want = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, dense)["coverage_by_week"]
+    for g, w in zip(got, want):
+        assert g["coverage_prob"] == pytest.approx(w["coverage_prob"], abs=0.05), (g, w)

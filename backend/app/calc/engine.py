@@ -3154,9 +3154,21 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
     ino_h = {p: 0.0 for p in ids}
     base_h = {p: 0.0 for p in ids}
     ttw_h = {p: 0.0 for p in ids}   # back office: in-office % is over time-to-work hours
+    # Rows with percentages only (no hours): averaged where a period has no hours at all (RB10-6:
+    # they were saved and charted on the Shrinkage page but never reached a plan).
+    pct_only: dict[str, list[tuple[float | None, float | None]]] = {p: [] for p in ids}
     for row in shrinkage_rows_for(ctx.plan, ctx.channels, ctx.inputs.shrinkage_weekly):
         w = to_date(pick(row, "week", "date"))
         if not w:
+            continue
+        if not (to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0):
+            po, pi = to_float(pick(row, "ooo_pct")), to_float(pick(row, "ino_pct"))
+            if po is not None or pi is not None:
+                days = [monday(w) + dt.timedelta(days=i) for i in range(7)] if grain == "day" else [monday(w)]
+                for d_ in days:
+                    pd_ = period_of(d_, grain)
+                    if pd_ in pct_only:
+                        pct_only[pd_].append((po, pi))
             continue
         p = period_of(monday(w), grain) if grain != "day" else None
         if grain == "day":
@@ -3177,8 +3189,18 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
     is_bo = ctx.channels[0] == "Back Office"
     ino_den = {p: (ttw_h[p] if is_bo and ttw_h[p] else base_h[p]) for p in ids}
     ino_pct = {p: (ino_h[p] / ino_den[p] * 100.0) if ino_den[p] else None for p in ids}
+
+    def avg(vals: list[float | None]) -> float | None:
+        vs = [v for v in vals if v is not None]
+        return sum(vs) / len(vs) if vs else None
+
+    for p in ids:
+        if not base_h[p] and pct_only[p]:
+            ooo_pct[p] = avg([o for o, _i in pct_only[p]])
+            ino_pct[p] = avg([i for _o, i in pct_only[p]])
     overall = {
-        p: ((1 - (1 - (ooo_pct[p] or 0) / 100.0) * (1 - (ino_pct[p] or 0) / 100.0)) * 100.0) if base_h[p] else None
+        p: ((1 - (1 - (ooo_pct[p] or 0) / 100.0) * (1 - (ino_pct[p] or 0) / 100.0)) * 100.0)
+        if (base_h[p] or ooo_pct[p] is not None or ino_pct[p] is not None) else None
         for p in ids
     }
     planned: dict[str, float] = {}

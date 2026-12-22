@@ -394,11 +394,15 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
             "overall_pct": pct_float(pick(row, "overall_pct", "overall %", "overall shrinkage %")),
         }
         base = rec["base_hours"]
-        if rec["ooo_pct"] is None and base and rec["ooo_hours"] is not None:
-            rec["ooo_pct"] = rec["ooo_hours"] / base * 100
-        if rec["ino_pct"] is None and base and rec["ino_hours"] is not None:
-            rec["ino_pct"] = rec["ino_hours"] / base * 100
-        if rec["overall_pct"] is None:
+        # The hours are the one source of truth (RB10-6, decision): where a row has them, its
+        # percentages are worked out from them, whatever percentages came with it, so the page,
+        # its chart and the plans read the same shrinkage.
+        from_hours = False
+        if base and rec["ooo_hours"] is not None:
+            rec["ooo_pct"], from_hours = rec["ooo_hours"] / base * 100, True
+        if base and rec["ino_hours"] is not None:
+            rec["ino_pct"], from_hours = rec["ino_hours"] / base * 100, True
+        if rec["overall_pct"] is None or from_hours:
             rec["overall_pct"] = _overall(rec["ooo_pct"], rec["ino_pct"])
         out.append(rec)
     return out

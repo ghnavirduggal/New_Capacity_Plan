@@ -18,6 +18,7 @@ import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePa
 import EditableTable from "../_components/EditableTable";
 import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
+import { firstBusySlot, slotKeys } from "../../lib/interval-scroll";
 import { applyPaste, cleanNumberIn, misplacedPercent, parsePaste } from "../../lib/bulk-edit";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -2181,10 +2182,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const sig = (keys: string[]) => `${base}|${keys.length}|${keys[0] ?? ""}|${keys[keys.length - 1] ?? ""}`;
     const done = autoScrolledRef.current;
     const targetDate = targetDateForGrain(grain);
-    const upperKeys = collectDateKeys(filteredUpperRows);
-    const lowerKeys = collectDateKeys(filteredRows);
-    const upperKey = upperCollapsed || done.upper === sig(upperKeys) ? null : closestDateKey(upperKeys, targetDate);
-    const lowerKey = done.lower === sig(lowerKeys) ? null : closestDateKey(lowerKeys, targetDate);
+    // Interval view: both grids open on the same first slot with demand (RC10-8), not on 00:00.
+    const ivl = grain === "interval";
+    const busy = ivl ? firstBusySlot(filteredUpperRows) ?? firstBusySlot(filteredRows) : null;
+    const upperKeys = ivl ? slotKeys(filteredUpperRows) : collectDateKeys(filteredUpperRows);
+    const lowerKeys = ivl ? slotKeys(filteredRows) : collectDateKeys(filteredRows);
+    const upperKey = upperCollapsed || done.upper === sig(upperKeys) ? null
+      : ivl ? (busy && upperKeys.includes(busy) ? busy : null) : closestDateKey(upperKeys, targetDate);
+    const lowerKey = done.lower === sig(lowerKeys) ? null
+      : ivl ? (busy && lowerKeys.includes(busy) ? busy : null) : closestDateKey(lowerKeys, targetDate);
     if (!upperKey && !lowerKey) return;
     const upperSig = sig(upperKeys);
     const lowerSig = sig(lowerKeys);
