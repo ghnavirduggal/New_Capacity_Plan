@@ -4068,7 +4068,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 const res = applyPaste(filteredRows, metric, col, parsePaste(text), canTypeCell);
                 // Values like "12,5" are refused, not guessed (RB8-8): say which and how to fix them.
                 const twoWays = res.notUnderstood
-                  ? ` ${res.notUnderstood.count} value(s) could be read two ways (e.g. "${res.notUnderstood.example}"): use a decimal point.` : "";
+                  ? ` ${res.notUnderstood.count} value(s) could be read two ways (e.g. "${res.notUnderstood.example}"): write it with a decimal point and no thousands separators (e.g. 1250 or 1.25).` : "";
                 if (!res.changed) { notify("warning", `Nothing pasted: the block only covers calculated or locked cells, or values that are not numbers.${twoWays}`); return; }
                 handleFilteredChange(res.rows);
                 notify(twoWays ? "warning" : "success", `${res.changed} cell(s) pasted${res.skipped ? `; ${res.skipped} left out (calculated, locked, past the last ${grain} or not a number)` : ""}.${twoWays} Review them and Save.`);

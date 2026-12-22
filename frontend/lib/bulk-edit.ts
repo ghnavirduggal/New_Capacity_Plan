@@ -113,6 +113,60 @@ export function cleanNumber(raw: string): string | null {
   return Number.isFinite(n) ? String(n) : null;
 }
 
+/**
+ * Which decimal separator a pasted block or uploaded file uses, from evidence in the block itself
+ * (RB9-7): a semicolon CSV, d.m.yyyy column headers, or a value that can only be a decimal comma
+ * ("12,5", "1.250,5") mean "comma"; a value that can only be a decimal point ("12.5", "0.125",
+ * "1,250.5") means "point". Both kinds of evidence: "mixed". None: null (UK/India default).
+ */
+export type NumberLocale = "point" | "comma";
+export function detectNumberLocale(cells: string[], hints: { delimiter?: string; headers?: string[] } = {}): NumberLocale | "mixed" | null {
+  let comma = hints.delimiter === ";" || (hints.headers ?? []).some((h) => /^\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})$/.test(String(h).trim()));
+  let point = false;
+  for (const raw of cells) {
+    const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+    if (/^[+-]?\d+,(\d{1,2}|\d{4,})$/.test(t) || /^[+-]?0,\d+$/.test(t) || /^[+-]?\d{1,3}(\.\d{3})+,\d+$/.test(t)) comma = true;
+    if (/^[+-]?\d+\.(\d{1,2}|\d{4,})$/.test(t) || /^[+-]?0\.\d+$/.test(t) || /^[+-]?\d{1,3}(,\d{3})+\.\d+$/.test(t)) point = true;
+  }
+  return comma && point ? "mixed" : comma ? "comma" : point ? "point" : null;
+}
+
+/** "1.250" with nothing to say which locale: 1.25 (UK) or 1250 (continental). */
+const DOT_THOUSANDS = /^[+-]?[1-9]\d{0,2}\.\d{3}$/;
+
+function commaNumber(t: string): string | null {
+  if (!/^[+-]?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$/.test(t)) return null;
+  const n = Number(t.replace(/\./g, "").replace(",", "."));
+  return Number.isFinite(n) ? String(n) : null;
+}
+
+/**
+ * A pasted or uploaded value read in the block's locale (detectNumberLocale). ``ambiguous``
+ * marks a value refused because it could be read two ways and the block does not settle it.
+ */
+export function cleanNumberIn(raw: string, locale: NumberLocale | "mixed" | null): { value: string | null; ambiguous: boolean } {
+  const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+  if (t === "") return { value: "", ambiguous: false };
+  if (locale === "comma") {
+    const v = commaNumber(t);
+    return { value: v, ambiguous: v === null && /^[+-]?[\d.,]+$/.test(t) };
+  }
+  if (locale === "point") {
+    const v = cleanNumber(raw);
+    return { value: v, ambiguous: v === null && looksLikeDecimalComma(raw) };
+  }
+  if (locale === "mixed") {
+    const a = cleanNumber(raw);
+    const b = commaNumber(t);
+    if (a !== null && b !== null && a !== b) return { value: null, ambiguous: true };
+    const v = a ?? b;
+    return { value: v, ambiguous: v === null && /^[+-]?[\d.,]+$/.test(t) };
+  }
+  if (DOT_THOUSANDS.test(t)) return { value: null, ambiguous: true };
+  const v = cleanNumber(raw);
+  return { value: v, ambiguous: v === null && looksLikeDecimalComma(raw) };
+}
+
 /** Why a value was not used, for the message. */
 export function looksLikeDecimalComma(raw: string): boolean {
   // Any number-like value with a comma that cleanNumber refused: "12,5", "0,125", "1.250,5",
@@ -127,6 +181,7 @@ export function looksLikeDecimalComma(raw: string): boolean {
  */
 export function decimalPointHint(raw: string): string {
   const t = String(raw).trim().replace(/%$/, "").trim();
+  if (DOT_THOUSANDS.test(t.replace(/\s/g, ""))) return "";     // 1.25 or 1250: no single reading
   const hint = t.replace(/\./g, "").replace(",", ".");
   return /^[+-]?\d+(\.\d+)?$/.test(hint) ? hint : "";
 }
@@ -149,6 +204,7 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
   let changed = 0;
   let skipped = 0;
   let notUnderstood: ApplyResult["notUnderstood"];
+  const locale = detectNumberLocale(block.flat());
   block.forEach((line, i) => {
     const row = next[r0 + i];
     line.forEach((raw, j) => {
@@ -157,8 +213,8 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
       // A blank cell in the copied block leaves the grid cell as it is, as CSV upload does
       // (RB8-10: it cleared typed overrides at Week and made Month/Day saves fail).
       if (String(raw).trim() === "") return;
-      const v = cleanNumber(raw);
-      if (v === null && looksLikeDecimalComma(raw)) { notUnderstood = noteRefused(notUnderstood, raw); return; }
+      const { value: v, ambiguous } = cleanNumberIn(raw, locale);
+      if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (!row || !p || v === null || v === "" || !canEdit(m, p)) { skipped += 1; return; }
       if (String(row[p] ?? "") !== v) changed += 1;
       row[p] = v;
@@ -212,6 +268,8 @@ export type CsvResult = ApplyResult & {
   unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[];
   /** Columns left out because an earlier column already stands for the same grid period. */
   samePeriod?: string[];
+  /** The headers read as day/month and as month/day both fit the grid: nothing was loaded (RB9-6). */
+  ambiguousDates?: boolean;
 };
 
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -254,13 +312,23 @@ function legacyHeaderDate(t: string): string | null {
   return null;
 }
 
+type DateOrder = "dm" | "md";
+const NUMERIC_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/;
+
+/** A header's readings, the file's date order first. */
+function readingsIn(header: string, order: DateOrder | null): string[] {
+  const r = headerDates(header);
+  return order === "md" && r.length === 2 && NUMERIC_DATE.test(String(header).trim()) ? [r[1], r[0]] : r;
+}
+
 /** The grid period a header stands for: the same day, or the week (Monday) or month it falls in. */
-function periodFor(header: string, periods: Set<string>): string | null {
+function periodFor(header: string, periods: Set<string>, order: DateOrder | null = null): string | null {
   if (periods.has(header)) return header;
-  const readings = headerDates(header);
-  // A reading that is exactly a grid period wins (our own download, re-saved in any locale);
-  // otherwise the day-first reading's week or month.
-  const exact = readings.find((r) => periods.has(r));
+  const readings = readingsIn(header, order);
+  // With the file's date order known, only its reading counts (RB9-6: "01/11/2027" from US Excel
+  // is 11 Jan, though 1 Nov is a grid Monday too). Otherwise a reading that is exactly a grid
+  // period wins (our own download, re-saved in any locale), else the day-first reading.
+  const exact = order ? (periods.has(readings[0]) ? readings[0] : undefined) : readings.find((r) => periods.has(r));
   if (exact) return exact;
   const d = readings[0];
   if (!d) return null;
@@ -269,6 +337,33 @@ function periodFor(header: string, periods: Set<string>): string | null {
   if (periods.has(monday)) return monday;
   const first = `${d.slice(0, 7)}-01`;
   return periods.has(first) ? first : null;
+}
+
+/**
+ * The date order of a file's numeric headers, decided once for the whole file (RB9-6): a part
+ * over 12 settles it; dotted dates (04.01.2027) are day-first; otherwise the order under which
+ * the columns land on grid periods in ascending order, as the grid's own download writes them.
+ * "ambiguous" when both orders fit and give different periods: the file is refused with a hint
+ * rather than read one way and silently swapped.
+ */
+export function detectDateOrder(headers: string[], periods: Set<string>): DateOrder | "ambiguous" | null {
+  const nums = headers.map((h) => NUMERIC_DATE.exec(String(h).trim())).filter((m): m is RegExpExecArray => !!m);
+  if (!nums.length) return null;
+  const dm = nums.some((m) => +m[1] > 12) || nums.some((m) => m[0].includes("."));
+  const md = nums.some((m) => +m[2] > 12);
+  if (dm !== md) return dm ? "dm" : "md";
+  if (dm && md) return null;                                  // contradictory: each header on its own
+  if (nums.every((m) => m[1] === m[2])) return "dm";          // 01/01, 02/02: the same either way
+  const fit = (o: DateOrder) => {
+    const keys = headers.map((h) => periodFor(h, periods, o));
+    const ok = keys.every((k) => k !== null) && keys.every((k, i) => i === 0 || (k as string) >= (keys[i - 1] as string));
+    return ok ? new Set(keys).size : -1;
+  };
+  const a = fit("dm");
+  const b = fit("md");
+  if (a > b) return "dm";
+  if (b > a) return "md";
+  return a < 0 ? "dm" : "ambiguous";
 }
 
 /**
@@ -283,7 +378,11 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
   const header = table[0].map((h) => h.trim());
   const periods = new Set(periodsOf(rows));
   const cols = header.slice(1);
-  const mapped = cols.map((h) => (h ? periodFor(h, periods) : null));
+  const order = detectDateOrder(cols.filter(Boolean), periods);
+  if (order === "ambiguous") return { ...empty, ambiguousDates: true };
+  const mapped = cols.map((h) => (h ? periodFor(h, periods, order) : null));
+  const locale = detectNumberLocale(table.slice(1).flatMap((line) => line.slice(1)),
+    { delimiter: sniffDelimiter(text), headers: cols });
   // Two columns that fall in the same grid period (e.g. daily headers in a week grid) would
   // overwrite each other: the first is used, the others are reported (review on #95).
   const seen = new Set<string>();
@@ -315,8 +414,8 @@ export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResu
     keys.forEach((p, j) => {
       const raw = (line[j + 1] ?? "").trim();
       if (raw === "" || !p) return;
-      const v = cleanNumber(raw);
-      if (v === null && looksLikeDecimalComma(raw)) { notUnderstood = noteRefused(notUnderstood, raw); return; }
+      const { value: v, ambiguous } = cleanNumberIn(raw, locale);
+      if (ambiguous) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (v === null || v === "" || !canEdit(metric, p)) { skipped += 1; return; }
       if (String(row[p] ?? "") !== v) changed += 1;
       row[p] = v;
