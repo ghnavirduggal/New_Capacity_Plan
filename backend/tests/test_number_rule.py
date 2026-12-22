@@ -85,3 +85,17 @@ def test_comma_locale_percent_cells_keep_their_value():
     rows = [{"shrink": "30,5%"}, {"shrink": "12,5"}]
     assert localize_numbers(rows) == []
     assert rows[0]["shrink"] == "30.5%" and to_float(rows[0]["shrink"]) == pytest.approx(0.305)
+
+
+def test_numberish_is_linear_and_personal_cells_are_never_quoted():
+    """RA10-2 / RA10-3."""
+    import time
+
+    from app.calc.util import localize_numbers, numberish
+    for s in ["1" * 100000 + "x", " " * 50000 + "1" * 50000 + " " * 50000 + "x", "1 " * 50000 + "x", "." * 50000 + "1%x"]:
+        t0 = time.perf_counter()
+        localize_numbers([{"v": s}, {"v": "12,5"}])
+        assert time.perf_counter() - t0 < 0.05
+    assert numberish("1.250,5") and numberish(" 12,5% ") and not numberish("01.02.1990") and not numberish("a,b")
+    assert localize_numbers([{"Rate": "980"}, {"Rate": "1.250"}], quote=False) == ["Rate (row 2)"]
+    assert localize_numbers([{"Rate": "980"}, {"Rate": "1.250"}]) == ["Rate '1.250'"]
