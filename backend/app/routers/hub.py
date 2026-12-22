@@ -69,8 +69,7 @@ def _avg(series: dict[str, Any]) -> float | None:
 def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], by_dim: str, metrics: dict[str, tuple[str, str]]) -> dict:
     """Combine plans for some grid tables, overall and per business area / sub BA / LOB / site."""
     lo, hi = _dates(f)
-    g = _grain(f)
-    grain = {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}.get(g, "week")
+    grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
     plans = _filtered_plans(db, f)
     results = _plan_results(db, plans, grain)
     overall = combine_plan_results([r for _, r in results]) if results else {"upper": [], "tables": {}}
