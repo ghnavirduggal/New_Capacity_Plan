@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.access import _norm, clean_extra_columns, is_pii_column, is_visible_column
+from app.access import _norm, admin_column_allowed, clean_extra_columns, is_pii_column, is_visible_column
 from tests.test_pii_and_keys import ALLOWED, REFUSED
 
 ONE_WORD = ["NI Number", "NINUMBER", "HRID", "HRREF", "BADGEID", "EMPLID", "EmplID", "Empl ID", "PERNR", "EMPREF",
@@ -58,6 +58,6 @@ def test_save_and_read_agree(col):
     for saved in [col, *_respaced(col)]:
         ok, _ = clean_extra_columns([saved])
         extra = frozenset(_norm(c) for c in ok)
-        assert is_visible_column(col, extra) == (bool(ok) and not is_pii_column(col)), (saved, col)
+        assert is_visible_column(col, extra) == (bool(ok) and admin_column_allowed(col)), (saved, col)
         if is_pii_column(col):
             assert not is_visible_column(col, extra), (saved, col)

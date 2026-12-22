@@ -1,0 +1,97 @@
+# One header per line. Review sweeps append here; both directions are asserted by
+# tests/test_viewer_column_words.py. Lines starting with # are comments.
+# Work attributes a tenant admin may make visible to viewers.
+Skill Code
+Shift Code
+Site Code
+Queue ID
+Team Name
+Site Name
+Skill Name
+Class ID
+Cost Centre ID
+Queue Name
+Team Code
+Campaign ID
+Language
+Shift
+Tenure Band
+Site
+Team
+Desk No
+Agency
+Agency Name
+Vendor
+Vendor Name
+Wave
+Wave No
+Batch No
+Cohort
+Location
+City
+Region
+Country Code
+Position ID
+Org Unit ID
+Requisition ID
+Job Code
+Grade
+Contract Type
+Pod
+Pod ID
+Squad
+Squad Name
+Tier
+Skill Group
+Skill Level
+Proficiency
+Language Level
+Work Pattern
+Rota
+Rota Group
+Shift Pattern
+Hybrid Pattern
+Home Worker
+Working From Home
+Remote Flag
+Payments Queue
+Grid
+Lead Time
+Status
+Tenure
+Tenure Months
+Start Month
+Department
+Dept No
+LOB Code
+Program Name
+Project Code
+Client Name
+Line of Business
+Channel
+Media Type
+Licence Type
+Seat Type
+Contract End
+Notice Period
+Product
+Brand
+Segment
+Journey
+Function
+Division
+Queue Group
+Skill Set
+Skillset ID
+Service Line
+Escalation Tier
+Shift Start
+Shift End
+Break Pattern
+Site Region
+Training Wave
+Nesting Group
+Floor
+Building
+Bay
+Pod Lead Ratio

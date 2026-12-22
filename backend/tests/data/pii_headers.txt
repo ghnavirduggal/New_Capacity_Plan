@@ -1,0 +1,85 @@
+# One header per line. Review sweeps append here; both directions are asserted by
+# tests/test_viewer_column_words.py. Lines starting with # are comments.
+# Personal details: never visible to viewers, whatever the tenant admin lists.
+Advisor ID
+Adviser ID
+Rep ID
+Rep Code
+CSR ID
+Operator ID
+Member ID
+Okta ID
+AAD ID
+Azure ID
+Teams ID
+Slack ID
+Salesforce ID
+Five9 ID
+Talkdesk ID
+Zendesk ID
+Workstation ID
+Station ID
+Emp Name
+Family Name
+Middle Name
+Maiden Name
+Initials
+Coach Name
+Nesting Coach
+Buddy Name
+Trainer Name
+Advisor
+Advisor Name
+Social Security
+SIN
+Tax Code
+Aadhaar
+PAN
+PAN Number
+UAN
+PF Number
+CPF
+DNI
+NIF
+PESEL
+NRIC
+TFN
+BSN
+Zip
+Postal Code
+Street
+House Number
+Home Town
+NOK
+Spouse
+Dependants
+Card Number
+Access Card
+Badge
+Years Old
+Fit Note
+Sick Note
+User Principal
+Personal Mobile
+Kin Contact
+Partner Name
+Agent Alias
+Rep Alias
+Handle
+Nick
+Callsign
+Advisor Email Alias
+Personal Ref
+Payslip No
+Bank Sort
+Next Of Kin Phone
+Emergency Contact
+Guardian
+Children
+Religion Group
+Carer
+Disability Flag
+Union Rep
+Home Phone
+Personal Address
+Birth Month
