@@ -410,6 +410,17 @@ def localize_dates(rows: list[dict], default_order: str = "dmy", headers: bool =
                 pass                      # left as written: the date check names it
     if head:
         renamed = {k: _iso_in(k, order) for k in head}
+        # Two columns that are the same day ("04/01/2030" and "4/1/2030", or one next to its
+        # yyyy-mm-dd twin) with values in both: refused, never one silently dropped (review on #123).
+        by_target: dict[str, list[str]] = {}
+        for k, t in renamed.items():
+            if t:
+                by_target.setdefault(t, []).append(k)
+        for t, srcs in by_target.items():
+            cols = srcs + ([t] if any(isinstance(r, dict) and t in r for r in rows) else [])
+            if len(cols) > 1 and any(isinstance(r, dict) and sum(1 for c in cols if str(r.get(c) or "").strip()) > 1
+                                     for r in rows):
+                return {"order": order, "conflict": None, "assumed": False, "same_day": f"{cols[0]} and {cols[1]}"}
         for r in rows:
             if isinstance(r, dict) and any(k in r for k in renamed):
                 items = [(renamed.get(k) or k, v) for k, v in r.items()]
@@ -432,6 +443,20 @@ def _iso_in(text: str, order: str) -> str | None:
         return dt.date(year, month, day).isoformat()
     except ValueError:
         return None
+
+
+_DURATION = re.compile(r"(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?:[.,]\d+)?")
+
+
+def duration_seconds(v: Any) -> float | None:
+    """A handling time as seconds: "05:30" (mm:ss) is 330, "1:02:03" (h:mm:ss) 3,723; a plain
+    number is already seconds (RB11-9: "mm:ss" AHT cells were refused)."""
+    if isinstance(v, str):
+        m = _DURATION.fullmatch(v.strip())
+        if m:
+            h, mnt, sec = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
+            return float(h * 3600 + mnt * 60 + sec)
+    return to_float(v)
 
 
 def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:

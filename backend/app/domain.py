@@ -105,6 +105,31 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
     return out
 
 
+def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
+    """Rows of one upload for the same date and interval added together: the autumn clock change
+    lists the repeated hour twice (RB11-2, decision). Volume is summed, AHT/SUT volume-weighted;
+    the data-quality gate has already refused any other repeated row."""
+    out: list[dict] = []
+    at: dict[tuple[str, str], int] = {}
+    for r in rows:
+        k = (r.get("date"), r.get("interval"))
+        if not r.get("interval") or k not in at:
+            if r.get("interval"):
+                at[k] = len(out)
+            out.append(dict(r))
+            continue
+        a = out[at[k]]
+        for vol_key, t_key in (("volume", "aht_sec"), ("items", "sut_sec")):
+            if vol_key in r or vol_key in a:
+                va, vb = to_float(a.get(vol_key), 0.0) or 0.0, to_float(r.get(vol_key), 0.0) or 0.0
+                ta, tb = to_float(a.get(t_key)), to_float(r.get(t_key))
+                if ta is not None or tb is not None:
+                    w = va + vb
+                    a[t_key] = ((ta or 0.0) * va + (tb or 0.0) * vb) / w if w else (ta if ta is not None else tb)
+                a[vol_key] = va + vb
+    return out
+
+
 def _ts_grain_class(r: dict) -> str:
     g = str(r.get("_grain") or "")
     return g if g in ("week", "month") else ""

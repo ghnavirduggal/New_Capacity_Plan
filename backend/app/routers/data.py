@@ -95,6 +95,8 @@ def _localized(raw: list[dict], db: Db | None = None, headers: bool = False) -> 
     shift schedule); values that could be read two ways and files with both date orders are
     refused."""
     dates = localize_dates(raw, dq.date_order(db), headers=headers)
+    if dates.get("same_day"):
+        raise HTTPException(422, f"Two columns are the same day ({dates['same_day']}), both with values: keep one column per day.")
     if dates["conflict"]:
         raise HTTPException(422, f"Dates in this file are written both day-first and month-first (e.g. {dates['conflict']}): "
                                  "write them as yyyy-mm-dd.")
@@ -446,7 +448,8 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     if not raw:
         _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
     gate = dq.start(db, f"ts_{kind}", key, raw)
-    rows = domain.normalize_timeseries(kind, raw)
+    # The clock change's repeated hour (the only repeat the gate lets through) is one slot (RB11-2).
+    rows = domain.sum_repeated_intervals(domain.normalize_timeseries(kind, raw))
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
     merged = domain.merge_timeseries(existing, rows)
     # Outliers are judged against everything already saved for this scope, even on replace.

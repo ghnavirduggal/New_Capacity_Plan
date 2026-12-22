@@ -143,3 +143,15 @@ def test_plan_roster_dates_are_read_in_one_order(client):  # noqa: F811
     assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": emp}).status_code == 200
     rows = client.get(f"/api/planning/plan/table?plan_id={pid}&name=emp", headers=ALICE).json()["rows"]
     assert [r["hire_date"] for r in rows] == ["2030-03-04", "2030-03-14"]
+
+
+def test_two_headers_for_the_same_day_are_refused(client):  # noqa: F811
+    """Review on #123: "04/01/2030" next to "4/1/2030" (or its yyyy-mm-dd twin) kept one column."""
+    rows = [{"BRID": "P1", "04/01/2030": "09:00-17:00", "4/1/2030": "10:00-18:00"}]
+    out = localize_dates([dict(r) for r in rows], headers=True)
+    assert out.get("same_day")
+    r = client.post("/api/forecast/roster", headers=DAVE, json={"wide": rows})
+    assert r.status_code == 422 and "same day" in r.text
+    # One of the two blank in every row: merged, nothing lost.
+    ok = [{"BRID": "P1", "04/01/2030": "09:00-17:00", "2030-01-04": ""}]
+    assert not localize_dates(ok, headers=True).get("same_day")

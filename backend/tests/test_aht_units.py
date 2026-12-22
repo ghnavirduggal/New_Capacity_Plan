@@ -1,0 +1,49 @@
+"""RB11-9: an AHT column in minutes was read as seconds with no warning (5.5 -> 1.79 FTE instead
+of 23.21), and "mm:ss" AHT cells were refused."""
+
+from __future__ import annotations
+
+from app.calc.util import duration_seconds
+from tests.test_api_db import ALICE, MON, client  # noqa: F401
+
+
+def _save(c, rows, key="Retail|AhtUnits|Voice"):
+    r = c.post("/api/uploads/timeseries", headers=ALICE, json={"kind": "voice_forecast", "scope_key": key, "rows": rows,
+                                                               "mode": "replace"})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_duration_seconds():
+    assert duration_seconds("05:30") == 330 and duration_seconds("1:02:03") == 3723 and duration_seconds("330") == 330
+    assert duration_seconds("12:75") is None and duration_seconds(300) == 300
+
+
+def test_mmss_aht_is_read_as_seconds(client):  # noqa: F811
+    out = _save(client, [{"date": MON, "volume": 100, "aht": "05:30"}])
+    assert out["data_quality"]["status"] == "ok", out["data_quality"]
+    from app import domain, dq
+    raw = [{"date": MON, "volume": 100, "aht": "05:30"}]
+    dq._handling_times(dq.spec_for("ts_voice_forecast"), raw)
+    assert domain.normalize_timeseries("voice_forecast", raw)[0]["aht_sec"] == 330
+
+
+def test_a_minutes_column_is_converted(client):  # noqa: F811
+    out = _save(client, [{"date": MON, "volume": 100, "AHT (min)": 5.5}], key="Retail|AhtMin|Voice")
+    assert not any(i["check"] == "aht_unit" for i in out["data_quality"]["issues"])
+
+
+def test_aht_that_looks_like_minutes_warns_but_saves(client):  # noqa: F811
+    out = _save(client, [{"date": MON, "volume": 100, "aht": 5.5}], key="Retail|AhtWarn|Voice")
+    q = out["data_quality"]
+    assert q["status"] == "warning" and any(i["check"] == "aht_unit" for i in q["issues"])
+    assert out["rows"] == 1
+
+
+def test_seconds_are_unchanged():
+    from app import dq
+    raw = [{"date": "2030-01-07", "volume": 100, "aht_sec": 330}]
+    assert dq._handling_times(dq.spec_for("ts_voice_forecast"), raw) == [] and raw[0]["aht_sec"] == 330
+    raw = [{"date": "2030-01-07", "volume": 100, "AHT (min)": "5.5"}]
+    dq._handling_times(dq.spec_for("ts_voice_forecast"), raw)
+    assert raw[0] == {"date": "2030-01-07", "volume": 100, "aht_sec": 330.0}
