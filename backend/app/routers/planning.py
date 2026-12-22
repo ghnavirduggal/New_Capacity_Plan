@@ -36,7 +36,7 @@ from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import AmbiguousNumber, monday, parse_user_number, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -624,10 +624,13 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                 raise grain_edit.GrainEditError(f"'{metric[:80]}' is not an input of this grid")
             period = grain_edit.parse_period(grain, cell.get("period"), cal)
             val = cell.get("value")
-            num = to_float(val)
-            if num is None or not math.isfinite(num):
-                if str(val if val is not None else "").strip() != "":
-                    raise grain_edit.GrainEditError(f"'{str(val)[:40]}' is not a number ({metric}, {period.isoformat()})")
+            try:
+                # The same rule as paste and CSV (RC9-8): "12,5" is 12.5, "1.250" is refused with
+                # a hint, "12%" in a % row is 12.
+                num = parse_user_number(val, None, percent_unit=_percent_row(metric))
+            except AmbiguousNumber as e:
+                raise grain_edit.GrainEditError(f"{e} ({metric}, {period.isoformat()})") from None
+            if num is None:
                 if grain != "week":
                     raise grain_edit.GrainEditError("A value can only be cleared at week grain")
                 num = None
@@ -700,8 +703,11 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
         for col, val in row.items():
             if col == "metric" or to_date(col) is None:
                 continue
-            new = to_float(val)
-            if new is None and str(val or "").strip() == "":
+            try:
+                new = parse_user_number(val, None, percent_unit=_percent_row(str(metric)))   # RC9-8
+            except AmbiguousNumber as e:
+                raise HTTPException(422, f"{e} ({metric}, {col})") from None
+            if new is None and str(val if val is not None else "").strip() == "":
                 if (ov.get(metric) or {}).get(col) is not None:
                     out[(metric, col)] = None
             elif new is not None:
@@ -2480,6 +2486,13 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE  # noqa: E402
 
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def _percent_row(metric: str) -> bool:
+    """A row measured in whole percent ("Planned Shrinkage %", "Occupancy (%)"): "12%" typed there
+    is 12, not 0.12 (RC9-8)."""
+    m = metric.strip()
+    return m.endswith("%") or "(%)" in m or "%)" in m
 
 
 def _safe_cell(v: Any) -> Any:

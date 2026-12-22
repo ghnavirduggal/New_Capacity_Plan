@@ -1,0 +1,21 @@
+{
+  "_comment": "RC9-8: one rule, two implementations. Each case runs through backend calc.util.parse_user_number and frontend lib/bulk-edit.ts cleanNumberIn; null = refused (ambiguous or not a number).",
+  "cases": [
+    {"raw": "12.5", "locale": null, "want": 12.5},
+    {"raw": "1,250", "locale": null, "want": 1250},
+    {"raw": "1,25,000", "locale": null, "want": 125000},
+    {"raw": "12,5", "locale": null, "want": 12.5},
+    {"raw": "0,125", "locale": null, "want": 0.125},
+    {"raw": "1.250", "locale": null, "want": null},
+    {"raw": "1.250,5", "locale": null, "want": 1250.5},
+    {"raw": "1,250.5", "locale": null, "want": 1250.5},
+    {"raw": "1,250,5", "locale": null, "want": null},
+    {"raw": "abc", "locale": null, "want": null},
+    {"raw": "-5", "locale": null, "want": -5},
+    {"raw": "1.250", "locale": "comma", "want": 1250},
+    {"raw": "1,250", "locale": "comma", "want": 1.25},
+    {"raw": "1.250", "locale": "point", "want": 1.25},
+    {"raw": "1,250", "locale": "mixed", "want": null},
+    {"raw": "12,5", "locale": "point", "want": null}
+  ]
+}

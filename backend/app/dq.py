@@ -46,7 +46,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .calc.util import monday, pick, to_date, to_float, to_hhmm
+from .calc.util import localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
 
 DEFAULTS = {
@@ -596,7 +596,14 @@ class Gate:
         self.db, self.kind, self.scope_key, self.raw, self.today = db, kind, scope_key, raw, today
         self.spec = spec_for(kind)
         self.cfg = {**thresholds(db, scope_key), "_plan_end": _latest_plan_end(db, scope_key)}
+        # The file's numbers in its own locale, before any check reads them (RC9-8): "1.250" in a
+        # file that also has "12,5" is 1250; a value that still reads two ways blocks the upload.
+        two_way = localize_numbers(raw)
         self.issues = check_raw(self.spec, raw, self.cfg, today)
+        if two_way:
+            self.issues.append(_issue("number_format", "error",
+                                      f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
+                                      "without thousands separators, or with a decimal point.", two_way[:50]))
         self.bas = row_business_areas(self.spec, scope_key, raw)
         if status_of(self.issues) == "blocked":
             raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None, self.bas))

@@ -18,7 +18,7 @@ import { BaselinesDriftPanel, HistoryPanel, type Baseline } from "./GovernancePa
 import EditableTable from "../_components/EditableTable";
 import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
-import { applyPaste, parsePaste } from "../../lib/bulk-edit";
+import { applyPaste, cleanNumberIn, parsePaste } from "../../lib/bulk-edit";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -27,7 +27,7 @@ import { currentUser as fetchCurrentUser } from "../../lib/me";
 import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
 import PersonName from "../_components/PersonName";
 import { parseExcelFile } from "../../lib/excel";
-import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, type PendingEdits } from "../../lib/grid-edits";
+import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
 import { retryWhenBusy } from "../../lib/busy-retry";
 
 type PlanRecord = {
@@ -1926,6 +1926,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const saveAll = useCallback(async (): Promise<boolean> => {
     if (!planId || isRollup) return false;
+    // A typed value that could be read two ways is named before anything is saved (RC9-8).
+    const unclear = unreadableEdits(pendingEditsRef.current, (raw) => cleanNumberIn(raw.replace(/%$/, ""), null));
+    if (unclear.length) {
+      notify("warning", `Not saved: ${unclear.length} value(s) could be read two ways or are not numbers (${unclear.slice(0, 2).join("; ")}). Type them without thousands separators, e.g. 1250 or 1.25.`);
+      return false;
+    }
     setLoading(true);
     try {
       // Grids: only the cells the planner changed, with the grain they were typed at
