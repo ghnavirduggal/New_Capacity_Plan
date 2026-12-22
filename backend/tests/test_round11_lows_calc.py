@@ -112,3 +112,28 @@ def test_leavers_typed_above_headcount_are_applied_up_to_it_and_said():
                              overrides={"attr": {"Planned Attrition HC (#)": {wk: 12}}}))
     warns = [w for w in res["meta"]["warnings"] if w.startswith("Planned Attrition HC (#)")]
     assert len(warns) == 1 and "12 leavers typed" in warns[0] and wk in warns[0], res["meta"]["warnings"]
+
+
+def test_blended_slot_with_a_day_total_channel_weights_as_typed_ahts():
+    """Review on #127: a day-total Chat queue carried the concurrency-adjusted AHT (400 s), not 600 s."""
+    S = {"shrinkage_pct": 0.3, "hours_per_fte": 8, "open_hours_per_day": 10, "interval_minutes": 30}
+    voice = [{"date": iso(MON), "interval": f"{h:02d}:{m:02d}", "volume": 20, "aht_sec": 300, "_grain": "interval"}
+             for h in range(8, 18) for m in (0, 30)]
+    chat = [{"date": iso(MON), "volume": 200, "aht_sec": 600, "_grain": "day"}]          # 10 a slot over 20 slots
+    res = compute(PlanInputs(plan=_plan("Voice, Chat"), settings_for=lambda d: S,
+                             timeseries={"voice_forecast": voice, "chat_forecast": chat}), grain="interval", interval_date=iso(MON))
+    aht = _row(res, "fw", "Forecast AHT/SUT")
+    col = next(k for k in aht if k != "metric" and "09:00" in k)
+    assert aht[col] == pytest.approx((20 * 300 + 10 * 600) / 30, rel=0.01)
+
+
+def test_pre_plan_days_without_first_week_data_are_not_zero():
+    """Review on #127: a first-week workday with no data made every earlier such weekday a 0, so
+    the backlog those days leave on the plan's first Monday and Tuesday was missing (5.6, not 7)."""
+    S = {"bo_shrinkage_pct": 0.3, "hours_per_fte": 8, "bo_capacity_model": "tat_window", "bo_tat_days": 5, "util_bo": 0.85}
+    rows = [{"date": iso(MON + dt.timedelta(weeks=w, days=d)), "items": 200, "sut_sec": 600, "_grain": "day"}
+            for w in range(6) for d in range(5) if not (w == 0 and d == 2)]           # no Wednesday in week 1
+    res = compute(PlanInputs(plan=_plan("Back Office", weeks=6), settings_for=lambda d: S, timeseries={"bo_forecast": rows}),
+                  grain="day")
+    req = _row(res, "upper", "FTE Required @ Forecast Volume")
+    assert req[iso(MON)] == pytest.approx(7.0, abs=0.05) and req[iso(MON + dt.timedelta(days=1))] == pytest.approx(7.0, abs=0.05)

@@ -888,8 +888,10 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
                 # Days before the plan arrive like the SAME WEEKDAY of the plan's first week
                 # (RB11-7: they all copied the first day, so a Monday peak was copied onto every
                 # pre-plan day and week 1 needed 12.5 % more than the same week later).
-                first_week = {d.weekday(): hours.get(d, 0.0) for d in (first + dt.timedelta(days=k) for k in range(7))
-                              if d <= last and ctx.is_workday(d, workdays)}
+                # Only days with data: a first-week workday without data falls back to the first
+                # day's workload rather than becoming a dip of zeros (review on #127).
+                first_week = {d.weekday(): hours[d] for d in (first + dt.timedelta(days=k) for k in range(7))
+                              if d <= last and d in hours and ctx.is_workday(d, workdays)}
                 for i in range(1, n_max * 7 + 1):
                     d = first - dt.timedelta(days=i)
                     if d not in arrivals and ctx.is_workday(d, workdays):
@@ -1355,6 +1357,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             dq_ = dem.day_queues.setdefault((d_, canon_channel(channel)), {
                                 "contacts": 0.0, "agents": 0.0, "traffic": 0.0, "fte": 0.0, "minutes": ivl_min,
                                 "slots": max(int(round(open_h * 60.0 / ivl_min)), 1), "aht": max(a_, 1.0),
+                                # The AHT the channel's own row shows (before chat concurrency), for
+                                # a blended slot's weighted AHT (review on #127).
+                                "aht_shown": aht * am(d_),
                                 "sl_seconds": sl_sec, "occupancy": res.occupancy, "sl_req": res.service_level,
                                 "patience": qa[0] if qa is not None else None,
                                 "ab_req": res.prob_abandon if qa is not None else None})
@@ -3630,6 +3635,7 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
             slot = slots.setdefault(key, {"_queues": {}})
             slot.setdefault("_queues", {})[ch] = {"volume": q["contacts"], "gross": q["contacts"], "contacts": q["contacts"],
                                                   "agents": q["agents"], "traffic": q["traffic"], "aht": q["aht"],
+                                                  "aht_shown": q.get("aht_shown", q["aht"]),
                                                   "sl_seconds": q["sl_seconds"], "sl_req": q["sl_req"],
                                                   "occupancy": q["occupancy"], "minutes": mins, "fte": q["fte"],
                                                   "patience": q.get("patience"), "ab_req": q.get("ab_req")}
@@ -3641,7 +3647,7 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
             slot.setdefault("SL at Required Staffing", q["sl_req"] * 100)
             slot.setdefault("_aht", q["aht"])
             slot.setdefault("_sl_seconds", q["sl_seconds"])
-            slot.setdefault("Forecast AHT/SUT", q["aht"])
+            slot.setdefault("Forecast AHT/SUT", q.get("aht_shown", q["aht"]))   # as typed, like every row
     return slots
 
 
