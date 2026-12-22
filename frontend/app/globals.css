@@ -5766,7 +5766,13 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 /* Wide grids draw only the columns in view (lib/use-column-window.ts): period columns get a
    fixed width (WINDOW_COL_WIDTH) so the spacer cells hold the scroll width exactly. */
 .table-windowed th:not(:first-child):not(.col-spacer),
-.table-windowed td:not(:first-child):not(.col-spacer) { width: 92px; min-width: 92px; max-width: 92px; box-sizing: border-box; }
+.table-windowed td:not(:first-child):not(.col-spacer) {
+  /* --win-col is set on the table from WINDOW_COL_WIDTH (lib/use-column-window.ts): one width for CSS and the window maths. */
+  width: var(--win-col); min-width: var(--win-col); max-width: var(--win-col); box-sizing: border-box;
+}
+/* "2027-01-06 Plan" is wider than a windowed column: the tag wraps to a second line (RC8-7). */
+.table-windowed thead th:not(:first-child):not(.col-spacer) { white-space: normal; line-height: 1.2; overflow-wrap: anywhere; }
+.table-windowed td:not(:first-child):not(.col-spacer) { overflow: hidden; text-overflow: ellipsis; }
 .table-windowed .col-spacer { padding: 0 !important; border: 0 !important; background: transparent; }
 
 /* Plan lower grid: bulk edit (fill a row, CSV in/out, paste). */

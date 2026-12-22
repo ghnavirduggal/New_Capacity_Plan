@@ -1,10 +1,10 @@
 "use client";
 
 import Sparkline from "./Sparkline";
-import { Fragment, useCallback, useMemo, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
+import { Fragment, useCallback, useMemo, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
 import { fixedPoint } from "../../lib/zoom";
 import { isTextCell } from "../../lib/cell-text";
-import { useColumnWindow } from "../../lib/use-column-window";
+import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type DataTableProps = {
   data?: Array<Record<string, any>>;
@@ -152,7 +152,7 @@ export default function DataTable({
       setTip((prev) => (prev ? null : prev));
       return;
     }
-    const rect = cell.getBoundingClientRect();
+    const rect = cell.getBoundingClientRect();   // zoom: converted by fixedPoint below
     // Screen pixels -> the zoomed page's CSS pixels for the fixed tooltip (lib/zoom).
     setTip({ text, ...fixedPoint(rect.left + rect.width / 2, rect.top) });
   }, []);
@@ -170,13 +170,13 @@ export default function DataTable({
 
   return (
     <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapRef}>
-      <table className={`table${win.active ? " table-windowed" : ""}`} onMouseOver={onCellOver} onMouseLeave={clearTip}
+      <table className={`table${win.active ? " table-windowed" : ""}`} style={windowStyle(win) as CSSProperties | undefined} onMouseOver={onCellOver} onMouseLeave={clearTip}
         aria-colcount={win.active ? columns.length : undefined}>
         <thead>
           <tr>
             {drawn.map((col, i) => (
               <Fragment key={col}>
-                <th data-col={col} aria-colindex={win.active ? (i === 0 ? 1 : win.start + i + 1) : undefined}>{headerLabel(col, dateMode)}</th>
+                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, dateMode)}</th>
                 {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
               </Fragment>
             ))}
@@ -201,6 +201,7 @@ export default function DataTable({
                   <Fragment key={col}>
                   <td
                     data-col={col}
+                    aria-colindex={colIndex(win, drawnIdx)}
                     className={[toneClass, colIdx > 0 && isTextCell(row?.[col]) ? "cell-text" : ""].filter(Boolean).join(" ") || undefined}
                     data-tip={(row as any)?.__tooltips?.[col] ?? ""}
                   >

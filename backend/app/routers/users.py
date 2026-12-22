@@ -8,7 +8,8 @@ import re
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from ..access import BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMNS_KIND, clean_extra_columns
+from ..access import (BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMN_WORDS, VIEWER_COLUMNS_KIND,
+                      clean_extra_columns, sort_extra_columns)
 from ..api_route import GuardedRoute
 from ..db import Db, get_db
 from ..store import ds_get_obj, ds_put, person, text
@@ -165,7 +166,8 @@ def get_viewer_columns(db: Db = Depends(get_db, scope="function")) -> dict:
     Every other column is hidden from them."""
     cols = clean_extra_columns(ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns"))[0]
     row = db.one("SELECT app.is_tenant_admin() AS ok")
-    return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": bool(row and row["ok"])}
+    return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": bool(row and row["ok"]),
+            "words": sorted(VIEWER_COLUMN_WORDS)}
 
 
 @router.post("/api/settings/viewer-columns")
@@ -178,12 +180,18 @@ def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db, scop
     raw = payload.get("columns")
     if not isinstance(raw, list):
         raise HTTPException(422, "columns must be a list of column names")
-    ok, refused = clean_extra_columns(raw)
-    if refused:
-        raise HTTPException(422, "These columns hold personal details and stay hidden from viewers and recruiters: "
-                                 + ", ".join(refused[:20]))
+    ok, personal, unknown = sort_extra_columns(raw)
+    if personal or unknown:
+        parts = []
+        if personal:
+            parts.append("These columns hold personal details and stay hidden from viewers and recruiters: "
+                         + ", ".join(personal[:20]) + ".")
+        if unknown:
+            parts.append("These columns use words that are not on the list of work attributes, so they stay "
+                         "hidden from viewers (planners still see them): " + ", ".join(unknown[:20]) + ".")
+        raise HTTPException(422, " ".join(parts))
     if len(ok) > MAX_EXTRA_COLUMNS:
         raise HTTPException(422, f"At most {MAX_EXTRA_COLUMNS} extra columns")
     ds_put(db, VIEWER_COLUMNS_KIND, "global", {"columns": ok})
     db.activity("changed the columns visible to viewers", "settings", payload={"scope": "global", "columns": ok})
-    return {"columns": ok, "built_in": BUILT_IN_VISIBLE, "can_edit": True}
+    return {"columns": ok, "built_in": BUILT_IN_VISIBLE, "can_edit": True, "words": sorted(VIEWER_COLUMN_WORDS)}

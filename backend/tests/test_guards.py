@@ -33,6 +33,9 @@ helper to use instead.
 * A request's transaction commits before its response is sent: get_db is always used with
   scope="function" (RC8-6). With FastAPI's default request scope the commit ran after the
   200, so a failed commit still told the client "saved".
+* Columns a tenant admin makes visible to viewers are judged by ONE allow-list rule,
+  access.admin_column_allowed, at save and at read (RA8-4: the deny-list grew every round).
+  Nothing outside access.py calls the personal-word checks directly.
 """
 
 from __future__ import annotations
@@ -232,3 +235,14 @@ def test_shortfall_headlines_count_from_the_current_period():
                 bad.append(f"{rel}:{i + 1}")
     assert not bad, ("count shortfall headlines from the current period with calc.periods.shortfall_stats, "
                      "or mark the line '# guard: whole span (why)': " + ", ".join(bad))
+
+
+def test_admin_visible_columns_use_one_rule():
+    """Save and read paths both call admin_column_allowed; no other module judges columns itself."""
+    src = (APP / "access.py").read_text()
+    for fn in ("def is_visible_column", "def sort_extra_columns"):
+        body = src.split(fn, 1)[1].split("\ndef ", 1)[0]
+        assert "admin_column_allowed(" in body, fn
+    bad = [f"{rel}:{n}" for rel, n, line in _lines({"access.py"})
+           if re.search(r"\b(is_pii_column|_word_pii|_squashed_pii)\(", line)]
+    assert not bad, "judge viewer columns with access.is_visible_column / clean_extra_columns: " + ", ".join(bad)

@@ -21,14 +21,32 @@ updates:
   - package-ecosystem: docker
     directory: /frontend
     schedule: { interval: weekly }
+    # The web tier stays on an LTS line (RA8-6): move majors by hand (Node 25 was end of life).
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
   - package-ecosystem: docker-compose
     directory: /
     schedule: { interval: weekly }
-  # Patched third-party images (deploy/images): the rebuilt Caddy binary's Go modules. Base
-  # image updates are caught by CI's Trivy scan of the built images (review RA7-3).
+  # Patched third-party images (deploy/images, review RA7-3): each base is pinned on a literal
+  # FROM line so Dependabot can read it (RA8-5; an ARG-held reference is invisible to it), plus
+  # the rebuilt Caddy binary's Go modules. CI's Trivy scan also runs weekly (ci.yml schedule).
+  - package-ecosystem: docker
+    directory: /deploy/images/postgres
+    schedule: { interval: weekly }
+    # A PostgreSQL major upgrade needs a dump and restore: by hand only.
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]
+  - package-ecosystem: docker
+    directory: /deploy/images/caddy
+    schedule: { interval: weekly }
+  - package-ecosystem: docker
+    directory: /deploy/images/nginx
+    schedule: { interval: weekly }
   - package-ecosystem: gomod
     directory: /deploy/images/caddy
     schedule: { interval: weekly }

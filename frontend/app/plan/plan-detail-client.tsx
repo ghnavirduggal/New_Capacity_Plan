@@ -469,6 +469,7 @@ type MonteCarloResult = {
   peak_week?: string;
   weeks_considered?: number;
   expected_short_weeks?: number;
+  requirement_model?: "proportional" | "recalculated";
   coverage_by_week?: Array<{ week: string; required: number; supply: number; required_p90: number; coverage_prob: number }>;
 };
 
@@ -4648,6 +4649,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   <div className="plan-mc-result">
                     <div className="plan-scenarios-hint">
                       {mcResult.draws} draws · CV {mcResult.cv} ({mcResult.cv_source})
+                      {mcResult.requirement_model === "recalculated"
+                        ? " · requirement recalculated at each demand level (queue-sized plan)"
+                        : mcResult.requirement_model === "proportional"
+                          ? " · requirement scaled in proportion to demand"
+                          : ""}
                     </div>
                     <div className="plan-mc-grid">
                       <div
