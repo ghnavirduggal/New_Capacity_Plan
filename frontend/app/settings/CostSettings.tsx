@@ -36,13 +36,15 @@ type Form = {
   agency_cost_per_hour: string;
   agency_cost_per_week: string;
   agency_lead_weeks: string;
+  /** "" inherits from the wider scope; "no" turns agency off here (RD9-4). */
+  agency_available: "" | "yes" | "no";
   reporting_currency: string;
   fx: Array<{ code: string; rate: string }>;
 };
 
 const EMPTY: Form = {
   currency: "", annual_cost_per_fte: "", overtime_hourly_rate: "", overtime_premium: "", max_overtime_pct: "", cost_per_hire: "",
-  agency_cost_per_hour: "", agency_cost_per_week: "", agency_lead_weeks: "", reporting_currency: "", fx: []
+  agency_cost_per_hour: "", agency_cost_per_week: "", agency_lead_weeks: "", agency_available: "", reporting_currency: "", fx: []
 };
 const NUM_KEYS = ["annual_cost_per_fte", "overtime_hourly_rate", "overtime_premium", "max_overtime_pct", "cost_per_hire",
   "agency_cost_per_hour", "agency_cost_per_week", "agency_lead_weeks"] as const;
@@ -58,6 +60,7 @@ function toForm(s: Record<string, any> | undefined): Form {
   if (!s) return f;
   NUM_KEYS.forEach((k) => { if (s[k] !== undefined && s[k] !== null) f[k] = String(s[k]); });
   f.currency = s.currency ?? "";
+  f.agency_available = s.agency_available === false ? "no" : s.agency_available === true ? "yes" : "";
   f.reporting_currency = s.reporting_currency ?? "";
   f.fx = Object.entries(s.fx_rates ?? {}).map(([code, rate]) => ({ code, rate: String(rate) }));
   return f;
@@ -129,6 +132,7 @@ export default function CostSettings() {
     const settings: Record<string, any> = {};
     NUM_KEYS.forEach((k) => { if (form[k].trim() !== "") settings[k] = Number(form[k]); });
     if (form.currency) settings.currency = form.currency;
+    if (form.agency_available) settings.agency_available = form.agency_available === "yes";
     if (scopeType === "global") {
       if (form.reporting_currency) settings.reporting_currency = form.reporting_currency;
       const fx = form.fx.filter((r) => r.code.trim() && r.rate.trim());
@@ -241,6 +245,15 @@ export default function CostSettings() {
             {field("agency_cost_per_hour", "Agency cost per FTE-hour", "outsourced / temp; leave blank if you use no agency staff")}
             {field("agency_cost_per_week", "…or agency cost per FTE-week", "used when no hourly rate")}
             {field("agency_lead_weeks", "Agency lead time (weeks)", "default 0", { step: 1, max: 52 })}
+            <label>
+              <span className="label">Uses agency staff<span className="forecast-muted"> · in a mixed operation, set agency rates on the sites that use it</span></span>
+              <select className="input" value={form.agency_available}
+                onChange={(e) => setForm({ ...form, agency_available: e.target.value as Form["agency_available"] })}>
+                <option value="">{scopeType === "global" ? "Yes (when a rate is set)" : "Inherit from the wider scope"}</option>
+                <option value="yes">Yes</option>
+                <option value="no">No: a captive operation (agency is never offered here)</option>
+              </select>
+            </label>
           </div>
           {preview ? (
             <p className="forecast-muted" style={{ margin: "8px 0 0" }}>

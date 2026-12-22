@@ -67,7 +67,10 @@ NUMERIC_KEYS: dict[str, tuple[float, float]] = {
     "agency_lead_weeks": (0.0, 52.0),
 }
 TENANT_ONLY_KEYS = {"reporting_currency", "fx_rates"}
-ALLOWED_KEYS = set(NUMERIC_KEYS) | {"currency"} | TENANT_ONLY_KEYS
+# A scope that uses no third-party staff says so explicitly (RD9-4): a blank value inherits the
+# organisation's agency rate, and 0 would price agency as free (the "cheapest" lever).
+BOOL_KEYS = {"agency_available"}
+ALLOWED_KEYS = set(NUMERIC_KEYS) | {"currency"} | TENANT_ONLY_KEYS | BOOL_KEYS
 
 
 def validate_settings(settings: Any, tenant_wide: bool) -> tuple[dict, list[str]]:
@@ -84,11 +87,20 @@ def validate_settings(settings: Any, tenant_wide: bool) -> tuple[dict, list[str]
         if k in TENANT_ONLY_KEYS and not tenant_wide:
             errors.append(f"{k} can only be set on the organisation-wide (global) scope")
             continue
+        if k in BOOL_KEYS:
+            b = {"true": True, "false": False, "yes": True, "no": False}.get(str(v).strip().lower()) if not isinstance(v, bool) else v
+            if b is None:
+                errors.append(f"{k} must be true or false")
+            else:
+                out[k] = b
+            continue
         if k in NUMERIC_KEYS:
             f = to_float(v)
             lo, hi = NUMERIC_KEYS[k]
             if f is None or isinstance(v, bool):
                 errors.append(f"{k} must be a number")
+            elif k in ("agency_cost_per_hour", "agency_cost_per_week") and f == 0:
+                errors.append(f"{k} cannot be 0: leave it blank, or untick \"Uses agency staff\" for a scope without agency")
             elif not lo <= f <= hi:
                 errors.append(f"{k} must be between {lo:g} and {hi:g}")
             else:
@@ -224,6 +236,8 @@ def rates(s: dict, ft_hours: float) -> Rates:
     ag = to_float(s.get("agency_cost_per_hour"))
     if ag is None and to_float(s.get("agency_cost_per_week")) is not None:
         ag = (to_float(s.get("agency_cost_per_week")) or 0.0) / ft
+    if s.get("agency_available") is False or not ag:
+        ag = None            # no agency at this scope (RD9-4); a stored 0 is not "free agency"
     max_ot = to_float(s.get("max_overtime_pct"))
     return Rates(annual=annual, daily=annual / 364.0 if annual is not None else None,
                  weekly=annual / 52.0 if annual is not None else None, hourly=hourly, overtime_hourly=ot,

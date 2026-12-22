@@ -401,7 +401,12 @@ export function CostTab({ data, pick }: { data: any; pick: Pick }) {
         <div className="rollup-tile"><span>Plans with costs</span><strong>{(data.plans as any[]).length}</strong></div>
       </div>
       {notes}
-      <section className="section hub-card"><EChart title={`Cost by ${data.grain === "month" ? "month" : "week"}`} option={opt} height={300}
+      {(data.partial_periods ?? []).length ? (
+        <p className="forecast-muted hub-hint" role="note">
+          Only the days inside the date range are costed, so {(data.partial_periods as string[]).join(" and ")} {(data.partial_periods as string[]).length === 1 ? "is a part" : "are part"} {data.grain === "week" ? "week" : data.grain}s; totals are the same at every grain.
+        </p>
+      ) : null}
+      <section className="section hub-card"><EChart title={`Cost by ${data.grain || "week"}`} option={opt} height={300}
         csv={{ filename: "cost_by_period.csv", rows: rows as any }} /></section>
       <section className="section hub-card">
         <EChart title="Cost by business area" option={byBa} height={280} onSelect={(n) => pick("ba", n)} csv={{ filename: "cost_by_business_area.csv", rows: ba }} />

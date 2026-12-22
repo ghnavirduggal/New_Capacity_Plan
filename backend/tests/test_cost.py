@@ -366,3 +366,26 @@ def test_close_the_gap_prices_the_starters():
     assert hire["new_hires"] == 28 and hire["expected_graduates"] == pytest.approx(20.16)
     assert hire["one_off_hiring_cost"] == pytest.approx(28000)
     assert hire["training_and_nesting_salary"] == pytest.approx(156.8 * 700, abs=0.01)
+
+
+def test_scope_can_switch_agency_off_under_global_rate():
+    """RD9-4: a captive site under an organisation-wide agency rate could not turn agency off (a
+    blank inherited the rate; 0 priced agency as free, the "cheapest" option)."""
+    this_w = dt.date(2029, 12, 31)
+    weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 5)]
+    req = {w: 110.0 for w in weeks}
+    sup = {w: 100.0 for w in weeks}
+    versions = {"global": [{"effective_date": "2029-01-01", "settings": {"annual_cost_per_fte": 30000, "agency_cost_per_hour": 24}}],
+                "site|Captive": [{"effective_date": "2029-01-01", "settings": {"agency_available": False}}]}
+    c = CostConfig(make_resolver(versions, ["global", "site|Captive"]), as_of=dt.date(2030, 1, 1))
+    out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), _solve(weeks, req, sup, this_w), 4, 2)
+    assert out["agency_offered"] is False and "agency" not in {o["key"] for o in out["options"]}
+
+
+def test_zero_agency_rate_rejected_and_flag_validated():
+    from app.calc.cost import validate_settings
+    _ok, errs = validate_settings({"agency_cost_per_hour": 0}, tenant_wide=True)
+    assert errs and "cannot be 0" in errs[0]
+    clean, errs = validate_settings({"agency_available": "false"}, tenant_wide=False)
+    assert errs == [] and clean == {"agency_available": False}
+    assert validate_settings({"agency_available": "maybe"}, tenant_wide=False)[1]

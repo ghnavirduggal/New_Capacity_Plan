@@ -20,7 +20,7 @@ from ..scope import name_key, name_set
 from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
-from ..calc.periods import forward_start
+from ..calc.periods import flow_in_range, forward_start, partial_buckets
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from .cost import can_see_costs
@@ -69,7 +69,8 @@ def _avg(series: dict[str, Any]) -> float | None:
 def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], by_dim: str, metrics: dict[str, tuple[str, str]]) -> dict:
     """Combine plans for some grid tables, overall and per business area / sub BA / LOB / site."""
     lo, hi = _dates(f)
-    grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
+    g = _grain(f)
+    grain = {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}.get(g, "week")
     plans = _filtered_plans(db, f)
     results = _plan_results(db, plans, grain)
     overall = combine_plan_results([r for _, r in results]) if results else {"upper": [], "tables": {}}
@@ -148,7 +149,8 @@ def cost_tab(db: Db, f: dict) -> dict:
     and per plan, for the date range. Costs are shown only for business areas where the caller is
     a planner or admin (tenant-wide admins: every business area); the others are only named."""
     lo, hi = _dates(f)
-    grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
+    g = _grain(f)
+    grain = {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}.get(g, "week")
     plans = _filtered_plans(db, f)
     shown = [p for p in plans if can_see_costs(db, p["business_area"])]
     hidden = sorted({p["business_area"] for p in plans if p not in shown}, key=name_key)
@@ -159,7 +161,8 @@ def cost_tab(db: Db, f: dict) -> dict:
     without: list[str] = []
     for p in shown:
         try:
-            res = compute(load_inputs(db, p, with_cost=True), grain)
+            # Day grain: cost is a flow, summed over the days inside the range exactly (RD9-1).
+            res = compute(load_inputs(db, p, with_cost=True), "day")
         except (Busy, TooMany):
             raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
         except Exception:  # noqa: BLE001 - one broken plan must not take the dashboard down
@@ -170,7 +173,7 @@ def cost_tab(db: Db, f: dict) -> dict:
         if rep is None:
             without.append(p["plan_name"])
             continue
-        rep = {m: {k: v for k, v in vals.items() if _in_window(k, lo, hi, grain)} for m, vals in rep.items()}
+        rep = {m: flow_in_range(vals, lo, hi, g) for m, vals in rep.items()}
         for m, vals in rep.items():
             bucket = totals.setdefault(m, {})
             for k, v in vals.items():
@@ -188,6 +191,7 @@ def cost_tab(db: Db, f: dict) -> dict:
     breakdown = [{**b, "total_cost": round(b["total_cost"], 2), "gap_cost": round(b["gap_cost"], 2)}
                  for b in sorted(by_ba.values(), key=lambda x: name_key(x["name"]))]
     return {"grain": grain, "currency": currency, "rows": rows, "breakdown": breakdown,
+            "partial_periods": partial_buckets(lo, hi, g),
             "plans": sorted(per_plan, key=lambda x: -x["total_cost"]), "plans_without_cost": without,
             "hidden_business_areas": hidden, "plans_considered": len(plans),
             "total_cost": round(sum(b["total_cost"] for b in breakdown), 2) if breakdown else None,

@@ -19,6 +19,7 @@ an overall time budget of ``time_limit_s`` plus a fixed allowance for loading.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import datetime as dt
 import hashlib
 import json
@@ -336,6 +337,8 @@ def _load(db: Db, q: dict, today: dt.date) -> dict:
         metas[m.plan_id] = meta
     if not models:
         return {"status": "no_plans", "reason": "None of the matching plans can be priced.", "excluded": excluded}
+    if not any(metas[m.plan_id].get("_agency_rate") for m in models):
+        levers = dataclasses.replace(levers, agency=False, agency_offered=False)     # RD9-5
     # Site training pools: the tightest limit among the plans at the site; classes already
     # planned by every plan at the site (any business area, filtered out or not) count.
     pools: dict[str, Pool] = {}
