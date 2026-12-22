@@ -410,6 +410,8 @@ def test_test_message_is_limited_to_one_a_minute(env):
 def test_outbox_claim_takes_tenants_in_turn(env):
     """RA11-11: the worker claimed oldest-first for every tenant together, so one tenant's backlog
     held up the others."""
+    env.c.get("/api/user", headers=VIEWER)
+    env.c.get("/api/user", headers=OTHER_TENANT)         # users in two tenants
     rows = su(env, "SELECT id, tenant_id FROM app.users ORDER BY tenant_id LIMIT 50")
     tenants = {}
     for r in rows:
@@ -448,3 +450,22 @@ def test_body_limit_413_is_json(env):
                    content=b"{" + b" " * (3 * 1024 * 1024) + b"}")
     assert r.status_code == 413
     assert r.headers["content-type"].startswith("application/json") and "too large" in r.json()["detail"]
+
+
+def test_two_workers_claiming_at_once_both_get_rows(env):
+    """Review on #124: rows were chosen before locking, so a second worker skipped every row the
+    first had locked and claimed nothing."""
+    env.c.get("/api/user", headers=VIEWER)
+    u = su(env, "SELECT id, tenant_id FROM app.users LIMIT 1")[0]
+    su(env, "UPDATE app.notification_outbox SET status = 'sent' WHERE status IN ('pending', 'sending')")
+    su(env, "UPDATE app.users SET is_active = true, last_seen_at = now() WHERE id = %s", (u["id"],))
+    for i in range(3):
+        su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
+                " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 10 - %s))",
+           (u["tenant_id"], u["id"], i))
+    with psycopg.connect(env.su, row_factory=dict_row) as first, psycopg.connect(env.su, row_factory=dict_row) as second:
+        a = first.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()      # transaction left open
+        b = second.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()
+        assert len(a) == 1 and len(b) == 1 and a[0]["id"] != b[0]["id"], (a, b)
+        first.rollback()
+        second.rollback()

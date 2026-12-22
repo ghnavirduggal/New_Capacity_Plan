@@ -25,18 +25,31 @@ BEGIN
    WHERE u.id = o.user_id AND o.status IN ('pending', 'digest')
      AND NOT app.can_receive_notifications(u.is_active, u.last_seen_at);
   RETURN QUERY
-  WITH ready AS (
-    SELECT o.id, o.next_attempt_at,
-           row_number() OVER (PARTITION BY o.tenant_id ORDER BY o.next_attempt_at, o.id) AS turn
-      FROM app.notification_outbox o
+  WITH tenants AS (
+    SELECT DISTINCT o.tenant_id FROM app.notification_outbox o
      WHERE (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
        AND o.next_attempt_at <= now()
-  ), picked AS (
-    -- Each tenant's oldest first, then each tenant's second oldest...: round robin.
-    SELECT r.id FROM ready r ORDER BY r.turn, r.next_attempt_at, r.id LIMIT greatest(least(p_limit, 500), 1)
+  ), locked AS (
+    -- Each tenant's oldest due rows that no other worker holds: rows are locked BEFORE the
+    -- fair order and the limit are applied, so a second worker claiming at the same time takes
+    -- the next free rows instead of nothing (review on #124). Rows locked here but not picked
+    -- are released when the claim's transaction ends.
+    SELECT c.id, c.tenant_id, c.next_attempt_at
+      FROM tenants t CROSS JOIN LATERAL (
+        SELECT o.id, o.tenant_id, o.next_attempt_at FROM app.notification_outbox o
+         WHERE o.tenant_id = t.tenant_id
+           AND (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
+           AND o.next_attempt_at <= now()
+         ORDER BY o.next_attempt_at, o.id
+         LIMIT greatest(least(p_limit, 500), 1)
+           FOR UPDATE SKIP LOCKED) c
   ), due AS (
-    SELECT o.id FROM app.notification_outbox o JOIN picked p ON p.id = o.id
-       FOR UPDATE OF o SKIP LOCKED
+    -- Each tenant's oldest first, then each tenant's second oldest...: round robin.
+    SELECT r.id FROM (
+      SELECT l.id, l.next_attempt_at,
+             row_number() OVER (PARTITION BY l.tenant_id ORDER BY l.next_attempt_at, l.id) AS turn
+        FROM locked l) r
+     ORDER BY r.turn, r.next_attempt_at, r.id LIMIT greatest(least(p_limit, 500), 1)
   ), claimed AS (
     UPDATE app.notification_outbox o SET status = 'sending', attempts = o.attempts + 1,
            next_attempt_at = now() + make_interval(secs => greatest(p_lease_seconds, 30))
