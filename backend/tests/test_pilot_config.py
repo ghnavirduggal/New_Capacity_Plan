@@ -4,6 +4,7 @@ compose override really enforces sign-in, TLS and non-default passwords."""
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 
 import pytest
@@ -111,8 +112,10 @@ def test_nginx_local_stays_local_and_images_are_pinned():
     for name in ("docker-compose.nginx.yml", "docker-compose.pilot-nginx.yml"):
         text, proxy = _no_tags(name)
         assert proxy["build"]["context"] == "./deploy/images/nginx" and "build: !override" in text, name
-        # The maintained namespace (RA7-3): nginxinc/nginx-unprivileged is archived.
-        assert proxy["build"]["args"]["NGINX_IMAGE"].split(":-", 1)[-1].startswith("nginx/nginx-unprivileged:"), name
+        # Empty default: the base pinned in the Dockerfile (RA8-5), from the maintained namespace
+        # (RA7-3: nginxinc/nginx-unprivileged is archived).
+        assert proxy["build"]["args"]["NGINX_IMAGE"] == "${NGINX_IMAGE:-}", name
+        assert "FROM nginx/nginx-unprivileged:" in (ROOT / "deploy" / "images" / "nginx" / "Dockerfile").read_text()
         assert "./deploy/nginx/locations.conf:/etc/nginx/locations.conf:ro" in proxy["volumes"], name
         assert proxy["tmpfs"] == ["/tmp", "/etc/nginx/conf.d"], name
 
@@ -161,8 +164,11 @@ def test_third_party_images_are_patched_builds_and_scanned():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     for d in ("postgres", "caddy", "nginx"):
         docker = (images / d / "Dockerfile").read_text()
-        defaults = [ln for ln in docker.splitlines() if ln.startswith("ARG ") and "_IMAGE=" in ln]
-        assert defaults and all("@sha256:" in ln for ln in defaults), d
+        # RA8-5: every base is a literal, digest-pinned FROM line (Dependabot reads only those);
+        # a mirror ARG may replace it, empty by default.
+        pinned = [ln for ln in docker.splitlines() if ln.startswith("FROM ") and "${" not in ln]
+        assert pinned and all(re.match(r"FROM [\w./-]+:[\w.-]+@sha256:[0-9a-f]{64} AS pinned", ln) for ln in pinned), d
+        assert all(ln.endswith("=") for ln in docker.splitlines() if ln.startswith("ARG ") and "_IMAGE" in ln), d
         assert "apk upgrade --no-cache" in docker, d
         assert f"docker build -t capacity-{d}:ci deploy/images/{d}" in ci and f"capacity-{d}:ci" in ci.split("image --exit-code")[0], d
     assert "rm -f /usr/local/bin/gosu" in (images / "postgres" / "Dockerfile").read_text()
@@ -197,3 +203,37 @@ def test_local_compose_publishes_loopback_only(name):
     for svc, spec in (doc.get("services") or {}).items():
         for port in (spec or {}).get("ports") or []:
             assert str(port).startswith("127.0.0.1:"), f"{name} {svc}: {port}"
+
+
+def test_every_dockerfile_base_is_dependabot_visible():
+    """RA8-5: a base held in an ARG ("FROM ${X}") is invisible to Dependabot. Every base image of
+    every Dockerfile is a literal, digest-pinned FROM line in a directory Dependabot watches, and
+    compose files hold no second copy of a digest that could fall behind."""
+    dependabot = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    watched = {u["directory"].rstrip("/") for u in dependabot["updates"] if u["package-ecosystem"] == "docker"}
+    files = [p for p in ROOT.rglob("Dockerfile") if "node_modules" not in p.parts]
+    assert len(files) >= 5
+    for path in files:
+        lines = path.read_text().splitlines()
+        stages = {m.group(1) for ln in lines if (m := re.search(r"\bAS\s+([\w-]+)\s*$", ln))}
+        for ln in lines:
+            if not ln.startswith("FROM "):
+                continue
+            ref = ln.split()[1]
+            if ref.startswith("${"):
+                assert re.fullmatch(r"\$\{\w+:-([\w-]+)\}", ref) and ref.split(":-")[1][:-1] in stages, (path, ln)
+            elif ref not in stages:
+                assert re.fullmatch(r"[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}", ref), (path, ln)
+        assert "/" + path.parent.relative_to(ROOT).as_posix() in watched, path
+    for name in ("docker-compose.yml", "docker-compose.nginx.yml", "docker-compose.pilot.yml", "docker-compose.pilot-nginx.yml"):
+        assert "@sha256:" not in (ROOT / name).read_text(), name
+
+
+def test_image_scan_runs_on_schedule_and_node_is_lts():
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    triggers = ci.get("on") or ci.get(True)
+    assert triggers["schedule"] and "workflow_dispatch" in triggers
+    assert "if" not in ci["jobs"]["images"]                       # the Trivy job runs on the schedule too
+    web = (ROOT / "frontend" / "Dockerfile").read_text()
+    majors = {int(m) for m in re.findall(r"FROM node:(\d+)-", web)}
+    assert majors and all(m % 2 == 0 for m in majors), majors     # even majors are the LTS lines (RA8-6)

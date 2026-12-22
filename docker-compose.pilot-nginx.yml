@@ -20,7 +20,7 @@ services:
     # Patched build of the official unprivileged image (deploy/images/README.md).
     build: !override
       context: ./deploy/images/nginx
-      args: { NGINX_IMAGE: "${NGINX_IMAGE:-nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829}" }
+      args: { NGINX_IMAGE: "${NGINX_IMAGE:-}" }   # empty: the base pinned in deploy/images/nginx/Dockerfile
     # Unprivileged ports inside the container: no capability needed (the pilot file adds one
     # for Caddy).
     cap_add: !reset []
