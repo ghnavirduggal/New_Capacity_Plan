@@ -13,9 +13,12 @@ let checked = 0;
 
 async function planPaths() {
   try {
-    const plans = (await (await fetch(`${API}/api/planning/plan?status=active`)).json()).plans || [];
+    const res = await fetch(`${API}/api/planning/plan?status=active`, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const plans = (await res.json()).plans || [];
     return plans.slice(0, 5).map((p) => `/plan/${p.id}`);
-  } catch {
+  } catch (e) {
+    problems.push(`plan list unavailable: ${e.message}`);   // never skip the plan check silently
     return [];
   }
 }
@@ -38,6 +41,7 @@ async function supplyDemand(page, path) {
   });
   if (info.n < 2) return;
   const box = await plot.boundingBox();
+  if (!box) { problems.push(`${path}: the chart has no size on screen`); return true; }
   const scale = box.width / info.width;                     // screen px per chart px (the zoom)
   const plotW = info.width - PAD_LEFT - PAD_RIGHT;
   const step = (plotW / (info.n - 1)) * scale;
@@ -49,6 +53,7 @@ async function supplyDemand(page, path) {
     const cur = page.locator(".sd-plot .sd-cursor").first();
     if (!(await cur.count())) { problems.push(`${path}: no cursor at ${f * 100}%`); continue; }
     const cb = await cur.boundingBox();
+    if (!cb) { problems.push(`${path}: the cursor has no size at ${f * 100}%`); continue; }
     const off = Math.abs(cb.x + cb.width / 2 - px);
     checked += 1;
     if (off > step / 2 + 2) problems.push(`${path}: cursor ${off.toFixed(0)} px from the pointer at ${f * 100}% (step ${step.toFixed(0)} px)`);
@@ -68,6 +73,7 @@ async function echart(page, path) {
   await page.waitForTimeout(400);
   const want = Number(await c.getAttribute("data-categories"));
   const box = await c.boundingBox();
+  if (!box) { problems.push(`${path}: the first chart has no size on screen`); return; }
   const seen = [];
   for (let x = 2; x < box.width - 1; x += 3) {
     await page.mouse.move(box.x + x, box.y + box.height * 0.5);
@@ -78,26 +84,37 @@ async function echart(page, path) {
     });
     if (tip && seen.at(-1) !== tip) seen.push(tip);
   }
-  checked += 1;
   const distinct = new Set(seen).size;
-  if (want && distinct < want) problems.push(`${path}: hovering reached ${distinct} of ${want} periods of the first chart`);
+  if (!(want > 0)) { problems.push(`${path}: the first chart reports no categories (data-categories=${want})`); return; }
+  checked += 1;
+  if (distinct < want) problems.push(`${path}: hovering reached ${distinct} of ${want} periods of the first chart`);
 }
 
 const browser = await chromium.launch();
 async function visit(path, fn) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
-  await page.goto(BASE + path, { waitUntil: "networkidle", timeout: 120000 });
-  await page.waitForTimeout(1500);
-  const done = await fn(page, path);
-  await page.close();
-  return done;
+  try {
+    await page.goto(BASE + path, { waitUntil: "networkidle", timeout: 120000 });
+    await page.waitForTimeout(1500);
+    return await fn(page, path);
+  } catch (e) {
+    problems.push(`${path}: ${e.message.split("\n")[0]}`);
+    return true;
+  } finally {
+    await page.close();
+  }
 }
-for (const path of await planPaths()) {
-  if (await visit(path, supplyDemand)) break;        // the first plan that has data draws a chart
+try {
+  let planChecked = false;
+  for (const path of await planPaths()) {
+    if (await visit(path, supplyDemand)) { planChecked = true; break; }   // the first plan with data draws a chart
+  }
+  if (!planChecked) problems.push("no plan drew a supply/demand chart to check");
+  await visit("/rollup", supplyDemand);
+  await visit("/ops", echart);
+} finally {
+  await browser.close();
 }
-await visit("/rollup", supplyDemand);
-await visit("/ops", echart);
-await browser.close();
 console.log(`chart hover: ${checked} checks, ${problems.length} problem(s)`);
 for (const p of problems) console.log("  " + p);
 process.exit(problems.length || !checked ? 1 : 0);
