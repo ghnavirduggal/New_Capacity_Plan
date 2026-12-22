@@ -38,6 +38,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
 from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, to_date, to_float
+from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -382,6 +383,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
               status, is_current)
     if data.get("id"):
         existing = get_plan(db, data["id"])
+        _require_write(db, int(existing["id"]))
         before = _definition(existing)
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
@@ -492,6 +494,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     if not 1 <= weeks <= 104:
         raise HTTPException(422, "weeks must be between 1 and 104")
     plan = get_plan(db, pid)
+    _require_write(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
     _check_span(to_date(plan["start_week"]), end)
     db.run("UPDATE app.plans SET end_week=%s WHERE id=%s", (end, pid))
@@ -506,6 +509,7 @@ def set_segment(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     pid = _pid(payload)
     old = get_plan(db, pid)
     seg = text(payload.get("segment"), 120)
+    _require_write(db, pid)
     if seg != (old.get("segment") or ""):
         _reopen_if_signed_off(db, pid, "segment")
         db.activity("changed segment", "plan", pid,
@@ -564,6 +568,7 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scop
     for k, v in list(incoming.items())[:50]:
         merged[_slug(k)] = text(v, 120)
     dims = {k: v for k, v in merged.items() if v and (not keys or k in keys)}
+    _require_write(db, pid)
     if dims != (plan.get("dimensions") or {}):
         _reopen_if_signed_off(db, pid, "dimensions")
         db.activity("changed dimensions", "plan", pid,
@@ -1031,6 +1036,13 @@ def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> li
         _save_week_snapshot(db, plan, record, key, started)
     rows = record["upper"] if name == "upper" else record["tables"].get(name)
     return rows if isinstance(rows, list) else []
+
+
+def _require_write(db: Db, pid: int) -> None:
+    """403 unless the caller can change this plan (RA11-10: a planner of another area got
+    "saved" from these routes, RLS changed nothing, and a false History line was written)."""
+    if not _can_write_plan(db, pid):
+        raise HTTPException(403, "You can view this plan, but changing it needs planner rights in its business area.")
 
 
 def _can_write_plan(db: Db, pid: int) -> bool:
@@ -2772,7 +2784,7 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     db.activity("exported plan", "plan", pid)
     fname = f"plan_{pid}.xlsx"
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+                             headers={"Content-Disposition": content_disposition(fname)})
 
 
 # Silence unused-import warnings for helpers kept for API parity.
