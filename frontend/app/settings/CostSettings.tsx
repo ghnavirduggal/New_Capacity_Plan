@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
@@ -81,6 +82,8 @@ export default function CostSettings() {
   const [eff, setEff] = useState(mondayIso());
   const [form, setForm] = useState<Form>(EMPTY);
   const [busy, setBusy] = useState(false);
+  // Removing a version asks first, opening on Cancel (RC11-9: it was one click).
+  const [askRemove, setAskRemove] = useState<string | null>(null);
 
   const loadScopes = useCallback(() => {
     apiGet<{ scopes: ScopeRow[] }>("/api/cost/scopes").then((r) => setScopes(r.scopes ?? [])).catch(() => setScopes([]));
@@ -184,6 +187,11 @@ export default function CostSettings() {
 
   return (
     <div className="cost-settings">
+      {askRemove ? (
+        <ConfirmDialog title="Remove cost version?" body={`Remove the cost settings effective ${askRemove}? Plans priced from that date use the version before it.`}
+          confirmLabel="Remove" onCancel={() => setAskRemove(null)}
+          onConfirm={() => { const d = askRemove; setAskRemove(null); void removeVersion(d); }} />
+      ) : null}
       <p className="forecast-muted" style={{ marginTop: 0 }}>
         Turns FTE into money on each plan (Cost section, close-the-gap comparison, scenario and plan compare, roll-ups and the
         Excel export). Only planners and admins see these figures. A plan uses, from least to most specific: organisation-wide,
@@ -320,7 +328,7 @@ export default function CostSettings() {
                     <td>
                       <button type="button" className="btn btn-light" onClick={() => { setEff(v.effective_date); setForm(toForm(v.settings)); }}>Edit</button>{" "}
                       {canEdit ? <button type="button" className="btn btn-light" disabled={busy} aria-label={`Remove version effective ${v.effective_date}`}
-                        onClick={() => void removeVersion(v.effective_date)}>Remove</button> : null}
+                        onClick={() => setAskRemove(v.effective_date)}>Remove</button> : null}
                     </td>
                   </tr>
                 ))}

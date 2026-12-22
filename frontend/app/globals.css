@@ -4032,6 +4032,14 @@ fieldset {
   color: #fff;
 }
 
+/* A toolbar of edit controls as a fieldset: disabled as a whole when the plan is read-only (RC11-3). */
+.plan-fieldset {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
 .plan-toolbar {
   display: flex;
   flex-wrap: wrap;

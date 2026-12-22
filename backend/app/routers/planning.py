@@ -109,7 +109,9 @@ def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None
               location: str | None = None, site: str | None = None, status: str | None = None,
               db: Db = Depends(get_db, scope="function")) -> dict:
     if plan_id:
-        return {"plan": get_plan(db, plan_id)}
+        # Can this caller change the plan? The RLS rule itself, so the page never offers edits
+        # the save refuses (RC11-3: viewers and recruiters got a fully editable plan).
+        return {"plan": {**get_plan(db, plan_id), "can_edit": _can_write_plan(db, int(plan_id))}}
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
 
 

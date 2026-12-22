@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import PlanDeflectionCard from "./PlanDeflectionCard";
@@ -1260,7 +1261,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const ahtApplies = String(planMeta?.plan_type || "Volume Based") === "Volume Based";
   const isFteDemandPlan = String(planMeta?.plan_type || "") === "FTE Demand Based";
   const isBackOffice = ["back office", "backoffice", "bo"].includes(planChannel);
-  const isLocked = String(planMeta?.status || "").toLowerCase() === "history";
+  const isHistory = String(planMeta?.status || "").toLowerCase() === "history";
+  // The server's own write check (RC11-3): a viewer or recruiter, or a planner of another area,
+  // sees the plan read-only instead of edits that Save then refuses.
+  const canWrite = (planMeta as (PlanRecord & { can_edit?: boolean }) | null)?.can_edit !== false;
+  const isLocked = isHistory || !canWrite;
+  const lockedReason = isHistory ? "Plan is locked (history)."
+    : `You can view this plan. Changes need a planner in ${planMeta?.business_area || "its business area"}.`;
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
   const activeRows = tables[activeConfig.key] ?? [];
   const filteredRows = useMemo(
@@ -1903,11 +1910,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [computePlanTables, loadPlan, loadRollupTables, notify, rollupBa, setLoading]);
 
-  /** A colleague saved the roster after this page read it: offer to load their version. */
+  /** A colleague saved the roster after this page read it: offer to load their version. The
+   * question opens on Cancel: Enter in the browser's confirm discarded the planner's changes
+   * (RC11-9). */
+  const [conflictAsk, setConflictAsk] = useState<{ message: string; answer: (yes: boolean) => void } | null>(null);
   const resolveRosterConflict = useCallback(async (message: string) => {
-    const reload = window.confirm(
-      `${message}\n\nLoad the latest roster now? Your unsaved roster changes on this page will be discarded.`
-    );
+    const reload = await new Promise<boolean>((answer) => setConflictAsk({ message, answer }));
+    setConflictAsk(null);
     if (!reload || !planId) {
       notify("warning", "Roster not saved: it was changed by someone else. Reload the plan to see their changes.");
       return;
@@ -2406,7 +2415,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleApplyWhatIf = async () => {
     if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", "Plan is locked (history).");
+      if (isLocked) notify("warning", lockedReason);
       return;
     }
     setLoading(true);
@@ -2428,7 +2437,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleClearWhatIf = async () => {
     if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", "Plan is locked (history).");
+      if (isLocked) notify("warning", lockedReason);
       return;
     }
     setLoading(true);
@@ -2518,7 +2527,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleSaveScenario = async () => {
     if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", "Plan is locked (history).");
+      if (isLocked) notify("warning", lockedReason);
       return;
     }
     const name = scenarioName.trim();
@@ -2545,7 +2554,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleApplyScenario = async (scenario: SavedScenario) => {
     if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", "Plan is locked (history).");
+      if (isLocked) notify("warning", lockedReason);
       return;
     }
     setScenarioBusy(true);
@@ -2567,6 +2576,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  // Deleting a saved scenario asks first, opening on Cancel (RC11-9: it was one click).
+  const [askDeleteScenario, setAskDeleteScenario] = useState<SavedScenario | null>(null);
   const handleDeleteScenario = async (scenario: SavedScenario) => {
     if (!planId || isRollup) return;
     setScenarioBusy(true);
@@ -2655,7 +2666,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleApplyHiring = async () => {
     if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", "Plan is locked (history).");
+      if (isLocked) notify("warning", lockedReason);
       return;
     }
     if (!hiringPlan?.classes?.length) {
@@ -2949,7 +2960,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const handleExtendPlan = async () => {
     if (!planId) return;
     if (isLocked) {
-      setExtendMessage("Plan is locked (history).");
+      setExtendMessage(lockedReason);
       return;
     }
     setLoading(true);
@@ -3482,7 +3493,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
         {rosterTab === "roster" ? (
           <>
-            <div className="plan-toolbar">
+            <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
               <button type="button" className="btn btn-primary" onClick={() => setRosterModalOpen(true)}>
                 Add Employee
               </button>
@@ -3562,7 +3573,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 Workstatus Dataset
               </button>
-            </div>
+            </fieldset>
             {pager}
             <div className="table-wrap">
               {!rosterRows.length ? (
@@ -3632,7 +3643,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </>
         ) : (
           <>
-            <div className="plan-toolbar">
+            <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
               <label className="upload-box">
                 <Icon name="upload" size={14} /> Upload CSV/Excel
                 <input
@@ -3654,7 +3665,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 Download Template
               </button>
-            </div>
+            </fieldset>
             <DataTable data={bulkRows} emptyLabel="No bulk uploads yet." />
           </>
         )}
@@ -3669,7 +3680,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
     return (
       <div className="plan-nh">
-        <div className="plan-toolbar">
+        <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
           <button type="button" className="btn btn-primary" onClick={() => setNhModalOpen(true)}>
             Add New
           </button>
@@ -3680,7 +3691,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             Download Dataset
           </button>
           {nhMessage ? <span className="plan-message">{nhMessage}</span> : null}
-        </div>
+        </fieldset>
         <div className="plan-nh-grid">
           <div className="plan-nh-card">
             <h4>Recent New Hire Classes</h4>
@@ -3713,7 +3724,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             value={noteText}
             onChange={(event) => setNoteText(event.target.value)}
           />
-          <button type="button" className="btn btn-primary" onClick={handleSaveNote}>
+          <button type="button" className="btn btn-primary" onClick={handleSaveNote} disabled={isLocked}
+            title={isLocked ? lockedReason : undefined}>
             Save Note
           </button>
         </div>
@@ -3721,6 +3733,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       </div>
     );
   };
+
+  const scenarioDeleteDialog = askDeleteScenario ? (
+    <ConfirmDialog title="Delete scenario?" body={`Delete the saved scenario "${askDeleteScenario.name ?? ""}"?`} confirmLabel="Delete"
+      onCancel={() => setAskDeleteScenario(null)}
+      onConfirm={() => { const sc = askDeleteScenario; setAskDeleteScenario(null); void handleDeleteScenario(sc); }} />
+  ) : null;
 
   const leaveDialog = leavePrompt ? (
     <Modal className="ws-modal ws-modal-sm" role="alertdialog" onClose={() => setLeavePrompt(null)}>
@@ -3765,6 +3783,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   return (
     <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
       {leaveDialog}
+      {scenarioDeleteDialog}
+      {conflictAsk ? (
+        <ConfirmDialog title="Roster changed by someone else"
+          body={`${conflictAsk.message} Load the latest roster now? Your unsaved roster changes on this page will be discarded.`}
+          confirmLabel="Load latest roster" onCancel={() => conflictAsk.answer(false)} onConfirm={() => conflictAsk.answer(true)} />
+      ) : null}
       <div className="plan-detail">
         <div className="plan-header">
           <div className="plan-header-left">
@@ -3777,7 +3801,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || viewLevel !== "plan"}
+            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || isLocked || viewLevel !== "plan"}
               aria-label={pendingCount ? `Save ${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"}` : "Save"}>
               <Icon name="save" size={16} title="Save" />
             </button>
@@ -3893,7 +3917,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         ) : null}
 
         {isLocked ? (
-          <div className="plan-message plan-message--info">Plan is locked (history). Editing and extensions are disabled.</div>
+          <div className="plan-message plan-message--info" role="note">
+            {isHistory ? "Plan is locked (history). Editing and extensions are disabled." : lockedReason}
+          </div>
         ) : null}
 
         {!upperCollapsed ? (
@@ -4053,7 +4079,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div>
           ) : activeConfig.key === "drift" && planId && !isRollup ? (
-            <BaselinesDriftPanel planId={planId} isLocked={isLocked} />
+            <BaselinesDriftPanel planId={planId} isLocked={isHistory} />
           ) : activeConfig.key === "history" && planId && !isRollup ? (
             <HistoryPanel planId={planId} />
           ) : isRollup ? (
@@ -4204,7 +4230,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 <Icon name="calendar" size={16} /><span>View range</span>
               </button>
-              <button type="button" className="btn btn-light" onClick={() => setSaveAsOpen(true)}>
+              <button type="button" className="btn btn-light" onClick={() => setSaveAsOpen(true)} disabled={!canWrite}
+                title={canWrite ? "Save as" : lockedReason}>
                 <Icon name="save" size={16} /><span>Save as</span>
               </button>
               <button type="button" className="btn btn-light" onClick={handleExport}>
@@ -4215,11 +4242,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 className="btn btn-light"
                 onClick={() => setExtendOpen(true)}
                 disabled={isLocked}
-                title={isLocked ? "Plan is locked (history)." : "Extend plan"}
+                title={isLocked ? lockedReason : "Extend plan"}
               >
                 <Icon name="plus" size={16} /><span>Extend</span>
               </button>
-              <button type="button" className="btn btn-danger" onClick={() => setDeleteConfirmOpen(true)}>
+              <button type="button" className="btn btn-danger" onClick={() => setDeleteConfirmOpen(true)} disabled={!canWrite}
+                title={canWrite ? "Delete plan" : lockedReason}>
                 Delete Plan
               </button>
             </div>
@@ -4424,8 +4452,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           <button
                             type="button"
                             className="btn btn-light btn-sm"
-                            onClick={() => void handleDeleteScenario(scenario)}
-                            disabled={scenarioBusy}
+                            onClick={() => setAskDeleteScenario(scenario)}
+                            disabled={scenarioBusy || isLocked}
                           >
                             Delete
                           </button>
@@ -5285,7 +5313,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   <button type="button" className="btn btn-danger" onClick={handleDeletePlan}>
                     Delete plan
                   </button>
-                  <button type="button" className="btn btn-light" autoFocus onClick={() => setDeleteConfirmOpen(false)}>
+                  <button type="button" className="btn btn-light" autoFocus data-autofocus onClick={() => setDeleteConfirmOpen(false)}>
                     Cancel
                   </button>
                 </div>
@@ -6207,7 +6235,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       Save
                     </button>
                   )}
-                  <button type="button" className="btn btn-light" onClick={() => setRosterAction("")}>
+                  <button type="button" className="btn btn-light" onClick={() => setRosterAction("")}
+                    data-autofocus={rosterAction === "remove" ? true : undefined}>
                     Cancel
                   </button>
                 </div>

@@ -126,7 +126,7 @@ export default function PeopleSettings() {
             </p>
           </div>
           <div className="ws-modal-footer">
-            <button type="button" className="btn btn-light" onClick={() => setConfirm(null)} autoFocus>Cancel</button>
+            <button type="button" className="btn btn-light" onClick={() => setConfirm(null)} autoFocus data-autofocus>Cancel</button>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void setActive(confirm, false)}>Deactivate</button>
           </div>
         </Modal>
