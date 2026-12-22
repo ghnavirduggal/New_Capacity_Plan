@@ -287,18 +287,30 @@ def admin_column_allowed(key: Any) -> bool:
             return False
         if w == "home" and i + 1 < len(words) and words[i + 1] in HOME_PLACES:
             return False
+    # A header that ENDS in a means-of-contact word names a phone, e-mail or account
+    # ("Home Contact", "Work Line", "Account"), RA10-1. Not last, the word is a work attribute
+    # ("Contact Type", "Line of Business"); "Service Line" and "Product Line" are work streams.
+    last, prev = named[-1], (named[-2] if len(named) > 1 else None)
+    if last in CONTACT_TAILS and not (last in {"line", "lines"} and prev in LINE_OK_AFTER):
+        return False
     return True
+
+
+CONTACT_TAILS = frozenset({"contact", "contacts", "line", "lines", "account"})
+LINE_OK_AFTER = frozenset({"service", "product"})
 
 
 ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
 HOME_PLACES = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town", "postcode"})
+# Not "business", "contract" or "service": "Business Number" or "Contract Number" can be a
+# person's phone or employment contract (RA10-1).
 ENTITY_HEADS = frozenset({
     "site", "shift", "skill", "skillset", "team", "queue", "class", "cost", "centre", "center", "cc", "campaign",
     "position", "org", "organisation", "organization", "unit", "requisition", "req", "job", "grade", "location", "region",
     "area", "zone", "country", "city", "state", "language", "lob", "channel", "program", "programme", "project", "wave",
-    "batch", "cohort", "vendor", "agency", "contract", "department", "dept", "function", "product", "brand", "segment",
-    "journey", "division", "pod", "squad", "tier", "group", "desk", "client", "business", "seat", "rota", "pattern",
-    "floor", "building", "bay", "hub", "grid", "service", "escalation", "routing", "portfolio", "market", "role", "level",
+    "batch", "cohort", "vendor", "agency", "department", "dept", "function", "product", "brand", "segment",
+    "journey", "division", "pod", "squad", "tier", "group", "desk", "client", "seat", "rota", "pattern",
+    "floor", "building", "bay", "hub", "grid", "escalation", "routing", "portfolio", "market", "role", "level",
     "band", "category", "type", "media", "status",
 })
 

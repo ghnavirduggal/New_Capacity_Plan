@@ -600,3 +600,15 @@ test("RC9-8: unclear typed values are named before Save", async () => {
   const out = unreadableEdits(pending, (raw) => cleanNumberIn(raw.replace(/%$/, ""), null));
   assert.deepEqual(out, ['Seats 2027-01-04: "1.250"']);
 });
+
+test("RA10-2: number checks on pasted text stay linear on long cells", async () => {
+  const { looksLikeDecimalComma, cleanNumberIn, detectNumberLocale } = await import("../lib/bulk-edit.ts");
+  assert.equal(looksLikeDecimalComma("12,5"), true);
+  assert.equal(looksLikeDecimalComma("12,5 %"), true);
+  assert.equal(looksLikeDecimalComma("abc"), false);
+  for (const s of ["1".repeat(100000) + "x", ",".repeat(50000) + "1".repeat(50000) + "x", " ".repeat(50000) + "1,".repeat(25000) + "x"]) {
+    const t0 = performance.now();
+    looksLikeDecimalComma(s); cleanNumberIn(s, null); detectNumberLocale([s]);
+    assert.ok(performance.now() - t0 < 200, `slow on ${s.slice(0, 6)}… (${s.length} chars)`);
+  }
+});

@@ -79,3 +79,15 @@ def test_every_non_entity_word_refuses_identifier_tails():
 def test_org_identifiers_still_allowed():
     for col in ("Site Code", "Desk #", "Team Name", "Queue ID", "Home Site", "Shift Code"):
         assert _allowed(col), col
+
+
+def test_contact_means_words_never_last():
+    """RA10-1: no allowed word turns a means of contact into a visible column."""
+    from app.access import VIEWER_COLUMN_WORDS, admin_column_allowed
+    for w in sorted(VIEWER_COLUMN_WORDS):
+        for tail in ("Contact", "Contacts", "Account"):
+            assert not admin_column_allowed(f"{w} {tail}"), f"{w} {tail}"
+        if w not in {"service", "product"}:
+            assert not admin_column_allowed(f"{w} Line"), f"{w} Line"
+    for w in ("business", "contract", "service", "home", "work", "lead", "personal", "mobile"):
+        assert not admin_column_allowed(f"{w} Number") and not admin_column_allowed(f"{w} ID"), w
