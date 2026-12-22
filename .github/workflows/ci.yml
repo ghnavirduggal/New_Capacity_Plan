@@ -80,7 +80,11 @@ jobs:
       - name: SAST (Bandit, medium+ fails)
         run: bandit -q -ll -r app scripts
       - name: Dependency audit
-        run: pip-audit --require-hashes --disable-pip -r requirements.txt
+        # Skipped, one CVE only (decided 2026-12-22): CVE-2026-137940 / GHSA-rr9w-vmjp-9cg9 is a crash in
+        # Pillow's ImageMath integer divide on crafted TIFFs. Pillow comes only via reportlab (PDF pack);
+        # neither the app nor reportlab uses ImageMath, and no fixed Pillow exists yet. Remove this
+        # --ignore-vuln when Dependabot brings a fixed Pillow (the audit then passes without it).
+        run: pip-audit --require-hashes --disable-pip -r requirements.txt --ignore-vuln CVE-2026-137940
 
   frontend:
     runs-on: ubuntu-latest
