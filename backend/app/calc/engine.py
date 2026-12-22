@@ -3739,7 +3739,8 @@ def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, me
         cut_row = "Deflected Volume (#)"
         fw_spec.insert(1, cut_row)
         # The gross grid is spread like the net one, so both compare slot by slot (RB10-4).
-        grid = (int(ids[1][:2]) * 60 + int(ids[1][3:5])) if len(ids) > 1 else 24 * 60
+        _m = lambda s: int(s[:2]) * 60 + int(s[3:5])  # noqa: E731
+        grid = (_m(ids[1]) - _m(ids[0])) if len(ids) > 1 else 24 * 60
         g_slots = _spread_coarse_queues(_add_day_queues(ctx, gross_dem, day), grid)
         up[FTE_SAVED_ROW] = {i: (g_slots.get(i, {}).get("FTE Required (#)", 0.0) - slots.get(i, {}).get("FTE Required (#)", 0.0))
                              for i in set(g_slots) | set(slots)}
