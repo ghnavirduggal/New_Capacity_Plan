@@ -8,7 +8,7 @@ import HubFilterBar, { type HubFilters } from "../_components/HubFilterBar";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiPost } from "../../lib/api";
-import { BudgetTab, CapacityTab, FreshnessTab, MixTab } from "./tabs";
+import { BudgetTab, CapacityTab, CostTab, FreshnessTab, MixTab } from "./tabs";
 
 /**
  * Operational Dashboard: the hub. One filter bar drives every tab; clicking a
@@ -18,7 +18,7 @@ import { BudgetTab, CapacityTab, FreshnessTab, MixTab } from "./tabs";
 
 const TABS: Array<[string, string]> = [
   ["capacity", "Capacity"], ["hiring", "Hiring"], ["attrition_shrinkage", "Attrition & Shrinkage"],
-  ["budget", "Budget vs Actual"], ["freshness", "Data freshness"]
+  ["budget", "Budget vs Actual"], ["cost", "Cost"], ["freshness", "Data freshness"]
 ];
 const FILTER_KEYS: Array<keyof HubFilters> = ["ba", "sba", "ch", "loc", "site", "plan_type", "start_date", "end_date", "grain"];
 const VIEWS_KEY = "cap.ops.views";
@@ -155,6 +155,7 @@ function OpsHub() {
           {tab === "capacity" && data?.kpis ? <CapacityTab data={data} pick={pick} /> : null}
           {tab === "attrition_shrinkage" && data?.tables ? <MixTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}
           {tab === "budget" && data?.tables ? <BudgetTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}
+          {tab === "cost" && data?.breakdown ? <CostTab data={data} pick={pick} /> : null}
           {tab === "freshness" && data?.alerts ? <FreshnessTab data={data} /> : null}
         </div>
       </div>

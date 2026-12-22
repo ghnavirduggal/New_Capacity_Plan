@@ -742,7 +742,7 @@ summary:focus-visible,
   z-index: 2;
   border-right: 1px solid var(--border);
   border-left: 1px solid var(--border);
-  text-align: center;
+  text-align: left;            /* row names read from the left; numbers stay centred */
   font-weight: 600;
   color: var(--text);
 }
@@ -753,7 +753,12 @@ summary:focus-visible,
   left: 0;
   z-index: 3;
   border-left: 1px solid var(--border);
+  text-align: left;
 }
+
+/* A cell holding words rather than a number (a status, a name, a class reference) reads from
+   the left like the row names; numbers stay centred. */
+.table td.cell-text { text-align: left; }
 
 .table td:not(:first-child) {
   text-align: center;
