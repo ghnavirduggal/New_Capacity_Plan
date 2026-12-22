@@ -69,7 +69,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     try { setDqStatus((await apiGet<{ datasets: DqDataset[] }>("/api/dq/status")).datasets ?? []); } catch { setDqStatus([]); }
   }, []);
   useEffect(() => { void loadDqStatus(); }, [loadDqStatus]);
-  const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean } | null>(null);
+  const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean; total?: number } | null>(null);
 
   const meta = ITEMS.find((i) => i.key === item)!;
   const channel = scope.channel;
@@ -113,7 +113,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         setCurrent({ rows: r.rows ?? [], piiHidden: Boolean(r.pii_hidden) });
       } else if (item === "shift") {
         const r = await apiGet<{ wide: any[]; total?: number; pii_hidden?: boolean }>("/api/forecast/roster");
-        setCurrent({ rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden) });
+        setCurrent({ rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden), total: r.total });
       }
     } catch {
       setCurrent(null);
@@ -372,7 +372,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         {current ? (
           <div style={{ marginTop: 16 }}>
             <div className="echart-title">
-              Currently saved: {current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{item === "headcount" && current.rows.length === 50 ? " (first 50 shown)" : ""}
+              Currently saved: {current.total ?? current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{item === "headcount" && current.rows.length === 50 ? " (first 50 shown)" : ""}{current.total !== undefined && current.total > current.rows.length ? ` (first ${current.rows.length} shown)` : ""}
             </div>
             {current.piiHidden ? (
               <p className="forecast-muted settings-readonly-note" role="note">

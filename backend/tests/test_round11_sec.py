@@ -39,6 +39,13 @@ def test_any_spelling_of_the_business_area_header_isolates_rows(client, header):
     assert [x["Full Name"] for x in rows] == ["Pat Doe"]
 
 
+def test_a_blank_spelling_does_not_hide_a_filled_one():
+    """Review on #121: the first spelling won even when blank, so the row was untagged."""
+    from app.access import row_ba
+    assert row_ba({"Business Area": "", "business_area": "Retail"}, ("Business Area", "business_area")) == "Retail"
+    assert row_ba({"business area": " ", "BUSINESS AREA": "Cards"}, ("Business Area",)) == "Cards"
+
+
 def test_the_long_form_is_built_whatever_the_header_spelling(client):  # noqa: F811
     from app import domain
     long = domain.roster_wide_to_long(_roster("BUSINESS AREA"))

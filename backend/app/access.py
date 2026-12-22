@@ -378,9 +378,13 @@ def row_ba(row: dict, ba_fields: Iterable[str]) -> Any:
     """The business area a row names: the first of ``ba_fields`` (any spelling, see
     header_key) with a value. The ONE rule for tenant-wide files (review RA11-4: an exact
     "Business Area" match made a "Business area" file untagged for every reader)."""
-    by = {}
+    # The first non-blank value per spelling (review on #121: a blank "Business Area" next to
+    # a filled "business_area" made the row untagged, readable by every area).
+    by: dict = {}
     for k, v in row.items():
-        by.setdefault(header_key(k), v)
+        key = header_key(k)
+        if not str(by.get(key) or "").strip():
+            by[key] = v
     for f in ba_fields:
         v = by.get(header_key(f))
         if str(v or "").strip():
