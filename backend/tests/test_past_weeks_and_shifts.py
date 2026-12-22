@@ -6,6 +6,7 @@ and a 0-hour roster row counted as a full-timer."""
 from __future__ import annotations
 
 import datetime as dt
+import math
 import uuid
 from types import SimpleNamespace
 
@@ -95,7 +96,7 @@ def test_risk_band_uses_current_and_future_weeks_only(env, past_plan):
     assert p50["avg"] == pytest.approx(100.0)                                   # 70 productive / 0.7
     # The demand uplift applies from this week on, so the band is the full uplift (was 106.41
     # with the 4 unchanged past weeks averaged in).
-    assert p90["avg"] == pytest.approx(100.0 * (1 + 1.2816 * 0.1), abs=0.05)
+    assert p90["avg"] == pytest.approx(100.0 * math.exp(1.2816 * math.sqrt(math.log(1.01))), abs=0.05)   # lognormal, as Monte Carlo
 
 
 def test_preview_rebalance_starts_this_week(env, past_plan):
