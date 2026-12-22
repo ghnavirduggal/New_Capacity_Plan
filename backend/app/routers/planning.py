@@ -29,7 +29,7 @@ from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
-from ..calc.cache import Busy, TooMany, cached_compute as compute
+from ..calc.cache import Busy, TooMany, cached_compute as compute, fingerprint as cache_fingerprint
 from ..calc.periods import forward_start, shortfall_stats
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
@@ -140,6 +140,32 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
 SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal) on
 
 
+def _parse_ts(v: Any) -> dt.datetime | None:
+    try:
+        return dt.datetime.fromisoformat(str(v)) if v else None
+    except ValueError:
+        return None
+
+
+WORKSPACE_REFRESH_LIMIT = 20
+
+
+@router.post("/api/planning/workspace-refresh")
+def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    """Recalculate the stale cards the Workspace shows as updating (RC9-11), at most 20 per call.
+    Each goes through current_snapshot, so a card whose inputs did not change is not recomputed;
+    plans the caller cannot write are skipped (their readers get live numbers on open)."""
+    ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
+    done = 0
+    for pid in ids:
+        plan = get_plan(db, int(pid))
+        if plan.get("status") == "history" or not _can_write_plan(db, int(pid)):
+            continue
+        current_snapshot(db, plan, "upper")
+        done += 1
+    return {"refreshed": done}
+
+
 @router.get("/api/planning/workspace-summary")
 def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, scope="function")) -> dict:
     """Card data for the Planning Workspace: per plan approval state and the FTE gap
@@ -148,10 +174,20 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
     plans = list_plans(db, status=status)
     ids = [int(p["id"]) for p in plans]
     saved: dict[tuple[int, str], Any] = {}
+    changed: dict[int, Any] = {}
     if ids:
-        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s) AND name IN ('upper', 'approval')",
-                        (ids,)):
+        for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s)"
+                        " AND name IN ('upper', 'approval', 'snapshot_meta')", (ids,)):
             saved[(int(r["plan_id"]), r["name"])] = r["rows"]
+        # When anything a card depends on last changed (RC9-11): shared data and settings, the
+        # plan itself, its own input tables. A card computed before that is shown as updating.
+        shared = db.one("SELECT greatest((SELECT max(updated_at) FROM app.datasets), (SELECT max(updated_at) FROM app.cost_settings),"
+                        " (SELECT max(updated_at) FROM app.hiring_actuals)) AS at")["at"]
+        for r in db.all("SELECT p.id, greatest(p.updated_at, max(t.updated_at)) AS at FROM app.plans p"
+                        " LEFT JOIN app.plan_tables t ON t.plan_id = p.id AND NOT (t.name = ANY(%s) OR t.name ~ %s)"
+                        " WHERE p.id = ANY(%s) GROUP BY p.id, p.updated_at",
+                        (list(_SNAPSHOT_TABLE_NAMES), _SNAPSHOT_SUFFIXED, ids)):
+            changed[int(r["id"])] = max((x for x in (r["at"], shared) if x is not None), default=None)
     today = dt.date.today()
     out: dict[str, dict] = {}
     by_ba: dict[str, dict] = {}
@@ -160,7 +196,13 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
         appr = saved.get((pid, "approval")) or {}
         g = _gap_next_weeks(saved.get((pid, "upper")), today)
         st = str(appr.get("status") or "draft") if isinstance(appr, dict) else "draft"
-        out[str(pid)] = {"approval": st, **g}
+        meta = saved.get((pid, "snapshot_meta"))
+        meta = meta if isinstance(meta, dict) else {}
+        at = _parse_ts(meta.get("at"))
+        key_day = str(meta.get("key") or "").split("|")[1:2]
+        stale = (not at or (changed.get(pid) is not None and changed[pid] > at)
+                 or key_day != [engine.TODAY().isoformat()])
+        out[str(pid)] = {"approval": st, **g, "stale": bool(stale), "computed_at": meta.get("at")}
         ba = text(p.get("business_area")) or "Unassigned"
         b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
         b["plans"] += 1
@@ -559,8 +601,9 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
 
 @router.get("/api/planning/plan/table")
 def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function")) -> dict:
-    get_plan(db, plan_id)
-    rows = load_table(db, plan_id, name[:90])
+    plan = get_plan(db, plan_id)
+    # Week snapshots (Home cards, the plan page's first paint) are never stale (RC9-11).
+    rows = current_snapshot(db, plan, name) if name in SNAPSHOT_NAMES else load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
@@ -878,6 +921,51 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
+# Bumped when the engine's results change for the same inputs, so every stored snapshot is
+# recalculated on its next read (RC9-11).
+ENGINE_VERSION = "2026-12-r9"
+SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
+_SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
+# Month/day/interval snapshots ("upper_month", "fw_day_2027-01-04"...): calculated, not inputs.
+_SNAPSHOT_SUFFIXED = "^(" + "|".join(sorted(SNAPSHOT_NAMES)) + ")_"
+
+
+def _snapshot_key(db: Db, plan: dict) -> str | None:
+    """What a stored week snapshot was calculated from: the inputs' fingerprint (data, settings,
+    overrides, holidays...), today (forward-only rules) and the engine version (RC9-11)."""
+    fp = cache_fingerprint(load_inputs(db, plan))
+    return f"{fp}|{engine.TODAY().isoformat()}|{ENGINE_VERSION}" if fp else None
+
+
+def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None) -> None:
+    pid = int(plan["id"])
+    for k, rows in record["tables"].items():
+        save_snapshot_table(db, pid, k, rows)
+    save_snapshot_table(db, pid, "upper", record["upper"])
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+
+
+def current_snapshot(db: Db, plan: dict, name: str) -> list:
+    """A week snapshot (upper or a lower grid) that is never stale (RC9-11): a stored snapshot is
+    a cache of compute(inputs, "week"), valid only while its key matches. On a mismatch it is
+    recalculated (cached_compute) and, for writers, stored again, whoever reads it. History
+    plans keep their frozen snapshot. No writer (uploads, settings, scope, Apply...) has to
+    remember to invalidate anything."""
+    pid = int(plan["id"])
+    stored = load_table(db, pid, name)
+    if plan.get("status") == "history":
+        return stored if isinstance(stored, list) else []
+    key = _snapshot_key(db, plan)
+    meta = load_table(db, pid, "snapshot_meta")
+    if key and isinstance(meta, dict) and meta.get("key") == key and isinstance(stored, list) and stored:
+        return stored
+    record = _run(db, plan, "week")
+    if _can_write_plan(db, pid):
+        _save_week_snapshot(db, plan, record, key)
+    rows = record["upper"] if name == "upper" else record["tables"].get(name)
+    return rows if isinstance(rows, list) else []
+
+
 def _can_write_plan(db: Db, pid: int) -> bool:
     """Planner (or higher) in THIS plan's business area (the RLS rule for plan tables)."""
     row = db.one("SELECT app.can_access_plan(%s, 'capacity.planner') AS ok", (pid,))
@@ -924,9 +1012,12 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     if payload.get("persist", True) and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
-        for k, rows in record["tables"].items():
-            save_snapshot_table(db, pid, f"{k}{suffix}", rows)
-        save_snapshot_table(db, pid, f"upper{suffix}", record["upper"])
+        if suffix == "":
+            _save_week_snapshot(db, plan, record, _snapshot_key(db, plan))      # with its key (RC9-11)
+        else:
+            for k, rows in record["tables"].items():
+                save_snapshot_table(db, pid, f"{k}{suffix}", rows)
+            save_snapshot_table(db, pid, f"upper{suffix}", record["upper"])
     meta = {**result["meta"], "whatif": whatif or {}, "whatif_personal": bool(whatif), "cost_visible": show_cost}
     if grain == "day":
         # RC5-11: rate rows cannot be typed on these days (the grid shows them read-only).

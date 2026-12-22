@@ -370,7 +370,10 @@ def test_planner_elsewhere_can_open_plan_they_only_view(client):
     r = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
     assert r.status_code == 200, r.text
     assert client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["available_actions"] == []
-    assert client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"] == []
+    # A reader without write rights gets the current numbers (RC9-11), computed live: the same
+    # as the page shows, never a stale or empty snapshot. Their view still writes nothing.
+    live = client.get(f"/api/planning/plan/table?plan_id={pid}&name=upper", headers=ALICE).json()["rows"]
+    assert live == r.json()["data"]["upper"]
 
 
 def test_registry_needs_tenant_wide_admin(client):

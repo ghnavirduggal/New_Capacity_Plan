@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
 import Modal from "../_components/Modal";
@@ -43,6 +43,8 @@ type PlanSummary = {
   approval?: string; gap?: number | null; required?: number | null; weeks?: number;
   // Week by week (RB5-11): the worst week and how many of the next weeks are short.
   worst?: number | null; weeks_short?: number; short?: boolean;
+  // RC9-11: calculated before its inputs last changed; refreshed in the background.
+  stale?: boolean; computed_at?: string | null;
 };
 type WorkspaceSummary = {
   plans: Record<string, PlanSummary>;
@@ -264,14 +266,24 @@ export default function PlanningClient() {
     void loadBusinessAreas();
   }, [loadBusinessAreas]);
 
-  const loadSummary = useCallback(async () => {
+  const loadSummary = useCallback(async (refreshStale = true) => {
     try {
       const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${apiStatus(statusFilter)}`);
-      setSummary({ plans: res.plans ?? {}, business_areas: res.business_areas ?? {} });
+      const plansById = res.plans ?? {};
+      setSummary({ plans: plansById, business_areas: res.business_areas ?? {} });
+      // Cards calculated before their data or settings last changed show "updating" and are
+      // recalculated in the background (RC9-11), at most 20 per request; then reread once.
+      const stale = Object.entries(plansById).filter(([, v]) => v?.stale).map(([id]) => Number(id)).slice(0, 20);
+      if (refreshStale && stale.length) {
+        await apiPost("/api/planning/workspace-refresh", { plan_ids: stale });
+        await loadSummaryRef.current?.(false);
+      }
     } catch {
-      setSummary({ plans: {}, business_areas: {} });
+      setSummary((prev) => prev ?? { plans: {}, business_areas: {} });
     }
   }, [statusFilter]);
+  const loadSummaryRef = useRef<((refreshStale?: boolean) => Promise<void>) | null>(null);
+  loadSummaryRef.current = loadSummary;
 
   useEffect(() => {
     void loadSummary();
@@ -679,9 +691,10 @@ export default function PlanningClient() {
           <span className="wsx-upd">{plan.updated_at ? `Updated ${ago(plan.updated_at)}` : owner}</span>
           <span className="wsx-sp" />
           {typeof sm.gap === "number" ? (
-            <span className="wsx-gap" title={"Average FTE over/under for the next 4 weeks, from the last saved calculation"
+            <span className="wsx-gap" title={"Average FTE over/under for the next 4 weeks"
               + (sm.weeks_short ? `; ${sm.weeks_short} of them short, the worst by ${fmtGap(sm.worst ?? 0)} FTE` : "")}>
               Gap <b className={sm.gap < 0 ? "neg" : "pos"}>{fmtGap(sm.gap)} FTE</b>
+              {sm.stale ? <span className="wsx-worst muted" title={sm.computed_at ? `Calculated ${ago(sm.computed_at)}; inputs changed since` : undefined}> · updating</span> : null}
               {sm.weeks_short && typeof sm.worst === "number" ? (
                 <span className="wsx-worst"> · {sm.weeks_short} wk short, worst <b className="neg">{fmtGap(sm.worst)}</b></span>
               ) : null}
