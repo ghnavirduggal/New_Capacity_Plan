@@ -406,8 +406,9 @@ def test_push_accepts_large_csv(env):
                    headers={"X-API-Key": secret, "Content-Type": "text/csv"}, content=csv)
     # The push handler read every row (its run report), so the body was not refused for size;
     # the padding rows repeat, so data quality then blocks them (422), as for any upload.
+    assert r.status_code in (200, 422), r.text[:300]
     body = r.json()
-    assert r.status_code in (200, 422) and body.get("rows_in") == 100_000 and body.get("run_id"), r.text[:300]
+    assert body.get("rows_in") == 100_000 and body.get("run_id"), r.text[:300]
 
 
 def test_body_limit_413_is_json(env):

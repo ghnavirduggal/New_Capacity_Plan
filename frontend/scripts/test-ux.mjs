@@ -438,6 +438,8 @@ test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formul
   assert.equal(csvField("Retail;Cards"), "\"Retail;Cards\"");
   assert.equal(csvField("12.5"), "12.5");
   assert.equal(csvField("=1+1"), "'=1+1");
+  assert.equal(csvField("5;-6"), "\"5;-6\"");                       // plain numbers stay as they are
+  assert.equal(csvField("Retail;-Cards"), "\"Retail;'-Cards\"");     // text that starts a formula piece does not
   assert.equal(toCsv([{ n: "x;=1" }]).split("\n")[1], "\"x;'=1\"");
   // One rule: no page builds CSV lines itself.
   const own = sources(join(FRONT, "app")).filter((p) => /text\/csv/.test(readFileSync(p, "utf8")) && /\.join\(","\)/.test(readFileSync(p, "utf8"))

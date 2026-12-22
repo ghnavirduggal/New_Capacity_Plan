@@ -84,3 +84,10 @@ def test_roster_save_caps_a_supplied_long_form(client, monkeypatch):  # noqa: F8
 def test_roster_long_count_matches_the_expansion():
     rows = _wide(7, 4) + [{"BRID": "X", "Notes": "a", "2027-01-01": ""}]
     assert domain.roster_long_count(rows) == len(domain.roster_wide_to_long(rows)) == 28
+
+
+def test_roster_save_caps_the_wide_form_even_with_a_long_form(client, monkeypatch):  # noqa: F811
+    """Review on #108: a small long array beside a huge wide roster skipped the cap."""
+    monkeypatch.setattr(data, "MAX_ROSTER_LONG_ROWS", 20)
+    long = [{"BRID": "P0", "date": "2027-01-01", "entry": "Shift"}]
+    assert client.post("/api/forecast/roster", headers=ERIN, json={"wide": _wide(5, 5), "long": long}).status_code == 413

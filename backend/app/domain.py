@@ -557,35 +557,34 @@ def roster_wide_to_long(rows: list[dict], limit: int | None = None) -> list[dict
 
 
 def roster_long_count(rows: list[dict]) -> int:
-    """How many long rows a wide roster makes, without building them (no row dicts)."""
-    dates: dict[str, bool] = {}
-    n = 0
-    for row in rows:
-        for k, v in row.items():
-            if k in ROSTER_ID_COLS:
-                continue
-            if k not in dates:
-                dates[k] = any(ch.isdigit() for ch in str(k)) and to_date(k) is not None
-            if dates[k] and str(v or "").strip():
-                n += 1
-    return n
+    """How many long rows a wide roster makes, without building them (no row dicts). Shares
+    _roster_cells with the expansion, so the cap and the real expansion cannot disagree."""
+    return sum(1 for _ in _roster_cells(rows))
 
 
-def _roster_long_iter(rows: list[dict]):
+def _roster_cells(rows: list[dict]):
+    """(row, date, entry) for every dated, non-empty roster cell: the ONE rule for counting and
+    expanding. Each distinct header is read as a date once."""
     dates: dict[str, str | None] = {}
     for row in rows:
-        ids = {c: row.get(c, "") for c in ROSTER_ID_COLS if c in row}
         for k, v in row.items():
             if k in ROSTER_ID_COLS:
                 continue
             if k not in dates:
                 d = to_date(k) if any(ch.isdigit() for ch in str(k)) else None
                 dates[k] = d.isoformat() if d else None
-            day = dates[k]
             entry = str(v or "").strip()
-            if day is None or not entry:
-                continue
-            yield {**ids, "date": day, "entry": entry, "is_leave": entry.lower() in LEAVE}
+            if dates[k] is not None and entry:
+                yield row, dates[k], entry
+
+
+def _roster_long_iter(rows: list[dict]):
+    ids_of: dict[int, dict] = {}
+    for row, day, entry in _roster_cells(rows):
+        ids = ids_of.get(id(row))
+        if ids is None:
+            ids = ids_of.setdefault(id(row), {c: row.get(c, "") for c in ROSTER_ID_COLS if c in row})
+        yield {**ids, "date": day, "entry": entry, "is_leave": entry.lower() in LEAVE}
 
 
 # ---------------------------------------------------------------------------

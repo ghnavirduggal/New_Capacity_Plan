@@ -567,7 +567,7 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     wide = as_rows(payload.get("wide"), 20000)
     long = as_rows(payload.get("long"))
     # The cap holds whether the long form is sent or built here (review on #108).
-    if len(long) > MAX_ROSTER_LONG_ROWS or (not long and domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS):
+    if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
         raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
                                  "Split it by site or business area and upload each part.")
     if not long:
