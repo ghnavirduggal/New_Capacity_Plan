@@ -2,6 +2,7 @@
 
 import { toCsv as sharedToCsv } from "../../lib/csv";
 import Link from "next/link";
+import { CloseGapModal } from "./CloseGap";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
@@ -9,7 +10,6 @@ import Icon from "../_components/Icon";
 import DataTable from "../_components/DataTable";
 import Modal from "../_components/Modal";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
-import PlanCostCard from "./PlanCostCard";
 import PlanDeflectionCard from "./PlanDeflectionCard";
 import RosterCell from "./RosterCell";
 import { fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
@@ -1073,6 +1073,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [scenarioCurrency, setScenarioCurrency] = useState<string | null>(null);
   // Cost view: only sent by the API to planners/admins of the plan's business area.
   const [planCost, setPlanCost] = useState<PlanCost | null>(null);
+  const [gapOpen, setGapOpen] = useState(false);
   const [rollupCost, setRollupCost] = useState<RollupCost | null>(null);
   const [scenarioBusy, setScenarioBusy] = useState(false);
   const compareScenariosRef = useRef<HTMLButtonElement>(null);
@@ -3933,15 +3934,21 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <PlanDeflectionCard planId={planId} refreshKey={upperRows} />
             ) : null}
             {grain !== "interval" && ((viewLevel === "plan" && !isRollup) ? planCost : rollupCost) ? (
-              <PlanCostCard
-                planId={planId ?? 0}
-                businessArea={String(planMeta?.business_area ?? rollupBa ?? "")}
-                cost={viewLevel === "plan" && !isRollup ? planCost : null}
-                rollupCost={viewLevel === "plan" && !isRollup ? null : rollupCost}
-                filterRows={(rows) => filterRowsByDateRange(rows, viewFrom, viewTo)}
-                dateMode={grain === "month" ? "month" : "day"}
-              />
+              // The cost table lives on Operational Dashboard › Cost (per business area; admins see all).
+              <p className="forecast-muted plan-cost-link" role="note">
+                Cost of this {viewLevel === "plan" && !isRollup ? "plan" : "roll-up"}:{" "}
+                <Link className="link-button" href={`/ops?tab=cost&ba=${encodeURIComponent(String(planMeta?.business_area ?? rollupBa ?? ""))}`}>
+                  Operational Dashboard › Cost
+                </Link>
+                {viewLevel === "plan" && !isRollup && planCost?.configured && planId ? (
+                  <>
+                    {" · "}
+                    <button type="button" className="link-button" onClick={() => setGapOpen(true)}>Close the gap</button>
+                  </>
+                ) : null}
+              </p>
             ) : null}
+            {gapOpen && planId ? <CloseGapModal planId={planId} onClose={() => setGapOpen(false)} /> : null}
           </>
         ) : null}
 

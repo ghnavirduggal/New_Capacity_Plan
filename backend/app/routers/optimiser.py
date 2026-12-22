@@ -187,6 +187,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
             ag_cost[w], ag_why[w] = None, "agency lead time"
         else:
             ag_cost[w] = wh * rt[w].agency_hourly * fx
+    meta["_agency_rate"] = any(rt[w].agency_hourly is not None for w in weeks)   # captive tenants set none
     weekly = {w: (rt[w].weekly or 0.0) * fx for w in weeks}
     limits, tw, nw, lead = hc["limits"], hc["tw"], hc["nw"], hc["lead"]
     soonest = this_w
@@ -479,7 +480,9 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
             "coverage_pct": round(q["coverage"] * 100, 1), "levers": vars(q["levers"]),
             "allow_cross_site_lending": q["cross_site"], "loan_cost_per_fte_week": q["loan_cost"],
             "currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "comparison": comparison,
-            "excluded": loaded["excluded"], "from_week": monday(today).isoformat(), "read_only": True}
+            "excluded": loaded["excluded"], "from_week": monday(today).isoformat(), "read_only": True,
+            # No agency rate on any plan: the page leaves agency out instead of showing zeros.
+            "agency_offered": any(m.get("_agency_rate") for m in metas.values())}
 
 
 # ---------------------------------------------------------------------------

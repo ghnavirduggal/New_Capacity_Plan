@@ -185,7 +185,7 @@ def test_close_the_gap_worked_example():
     assert opt["agency"]["cost"] == pytest.approx(86400.00, abs=0.01)
     assert opt["blend"]["cost"] == pytest.approx(83630.77, abs=0.01)
     assert opt["blend"]["fte_weeks_covered"] == 96 and opt["blend"]["detail"]["uses_hiring"] is False
-    assert out["cheapest_per_fte_week"] == "overtime"
+    assert out["cheapest_per_fte_week"] == "overtime" and out["agency_offered"] is True
 
 
 def test_close_the_gap_hiring_too_late_and_not_configured():
@@ -203,6 +203,27 @@ def test_close_the_gap_hiring_too_late_and_not_configured():
     assert opt["agency"]["fte_weeks_covered"] == 40          # 10 FTE x 4 weeks, available at once
     none = CostConfig(make_resolver({}, ["global"]), as_of=dt.date(2030, 1, 1))
     assert close_gap(none, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2)["status"] == "not_configured"
+
+
+def test_captive_operation_without_agency_rate_is_not_offered_agency():
+    """No agency rate (a captive operation with no third-party staff): close-the-gap offers
+    hiring, overtime and the blend only; the blend fills with overtime alone. Same figures as
+    the worked example otherwise (overtime 69,230.77 for 80 FTE-weeks)."""
+    this_w = dt.date(2029, 12, 31)
+    weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 17)]
+    req = {w: (112.0 if k >= 8 else 100.0) for k, w in enumerate(weeks)}
+    sup = {w: 100.0 for w in weeks}
+    versions = {"global": [{"effective_date": "2029-01-01", "settings": {
+        "reporting_currency": "GBP", "currency": "GBP", "annual_cost_per_fte": 30000, "overtime_premium": 1.5,
+        "max_overtime_pct": 10, "cost_per_hire": 2500}}]}
+    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    out = close_gap(c, weeks, req, sup, 37.5, dt.date(2030, 1, 1), _solve(weeks, req, sup, this_w), 4, 2)
+    assert out["agency_offered"] is False
+    opt = {o["key"]: o for o in out["options"]}
+    assert set(opt) == {"hiring", "overtime", "blend"}
+    assert "agency" not in opt["blend"]["detail"]["parts"] and "agency" not in opt["blend"]["detail"]["note"]
+    assert opt["blend"]["cost"] == pytest.approx(69230.77, abs=0.01)     # overtime to its cap; 2 FTE stay short
+    assert opt["blend"]["fte_weeks_covered"] == 80
 
 
 # ---- Review round 2 -----------------------------------------------------------------

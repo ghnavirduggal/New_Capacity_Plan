@@ -1,6 +1,7 @@
 "use client";
 
 import { Fragment, useMemo, type ChangeEvent, type CSSProperties, type ReactNode, type Ref } from "react";
+import { isTextCell } from "../../lib/cell-text";
 import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type EditableTableProps = {
@@ -113,7 +114,8 @@ export default function EditableTable({
                 const locked = rowEditable && editableSet.has(col) ? cellLockReason?.(row, col) ?? null : null;
                 return (
                 <Fragment key={col}>
-                <td data-col={col} aria-colindex={colIndex(win, drawnIdx)} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
+                <td data-col={col} aria-colindex={colIndex(win, drawnIdx)} title={locked ?? undefined}
+                  className={[locked ? "cell-locked" : "", drawnIdx > 0 && !(rowEditable && editableSet.has(col)) && isTextCell(row?.[col]) ? "cell-text" : ""].filter(Boolean).join(" ") || undefined}>
                   {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"

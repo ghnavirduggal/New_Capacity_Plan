@@ -3,6 +3,7 @@
 import Sparkline from "./Sparkline";
 import { Fragment, useCallback, useMemo, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from "react";
 import { fixedPoint } from "../../lib/zoom";
+import { isTextCell } from "../../lib/cell-text";
 import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type DataTableProps = {
@@ -201,7 +202,7 @@ export default function DataTable({
                   <td
                     data-col={col}
                     aria-colindex={colIndex(win, drawnIdx)}
-                    className={toneClass || undefined}
+                    className={[toneClass, colIdx > 0 && isTextCell(row?.[col]) ? "cell-text" : ""].filter(Boolean).join(" ") || undefined}
                     data-tip={(row as any)?.__tooltips?.[col] ?? ""}
                   >
                     {rowTrend && colIdx === 0 ? (

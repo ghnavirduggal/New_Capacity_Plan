@@ -8,7 +8,6 @@ import Icon, { type IconName } from "./Icon";
 const navItems: { href: string; label: string; icon: IconName }[] = [
   { href: "/planning", label: "Planning", icon: "calendar" },
   { href: "/rollup", label: "Capacity Roll-up", icon: "layers" },
-  { href: "/budget", label: "Budget", icon: "wallet" },
   { href: "/ops", label: "Operational Dashboard", icon: "dashboard" },
   { href: "/new-hire", label: "Hiring Cadence", icon: "user-plus" },
   { href: "/dataset", label: "Planner Dataset", icon: "database" },

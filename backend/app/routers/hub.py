@@ -18,16 +18,18 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from ..api_route import GuardedRoute
 from ..scope import name_key, name_set
 from ..calc.cache import Busy, TooMany, cached_compute as compute
+from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.periods import forward_start
 from ..calc.util import monday, to_date
 from ..db import Db, get_db
+from .cost import can_see_costs
 from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, level_grain, ops_summary
 from .planning import combine_plan_results, plan_dataflow
 
 router = APIRouter(route_class=GuardedRoute)
-TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "freshness")
+TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "cost", "freshness")
 
 
 def _in_window(period: str, lo: dt.date, hi: dt.date, grain: str) -> bool:
@@ -141,6 +143,57 @@ def budget_tab(db: Db, f: dict) -> dict:
     })
 
 
+def cost_tab(db: Db, f: dict) -> dict:
+    """Cost of the filtered plans in the reporting currency: totals per period, per business area
+    and per plan, for the date range. Costs are shown only for business areas where the caller is
+    a planner or admin (tenant-wide admins: every business area); the others are only named."""
+    lo, hi = _dates(f)
+    grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
+    plans = _filtered_plans(db, f)
+    shown = [p for p in plans if can_see_costs(db, p["business_area"])]
+    hidden = sorted({p["business_area"] for p in plans if p not in shown}, key=name_key)
+    totals: dict[str, dict[str, float]] = {}
+    by_ba: dict[str, dict[str, Any]] = {}
+    per_plan: list[dict] = []
+    currency = None
+    without: list[str] = []
+    for p in shown:
+        try:
+            res = compute(load_inputs(db, p, with_cost=True), grain)
+        except (Busy, TooMany):
+            raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
+        except Exception:  # noqa: BLE001 - one broken plan must not take the dashboard down
+            continue
+        cost = res.get("cost")
+        currency = currency or (cost or {}).get("reporting_currency")
+        rep = to_reporting(cost)
+        if rep is None:
+            without.append(p["plan_name"])
+            continue
+        rep = {m: {k: v for k, v in vals.items() if _in_window(k, lo, hi, grain)} for m, vals in rep.items()}
+        for m, vals in rep.items():
+            bucket = totals.setdefault(m, {})
+            for k, v in vals.items():
+                bucket[k] = bucket.get(k, 0.0) + v
+        total = sum(rep.get("Total Cost", {}).values())
+        gap = sum(rep.get("Cost of FTE Gap", {}).values())
+        per_plan.append({"plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"],
+                         "channel": p["channel"], "site": p["site"], "total_cost": round(total, 2), "gap_cost": round(gap, 2)})
+        b = by_ba.setdefault(p["business_area"], {"name": p["business_area"], "plans": 0, "total_cost": 0.0, "gap_cost": 0.0})
+        b["plans"] += 1
+        b["total_cost"] += total
+        b["gap_cost"] += gap
+    metrics = [m for m in COST_ROWS if m in totals] + [m for m in totals if m not in COST_ROWS]
+    rows = [{"metric": m, **{k: round(v, 2) for k, v in sorted(totals[m].items())}} for m in metrics]
+    breakdown = [{**b, "total_cost": round(b["total_cost"], 2), "gap_cost": round(b["gap_cost"], 2)}
+                 for b in sorted(by_ba.values(), key=lambda x: name_key(x["name"]))]
+    return {"grain": grain, "currency": currency, "rows": rows, "breakdown": breakdown,
+            "plans": sorted(per_plan, key=lambda x: -x["total_cost"]), "plans_without_cost": without,
+            "hidden_business_areas": hidden, "plans_considered": len(plans),
+            "total_cost": round(sum(b["total_cost"] for b in breakdown), 2) if breakdown else None,
+            "gap_cost": round(sum(b["gap_cost"] for b in breakdown), 2) if breakdown else None}
+
+
 def freshness_tab(db: Db, f: dict) -> dict:
     """Data each plan depends on, how current it is, and alerts."""
     from .alerts import compute_alerts, split_snoozed, thresholds_for
@@ -184,5 +237,5 @@ def hub(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -
         raise HTTPException(422, "Unknown tab")
     f = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
     handler = {"capacity": capacity_tab, "hiring": cadence, "attrition_shrinkage": attrition_shrinkage_tab,
-               "budget": budget_tab, "freshness": freshness_tab}[tab]
+               "budget": budget_tab, "cost": cost_tab, "freshness": freshness_tab}[tab]
     return {"tab": tab, "data": handler(db, f)}

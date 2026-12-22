@@ -252,3 +252,38 @@ def test_rls_planner_cannot_change_tenant_wide_rows(rls_db):
         cur = s.conn.execute("UPDATE app.cost_settings SET versions = '[{}]' WHERE scope_key IN ('global', 'site|Pune')")
         assert cur.rowcount == 0
         assert s.conn.execute("DELETE FROM app.cost_settings WHERE scope_key = 'global'").rowcount == 0
+
+
+def _cost_tab(c, headers):
+    r = c.post("/api/ops/hub", headers=headers, json={"tab": "cost", "filters": {
+        "start_date": MON.isoformat(), "end_date": END.isoformat(), "ba": ["CostBA"], "grain": "W"}})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]
+
+
+def test_ops_cost_tab_totals_match_the_plan(client, cost_plan):  # noqa: F811
+    """The plan's cost moved to Operational Dashboard › Cost: the same figures, in the reporting
+    currency, per period, per business area and per plan."""
+    cost = compute(client, cost_plan, PLANNER)["cost"]
+    fx = cost["fx_to_reporting"]
+    row = next(r for r in cost["rows"] if r["metric"] == "Total Cost")
+    want = sum(v * fx for k, v in row.items() if k != "metric" and isinstance(v, (int, float)))
+    gap_row = next(r for r in cost["rows"] if r["metric"] == "Cost of FTE Gap")
+    want_gap = sum(v * fx for k, v in gap_row.items() if k != "metric" and isinstance(v, (int, float)))
+    d = _cost_tab(client, PLANNER)
+    assert d["currency"] == "GBP" and d["hidden_business_areas"] == []
+    assert d["total_cost"] == pytest.approx(want, abs=0.05)
+    assert d["gap_cost"] == pytest.approx(want_gap, abs=0.05)
+    assert d["breakdown"] == [{"name": "CostBA", "plans": 1, "total_cost": pytest.approx(want, abs=0.05),
+                               "gap_cost": pytest.approx(want_gap, abs=0.05)}]
+    assert [p["plan_id"] for p in d["plans"]] == [cost_plan]
+    total_row = next(r for r in d["rows"] if r["metric"] == "Total Cost")
+    assert sum(v for k, v in total_row.items() if k != "metric") == pytest.approx(want, abs=0.05)
+    assert _cost_tab(client, TENANT_ADMIN)["total_cost"] == pytest.approx(want, abs=0.05)   # admins: every BA
+
+
+@pytest.mark.parametrize("who", [VIEWER, RECRUITER, OTHER_PLANNER])
+def test_ops_cost_tab_hides_costs_without_planner_rights(client, cost_plan, who):  # noqa: F811
+    d = _cost_tab(client, who)
+    assert d["rows"] == [] and d["plans"] == [] and d["breakdown"] == [] and d["total_cost"] is None
+    assert d["hidden_business_areas"] == ["CostBA"]              # the plan is readable, its cost is not

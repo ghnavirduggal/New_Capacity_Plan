@@ -1,16 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import DataTable from "../_components/DataTable";
 import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
-import { currencySymbol, fmtMoney, type PlanCost, type RollupCost } from "../../lib/money";
+import { fmtMoney } from "../../lib/money";
 
 /**
- * Cost section of the plan page (planners and admins of the plan's business area only;
- * the API sends no cost to anyone else). Shows the plan's cost rows in its own currency
- * and opens the "close the gap" comparison, which is analysis only.
+ * "Close the gap" (plan page, planners and admins of the plan's business area): the cost of
+ * covering the plan's shortfall from this week on, four ways. Analysis only. The plan's cost
+ * rows themselves are on Operational Dashboard › Cost.
  */
 
 type GapOption = {
@@ -39,21 +37,11 @@ type GapResult = {
   weeks_short?: number;
   options?: GapOption[];
   cheapest_per_fte_week?: string | null;
+  /** False when no agency rate is set (a captive operation): agency is not offered. */
+  agency_offered?: boolean;
   training_weeks?: number;
   nesting_weeks?: number;
 };
-
-const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
-
-function moneyRows(rows: Array<Record<string, any>>, symbol: string) {
-  return rows.map((row) => {
-    const out: Record<string, any> = { metric: `${row.metric} (${symbol})` };
-    Object.entries(row).forEach(([k, v]) => {
-      if (DATE_KEY.test(k)) out[k] = typeof v === "number" ? Math.round(v) : null;
-    });
-    return out;
-  });
-}
 
 function fmtWeek(iso?: string) {
   if (!iso) return "";
@@ -61,83 +49,7 @@ function fmtWeek(iso?: string) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
 }
 
-export default function PlanCostCard({
-  planId, businessArea, cost, rollupCost, filterRows, dateMode
-}: {
-  planId: number;
-  businessArea: string;
-  cost: PlanCost | null;
-  rollupCost: RollupCost | null;
-  filterRows: (rows: Array<Record<string, any>>) => Array<Record<string, any>>;
-  dateMode: "day" | "month";
-}) {
-  const [gapOpen, setGapOpen] = useState(false);
-  if (rollupCost) {
-    const cur = rollupCost.currency || "GBP";
-    return (
-      <section className="plan-upper-card plan-cost-card" aria-labelledby="plan-cost-title">
-        <div className="plan-tab-title plan-summary-head">
-          <h3 id="plan-cost-title">Cost <span className="badge">{cur} · reporting currency</span></h3>
-          <span className="forecast-muted">Total: <strong>{fmtMoney(rollupCost.total, cur)}</strong></span>
-        </div>
-        {rollupCost.plans_without_cost.length ? (
-          <p className="forecast-muted plan-readonly-note" role="note">
-            Not included (no cost settings or conversion rate): {rollupCost.plans_without_cost.join(", ")}.
-          </p>
-        ) : null}
-        <DataTable data={filterRows(moneyRows(rollupCost.rows, currencySymbol(cur)))} dateMode={dateMode} emptyLabel="No costs yet." />
-      </section>
-    );
-  }
-  if (!cost) return null;
-  const sym = cost.symbol || currencySymbol(cost.currency);
-  return (
-    <section className="plan-upper-card plan-cost-card" aria-labelledby="plan-cost-title">
-      <div className="plan-tab-title plan-summary-head">
-        <h3 id="plan-cost-title">
-          Cost <span className="badge">{cost.currency}</span>
-        </h3>
-        {cost.configured ? (
-          <div className="hub-chips">
-            <span className="hub-chip" title="Supply + overtime + hiring over the plan">
-              Total cost <strong>{fmtMoney(cost.totals["Total Cost"], cost.currency)}</strong>
-            </span>
-            <span className="hub-chip" title="What the shortfall would cost at the loaded cost per FTE">
-              Cost of FTE gap <strong>{fmtMoney(cost.totals["Cost of FTE Gap"], cost.currency)}</strong>
-            </span>
-            {cost.currency !== cost.reporting_currency ? (
-              <span className="hub-chip" title="Conversion rate set by a system administrator">
-                {cost.fx_to_reporting
-                  ? `≈ ${fmtMoney((cost.totals["Total Cost"] ?? 0) * cost.fx_to_reporting, cost.reporting_currency)}`
-                  : `No ${cost.currency}→${cost.reporting_currency} rate`}
-              </span>
-            ) : null}
-            <button type="button" className="btn btn-primary" onClick={() => setGapOpen(true)}>
-              Close the gap: compare costs
-            </button>
-          </div>
-        ) : null}
-      </div>
-      {cost.configured ? (
-        <>
-          <p className="forecast-muted" style={{ margin: "0 0 8px" }}>
-            Visible to planners and admins only. Supply, overtime and hiring are summed by day, so day, week and month agree.
-          </p>
-          <DataTable data={filterRows(moneyRows(cost.rows, sym))} dateMode={dateMode} emptyLabel="No costs yet." rowTrend />
-        </>
-      ) : (
-        <p className="plan-message plan-message--info" role="note">
-          No cost settings apply to this plan yet, so the cost rows are empty. A system administrator (organisation or site) or a
-          planner in {businessArea || "this business area"} can add a loaded cost per FTE in{" "}
-          <Link className="link-button" href="/settings#settings-cost">Settings › Cost</Link>.
-        </p>
-      )}
-      {gapOpen ? <CloseGapModal planId={planId} onClose={() => setGapOpen(false)} /> : null}
-    </section>
-  );
-}
-
-function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
+export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
   const [tw, setTw] = useState(4);
   const [nw, setNw] = useState(2);
   const [busy, setBusy] = useState(false);
@@ -182,7 +94,7 @@ function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => voi
   return (
     <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
-          <h3 id="gap-title">Close the gap: hiring vs overtime vs agency</h3>
+          <h3 id="gap-title">Close the gap: hiring vs overtime{res?.agency_offered ? " vs agency" : ""}</h3>
           <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />

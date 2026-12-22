@@ -5,11 +5,13 @@ import { alertHref } from "../_components/AlertBell";
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import DataTable from "../_components/DataTable";
 import EChart from "../_components/EChart";
 import type { HubFilters } from "../_components/HubFilterBar";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
+import { fmtMoney } from "../../lib/money";
 
 type Row = { metric: string; [period: string]: number | string | null };
 export type Pick = (k: keyof HubFilters, v: string) => void;
@@ -343,6 +345,90 @@ export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by
           </label>
         </div>
         <EChart option={bd} height={280} onSelect={(n) => pick(dimKey, n)} csv={{ filename: "budget_breakdown.csv", rows }} />
+      </section>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------- Cost
+
+/** Cost of the filtered plans (moved here from the plan page): planners and admins see the
+ * business areas they hold that role in, tenant-wide admins every business area. */
+export function CostTab({ data, pick }: { data: any; pick: Pick }) {
+  const rows = (data.rows ?? []) as Row[];
+  const cur = data.currency as string | null;
+  const money = (v: number | null | undefined) => fmtMoney(v, cur);
+  const x = series(rows, "Total Cost").map(([p]) => p);
+  const vals = (m: string) => { const s = new Map(series(rows, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
+  const opt = useMemo(() => lineOpt(x, [
+    { name: "Supply cost", data: vals("Supply Cost"), type: "bar", stack: "cost" },
+    { name: "Overtime cost", data: vals("Overtime Cost"), type: "bar", stack: "cost" },
+    { name: "Hiring cost", data: vals("Hiring Cost"), type: "bar", stack: "cost" },
+    { name: "Cost of FTE gap", data: vals("Cost of FTE Gap") }]), [data]);
+  const ba = (data.breakdown ?? []) as any[];
+  const byBa = useMemo(() => barOpt(ba.map((r) => r.name), [
+    { name: "Total cost", data: ba.map((r) => r.total_cost) }, { name: "Cost of FTE gap", data: ba.map((r) => r.gap_cost) }]), [data]);
+  const hidden = (data.hidden_business_areas ?? []) as string[];
+  const without = (data.plans_without_cost ?? []) as string[];
+  const notes = (
+    <>
+      {hidden.length ? (
+        <p className="forecast-muted hub-hint" role="note">
+          Costs are shown to planners and admins of a business area only, so {hidden.join(", ")} {hidden.length === 1 ? "is" : "are"} left out.
+        </p>
+      ) : null}
+      {without.length ? (
+        <p className="forecast-muted hub-hint" role="note">
+          No cost settings (or no conversion rate) for {without.length} plan(s): {without.slice(0, 5).join(", ")}{without.length > 5 ? " …" : ""}.
+          Add them in <Link className="link-button" href="/settings#settings-cost">Settings › Cost</Link>.
+        </p>
+      ) : null}
+    </>
+  );
+  if (!ba.length) {
+    return (
+      <div className="hub-tabpanel">
+        <p className="forecast-muted">{hidden.length || without.length ? "No costs to show for these filters." : "No current plans match these filters."}</p>
+        {notes}
+      </div>
+    );
+  }
+  return (
+    <div className="hub-tabpanel">
+      <div className="rollup-tiles">
+        <div className="rollup-tile"><span>Total cost{cur ? ` (${cur})` : ""}</span><strong>{money(data.total_cost)}</strong></div>
+        <div className={`rollup-tile ${(data.gap_cost ?? 0) > 0 ? "neg" : ""}`}><span>Cost of the FTE gap</span><strong>{money(data.gap_cost)}</strong></div>
+        <div className="rollup-tile"><span>Plans with costs</span><strong>{(data.plans as any[]).length}</strong></div>
+      </div>
+      {notes}
+      <section className="section hub-card"><EChart title={`Cost by ${data.grain === "month" ? "month" : "week"}`} option={opt} height={300}
+        csv={{ filename: "cost_by_period.csv", rows: rows as any }} /></section>
+      <section className="section hub-card">
+        <EChart title="Cost by business area" option={byBa} height={280} onSelect={(n) => pick("ba", n)} csv={{ filename: "cost_by_business_area.csv", rows: ba }} />
+      </section>
+      <section className="section hub-card">
+        <div className="rollup-section-head">
+          <h4 className="ghanii" style={{ margin: 0 }}>Plans</h4>
+          <button type="button" className="btn btn-light" onClick={() => downloadCsv("cost_plans.csv", data.plans)}>Export CSV</button>
+        </div>
+        <div className="table-wrap">
+          <table className="table rollup-table">
+            <thead><tr><th>Plan</th><th>Business Area</th><th>LOB</th><th>Site</th><th>Total cost</th><th>Cost of FTE gap</th></tr></thead>
+            <tbody>
+              {(data.plans as any[]).map((p) => (
+                <tr key={p.plan_id}>
+                  <td><Link className="link-button" href={`/plan/${p.plan_id}`}>{p.plan_name}</Link></td>
+                  <td className="cell-text">{p.business_area}</td><td className="cell-text">{p.channel}</td><td className="cell-text">{p.site}</td>
+                  <td>{money(p.total_cost)}</td><td className={p.gap_cost > 0 ? "cell-neg" : ""}>{money(p.gap_cost)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <section className="section hub-card">
+        <h4 className="ghanii" style={{ margin: "0 0 8px" }}>Cost by period{cur ? ` (${cur})` : ""}</h4>
+        <DataTable data={rows as any} dateMode={data.grain === "month" ? "month" : "day"} />
       </section>
     </div>
   );

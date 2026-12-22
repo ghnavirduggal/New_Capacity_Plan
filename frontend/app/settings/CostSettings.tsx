@@ -238,7 +238,7 @@ export default function CostSettings() {
             {field("overtime_premium", "Overtime premium (×)", "default 1.5", { step: 0.05, min: 1, max: 5 })}
             {field("max_overtime_pct", "Max overtime % of supply hours", "default 10; caps the overtime option", { max: 100 })}
             {field("cost_per_hire", "Cost per hire", "recruiting + training, one-off per new hire")}
-            {field("agency_cost_per_hour", "Agency cost per FTE-hour", "outsourced / temp")}
+            {field("agency_cost_per_hour", "Agency cost per FTE-hour", "outsourced / temp; leave blank if you use no agency staff")}
             {field("agency_cost_per_week", "…or agency cost per FTE-week", "used when no hourly rate")}
             {field("agency_lead_weeks", "Agency lead time (weeks)", "default 0", { step: 1, max: 52 })}
           </div>
