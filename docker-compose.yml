@@ -14,6 +14,9 @@ services:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 3s
       retries: 20
+    # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
+    # host reboot, instead of staying down for every tenant (review RA8-2).
+    restart: unless-stopped
 
   migrate:  # one-off: creates roles, database, schema and the default tenant
     build: { context: ., dockerfile: backend/Dockerfile }
@@ -49,6 +52,9 @@ services:
     depends_on:
       migrate: { condition: service_completed_successfully }
     networks: [backend]
+    # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
+    # host reboot, instead of staying down for every tenant (review RA8-2).
+    restart: unless-stopped
 
   # Scheduled pull feeds, notification delivery, digests and alert notifications.
   # Same image and least-privilege DB role as the API; idle until something is configured.
@@ -95,6 +101,9 @@ services:
     security_opt: ["no-new-privileges:true"]
     depends_on: [api]
     networks: [backend]
+    # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
+    # host reboot, instead of staying down for every tenant (review RA8-2).
+    restart: unless-stopped
 
   # Front door: the only published port. Sets X-Forwarded-For to the real client address
   # (a header sent by the client is not trusted). See deploy/Caddyfile.
@@ -119,6 +128,9 @@ services:
     pids_limit: 64
     depends_on: [web]
     networks: [backend]
+    # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
+    # host reboot, instead of staying down for every tenant (review RA8-2).
+    restart: unless-stopped
 
 networks:
   backend: {}

@@ -18,6 +18,9 @@ helper to use instead.
   never swallowed by "except Exception" (RC7-4: the bell said "no alerts").
 * Forward-looking numbers count the current period and later (calc.periods.forward_start,
   RB7-10/11): a portfolio() call either starts there or is marked "# guard: whole span".
+* A request's transaction commits before its response is sent: get_db is always used with
+  scope="function" (RC8-6). With FastAPI's default request scope the commit ran after the
+  200, so a failed commit still told the client "saved".
 """
 
 from __future__ import annotations
@@ -139,3 +142,37 @@ def test_days_are_grouped_by_period_once():
     bad = [f"{p.relative_to(APP)}:{i}" for p in APP.rglob("*.py")
            for i, line in enumerate(p.read_text().splitlines(), 1) if pat.search(line)]
     assert not bad, bad
+
+
+def test_db_commits_before_the_response_is_sent():
+    """get_db commits in its teardown; only scope="function" runs that before the response (RC8-6)."""
+    bad = [f"{rel}:{n}" for rel, n, line in _lines({"db.py"})
+           if re.search(r"Depends\(\s*get_db\s*\)", line)]
+    assert not bad, 'use Depends(get_db, scope="function") so the commit happens before the reply: ' + ", ".join(bad)
+    from fastapi.routing import APIRoute
+    from app.config import Settings
+    from app.main import create_app
+
+    def walk(routes):
+        for r in routes:
+            inner = getattr(r, "original_router", None) or getattr(r, "router", None)
+            if isinstance(r, APIRoute):
+                yield r
+            elif inner is not None and hasattr(inner, "routes"):
+                yield from walk(inner.routes)
+
+    def deps(dep):
+        for d in dep.dependencies:
+            yield d
+            yield from deps(d)
+
+    from app.db import get_db
+    wrong, seen = [], 0
+    for route in walk(create_app(Settings(env="development", auth_disabled=True)).routes):
+        for d in deps(route.dependant):
+            if d.call is get_db:
+                seen += 1
+                if d.scope != "function":
+                    wrong.append(f"{sorted(route.methods)} {route.path}")
+    assert seen > 100, f"expected the routes to use get_db, saw {seen}"
+    assert not wrong, "get_db must be function-scoped: " + ", ".join(wrong)

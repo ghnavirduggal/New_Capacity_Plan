@@ -2140,28 +2140,45 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [grain]);
 
+  // Scroll each grid to the current period once per plan, grain, tab, date range and set of
+  // columns. Typing rebuilds the rows (same columns) and must not move the view: it used to
+  // jump back to the current period on every keystroke and, in the windowed Day grid, unmount
+  // the cell being edited (RC8-2).
+  const autoScrolledRef = useRef<{ upper: string | null; lower: string | null }>({ upper: null, lower: null });
   useEffect(() => {
     if (grain === "interval" && !intervalDate) return;
+    const base = [planId, grain, intervalDate, activeTab, viewFrom, viewTo].join("|");
+    const sig = (keys: string[]) => `${base}|${keys.length}|${keys[0] ?? ""}|${keys[keys.length - 1] ?? ""}`;
+    const done = autoScrolledRef.current;
     const targetDate = targetDateForGrain(grain);
     const upperKeys = collectDateKeys(filteredUpperRows);
     const lowerKeys = collectDateKeys(filteredRows);
-    const upperKey = closestDateKey(upperKeys, targetDate);
-    const lowerKey = closestDateKey(lowerKeys, targetDate);
+    const upperKey = upperCollapsed || done.upper === sig(upperKeys) ? null : closestDateKey(upperKeys, targetDate);
+    const lowerKey = done.lower === sig(lowerKeys) ? null : closestDateKey(lowerKeys, targetDate);
     if (!upperKey && !lowerKey) return;
+    const upperSig = sig(upperKeys);
+    const lowerSig = sig(lowerKeys);
+    let inner = 0;
     const frame = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        if (!upperCollapsed && upperKey) {
+      inner = window.requestAnimationFrame(() => {
+        // Marked done only once the scroll has run on a drawn grid: a frame cancelled by a
+        // re-render, or a grid not drawn yet, must not leave the view unscrolled.
+        if (!upperCollapsed && upperKey && upperTableRef.current) {
           scrollTableToKey(upperTableRef.current, upperKey);
+          done.upper = upperSig;
         }
-        if (lowerKey) {
+        if (lowerKey && lowerTableRef.current) {
           scrollTableToKey(lowerTableRef.current, lowerKey);
+          done.lower = lowerSig;
         }
       });
     });
     return () => {
       window.cancelAnimationFrame(frame);
+      window.cancelAnimationFrame(inner);
     };
   }, [
+    planId,
     grain,
     intervalDate,
     activeTab,

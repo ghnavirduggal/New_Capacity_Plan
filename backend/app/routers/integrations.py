@@ -45,7 +45,7 @@ def _iso(v: Any) -> str | None:
 # ---------------------------------------------------------------------------- catalogue
 
 @router.get("/api/integrations/catalogue")
-def catalogue(request: Request, db: Db = Depends(get_db)) -> dict:
+def catalogue(request: Request, db: Db = Depends(get_db, scope="function")) -> dict:
     s = request.app.state.settings
     return {
         "kinds": [{"key": k.key, "label": k.label, "scope": k.scope, "help": k.help} for k in ingest.KINDS.values()],
@@ -73,7 +73,7 @@ def _key_out(r: dict) -> dict:
 
 
 @router.get("/api/integrations/keys")
-def list_keys(db: Db = Depends(get_db)) -> dict:
+def list_keys(db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     rows = db.all("SELECT k.id, k.name, k.hint, k.kinds, k.business_areas, k.created_at, k.expires_at, k.last_used_at, k.revoked_at,"
                   " COALESCE(NULLIF(u.display_name, ''), u.email) AS created_by_name, u.is_active AS creator_active"
@@ -82,7 +82,7 @@ def list_keys(db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/integrations/keys")
-def create_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def create_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     name = text(payload.get("name"), 120)
     if not name:
@@ -120,7 +120,7 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/integrations/keys/revoke")
-def revoke_key(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def revoke_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     kid = text(payload.get("id"), 40)
     try:
@@ -325,7 +325,7 @@ FEED_COLS = ("id, name, url, url_query_enc, format, kind, scope, options, mappin
 
 
 @router.get("/api/integrations/feeds")
-def list_feeds(request: Request, db: Db = Depends(get_db)) -> dict:
+def list_feeds(request: Request, db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     rows = db.all(f"SELECT {FEED_COLS} FROM app.data_feeds ORDER BY name")  # nosec B608
     _upgrade_plain_queries(request.app.state.settings, db, rows)
@@ -333,7 +333,7 @@ def list_feeds(request: Request, db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/integrations/feeds")
-def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     settings = request.app.state.settings
     fid = payload.get("id")
@@ -446,7 +446,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
 
 
 @router.post("/api/integrations/feeds/delete")
-def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     try:
         fid = int(payload.get("id"))
@@ -459,7 +459,7 @@ def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/integrations/feeds/run")
-def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Run a feed now (tenant admin). The run uses the feed's own identity, exactly
     like a scheduled run, and is recorded in its history."""
     _require_tenant_admin(db)
@@ -476,7 +476,7 @@ def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(g
 
 
 @router.post("/api/integrations/feeds/preview")
-def preview_feed_file(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def preview_feed_file(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Column mapping helper: apply a mapping to sample rows and run the data-quality
     checks without saving anything."""
     _require_tenant_admin(db)
@@ -488,7 +488,7 @@ def preview_feed_file(payload: dict = Body(...), db: Db = Depends(get_db)) -> di
 
 @router.get("/api/integrations/runs")
 def list_runs(feed_id: int | None = None, key_id: str | None = None, limit: int = Query(20, ge=1, le=200),
-              db: Db = Depends(get_db)) -> dict:
+              db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
     rows = db.all("SELECT id, feed_id, api_key_id::text AS api_key_id, source, trigger, kind, scope_key, status, rows_in, rows_loaded,"
                   " errors, warnings, started_at, finished_at FROM app.feed_runs"
@@ -535,7 +535,7 @@ def _normalise_for_check(kind: str, scope: dict, rows: list[dict]) -> list[dict]
 
 
 @router.post("/api/dq/check")
-def dq_check(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def dq_check(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Data-quality preview for an upload (nothing is saved or recorded)."""
     kind = str(payload.get("kind") or "")
     scope = ingest.clean_scope(kind, payload.get("scope"))
@@ -544,7 +544,7 @@ def dq_check(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.get("/api/dq/status")
-def dq_status(kind: str | None = None, db: Db = Depends(get_db)) -> dict:
+def dq_status(kind: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     """Latest data-quality result per dataset and scope the caller can read."""
     return {"datasets": dq.latest_status(db, text(kind, 60) or None)}
 
@@ -561,12 +561,12 @@ def _prefs_out(db: Db, settings) -> dict:
 
 
 @router.get("/api/notifications/prefs")
-def get_prefs(request: Request, db: Db = Depends(get_db)) -> dict:
+def get_prefs(request: Request, db: Db = Depends(get_db, scope="function")) -> dict:
     return _prefs_out(db, request.app.state.settings)
 
 
 @router.post("/api/notifications/prefs")
-def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     settings = request.app.state.settings
     raw = payload.get("prefs")
     if not isinstance(raw, dict):
@@ -620,7 +620,7 @@ def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get
 
 
 @router.get("/api/notifications/outbox")
-def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db = Depends(get_db)) -> dict:  # noqa: A002
+def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db = Depends(get_db, scope="function")) -> dict:  # noqa: A002
     """Your recent messages and their delivery status (tenant admins: everyone's, without bodies)."""
     if all:
         _require_tenant_admin(db)
@@ -632,7 +632,7 @@ def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db 
 
 
 @router.post("/api/notifications/test")
-def test_message(request: Request, db: Db = Depends(get_db)) -> dict:
+def test_message(request: Request, db: Db = Depends(get_db, scope="function")) -> dict:
     n = notify.enqueue(db, "test", "*", "capacity.viewer", [db.user_id], "", "CAP-CONNECT test message",
                        "This is a test message. If you can read it, your notification settings work.",
                        f"{request.app.state.settings.app_base_url}/settings#settings-notifications", None)

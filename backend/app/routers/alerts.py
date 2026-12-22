@@ -210,14 +210,14 @@ def split_snoozed(db: Db, alerts: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 @router.post("/api/alerts")
-def list_alerts(payload: dict = Body(default={}), db: Db = Depends(get_db)) -> dict:
+def list_alerts(payload: dict = Body(default={}), db: Db = Depends(get_db, scope="function")) -> dict:
     f = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
     active, snoozed = split_snoozed(db, compute_alerts(db, f))
     return {"alerts": active, "snoozed": snoozed, "org_defaults": thresholds_for(db, None)}
 
 
 @router.post("/api/alerts/summary")
-def alerts_summary(db: Db = Depends(get_db)) -> dict:
+def alerts_summary(db: Db = Depends(get_db, scope="function")) -> dict:
     """Counts for the top-bar bell (all plans the caller can read)."""
     active, snoozed = split_snoozed(db, compute_alerts(db, {}))
     return {"count": len(active), "red": sum(1 for a in active if a["level"] == "red"),
@@ -225,7 +225,7 @@ def alerts_summary(db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/alerts/snooze")
-def snooze(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def snooze(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     aid, sig = str(payload.get("id") or "")[:200], str(payload.get("sig") or "")[:100]
     if not aid or ":" not in aid:
         raise HTTPException(422, "id is required")
@@ -243,7 +243,7 @@ def snooze(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
 
 
 @router.post("/api/alerts/unsnooze")
-def unsnooze(payload: dict = Body(...), db: Db = Depends(get_db)) -> dict:
+def unsnooze(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     snz = _snoozes(db)
     snz.pop(str(payload.get("id") or ""), None)
     _save_snoozes(db, snz)

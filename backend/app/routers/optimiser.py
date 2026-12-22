@@ -567,7 +567,7 @@ def _plan_tw_nw(db: Db, plan: dict) -> tuple[int, int]:
 
 
 @router.post("/api/planning/optimiser/apply")
-def apply(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def apply(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Write the recommended classes as tentative classes (and, with apply_overtime, the
     recommended overtime hours on top of each week's planned overtime). Agency and loans
     have no input row and stay recommendations."""

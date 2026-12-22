@@ -149,7 +149,7 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
 
 
 @router.post("/api/hiring/cadence")
-def hiring_cadence(payload: dict = Body(default={}), db: Db = Depends(get_db)) -> dict:
+def hiring_cadence(payload: dict = Body(default={}), db: Db = Depends(get_db, scope="function")) -> dict:
     return cadence(db, payload if isinstance(payload, dict) else {})
 
 
@@ -163,7 +163,7 @@ def _int(v: Any, field: str) -> int | None:
 
 
 @router.post("/api/hiring/actuals")
-def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(recruiter)) -> dict:
+def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(recruiter)) -> dict:
     """Record hiring results for one or more classes (HR, planners and admins).
 
     Body: {"rows": [{"plan_id", "class_reference", "requisitions", "offers",

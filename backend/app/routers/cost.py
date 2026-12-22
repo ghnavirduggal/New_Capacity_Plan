@@ -85,7 +85,7 @@ def _require_cost_reader(db: Db, key: str) -> None:
 
 
 @router.get("/api/cost/scopes")
-def list_scopes(db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def list_scopes(db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Cost scopes the caller can read (RLS), newest version first in each."""
     out = []
     for row in db.all("SELECT scope_key, versions, updated_at FROM app.cost_settings ORDER BY scope_key"):
@@ -98,14 +98,14 @@ def list_scopes(db: Db = Depends(get_db), _=Depends(planner)) -> dict:
 
 @router.get("/api/cost/settings")
 def get_cost_settings(scope_type: str = "global", ba: str | None = None, site: str | None = None,
-                      db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+                      db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, *_rest = _scope({"scope_type": scope_type, "ba": ba or "", "site": site or ""})
     _require_cost_reader(db, key)
     return {"scope_key": key, **_describe(key), "versions": _versions(db, key), "can_edit": _can_write(db, key)}
 
 
 @router.post("/api/cost/settings")
-def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, stype, ba, _site = _scope(payload.get("scope") or {})
     tenant_wide = stype in ("global", "site")
     settings, errors = validate_settings(payload.get("settings"), tenant_wide=stype == "global")
@@ -133,7 +133,7 @@ def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db), _=De
 
 
 @router.post("/api/cost/settings/delete")
-def delete_cost_version(payload: dict = Body(...), db: Db = Depends(get_db), _=Depends(planner)) -> dict:
+def delete_cost_version(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, stype, ba, _site = _scope(payload.get("scope") or {})
     eff = to_date(payload.get("effective_date"))
     if eff is None:
