@@ -13,12 +13,11 @@
  * lib/proxy-guard.ts), never the client-controlled left-most entry.
  */
 import type { NextRequest } from "next/server";
-import { AUTH_DISABLED_REMOTE_MESSAGE, clientAddress, intFromEnv, isLoopbackHost, limitBody } from "../../../lib/proxy-guard";
+import { AUTH_DISABLED_REMOTE_MESSAGE, FORWARD_REQUEST_HEADERS, clientAddress, intFromEnv, isLoopbackHost, limitBody } from "../../../lib/proxy-guard";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const FORWARD_REQUEST_HEADERS = ["authorization", "content-type", "accept", "x-request-id"];
 const DROP_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "content-encoding", "content-length"]);
 
 function backendBase(): string {

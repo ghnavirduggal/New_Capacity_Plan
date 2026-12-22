@@ -208,6 +208,41 @@ class BodyTooLarge(HTTPException):
         super().__init__(413, "Request body too large")
 
 
+class JsonTooLargeMiddleware:
+    """A route's own body limit (Starlette) answers 413 as plain text "Content Too Large"; every
+    other refusal is JSON {"detail": ...}, which the web app and API clients read (RA9-2)."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        rewrite = False
+
+        async def _send(message) -> None:
+            nonlocal rewrite
+            if message["type"] == "http.response.start" and message["status"] == 413:
+                ctype = dict(message.get("headers") or []).get(b"content-type", b"")
+                if ctype.startswith(b"text/plain"):
+                    rewrite = True
+                    body = _TOO_LARGE_JSON
+                    headers = [(k, v) for k, v in message.get("headers") or [] if k not in (b"content-type", b"content-length")]
+                    message = {**message, "headers": headers + [(b"content-type", b"application/json"),
+                                                                (b"content-length", str(len(body)).encode())]}
+            elif message["type"] == "http.response.body" and rewrite:
+                if message.get("more_body"):
+                    return
+                message = {"type": "http.response.body", "body": _TOO_LARGE_JSON}
+            await send(message)
+
+        await self.app(scope, receive, _send)
+
+
+_TOO_LARGE_JSON = b'{"detail":"The request body is too large for this endpoint: split it into smaller requests."}'
+
+
 class BodySizeLimitMiddleware:
     """Caps every request body, whatever its framing (pure ASGI).
 

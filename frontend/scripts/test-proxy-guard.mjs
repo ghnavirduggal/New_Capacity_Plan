@@ -2,7 +2,7 @@
 // Run: node --experimental-strip-types --test scripts/test-proxy-guard.mjs   (Node 22.6+)
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BodyTooLargeError, clientAddress, intFromEnv, isLoopbackHost, limitBody } from "../lib/proxy-guard.ts";
+import { BodyTooLargeError, FORWARD_REQUEST_HEADERS, clientAddress, intFromEnv, isLoopbackHost, limitBody } from "../lib/proxy-guard.ts";
 
 test("client address counts trusted hops from the right (RA-4)", () => {
   // One appending edge (the documented deployment): the left entry is client-typed, the right one the edge saw.
@@ -70,4 +70,11 @@ test("a sign-in-disabled build answers on loopback hosts only (RA6-8)", () => {
                    "localhost.evil.com", "127.0.0.1.evil.com", "[::2]:3000", "[::1", "api", "0.0.0.0:3000"]) {
     assert.equal(isLoopbackHost(h), false, String(h));
   }
+});
+
+
+test("RA9-5: the proxy forwards X-API-Key (feed pushes) and Authorization, never cookies", () => {
+  assert.ok(FORWARD_REQUEST_HEADERS.includes("x-api-key"));
+  assert.ok(FORWARD_REQUEST_HEADERS.includes("authorization"));
+  assert.ok(!FORWARD_REQUEST_HEADERS.includes("cookie"));
 });

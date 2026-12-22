@@ -10,7 +10,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
-import { neutralizeCsv } from "../../lib/csv";
+import { csvField } from "../../lib/csv";
 
 type HeadcountOptions = {
   business_areas?: string[];
@@ -100,11 +100,6 @@ const AVATAR_COLORS = ["#0e7490", "#7c3aed", "#b45309", "#be185d", "#15803d", "#
 const avatarColor = (name?: string) =>
   AVATAR_COLORS[[...(name || "")].reduce((a, c) => a + c.charCodeAt(0), 0) % AVATAR_COLORS.length];
 const fmtGap = (g: number) => `${g > 0 ? "+" : g < 0 ? "−" : ""}${Math.abs(g).toFixed(1)}`;
-// Plan names, sites etc. are free text: neutralise spreadsheet formulas (CWE-1236) like every other export.
-const csvCell = (v: unknown) => {
-  const t = neutralizeCsv(String(v ?? ""));
-  return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
-};
 
 const TYPE_SHORT: Record<string, string> = {
   "Volume Based": "Volume",
@@ -423,7 +418,7 @@ export default function PlanningClient() {
     const rows = visiblePlans.map((p) => [p.id, p.plan_name, p.sub_business_area, p.channel, p.site, p.location, p.plan_type,
       p.start_week, p.end_week, (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0], sumOf(p).gap ?? "",
       p.owner, p.updated_by, p.updated_at]);
-    const csv = [head, ...rows].map((r) => r.map(csvCell).join(",")).join("\n");
+    const csv = [head, ...rows].map((r) => r.map(csvField).join(",")).join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
     const a = document.createElement("a");
     a.href = url;

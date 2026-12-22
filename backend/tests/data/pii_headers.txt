@@ -83,3 +83,17 @@ Union Rep
 Home Phone
 Personal Address
 Birth Month
+# RA9-1: a person-ish word before an identifier word
+Account Number
+Home Number
+Work Number
+Lead ID
+Lead Name
+Previous Name
+Home Location
+Licence Number
+Contact Name
+Line Number
+Account ID
+Profile ID
+Home City

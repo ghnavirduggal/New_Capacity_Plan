@@ -48,6 +48,11 @@ def as_rows(rows: Any, limit: int = MAX_ROWS) -> list[dict]:
     for r in rows:
         if not isinstance(r, dict):
             raise HTTPException(422, "rows must be a list of objects")
+        # A cell is text, a number, true/false or blank (RA9-4: one list or object in a roster
+        # or class row made the plan's Excel export fail for everyone).
+        for k, v in r.items():
+            if isinstance(v, (dict, list, tuple)):
+                raise HTTPException(422, f"Column {str(k)[:60]!r}: a cell must be text or a number, not a list or object.")
         # Control characters are never stored in table rows either (RA6-7); tabs and line
         # breaks in values are kept.
         out.append({_CONTROL_ALL.sub("", str(k))[:200]: (_CONTROL.sub("", v) if isinstance(v, str) else v)

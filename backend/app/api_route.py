@@ -34,6 +34,8 @@ from fastapi.routing import APIRoute
 JSON_VALUE_BUDGET = 5_000_000
 #: Objects + arrays alone (one per row): bounds the costliest shape, ``[{},{},...]``.
 JSON_NODE_BUDGET = 500_000
+# Real request bodies nest a handful of levels (a table: list > row > value). RA9-3.
+JSON_MAX_DEPTH = 64
 SMALL_BODY_BYTES = 1024 * 1024
 DEFAULT_BODY_BYTES = 2 * 1024 * 1024
 #: Bodies over this size count against the large-body slots.
@@ -63,6 +65,9 @@ LARGE_BODY_PATHS = frozenset({
     "/api/forecast/shrinkage", "/api/forecast/shrinkage/raw", "/api/hiring/actuals", "/api/planning/plan/table",
     "/api/planning/plan/table/append", "/api/planning/plan/new-hire/classes", "/api/staffing/plan",
     "/api/staffing/upload",
+    # API-key pushes from ETL tools carry the same files as the upload page (RA9-2: they were
+    # left in the 2 MB tier by #93 and got a plain-text 413 above it).
+    "/api/feeds/push/{kind}",
 })
 
 
@@ -101,10 +106,32 @@ def decode_json(body: bytes) -> Any:
     Raises HTTPException 413 (too many values) or 422 (not JSON, or nested too deeply)."""
     check_json_budget(body)
     try:
-        return parse_json(body)
+        value = parse_json(body)
     except (ValueError, RecursionError):
         # RecursionError: the parser's own depth limit (RA8-7: 200 KB of '[' gave a 500).
         raise HTTPException(422, "The request body is not valid JSON or is nested too deeply.") from None
+    if too_deep(value):
+        # RA9-3: 1,000-10,000 levels parse, then fail in a route's own recursive code (a 500),
+        # and ~280 levels saved into a table made every later load of it fail.
+        raise HTTPException(422, f"The request body is nested too deeply (more than {JSON_MAX_DEPTH} levels).")
+    return value
+
+
+def too_deep(value: Any, limit: int | None = None) -> bool:
+    """True when containers nest more than ``limit`` levels (iterative: no recursion of its own;
+    linear in the values, which JSON_NODE_BUDGET already bounds)."""
+    limit = JSON_MAX_DEPTH if limit is None else limit
+    stack = [(value, 0)]
+    while stack:
+        v, d = stack.pop()
+        if isinstance(v, dict):
+            v = v.values()
+        elif not isinstance(v, list):
+            continue
+        if d >= limit:
+            return True
+        stack.extend((c, d + 1) for c in v if isinstance(c, (dict, list)))
+    return False
 
 
 class _Slots:
