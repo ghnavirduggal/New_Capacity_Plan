@@ -71,9 +71,15 @@ def test_inputs_moving_during_the_run_leave_the_snapshot_stale(client, monkeypat
     """Review on #111: an edit committed while the calculation ran could be stamped as fresh."""
     from app.routers import planning
     pid = new_plan(client, ALICE, name="rc9-11 race").json()["id"]
-    keys = iter(["k-before", "k-after"])
-    monkeypatch.setattr(planning, "_snapshot_key", lambda db, plan: next(keys, "k-after"))
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
-    monkeypatch.undo()
+    calls = []
+
+    def fake_key(db, plan):
+        calls.append(1)
+        return "k-before" if len(calls) == 1 else "k-after"
+    with monkeypatch.context() as m:
+        m.setattr(planning, "_snapshot_key", fake_key)
+        client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert len(calls) == 2                                 # before the run, and the re-check after it
     card = client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]
+    # Saved unstamped: without the re-check it would carry the run's start time.
     assert card["stale"] is True and card["computed_at"] is None
