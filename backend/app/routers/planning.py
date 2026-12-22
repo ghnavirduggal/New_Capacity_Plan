@@ -964,7 +964,9 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         "sources": {
             "settings": {"page": "Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
             "fte_demand": {"page": "Settings › Data uploads (FTE demand)", **span(inp.demand_rows, "date"),
-                           "grain": inp.demand_rows[0].get("_grain") if inp.demand_rows else None},
+                           # Each channel's upload has its own grain (RB8-6): list them all.
+                           "grain": ", ".join(sorted({f"{r.get('channel') or 'all'}: {r.get('_grain')}"
+                                                      for r in inp.demand_rows if r.get("_grain")})) or None},
             "volume_aht": {"page": "Settings › Data uploads (Volume & AHT)", **{k: len(v) for k, v in inp.timeseries.items()}},
             "budget": {"page": "Budget / Settings › Data uploads", **span(inp.budget_rows, "week")},
             "shrinkage": {"page": "Upload Shrinkage", **span(shr, "week"), "all_uploaded_rows": len(inp.shrinkage_weekly)},

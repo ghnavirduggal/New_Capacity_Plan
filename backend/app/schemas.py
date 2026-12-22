@@ -89,6 +89,8 @@ class PlanResponse(BaseModel):
     intervals: list[IntervalResult]
     daily: list[DailyResult]
     weekly: list[WeeklyResult]
+    # e.g. the rows are 15 minutes apart, so they were sized as 15-minute intervals (RB8-3).
+    notes: list[str] = []
 
 
 class SingleIntervalRequest(BaseModel):

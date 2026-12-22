@@ -32,6 +32,8 @@ type PlanResponse = {
   intervals: Array<{ start: string; calls: number; agents_required: number; agents_scheduled: number; service_level: number; asa_seconds: number; occupancy: number }>;
   daily: Array<{ date: string; calls: number; workload_hours: number; agent_hours: number; scheduled_hours: number; peak_agents: number; service_level: number }>;
   weekly: Array<{ week_start: string; days_covered: number; calls: number; scheduled_hours: number; required_fte: number; available_fte: number | null; gap_fte: number | null }>;
+  settings?: { interval_minutes: 15 | 30 | 60 };
+  notes?: string[];
 };
 type Single = { workload_erlangs: number; agents_required: number; agents_scheduled: number; service_level: number; asa_seconds: number; occupancy: number };
 
@@ -79,6 +81,9 @@ export default function StaffingPage() {
     try {
       const res = await apiPost<PlanResponse>("/api/staffing/plan", { settings, intervals: rows });
       setPlan(res);
+      // The rows' own spacing wins over the selector (RB8-3): keep the selector in step.
+      const used = res.settings?.interval_minutes;
+      if (used && used !== settings.interval_minutes) setS((prev) => ({ ...prev, interval_minutes: used }));
       setDay((prev) => (res.daily.some((d) => d.date === prev) ? prev : res.daily[0]?.date ?? ""));
     } catch (e: any) {
       notify("error", e?.message || "Could not build the plan.");
@@ -204,6 +209,9 @@ export default function StaffingPage() {
 
         {plan ? (
           <>
+            {plan.notes?.length ? (
+              <div className="forecast-muted" role="note" style={{ marginTop: 12 }}>{plan.notes.join(" ")}</div>
+            ) : null}
             <section className="section budget-card" style={{ marginTop: 16 }}>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(190px, 1fr))", gap: 12 }}>
                 {kpis.map((k) => (
