@@ -55,7 +55,17 @@ export function fillValues(periods: string[], rule: FillRule, rows: Row[] = [], 
   return out;
 }
 
-export type ApplyResult = { rows: Row[]; changed: number; skipped: number };
+export type ApplyResult = {
+  rows: Row[]; changed: number; skipped: number;
+  /** Values refused because they could be read two ways ("12,5"): an example for the message. */
+  notUnderstood?: { count: number; example: string };
+};
+
+function noteRefused(acc: { count: number; example: string } | undefined, raw: string) {
+  const next = acc ?? { count: 0, example: raw.trim() };
+  next.count += 1;
+  return next;
+}
 
 /** New rows with ``values`` written into ``metric`` where the cell may be typed. */
 export function applyValues(rows: Row[], metric: string, values: Record<string, number | string>, canEdit: CellCheck): ApplyResult {
@@ -81,11 +91,44 @@ export function parsePaste(text: string): string[][] {
   return lines.map((l) => l.split("\t").map((c) => c.trim()));
 }
 
-/** A pasted number as the grid stores it: "1,250" -> "1250", "12%" -> "12", blank stays blank. */
+/**
+ * A typed or pasted number, as text, or null when it is not one.
+ *
+ * Decimal point (UK/India). Thousands separators are accepted only where they cannot be read
+ * another way: "1,250", "1,25,000" (Indian), "1 250". A comma that could be a decimal comma
+ * ("12,5", "1.250,5") is refused rather than guessed: it used to become 125 or 1.2505
+ * (RB8-8 / RC8-4). Hex and exponent forms ("0x10", "1e3") are refused too.
+ */
 export function cleanNumber(raw: string): string | null {
-  const t = raw.replace(/[,\s]/g, "").replace(/%$/, "");
+  const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
   if (t === "") return "";
-  return Number.isFinite(Number(t)) ? String(Number(t)) : null;
+  if (!/^[+-]?[\d.,]+$/.test(t)) return null;
+  const sign = /^[+-]/.test(t) ? t[0] : "";
+  const body = sign ? t.slice(1) : t;
+  const [whole, ...rest] = body.split(".");
+  if (rest.length > 1 || rest.some((part) => part.includes(",") || part === "")) return null;
+  // A thousands group never starts with 0: "0,125" is a decimal comma, not 125.
+  if (whole.includes(",") && !/^[1-9]\d{0,2}(,\d{3})+$/.test(whole) && !/^[1-9]\d?(,\d{2})+,\d{3}$/.test(whole)) return null;
+  const n = Number(`${sign}${whole.replace(/,/g, "") || "0"}${rest.length ? `.${rest[0]}` : ""}`);
+  return Number.isFinite(n) ? String(n) : null;
+}
+
+/** Why a value was not used, for the message. */
+export function looksLikeDecimalComma(raw: string): boolean {
+  // Any number-like value with a comma that cleanNumber refused: "12,5", "0,125", "1.250,5",
+  // "1,250,5", "1,5.5". Named in the message instead of a generic "not a number".
+  const t = String(raw);
+  return t.includes(",") && /^\s*[+-]?[\d.,]*\d[\d.,]*\s*%?\s*$/.test(t) && cleanNumber(t) === null;
+}
+
+/**
+ * The decimal-point form of a refused value, for the message: "1.250,5" -> "1250.5",
+ * "12,5%" -> "12.5". Empty when there is no single obvious reading ("1,250,5").
+ */
+export function decimalPointHint(raw: string): string {
+  const t = String(raw).trim().replace(/%$/, "").trim();
+  const hint = t.replace(/\./g, "").replace(",", ".");
+  return /^[+-]?\d+(\.\d+)?$/.test(hint) ? hint : "";
 }
 
 /**
@@ -98,22 +141,30 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
   const periods = periodsOf(rows);
   const r0 = rows.findIndex((r) => String(r?.metric ?? "") === metric);
   const c0 = periods.indexOf(period);
-  if (r0 < 0 || c0 < 0) return { rows, changed: 0, skipped: block.reduce((n, l) => n + l.length, 0) };
+  if (r0 < 0 || c0 < 0) {
+    // Blank cells are not "skipped" (they are left alone), as on the main path below.
+    return { rows, changed: 0, skipped: block.reduce((n, l) => n + l.filter((c) => String(c).trim() !== "").length, 0) };
+  }
   const next = rows.map((r) => ({ ...r }));
   let changed = 0;
   let skipped = 0;
+  let notUnderstood: ApplyResult["notUnderstood"];
   block.forEach((line, i) => {
     const row = next[r0 + i];
     line.forEach((raw, j) => {
       const p = periods[c0 + j];
       const m = row ? String(row.metric ?? "") : "";
+      // A blank cell in the copied block leaves the grid cell as it is, as CSV upload does
+      // (RB8-10: it cleared typed overrides at Week and made Month/Day saves fail).
+      if (String(raw).trim() === "") return;
       const v = cleanNumber(raw);
-      if (!row || !p || v === null || !canEdit(m, p)) { skipped += 1; return; }
+      if (v === null && looksLikeDecimalComma(raw)) { notUnderstood = noteRefused(notUnderstood, raw); return; }
+      if (!row || !p || v === null || v === "" || !canEdit(m, p)) { skipped += 1; return; }
       if (String(row[p] ?? "") !== v) changed += 1;
       row[p] = v;
     });
   });
-  return { rows: next, changed, skipped };
+  return { rows: next, changed, skipped, notUnderstood };
 }
 
 /** The input rows for a CSV download (Metric, then one column per period), for downloadCsv. */
@@ -126,8 +177,17 @@ export function inputsForCsv(rows: Row[], inputMetrics: Set<string>): { rows: Ro
   };
 }
 
-/** A CSV file as rows of cells (quoted cells, doubled quotes and commas inside quotes kept). */
-export function parseCsv(text: string): string[][] {
+/** The separator a CSV file uses: comma, semicolon (continental Excel) or tab, from its header line. */
+export function sniffDelimiter(text: string): string {
+  const first = (text.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] ?? "").replace(/"[^"]*"/g, "");
+  const counts: Array<[string, number]> = [[",", 0], [";", 0], ["\t", 0]];
+  for (const c of counts) c[1] = first.split(c[0]).length - 1;
+  counts.sort((a, b) => b[1] - a[1]);
+  return counts[0][1] > 0 ? counts[0][0] : ",";
+}
+
+/** A CSV file as rows of cells (quoted cells, doubled quotes and separators inside quotes kept). */
+export function parseCsv(text: string, delimiter: string = sniffDelimiter(text)): string[][] {
   const out: string[][] = [];
   let row: string[] = [];
   let cell = "";
@@ -140,7 +200,7 @@ export function parseCsv(text: string): string[][] {
       else if (ch === '"') quoted = false;
       else cell += ch;
     } else if (ch === '"') quoted = true;
-    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === delimiter) { row.push(cell); cell = ""; }
     else if (ch === "\n") { row.push(cell); out.push(row); row = []; cell = ""; }
     else cell += ch;
   }
@@ -148,7 +208,68 @@ export function parseCsv(text: string): string[][] {
   return out.filter((r) => r.some((c) => c.trim() !== ""));
 }
 
-export type CsvResult = ApplyResult & { unknownMetrics: string[]; unknownPeriods: string[] };
+export type CsvResult = ApplyResult & {
+  unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[];
+  /** Columns left out because an earlier column already stands for the same grid period. */
+  samePeriod?: string[];
+};
+
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const iso = (y: number, m: number, d: number) => {
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
+    ? dt.toISOString().slice(0, 10) : null;
+};
+
+/**
+ * A column header as an ISO date, the way the server reads upload dates (app/calc/util.to_date):
+ * ISO, then day/month/year (UK first), then month/day/year, "4-Jan-2027", and Excel date serials.
+ * Excel rewrites the downloaded "2027-01-04" headers as "04/01/2027" when it saves a CSV (RC8-5).
+ */
+export function headerDate(h: string): string | null {
+  return headerDates(h)[0] ?? null;
+}
+
+/** Every reading of a header as a date, day-first first ("04/01/2027": 4 Jan, then 1 Apr). */
+function headerDates(h: string): string[] {
+  const t = String(h).trim();
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t) || /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(t);
+  if (m) return [iso(+m[1], +m[2], +m[3])].filter(Boolean) as string[];
+  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(t);
+  if (m) {
+    const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    return [...new Set([iso(y, +m[2], +m[1]), iso(y, +m[1], +m[2])].filter(Boolean) as string[])];
+  }
+  return [legacyHeaderDate(t)].filter(Boolean) as string[];
+}
+
+function legacyHeaderDate(t: string): string | null {
+  let m: RegExpExecArray | null;
+  m = /^(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s](\d{4})$/.exec(t);
+  if (m && MONTHS.includes(m[2].toLowerCase())) return iso(+m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]);
+  if (/^\d{5}$/.test(t)) {
+    const serial = Number(t);
+    if (serial > 20000 && serial < 80000) return new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+/** The grid period a header stands for: the same day, or the week (Monday) or month it falls in. */
+function periodFor(header: string, periods: Set<string>): string | null {
+  if (periods.has(header)) return header;
+  const readings = headerDates(header);
+  // A reading that is exactly a grid period wins (our own download, re-saved in any locale);
+  // otherwise the day-first reading's week or month.
+  const exact = readings.find((r) => periods.has(r));
+  if (exact) return exact;
+  const d = readings[0];
+  if (!d) return null;
+  const dt = new Date(`${d}T00:00:00Z`);
+  const monday = new Date(dt.getTime() - ((dt.getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10);
+  if (periods.has(monday)) return monday;
+  const first = `${d.slice(0, 7)}-01`;
+  return periods.has(first) ? first : null;
+}
 
 /**
  * Applies an uploaded CSV (as made by inputsForCsv): rows matched by metric name, columns by
@@ -157,31 +278,49 @@ export type CsvResult = ApplyResult & { unknownMetrics: string[]; unknownPeriods
  */
 export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResult {
   const table = parseCsv(text);
-  const empty = { rows, changed: 0, skipped: 0, unknownMetrics: [], unknownPeriods: [] };
+  const empty = { rows, changed: 0, skipped: 0, unknownMetrics: [], unknownPeriods: [], notDates: [] };
   if (table.length < 2) return empty;
   const header = table[0].map((h) => h.trim());
   const periods = new Set(periodsOf(rows));
   const cols = header.slice(1);
-  const unknownPeriods = cols.filter((p) => p && !periods.has(p));
+  const mapped = cols.map((h) => (h ? periodFor(h, periods) : null));
+  // Two columns that fall in the same grid period (e.g. daily headers in a week grid) would
+  // overwrite each other: the first is used, the others are reported (review on #95).
+  const seen = new Set<string>();
+  const samePeriod: string[] = [];
+  // An all-blank column does not claim its period (a blank Monday column must not drop the
+  // Tuesday column of the same week).
+  const hasData = (j: number) => table.slice(1).some((line) => (line[j + 1] ?? "").trim() !== "");
+  const keys = mapped.map((k, j) => {
+    if (!k) return null;
+    if (!hasData(j)) return k;
+    if (seen.has(k)) { samePeriod.push(cols[j]); return null; }
+    seen.add(k);
+    return k;
+  });
+  const notDates = cols.filter((h, j) => h && !mapped[j] && !headerDate(h));
+  const unknownPeriods = cols.filter((h, j) => h && !mapped[j] && headerDate(h));
   const byMetric = new Map(rows.map((r, i) => [String(r?.metric ?? "").trim().toLowerCase(), i]));
   const next = rows.map((r) => ({ ...r }));
   const unknownMetrics: string[] = [];
   let changed = 0;
   let skipped = 0;
+  let notUnderstood: ApplyResult["notUnderstood"];
   table.slice(1).forEach((line) => {
     const name = (line[0] ?? "").trim();
     const idx = byMetric.get(name.toLowerCase());
     if (idx === undefined) { if (name) unknownMetrics.push(name); return; }
     const row = next[idx];
     const metric = String(row.metric ?? "");
-    cols.forEach((p, j) => {
+    keys.forEach((p, j) => {
       const raw = (line[j + 1] ?? "").trim();
-      if (raw === "" || !periods.has(p)) return;
+      if (raw === "" || !p) return;
       const v = cleanNumber(raw);
+      if (v === null && looksLikeDecimalComma(raw)) { notUnderstood = noteRefused(notUnderstood, raw); return; }
       if (v === null || v === "" || !canEdit(metric, p)) { skipped += 1; return; }
       if (String(row[p] ?? "") !== v) changed += 1;
       row[p] = v;
     });
   });
-  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods };
+  return { rows: next, changed, skipped, unknownMetrics, unknownPeriods, notDates, samePeriod, notUnderstood };
 }
