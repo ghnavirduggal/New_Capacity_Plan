@@ -1092,6 +1092,14 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
     s_plan = ctx.settings(ctx.span.days[0])
     # Weeks with a typed "Tactical Forecast": the typed volume replaces the tactical upload.
     typed_tac = {w: v for w in ctx.span.weeks if (v := ctx.override("fw", "Tactical Forecast", w)) is not None}
+    # A typed volume is the plan's total: each channel takes its share of that week's forecast.
+    fc_weeks = {ch: _forecast_week_volumes(ctx, ch) for ch in ctx.channels} if typed_tac else {}
+
+    def typed_share(ch: str, w: dt.date) -> float:
+        total = sum(fc_weeks[c].get(w, 0.0) for c in ctx.channels)
+        if total <= 0:
+            return 1.0 if ch == ctx.channels[0] else 0.0
+        return fc_weeks[ch].get(w, 0.0) / total
     for channel in ctx.channels:
         workdays = ctx.workdays(channel)
         kind = channel_kind(channel)
@@ -1109,13 +1117,31 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
         # deflection rate from the current week on; contacts shifted in from another channel's
         # deflection are added to the forecast rows first (they are part of the gross).
         deflected = channel in ctx.defl_channels
-        for which in ("forecast", "actual", "tactical"):
-            raw_rows = _ts_rows(ctx, channel, which)
-            ds_grain, rows = _rows_by_grain(raw_rows)
-            if which == "forecast" and rows:
-                dem.grain_in = dem.grain_in or ds_grain
-            if which == "forecast" and channel in ctx.shift_targets:
-                _g, rows = _rows_by_grain(_merge_shift_rows(ctx, raw_rows, _shift_in_volumes(ctx, channel), channel))
+        fc_rows: list[tuple] = []
+        # A typed Tactical Forecast and a budget volume are sized exactly like an uploaded volume
+        # (RB10-1, RB10-9): they become rows shaped like this channel's forecast (its intervals,
+        # else its days, else spread over the week like a weekly upload) and go through the same
+        # per-row sizing below. Queues are not linear, so scaling the forecast's hours made the
+        # same volume need a different FTE depending on the forecast.
+        for which in ("forecast", "actual", "tactical", "budget"):
+            if which == "budget":
+                if bo_reroute:
+                    continue                      # TAT / backlog model: _budget_hours below
+                rows = _alt_volume_rows(ctx, dem, channel, before, fc_rows, _budget_weeks(ctx, channel), False)
+                if not rows:
+                    continue
+            else:
+                raw_rows = _ts_rows(ctx, channel, which)
+                ds_grain, rows = _rows_by_grain(raw_rows)
+                if which == "forecast" and rows:
+                    dem.grain_in = dem.grain_in or ds_grain
+                if which == "forecast" and channel in ctx.shift_targets:
+                    _g, rows = _rows_by_grain(_merge_shift_rows(ctx, raw_rows, _shift_in_volumes(ctx, channel), channel))
+                if which == "forecast":
+                    fc_rows = rows
+                if which == "tactical" and typed_tac:
+                    typed_ch = {w: (v * typed_share(channel, w), None) for w, v in typed_tac.items()}
+                    rows = rows + _alt_volume_rows(ctx, dem, channel, before, fc_rows, typed_ch, True)
             track = which == "forecast" and ctx.defl_active
             odd: dict[dt.date, int] = {}
             spacing = interval_spacing(rows, odd)
@@ -1129,10 +1155,11 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 if aht is None:
                     aht = default_aht(s, channel)
                 # What-if multipliers per day (past days keep the uploaded figures).
-                vm = (lambda _d: 1.0) if which == "actual" else ctx.vol_mult  # noqa: E731
+                # Budgets are what was budgeted: no what-if dials (like actuals).
+                vm = (lambda _d: 1.0) if which in ("actual", "budget") else ctx.vol_mult  # noqa: E731
                 if which == "forecast" and deflected:
                     vm = lambda _d: ctx.vol_mult(_d) * (1.0 - ctx.deflection(_d, channel))  # noqa: E731
-                am = (lambda _d: 1.0) if which == "actual" else ctx.aht_mult  # noqa: E731
+                am = (lambda _d: 1.0) if which in ("actual", "budget") else ctx.aht_mult  # noqa: E731
                 shr = ctx.shrink(start, channel)
                 g = "day" if grain == "interval" else grain
                 vol_days = {d_: v * vm(d_) for d_, v in spread(ctx, start, g, vol, workdays).items()}
@@ -1288,7 +1315,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         per_day = {d_: h * util / max(frac(ctx.settings(d_).get(util_key), 0.85), 0.05)
                                    for d_, h in per_day.items()}
                     occ_used = util
-                if which == "tactical" and typed_tac:
+                if which == "tactical" and typed_tac and not row.get("_typed"):
                     per_day = {d_: h for d_, h in per_day.items() if monday(d_) not in typed_tac}
                     vol_days = {d_: v for d_, v in vol_days.items() if monday(d_) not in typed_tac}
                 for day, h in per_day.items():
@@ -1313,57 +1340,111 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         if not bo_reroute:
                             dem.add(dem.actual_total_hours, day, total)
                         dem.fw_wavg("Actual AHT/SUT", day, aht, w_)
+                    elif which == "budget":
+                        dem.add(dem.budget_total_hours, day, total)
                     elif not bo_reroute:
                         dem.add(dem.tactical_total_hours, day, total)
                 for day, v in vol_days.items():
-                    if day in span_days:
+                    if day in span_days and which != "budget":
                         dem.fw_sum({"forecast": "Forecast", "actual": "Actual Volume", "tactical": "Tactical Forecast"}[which], day, v)
                         if kind == "ob" and which == "forecast":
                             dem.fw_sum("Connected Contacts (#)", day, v * cr)
         if bo_reroute:
             _bo_model_hours(ctx, dem, held, channel, workdays)
-        _budget_hours(ctx, dem, channel, kind, workdays, before)
-    _typed_tactical(ctx, dem, typed_tac)
+            _budget_hours(ctx, dem, channel, kind, workdays, before)
+        _budget_aht_row(ctx, dem, channel)
 
 
-def _erlang_budget_week(ctx: Ctx, channel: str, kind: str, week: dt.date, vol_b: float,
-                        aht_b: float | None) -> dict[dt.date, float] | None:
-    """Total hours (shrinkage included) a budget week's volume needs, sized per interval with
-    the same Erlang (C, or A where set) as the forecast: the forecast's own interval shape is
-    scaled to the budget volume (and the budget AHT, where given). None when the week has no
-    interval forecast rows (the caller then scales linearly). What-if dials and deflection do
-    not apply: the budget is what was budgeted."""
-    _g, rows = _rows_by_grain(_ts_rows(ctx, channel, "forecast"))
-    week_rows = [(d, ivl, row) for d, ivl, row, grain in rows if grain == "interval" and ivl and monday(d) == week]
-    if not week_rows:
-        return None
-    spacing = interval_spacing([(d, ivl, row, "interval") for d, ivl, row in week_rows])
-    vols, ahts = [], []
-    for d, _ivl, row in week_rows:
-        s = ctx.settings(d)
-        vols.append(to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0)
-        ahts.append(to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None) or default_aht(s, channel))
-    week_vol = sum(vols)
-    if week_vol <= 0:
-        return None
-    vol_scale = vol_b / week_vol
-    avg_aht = sum(v * a for v, a in zip(vols, ahts)) / week_vol
-    aht_scale = (aht_b / avg_aht) if (aht_b and avg_aht) else 1.0
+def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
+    """This channel's uploaded forecast volume per week (each row spread at its own grain)."""
     out: dict[dt.date, float] = {}
-    for (d, _ivl, _row), v, a in zip(week_rows, vols, ahts):
-        s = ctx.settings(d)
-        ivl_min = interval_length(ctx, d, spacing)
-        eff_aht = a * aht_scale / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
-        occ = max(frac(s.get("occupancy_cap_voice" if kind == "voice" else "util_chat"), 0.85), 0.05)
-        sl_t = frac(s.get("target_sl"), 0.8) or 0.8
-        sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
-        qa = erlang_a_params(s, kind)
-        if qa is not None:
-            res = required_agents_a(v * vol_scale, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1], occ,
-                                    with_asa=False)
-        else:
-            res = required_agents(v * vol_scale, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, occ)
-        out[d] = out.get(d, 0.0) + res.agents * ivl_min / 60.0 / (1 - ctx.shrink(d, channel))
+    workdays = ctx.workdays(channel)
+    for d, _ivl, row, grain in _rows_by_grain(_ts_rows(ctx, channel, "forecast"))[1]:
+        start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+        vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
+        for d_, v in spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays).items():
+            out[monday(d_)] = out.get(monday(d_), 0.0) + v
+    return out
+
+
+def _budget_weeks(ctx: Ctx, channel: str) -> dict[dt.date, tuple[float | None, float | None]]:
+    """Budget volume and AHT per week for this channel (None where not given)."""
+    rows = _channel_rows(ctx, channel)
+    # Untagged rows of a multi-channel plan can't say which channel a volume is for.
+    use_vol = len(ctx.channels) == 1 or all(r.get("_channel") for r in rows)
+    weeks: dict[dt.date, list[tuple[float | None, float | None]]] = {}
+    for brow in rows:
+        w = to_date(pick(brow, "week"))
+        if not w:
+            continue
+        aht_b = to_float(pick(brow, "budget_aht_sec", "budget_sut_sec"))
+        vol_b = to_float(pick(brow, "budget_volume")) if use_vol else None
+        weeks.setdefault(monday(w), []).append((vol_b, aht_b if aht_b and aht_b > 0 else None))
+    out = {}
+    for w, entries in weeks.items():
+        vols = [v for v, _a in entries if v is not None]
+        ahts = [a for _v, a in entries if a is not None]
+        if vols or ahts:
+            out[w] = (sum(vols) if vols else None, sum(ahts) / len(ahts) if ahts else None)
+    return out
+
+
+def _budget_aht_row(ctx: Ctx, dem: Demand, channel: str) -> None:
+    for w, (_v, aht_b) in _budget_weeks(ctx, channel).items():
+        if aht_b:
+            for i in range(7):
+                dem.fw_wavg("Budgeted AHT/SUT", w + dt.timedelta(days=i), aht_b, 1.0)
+
+
+_VOL_KEYS = ("volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials")
+_AHT_KEYS = ("aht_sec", "sut_sec", "aht", "sut", "avg_aht")
+
+
+def _alt_volume_rows(ctx: Ctx, dem: Demand, channel: str, before: tuple[dict, dict, dict], fc_rows: list[tuple],
+                     weeks: dict[dt.date, tuple[float | None, float | None]], typed: bool) -> list[tuple]:
+    """Rows for another volume of the same channel (a budget, a typed Tactical Forecast), shaped
+    like the forecast so they are sized exactly as an upload of that volume would be (RB10-1,
+    RB10-9): the week's forecast interval rows scaled to the volume; its other days as day rows
+    in the forecast's day shape; a week with no forecast as one weekly row, spread over the
+    working days like a weekly upload. ``(volume, aht)`` per week: a volume of None keeps the
+    forecast volume (a budget AHT alone); an AHT of None keeps the forecast's."""
+    _h0, vol0, aht0 = before
+    f_vol = dem.fw_day.get("Forecast", {})
+    f_aht = dem.fw_avg.get("Forecast AHT/SUT", {})
+    out: list[tuple] = []
+    for w, (vol, aht) in weeks.items():
+        if w not in ctx.span.weeks:
+            continue
+        days = [w + dt.timedelta(days=i) for i in range(7)]
+        ivl_rows = [(d, ivl, row) for d, ivl, row, g in fc_rows if g == "interval" and ivl and monday(d) == w]
+        ivl_days = {d for d, _i, _r in ivl_rows}
+        # Forecast volume before the what-if dial (the dial applies to the new rows themselves).
+        day_v = {d: max((f_vol.get(d, 0.0) - vol0.get(d, 0.0)) / max(ctx.vol_mult(d), 1e-9), 0.0)
+                 for d in days if d not in ivl_days}
+
+        def day_aht(d: dt.date) -> float | None:
+            a, b = f_aht.get(d, (0.0, 0.0)), aht0.get(d, (0.0, 0.0))
+            wt = a[1] - b[1]
+            return (a[0] - b[0]) / wt / max(ctx.aht_mult(d), 1e-9) if wt > 1e-12 else None
+
+        week_v = sum(to_float(pick(r, *_VOL_KEYS), 0.0) or 0.0 for _d, _i, r in ivl_rows) + sum(day_v.values())
+        if vol is None and week_v <= 0:
+            continue
+        if week_v <= 0:
+            if vol > 0:
+                out.append((w, None, {"volume": vol, "aht_sec": aht, "_typed": typed}, "week"))
+            continue
+        scale = 1.0 if vol is None else max(vol, 0.0) / week_v
+        for d, ivl, row in ivl_rows:
+            v = (to_float(pick(row, *_VOL_KEYS), 0.0) or 0.0) * scale
+            new = {k: x for k, x in row.items() if k != "_shift_in"}
+            new.update({"volume": v, "_typed": typed})
+            if aht:
+                new["aht_sec"] = aht
+            out.append((d, ivl, new, "interval"))
+        for d, v in day_v.items():
+            if v > 0:
+                out.append((d, None, {"volume": v * scale, "aht_sec": aht or day_aht(d), "_typed": typed}, "day"))
     return out
 
 
@@ -1375,7 +1456,9 @@ def _channel_rows(ctx: Ctx, channel: str) -> list[dict]:
 
 def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
                   before: tuple[dict, dict, dict]) -> None:
-    """The requirement at budget (review RB7-8): budget volume x budget AHT.
+    """The requirement at budget for the Back Office TAT / opening-backlog model only (its
+    workload is not sized row by row): budget volume x budget AHT (review RB7-8). Every other
+    model sizes its budget as rows, exactly like an upload (_alt_volume_rows, RB10-1).
 
     A budget week with a volume is sized with the forecast's own workload per contact for
     that channel and week (same occupancy, shrinkage, model and day shape), scaled to the
@@ -1396,9 +1479,6 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
         aht_b = to_float(pick(brow, "budget_aht_sec", "budget_sut_sec"))
         vol_b = to_float(pick(brow, "budget_volume")) if use_vol else None
         weeks.setdefault(w, []).append((vol_b, aht_b if aht_b and aht_b > 0 else None))
-        if aht_b and aht_b > 0:
-            for i in range(7):
-                dem.fw_wavg("Budgeted AHT/SUT", w + dt.timedelta(days=i), aht_b, 1.0)
     f_hours = dem.total_hours
     f_vol = dem.fw_day.get("Forecast", {})
     f_aht = dem.fw_avg.get("Forecast AHT/SUT", {})
@@ -1427,15 +1507,6 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
                     dem.add(dem.budget_total_hours, d, ch_h[d] * aht_b / fa)
             continue
         if week_h > 1e-9 and week_v > 1e-9:
-            # Queues are not linear (RB9-9): a Voice/Chat week with interval rows is re-sized
-            # through Erlang at the budget volume, so the same budget needs the same FTE
-            # whatever the forecast is. Other kinds scale linearly, which is exact for them.
-            resized = _erlang_budget_week(ctx, channel, kind, w, vol_b, aht_b) if kind in ("voice", "chat") else None
-            if resized is not None:
-                for d, h in resized.items():
-                    if d in span_days:
-                        dem.add(dem.budget_total_hours, d, h)
-                continue
             scale = vol_b / week_v
             for d in days:
                 if d in span_days and ch_h[d] > 0:
@@ -1456,42 +1527,6 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
         for d, h in spread(ctx, w, "week", hours, workdays).items():
             if d in span_days:
                 dem.add(dem.budget_total_hours, d, h / (1 - ctx.shrink(d, channel)))
-
-
-def _typed_tactical(ctx: Ctx, dem: Demand, typed: dict[dt.date, float]) -> None:
-    """A typed weekly "Tactical Forecast" (review RB-2): the week's forecast workload scaled to
-    the typed volume, day by day (same AHT, concurrency, connect rate, utilisation and
-    shrinkage as the forecast), so FTE @ Tactical = FTE @ Forecast x typed ÷ forecast volume.
-    A week with no forecast volume uses the linear workload at the default handling time."""
-    if not typed:
-        return
-    fc = dem.fw_day.get("Forecast", {})
-    channel = ctx.channels[0]
-    kind = channel_kind(channel)
-    workdays = ctx.workdays(channel)
-    for w, v in typed.items():
-        wk = [w + dt.timedelta(days=i) for i in range(7)]
-        fvol = sum(fc.get(d, 0.0) for d in wk)
-        if fvol > 0:
-            ratio = max(v, 0.0) / fvol
-            for d in wk:
-                if dem.total_hours.get(d):
-                    dem.add(dem.tactical_total_hours, d, dem.total_hours[d] * ratio)
-                if fc.get(d):
-                    dem.fw_sum("Tactical Forecast", d, fc[d] * ratio)
-            continue
-        s = ctx.settings(w)
-        aht = default_aht(s, channel)
-        util_key = {"voice": "occupancy_cap_voice", "chat": "util_chat", "ob": "util_ob"}.get(kind, "util_bo")
-        util = max(frac(s.get(util_key), 0.85), 0.05)
-        work = aht / (float(to_float(s.get("chat_concurrency"), 1.5) or 1.5) if kind == "chat" else 1.0)
-        if kind == "ob":
-            cr, attempt_sec = _ob_params(s, {})
-            work = cr * aht + (1 - cr) * attempt_sec
-        for d, vd in spread(ctx, w, "week", max(v, 0.0), workdays).items():
-            if d in ctx.span.days:
-                dem.add(dem.tactical_total_hours, d, vd * work / 3600.0 / util / (1 - ctx.shrink(d, channel)))
-                dem.fw_sum("Tactical Forecast", d, vd)
 
 
 def _fte_input_demand(ctx: Ctx, dem: Demand) -> None:
