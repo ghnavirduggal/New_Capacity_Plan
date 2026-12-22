@@ -267,13 +267,14 @@ function pickMetricRow(rows: Array<Record<string, any>>, keys: string[]) {
 function metricValue(
   rows: Array<Record<string, any>>,
   metricKeys: string[],
-  column?: string
+  column?: string | null
 ) {
   if (!rows.length) return null;
   const row = pickMetricRow(rows, metricKeys);
   if (!row) return null;
   const columns = extractDateColumns([row]);
-  const selected = column || columns[columns.length - 1];
+  // A caller that names its column (even none) gets exactly that: no fallback (RC9-1).
+  const selected = column === undefined ? columns[columns.length - 1] : column;
   return selected ? row[selected] : null;
 }
 
@@ -660,7 +661,7 @@ export default function HomePage() {
             "FTE Over/Under (#)",
             "FTE Over/Under vs Budgeted"
             ],
-            lastActualCol || undefined
+            lastActualCol
           );
           const staffingDelta = metricDelta(
             upper,
@@ -675,7 +676,7 @@ export default function HomePage() {
           const hiringValue = metricValue(
             nh,
             ["Planned New Hire HC (#)", "Actual New Hire HC (#)"],
-            lastActualCol || undefined
+            lastActualCol
           );
           const hiringDelta = metricDelta(
             nh,
@@ -686,7 +687,7 @@ export default function HomePage() {
           const shrinkValue = metricValue(
             shr,
             ["Overall Shrinkage %", "Planned Shrinkage %"],
-            lastActualCol || undefined
+            lastActualCol
           );
           const shrinkDelta = metricDelta(
             shr,
@@ -697,7 +698,7 @@ export default function HomePage() {
           const attrValue = metricValue(
             attr,
             ["Actual Attrition %", "Planned Attrition %"],
-            lastActualCol || undefined
+            lastActualCol
           );
           const attrDelta = metricDelta(
             attr,
@@ -708,13 +709,13 @@ export default function HomePage() {
           // FTE Demand Based plans have no volume/service-level metrics; show
           // hiring need and productive requirement in those two tiles instead.
           const isDemandPlan = primary.plan_type === "FTE Demand Based";
-          const needValue = metricValue(upper, ["Hiring Need (#)"], lastActualCol || undefined);
+          const needValue = metricValue(upper, ["Hiring Need (#)"], lastActualCol);
           const needDelta = metricDelta(upper, ["Hiring Need (#)"], lastActualCol, prevActualCol);
-          const prodValue = metricValue(upper, ["Productive FTE Required (#)"], lastActualCol || undefined);
+          const prodValue = metricValue(upper, ["Productive FTE Required (#)"], lastActualCol);
           const prodDelta = metricDelta(upper, ["Productive FTE Required (#)"], lastActualCol, prevActualCol);
-          const slValue = metricValue(upper, ["Projected Service Level"], lastActualCol || undefined);
+          const slValue = metricValue(upper, ["Projected Service Level"], lastActualCol);
           const slDelta = metricDelta(upper, ["Projected Service Level"], lastActualCol, prevActualCol);
-          const capValue = metricValue(upper, ["Projected Handling Capacity (#)"], lastActualCol || undefined);
+          const capValue = metricValue(upper, ["Projected Handling Capacity (#)"], lastActualCol);
           const capDelta = metricDelta(upper, ["Projected Handling Capacity (#)"], lastActualCol, prevActualCol);
 
           setKpis([
@@ -1311,8 +1312,8 @@ export default function HomePage() {
                             {/* Name, scope and status, so two plans in one business area can be told apart (RC9-5). */}
                             <div className="plan-title">{plan.plan_name || plan.business_area || "Plan"}</div>
                             <div className="plan-subtitle">
-                              {[[plan.business_area, plan.sub_business_area].filter(Boolean).join(" › "), plan.channel, plan.site].filter(Boolean).join(" · ")}
-                              {plan.status ? ` · ${PLAN_STATUS_LABEL[plan.status] ?? plan.status}` : ""}
+                              {[[plan.business_area, plan.sub_business_area].filter(Boolean).join(" › "), plan.channel, plan.site,
+                                plan.status ? (PLAN_STATUS_LABEL[plan.status] ?? plan.status) : ""].filter(Boolean).join(" · ")}
                             </div>
                           </td>
                           <td>{timeAgo(plan.updated_at)}</td>

@@ -568,6 +568,8 @@ test("RC9-1: Home cards never compare a future plan's first week with a later we
   assert.deepEqual([normal.current, normal.previous], ["2026-12-21", "2026-12-14"]);
   const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
   assert.match(page, /const named = currentColumn !== undefined;/);       // named columns: no fallback
+  assert.match(page, /const selected = column === undefined \? columns\[columns\.length - 1\] : column;/);
+  assert.doesNotMatch(page, /lastActualCol \|\| undefined/);
   assert.doesNotMatch(page, /\$\{lastActualCol\} Actual/);
 });
 
