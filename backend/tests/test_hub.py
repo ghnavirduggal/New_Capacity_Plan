@@ -109,3 +109,12 @@ def test_ops_top_shortfalls_not_netted(client, hub_plans):  # noqa: F811
     ins = hub(client, "capacity")["insights"]
     assert ins["worst_gap"]["value"] == pytest.approx(10, abs=0.01)
     assert ins["top_shortfalls"] and all(t["gap_fte"] == pytest.approx(10, abs=0.01) for t in ins["top_shortfalls"])
+
+
+@pytest.mark.parametrize("grain", ["D", "W", "M", "Q", "Y"])
+@pytest.mark.parametrize("tab", ["budget", "attrition_shrinkage"])
+def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # noqa: F811
+    """Review on #109: the Cost tab's day/quarter/year grains must not leak into the Budget and
+    Attrition & Shrinkage tabs (their engine grain is week, or month for M/Q/Y)."""
+    d = hub(client, tab, grain=grain)
+    assert d["breakdown"], (tab, grain)

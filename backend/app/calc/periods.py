@@ -46,6 +46,52 @@ def portfolio_shortfall(rows: Iterable[dict], key: str = "date", req: str = "req
     return out
 
 
+def flow_in_range(day_values: dict[str, float], lo: dt.date, hi: dt.date, grain: str) -> dict[str, float]:
+    """A FLOW (cost, calls) over a date range: the days inside [lo, hi] only, summed into
+    display buckets (D day, W Monday, M first of month, Q "2027-Q1", Y "2027"). The total is the
+    same at every grain (RD9-1: the Cost tab counted whole edge weeks/months, 140 -> 210/350).
+    Levels (FTE) use the overlap-and-average rule instead; never this."""
+    out: dict[str, float] = {}
+    for k, v in day_values.items():
+        d = dt.date.fromisoformat(k[:10])
+        if not lo <= d <= hi:
+            continue
+        g = (grain or "D").upper()
+        key = (monday(d).isoformat() if g == "W" else month_start(d).isoformat() if g == "M"
+               else f"{d.year}-Q{(d.month - 1) // 3 + 1}" if g == "Q" else str(d.year) if g == "Y" else d.isoformat())
+        out[key] = out.get(key, 0.0) + float(v or 0.0)
+    return out
+
+
+def partial_buckets(lo: dt.date, hi: dt.date, grain: str) -> list[str]:
+    """The first/last display buckets that extend past the range (marked partial on screen)."""
+    g = (grain or "D").upper()
+    if g == "D":
+        return []
+    def start_end(d: dt.date) -> tuple[dt.date, dt.date, str]:
+        if g == "W":
+            s = monday(d)
+            return s, s + dt.timedelta(days=6), s.isoformat()
+        if g == "M":
+            s = month_start(d)
+            n = month_start(s + dt.timedelta(days=32))
+            return s, n - dt.timedelta(days=1), s.isoformat()
+        if g == "Q":
+            q = (d.month - 1) // 3
+            s = dt.date(d.year, 3 * q + 1, 1)
+            e = dt.date(d.year + (q == 3), (3 * q + 3) % 12 + 1, 1) - dt.timedelta(days=1)
+            return s, e, f"{d.year}-Q{q + 1}"
+        return dt.date(d.year, 1, 1), dt.date(d.year, 12, 31), str(d.year)
+    out = []
+    s, _e, k = start_end(lo)
+    if s < lo:
+        out.append(k)
+    _s, e, k2 = start_end(hi)
+    if e > hi and k2 not in out:
+        out.append(k2)
+    return out
+
+
 def shortfall_stats(gaps: dict[str, float], grain: str = "week", today: dt.date | None = None,
                     tol: float = 0.01) -> dict:
     """Forward-looking shortfall headline from per-period shortfalls (positive = short), for the

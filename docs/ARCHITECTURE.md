@@ -19,7 +19,7 @@ Plan types:
 | **FTE Demand Based** (new) | **Productive and/or total FTE shared by the forecasting team**, interval (voice/chat), day, week or month | given; the missing one derived: total = productive ÷ (1 − shrinkage) |
 
 Pages (Forecasting workspace intentionally excluded): Home, Planning Workspace, Plan Detail,
-BA roll-up, Budget, Operational Dashboard (hub), Hiring Cadence, Employee Roster, Planner Dataset,
+BA roll-up, Operational Dashboard (hub; tabs Capacity, Hiring, Attrition & Shrinkage, Budget vs Actual, Cost, Data freshness), Hiring Cadence, Employee Roster, Planner Dataset,
 **FTE Demand**, **Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
 
 ### Roles
@@ -324,6 +324,13 @@ Overtime = OT hours × OT rate (rate, or annual ÷ 52 ÷ FT hours × premium); H
 drop-outs, else planned) × cost per hire + trainees/nesting (who stayed) × daily cost; Total; Cost of FTE Gap = the
 week's max(required − supply, 0) × daily cost on each day of the week (netted within the week, so month = Σ weeks); Budgeted,
 Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conversion rate into the reporting currency.
+Budgets are uploaded in Settings › Data uploads › Budget (`/budget` redirects there).
+
+**Ops Dashboard › Cost** (`hub.cost_tab`) sums the cost rows of the filtered plans of record for the days inside the date
+range only (`periods.flow_in_range`: flows are clipped by day, so the total is the same at D/W/M/Q/Y; edge periods are
+reported in `partial_periods`). Costs are shown for business areas where the caller is a planner or admin. The plan page
+links to it with the plan's scope and dates. Agency is offered only where an agency rate applies and the scope's
+`agency_available` setting is not false (a captive site or business area under an organisation-wide rate).
 
 **Close the gap** (`POST /api/planning/plan/close-gap`) compares hiring (the hiring plan's limit-aware solve, `supply_model.solve_hiring`, with no buffer),
 overtime (total overtime, planned + extra, capped at a max % of contracted non-overtime supply hours), agency and a

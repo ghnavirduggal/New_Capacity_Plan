@@ -527,6 +527,14 @@ test("review on #107 (2): headers an order cannot place count against it", async
   assert.equal(detectDateOrder(["1/4/2027", "1/5/2027", "1/6/2027", "1/7/2027", "4/1/2027", "11/1/2027"], periods), "md");
 });
 
+test("word cells: only cells with letters left-align; numbers, money, times and dashes stay centred", async () => {
+  const { isTextCell } = await import("../lib/cell-text.ts");
+  for (const v of ["Active", "Agent", "On leave", "Q1 class", "n/a"]) assert.ok(isTextCell(v), v);
+  for (const v of ["12", "-5", "−5", "£1,200", "12.5%", "00:45", "—", "-", "2027-01-04", "GBP 1,200", "", 5, null]) {
+    assert.ok(!isTextCell(v), String(v));
+  }
+});
+
 test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formula)", async () => {
   const { csvField, toCsv } = await import("../lib/csv.ts");
   for (const v of ["Retail;=1+1", "Retail\t=1+1", "Retail|=1+1", "a; +SUM(A1)"]) {

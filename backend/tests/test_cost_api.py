@@ -256,7 +256,7 @@ def test_rls_planner_cannot_change_tenant_wide_rows(rls_db):
 
 def _cost_tab(c, headers):
     r = c.post("/api/ops/hub", headers=headers, json={"tab": "cost", "filters": {
-        "start_date": MON.isoformat(), "end_date": END.isoformat(), "ba": ["CostBA"], "grain": "W"}})
+        "start_date": MON.isoformat(), "end_date": (END + dt.timedelta(days=6)).isoformat(), "ba": ["CostBA"], "grain": "W"}})
     assert r.status_code == 200, r.text
     return r.json()["data"]
 
@@ -287,3 +287,29 @@ def test_ops_cost_tab_hides_costs_without_planner_rights(client, cost_plan, who)
     d = _cost_tab(client, who)
     assert d["rows"] == [] and d["plans"] == [] and d["breakdown"] == [] and d["total_cost"] is None
     assert d["hidden_business_areas"] == ["CostBA"]              # the plan is readable, its cost is not
+
+
+@pytest.mark.parametrize("grain", ["D", "W", "M", "Q", "Y"])
+def test_cost_tab_clips_to_exact_days(client, cost_plan, grain):  # noqa: F811
+    """RD9-1: a 14-day range starting mid-week costing 140 showed 210 at Week grain and 350 at
+    Month (whole edge periods counted). Only the days inside the range count, at every grain."""
+    lo, hi = MON + dt.timedelta(days=2), MON + dt.timedelta(days=15)
+    full = client.post("/api/ops/hub", headers=PLANNER, json={"tab": "cost", "filters": {
+        "start_date": lo.isoformat(), "end_date": hi.isoformat(), "ba": ["CostBA"], "grain": "D"}}).json()["data"]
+    d = client.post("/api/ops/hub", headers=PLANNER, json={"tab": "cost", "filters": {
+        "start_date": lo.isoformat(), "end_date": hi.isoformat(), "ba": ["CostBA"], "grain": grain}}).json()["data"]
+    assert d["total_cost"] == pytest.approx(full["total_cost"], abs=0.05)
+    total_row = next(r for r in d["rows"] if r["metric"] == "Total Cost")
+    assert sum(v for k, v in total_row.items() if k != "metric") == pytest.approx(full["total_cost"], abs=0.05)
+    assert d["grain"] == {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}[grain]
+    if grain == "W":
+        assert d["partial_periods"] == [MON.isoformat(), (MON + dt.timedelta(weeks=2)).isoformat()]
+
+
+def test_flow_in_range_is_grain_invariant():
+    from app.calc.periods import flow_in_range
+    vals = {(dt.date(2026, 12, 20) + dt.timedelta(days=i)).isoformat(): 10.0 for i in range(60)}
+    lo, hi = dt.date(2026, 12, 30), dt.date(2027, 1, 12)
+    totals = {g: sum(flow_in_range(vals, lo, hi, g).values()) for g in "DWMQY"}
+    assert set(totals.values()) == {140.0}
+    assert flow_in_range(vals, lo, hi, "Q") == {"2026-Q4": 20.0, "2027-Q1": 120.0}

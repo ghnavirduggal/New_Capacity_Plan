@@ -82,6 +82,24 @@ type PlanTableConfig = {
   persist?: boolean;
 };
 
+/** The Cost tab filtered to a plan's scope and dates (RD9-2), or to a business area. */
+function costLink(plan: PlanRecord | null, ba?: string | null): string {
+  const q = new URLSearchParams({ tab: "cost" });
+  const set = (k: string, v?: string | null) => { if (v && String(v).trim()) q.set(k, String(v).split(",")[0].trim()); };
+  set("ba", plan?.business_area ?? ba);
+  if (plan) {
+    set("sba", plan.sub_business_area);
+    set("ch", plan.channel);
+    set("site", plan.site);
+    set("start_date", plan.start_week);
+    if (plan.end_week) {
+      const end = new Date(`${plan.end_week.slice(0, 10)}T00:00:00Z`);
+      set("end_date", new Date(end.getTime() + 6 * 86400000).toISOString().slice(0, 10));   // the last week's Sunday
+    }
+  }
+  return `/ops?${q.toString()}`;
+}
+
 type PlanOption = {
   id: number;
   plan_name?: string;
@@ -3941,9 +3959,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               // The cost table lives on Operational Dashboard › Cost (per business area; admins see all).
               <p className="forecast-muted plan-cost-link" role="note">
                 Cost of this {viewLevel === "plan" && !isRollup ? "plan" : "roll-up"}:{" "}
-                <Link className="link-button" href={`/ops?tab=cost&ba=${encodeURIComponent(String(planMeta?.business_area ?? rollupBa ?? ""))}`}>
-                  Operational Dashboard › Cost
-                </Link>
+                {viewLevel === "plan" && !isRollup && planMeta?.status && planMeta.status !== "current" ? (
+                  // Dashboards cover plans of record only (RD9-2): no link that cannot show this plan.
+                  <>shown on Operational Dashboard › Cost once this plan is the plan of record</>
+                ) : (
+                  <Link className="link-button" href={costLink(viewLevel === "plan" && !isRollup ? planMeta : null, rollupBa)}>
+                    Operational Dashboard › Cost
+                  </Link>
+                )}
                 {viewLevel === "plan" && !isRollup && planCost?.configured && planId ? (
                   <>
                     {" · "}

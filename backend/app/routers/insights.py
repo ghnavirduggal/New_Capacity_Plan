@@ -163,6 +163,19 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     ahead_short = shortfall_stats(portfolio_shortfall(rows), ENGINE_GRAIN[grain])
     worst = ahead_short["worst"][0] if ahead_short["worst"] and not ahead_short["whole_span"] else None
     ba_labels = sorted(dims["ba"])
+    if grain != "D":
+        # Calls and items are flows: count only the days inside the range, at every grain
+        # (RD9-1's rule; whole edge weeks/months used to be counted at W/M/Q/Y).
+        lo_d, hi_d = _dates(f)
+        calls = items = 0.0
+        for r in _rows(db, f, "day"):
+            d = to_date(r["date"])
+            if d is None or not lo_d <= d <= hi_d:
+                continue
+            if _is_items(r["ch"]):
+                items += r["volume"] or 0.0
+            else:
+                calls += r["volume"] or 0.0
     vol_by_period: dict[str, float] = defaultdict(float)
     for r in rows:
         vol_by_period[r["date"]] += r["volume"] or 0.0

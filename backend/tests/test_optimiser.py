@@ -435,3 +435,13 @@ def test_a_large_need_is_split_into_classes_apply_accepts():
     (cls,) = res["plans"][0]["classes"]
     assert cls["starters"] == 2400 and cls["classes"] == 3
     assert max(cls["class_sizes"]) <= MAX_CLASS_SIZE and sum(cls["class_sizes"]) == 2400
+
+
+def test_captive_run_never_mentions_agency():
+    """RD9-5: with no agency rate on any plan, unmet weeks said "no agency rate (Settings › Cost)"
+    or "agency switched off". Agency is not a lever there at all."""
+    p = plan(1, [1] * 6, options=[option(0, 3, per_hire=500, weekly=500)], hire_from_week=W[3])
+    p.agency_why = {w: "no agency rate (Settings › Cost)" for w in W}
+    res = solve([p], levers=Levers(agency=False, agency_offered=False, lending=False))
+    assert res["unmet"], "W0-W2 stay short before the first class"
+    assert all("agency" not in b for g in res["unmet"] for b in g["binding"])
