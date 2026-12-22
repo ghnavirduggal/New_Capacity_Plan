@@ -245,3 +245,62 @@ def test_odd_day_in_a_file_with_a_length_is_still_reported():
                              timeseries={"voice_forecast": day0 + day1}))
     assert any("every 20 minutes" in w and "file's own length (15 minutes)" in w for w in res["meta"]["warnings"])
 
+
+def _ivl(minutes, volume, step, until=10 * 60):
+    return [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": volume, "aht_sec": 300,
+             "_grain": "interval"} for m in range(minutes, until, step)]
+
+
+def test_interval_view_with_deflection_spreads_gross_and_deflected_volume():
+    """RB10-4: with a deflection initiative, FTE Saved read the unspread gross grid (-5.71 in
+    every :15/:45 slot) and Deflected Volume stayed in the chat row's start slot."""
+    init = {"id": "c1", "name": "Bot", "channel": "Chat", "start_date": MON.isoformat(), "target_pct": 20,
+            "ramp_weeks": 0, "status": "active"}
+    s = {"shrinkage_pct": 0.3, "chat_shrinkage_pct": 0.3, "interval_minutes": 30}
+    p = {**_plan("Voice"), "channel": "Voice, Chat"}
+    inp = PlanInputs(plan=p, settings_for=lambda d: s, deflection=[init],
+                     timeseries={"voice_forecast": _ivl(8 * 60, 10, 15), "chat_forecast": _ivl(8 * 60, 20, 30)})
+    iv = compute(inp, "interval", interval_date=MON.isoformat())
+    saved = {k: v for k, v in _row(iv, "upper", engine.FTE_SAVED_ROW).items() if k != "metric"}
+    cut = _row(iv, "fw", "Deflected Volume (#)")
+    for a, b in (("08:00", "08:15"), ("08:30", "08:45")):
+        assert saved[a] >= -1e-9 and saved[b] >= -1e-9
+        assert saved[a] == pytest.approx(saved[b])
+        assert cut[a] == pytest.approx(2) and cut[b] == pytest.approx(2)        # 20 % of 20 chats, split
+
+
+def test_interval_view_blended_fte_demand_mixed_spacing_is_flat():
+    """RB10-5: an FTE Demand Based plan with Voice every 15 minutes and Chat every 30 read 16 / 10."""
+    rows = ([{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "channel": "Voice", "total_fte": 10,
+              "_grain": "interval", "_given": "total"} for m in range(8 * 60, 10 * 60, 15)]
+            + [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "channel": "Chat", "total_fte": 6,
+                "_grain": "interval", "_given": "total"} for m in range(8 * 60, 10 * 60, 30)])
+    p = {**_plan("Voice"), "plan_type": "FTE Demand Based", "channel": "Voice, Chat"}
+    inp = PlanInputs(plan=p, settings_for=lambda d: {"shrinkage_pct": 0.3, "interval_minutes": 30}, demand_rows=rows)
+    iv = compute(inp, "interval", interval_date=MON.isoformat())
+    req = _row(iv, "upper", "FTE Required (#)")
+    assert [round(req[k], 2) for k in ("08:00", "08:15", "08:30", "08:45")] == [16.0] * 4
+
+
+def test_interval_view_includes_a_daily_chat_queue():
+    """RC10-7 (decision: spread over the open hours): Voice every 30 minutes and Chat as a day
+    total; the interval view left Chat out with no note, half the day's requirement."""
+    s = {"shrinkage_pct": 0.3, "chat_shrinkage_pct": 0.3, "interval_minutes": 30, "open_hours_per_day": 10}
+    chat = [{"date": MON.isoformat(), "volume": 1200, "aht_sec": 600, "_grain": "day"}]
+    p = {**_plan("Voice"), "channel": "Voice, Chat"}
+    both = PlanInputs(plan=p, settings_for=lambda d: s,
+                      timeseries={"voice_forecast": _ivl(8 * 60, 60, 30, 18 * 60), "chat_forecast": chat})
+    voice_only = PlanInputs(plan=_plan("Voice"), settings_for=lambda d: s,
+                            timeseries={"voice_forecast": _ivl(8 * 60, 60, 30, 18 * 60)})
+    iv_b = _row(compute(both, "interval", interval_date=MON.isoformat()), "upper", "FTE Required (#)")
+    iv_v = _row(compute(voice_only, "interval", interval_date=MON.isoformat()), "upper", "FTE Required (#)")
+    day_b = _row(compute(both, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
+    day_v = _row(compute(voice_only, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
+    chat_slot = iv_b["08:00"] - iv_v["08:00"]
+    assert chat_slot > 0
+    # The same chat queue in each of the 20 open half-hours: its FTE-hours in the interval view
+    # equal what the day view adds for Chat (40 h week over 5 days = 8 h per FTE-day).
+    chat_hours = sum((iv_b.get(k) or 0) - (iv_v.get(k) or 0) for k in iv_b if k != "metric") * 0.5
+    assert chat_hours == pytest.approx((day_b - day_v) * 8, rel=0.01)
+    fc = _row(compute(both, "interval", interval_date=MON.isoformat()), "fw", "Forecast")
+    assert fc["08:00"] == pytest.approx(60 + 1200 / 20)
