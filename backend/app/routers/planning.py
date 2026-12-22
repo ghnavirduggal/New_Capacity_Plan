@@ -950,7 +950,11 @@ def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, start
     for k, rows in record["tables"].items():
         save_snapshot_table(db, pid, k, rows)
     save_snapshot_table(db, pid, "upper", record["upper"])
-    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat()})
+    # Re-checked after the run: if the inputs moved meanwhile (an edit committed during it),
+    # the snapshot is saved unstamped, so every reader and the Workspace treat it as stale.
+    if key is not None and _snapshot_key(db, plan) != key:
+        key = None
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
 
 
 def _now() -> dt.datetime:
