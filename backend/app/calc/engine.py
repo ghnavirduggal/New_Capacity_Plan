@@ -1048,9 +1048,10 @@ INTERVAL_LENGTHS = (5, 10, 15, 30, 60)
 def interval_spacing(rows: list[tuple], odd: dict[dt.date, int] | None = None) -> dict[dt.date, int]:
     """The interval length of each day's interval rows, from their own spacing (review RB7-14):
     the most common gap between consecutive interval starts (intervals.dominant_gap, RB9-3),
-    when it is one of 5, 10, 15, 30 or 60 minutes. A day with a single row has no entry
-    (Settings apply); a day whose spacing is some other length goes in ``odd`` so it can be
-    reported rather than silently sized at the Settings length.
+    when it is one of 5, 10, 15, 30 or 60 minutes, decided once for the whole upload (a day may
+    be finer, never coarser; RB10-10). Without a file length, a day with a single row has no
+    entry (Settings apply), and a day whose spacing is some other length goes in ``odd`` so it can
+    be reported rather than silently sized at the Settings length.
     15-minute rows used to be sized as if each held 30 minutes of calls (+14 % FTE)."""
     starts: dict[dt.date, set[int]] = {}
     for d, ivl, _row, grain in rows:
@@ -1060,13 +1061,24 @@ def interval_spacing(rows: list[tuple], odd: dict[dt.date, int] | None = None) -
                 starts.setdefault(d, set()).add(int(h) * 60 + int(m[:2]))
             except ValueError:
                 continue
+    # One length per upload (RB10-10, decision): the file's most common gap over all its days.
+    # A day may be finer than the file, never coarser: a quiet day whose empty slots were left
+    # out (every other 15-minute row missing) is still 15-minute data, not 30 (it was sized +33 %).
+    # A day with a single row takes the file's length too.
+    file_gap = dominant_gap(starts.values())
+    file_gap = file_gap if file_gap in INTERVAL_LENGTHS else None
     out: dict[dt.date, int] = {}
     for d, mins in starts.items():
         gap = dominant_gap([mins])
         if gap in INTERVAL_LENGTHS:
-            out[d] = gap
-        elif gap is not None and odd is not None:
+            out[d] = min(gap, file_gap) if file_gap else gap
+            continue
+        # A day spaced at a length the plan does not take (20, 45 minutes) is still reported
+        # (review on #118), and sized at the file's length when there is one.
+        if gap is not None and odd is not None:
             odd[d] = gap
+        if file_gap:
+            out[d] = file_gap
     return out
 
 
@@ -1085,8 +1097,11 @@ def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, in
     when it is a length the engine does not take (RB9-3: 20-minute rows were sized silently)."""
     if odd:
         setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
+        file_len = sorted({spacing[d] for d in odd if d in spacing})
+        used = (f"the file's own length ({file_len[0]} minutes) was used for those days" if file_len
+                else f"Settings ({setting}) were used for those days")
         msg = (f"{channel} interval rows are every {', '.join(map(str, sorted(set(odd.values()))))} minutes, which is not "
-               f"an interval length the plan takes (5, 10, 15, 30 or 60); Settings ({setting}) were used for those days.")
+               f"an interval length the plan takes (5, 10, 15, 30 or 60); {used}.")
         if msg not in dem.warnings:
             dem.warnings.append(msg)
     if not spacing:
@@ -3056,7 +3071,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             production=sup.production,
             trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
             hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day, required=req_total, supply=supply,
-            budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week, saved_week=saved_week))
+            budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week, saved_week=saved_week, today=ctx.today))
     return out
 
 
