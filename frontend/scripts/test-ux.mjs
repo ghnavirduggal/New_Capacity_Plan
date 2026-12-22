@@ -655,3 +655,53 @@ test("RC10-3: staffing calculator limits read in the units on screen", async () 
   assert.equal(limitMessage("available_fte", null), "");
   assert.match(limitMessage("aht_seconds", NaN), /enter a number/);
 });
+
+test("RC11-11: a column is scrolled to just right of the sticky Metric column", async () => {
+  const { headerScrollLeft } = await import("../lib/use-column-window.ts");
+  assert.equal(headerScrollLeft(1200, 220), 972);
+  assert.equal(headerScrollLeft(100, 220), 0);
+  const src = readFileSync(join(FRONT, "lib/use-column-window.ts"), "utf8");
+  assert.doesNotMatch(src, /header\.offsetLeft - 60/);
+});
+
+test("RC11-10: a running plan with a future date range is a forecast week, not 'not started'", async () => {
+  const { pickKpiColumns } = await import("../lib/home-kpi.ts");
+  const today = new Date("2026-12-22T12:00:00");
+  const all = ["2026-12-14", "2026-12-21", "2026-12-28", "2027-01-04", "2027-01-11"];
+  const r = pickKpiColumns(["2027-01-04", "2027-01-11"], today, all);
+  assert.deepEqual([r.current, r.previous], ["2027-01-04", "2026-12-28"]);
+  assert.ok(/forecast/.test(r.label) && !/not started/.test(r.label));
+  const notYet = pickKpiColumns(["2027-01-04"], today, ["2027-01-04", "2027-01-11"]);
+  assert.ok(/not started/.test(notYet.label));
+  assert.match(readFileSync(join(FRONT, "app/page.tsx"), "utf8"), /pickKpiColumns\(actualColumns, new Date\(\), actualColumnsAll\)/);
+});
+
+test("RC11-4: a missing plan shows one panel; the same toast is not shown twice", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(src, /error\?\.status === 404 \|\| error\?\.status === 403/);
+  assert.match(src, /This plan does not exist, or you do not have access to it\./);
+  assert.match(src, /isRollup \? "rollup" : ""\)/);
+  const toast = readFileSync(join(FRONT, "app/_components/ToastProvider.tsx"), "utf8");
+  assert.match(toast, /prev\.some\(\(t\) => t\.type === type && t\.message === message\)/);
+});
+
+test("RC11-8: the area on screen refreshes first, with no round cap and a Retry", async () => {
+  const src = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
+  assert.doesNotMatch(src, /round < 10/);
+  assert.match(src, /Some cards could not be updated\./);
+  const { staleFirst } = await import("../lib/workspace-refresh.ts");
+  const plans = { 1: { stale: true, refreshable: true, business_area: "Mortgages" }, 2: { stale: true, refreshable: true, business_area: "Retail" }, 3: { stale: false, refreshable: true, business_area: "Retail" } };
+  assert.deepEqual(staleFirst(plans, "retail"), [2, 1]);
+});
+
+test("RC11-13: loader subtitle contrast, card footer wrap, approval labels, date range names", () => {
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  assert.match(css, /html\[data-theme="dark"\] \.global-loader-subtitle \{ color: var\(--muted\)/);
+  assert.match(css, /\.wsx-gap \{ display: inline-flex; flex-wrap: wrap;/);
+  const opt = readFileSync(join(FRONT, "app/rollup/optimise/page.tsx"), "utf8");
+  assert.match(opt, /<th>Approval<\/th>/);
+  assert.doesNotMatch(opt, />\{p\.approval_status\}</);
+  const home = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
+  assert.match(home, /aria-label="Date range from"/);
+  assert.match(home, /aria-label="Date range to"/);
+});

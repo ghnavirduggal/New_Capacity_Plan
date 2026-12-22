@@ -1,5 +1,6 @@
 "use client";
 
+import { approvalLabel } from "../../../lib/approval";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
@@ -489,7 +490,7 @@ function OptimiseView() {
                 <table className="table rollup-table">
                   <thead>
                     <tr>
-                      <th>Plan</th><th>Status</th><th>Gap FTE-wks</th><th>Classes to start</th><th>Overtime h</th>
+                      <th>Plan</th><th>Approval</th><th>Gap FTE-wks</th><th>Classes to start</th><th>Overtime h</th>
                       {agency ? <th>Agency FTE-wks</th> : null}<th>Borrowed / lent</th><th>Unmet FTE-wks</th><th>Cost</th>
                     </tr>
                   </thead>
@@ -500,7 +501,7 @@ function OptimiseView() {
                           <Link href={`/plan/${p.plan_id}`} className="link-button">{p.plan_name}</Link>
                           <div className="forecast-muted" style={{ fontSize: 12 }}>{[p.sub_business_area, p.channel, p.site].filter(Boolean).join(" · ")} · group {p.group_label}</div>
                         </td>
-                        <td><span className="type-badge">{p.approval_status}</span></td>
+                        <td><span className="type-badge">{approvalLabel(p.approval_status)}</span></td>
                         <td>{num(p.gap_fte_weeks)}</td>
                         <td>
                           {p.classes.length ? p.classes.map((c) => (
@@ -634,7 +635,7 @@ function OptimiseView() {
               </label>
               {reopening.length ? (
                 <p role="note" className="cell-neg" style={{ marginBottom: 0 }}>
-                  This is an edit: {reopening.map((p) => `${p.plan_name} (${p.approval_status})`).join(", ")} will go back to Draft.
+                  This is an edit: {reopening.map((p) => `${p.plan_name} (${approvalLabel(p.approval_status)})`).join(", ")} will go back to Draft.
                 </p>
               ) : null}
               <p className="forecast-muted" style={{ fontSize: 13 }}>

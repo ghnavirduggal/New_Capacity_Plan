@@ -93,11 +93,24 @@ export function useColumnWindow(keys: string[], outerRef?: Ref<HTMLDivElement>) 
   return { window: windowFor(count, view.left, view.width), ref: setRef };
 }
 
+/** Width of the grid's sticky first (Metric) column, which covers the left of the scroll area. */
+function stickyWidth(wrapper: HTMLDivElement): number {
+  const th = wrapper.querySelector("thead th:first-child") as HTMLElement | null;
+  return th?.offsetWidth ?? 0;
+}
+
+/** Scroll position that shows a column just right of the sticky Metric column (RC11-11: the
+ * column was scrolled to 60 px from the left edge, under a Metric column some 200 px wide, so
+ * the interval view opened with its first busy slot hidden, and so did week, day and month). */
+export function headerScrollLeft(offsetLeft: number, sticky: number, gap = 8): number {
+  return Math.max(0, offsetLeft - sticky - gap);
+}
+
 /** Scrolls a grid so the column ``key`` is in view, drawn or not (windowed grids). */
 export function scrollToColumn(wrapper: HTMLDivElement | null, key: string, header: HTMLElement | null) {
   if (!wrapper) return;
   if (header) {
-    wrapper.scrollTo({ left: Math.max(0, header.offsetLeft - 60), behavior: "smooth" });
+    wrapper.scrollTo({ left: headerScrollLeft(header.offsetLeft, stickyWidth(wrapper)), behavior: "smooth" });
     return;
   }
   const w = wrapper as Scrollable;

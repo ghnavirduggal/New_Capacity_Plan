@@ -36,7 +36,9 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
 
   const notify = useCallback((type: ToastType, message: string) => {
     const id = buildId();
-    setToasts((prev) => [...prev, { id, type, message }]);
+    // The same message already showing is not shown twice (RC11-4: one missing plan gave
+    // several "Plan not found" toasts, one per loader).
+    setToasts((prev) => (prev.some((t) => t.type === type && t.message === message) ? prev : [...prev, { id, type, message }]));
     window.setTimeout(() => removeToast(id), 4000);
   }, [removeToast]);
 

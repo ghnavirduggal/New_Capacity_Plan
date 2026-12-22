@@ -937,6 +937,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [planMeta, setPlanMeta] = useState<PlanRecord | null>(null);
+  // The plan id names no plan this person can open (RC11-4): one panel, not a plan-shaped page.
+  const [planMissing, setPlanMissing] = useState(false);
   // Resolve created_by / updated_by / owner ids (BRID/email) to display names so
   // the Floating Options panel shows people, not opaque ids. Reads persisted
   // profiles server-side, so it reflects Profile name updates.
@@ -1339,7 +1341,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [filteredRows]);
 
   const planName = planMeta?.plan_name || (planId ? `Plan ${planId}` : "Plan Detail");
-  const planStatus = planMeta?.status || (isRollup ? "rollup" : "draft");
+  // Nothing until the plan is loaded: a missing plan is not an "Alternative" (RC11-4).
+  const planStatus = planMeta?.status || (isRollup ? "rollup" : "");
   const breadcrumbBa = planMeta?.business_area || rollupBa || "";
   const breadcrumbText = breadcrumbBa
     ? `CAP-CONNECT / Planning Workspace / ${breadcrumbBa}`
@@ -1400,7 +1403,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     try {
       const res = await apiGet<{ plan?: PlanRecord }>(`/api/planning/plan?plan_id=${planId}`);
       setPlanMeta(res.plan ?? null);
+      setPlanMissing(false);
     } catch (error: any) {
+      if (error?.status === 404 || error?.status === 403) {
+        setPlanMissing(true);
+        return;
+      }
       notify("error", error?.message || "Could not load plan details.");
     }
   }, [planId, notify]);
@@ -3761,6 +3769,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       </div>
     </Modal>
   ) : null;
+
+  if (planMissing && !isRollup) {
+    return (
+      <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+        <section className="card plan-missing" role="alert">
+          <h1>Plan not found</h1>
+          <p>This plan does not exist, or you do not have access to it.</p>
+          <p><Link href="/planning">Back to the Planning Workspace</Link></p>
+        </section>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
