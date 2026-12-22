@@ -87,3 +87,28 @@ def test_close_gap_hire_cost_equals_the_engines_cost_after_apply():
                              if k != "metric" and v)
     engine_delta = tot(after, "Supply Cost") - tot(before, "Supply Cost") + tot(after, "Hiring Cost")
     assert hire["cost"] == pytest.approx(engine_delta, rel=0.005), (hire["cost"], engine_delta)
+
+
+def test_interval_aht_of_a_blended_slot_is_contact_weighted():
+    """RC11-6: Voice 20 contacts at 300 s plus Chat at 600 s in one slot showed 300 s."""
+    S = {"shrinkage_pct": 0.3, "hours_per_fte": 8, "open_hours_per_day": 10, "interval_minutes": 30}
+    voice = [{"date": iso(MON), "interval": "09:00", "volume": 20, "aht_sec": 300, "_grain": "interval"}]
+    chat = [{"date": iso(MON), "interval": "09:00", "volume": 10, "aht_sec": 600, "_grain": "interval"}]
+    res = compute(PlanInputs(plan=_plan("Voice, Chat"), settings_for=lambda d: S,
+                             timeseries={"voice_forecast": voice, "chat_forecast": chat}), grain="interval", interval_date=iso(MON))
+    aht = _row(res, "fw", "Forecast AHT/SUT")
+    col = next(k for k in aht if k != "metric" and "09:00" in k)
+    assert aht[col] == pytest.approx((20 * 300 + 10 * 600) / 30, rel=0.01)
+
+
+def test_leavers_typed_above_headcount_are_applied_up_to_it_and_said():
+    """RC11-5 (decision: save and warn): 12 leavers typed over 8 people showed 8, without a word."""
+    S = {"bo_shrinkage_pct": 0.3, "hours_per_fte": 8}
+    roster = [{"brid": f"A{i}", "role": "Agent", "ftpt_status": "FT", "hire_date": "2020-01-01"} for i in range(8)]
+    wk = iso(MON + dt.timedelta(weeks=1))
+    p = {**_plan("Back Office", weeks=3), "plan_type": "FTE Demand Based"}
+    res = compute(PlanInputs(plan=p, settings_for=lambda d: S, roster=roster,
+                             demand_rows=[{"week": iso(MON + dt.timedelta(weeks=i)), "total_fte": 8} for i in range(3)],
+                             overrides={"attr": {"Planned Attrition HC (#)": {wk: 12}}}))
+    warns = [w for w in res["meta"]["warnings"] if w.startswith("Planned Attrition HC (#)")]
+    assert len(warns) == 1 and "12 leavers typed" in warns[0] and wk in warns[0], res["meta"]["warnings"]

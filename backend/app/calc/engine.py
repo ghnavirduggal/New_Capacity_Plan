@@ -1288,7 +1288,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         slot.setdefault("_queues", {})[canon_channel(channel)] = {
                             "volume": vol, "gross": gross_ivl if track else vol,
                             "contacts": vol * cr, "agents": res.agents, "traffic": res.traffic,
-                            "aht": max(eff_aht, 1.0), "sl_seconds": sl_sec, "sl_req": res.service_level,
+                            "aht": max(eff_aht, 1.0), "aht_shown": aht, "sl_seconds": sl_sec, "sl_req": res.service_level,
                             "occupancy": res.occupancy, "patience": qa[0] if qa is not None else None,
                             "ab_req": res.prob_abandon if qa is not None else None, "minutes": ivl_min,
                             "fte": (res.agents + dial_agents) / (1 - shr)}
@@ -1889,6 +1889,7 @@ def build_demand(ctx: Ctx) -> Demand:
 @dataclass
 class Supply:
     production: dict[dt.date, float] = field(default_factory=dict)    # FTE in production (after attrition)
+    leaver_warnings: list[str] = field(default_factory=list)          # typed leavers above headcount (RC11-5)
     nesting: dict[dt.date, float] = field(default_factory=dict)       # FTE in nesting (headcount)
     nesting_eff: dict[dt.date, float] = field(default_factory=dict)   # productivity-weighted nesting FTE
     sda_loss: dict[dt.date, float] = field(default_factory=dict)      # FTE lost to the SDA (phase 2) ramp-up
@@ -2272,6 +2273,7 @@ def build_supply(ctx: Ctx) -> Supply:
         if v is not None and w > ctx.today and ctx.override("attr", "Planned Attrition %", w) is None:
             typed[w] = max(v, 0.0)
     rates: dict[dt.date, float] = {}
+    capped: list[tuple[dt.date, float, float]] = []
     sup = _build_supply(ctx, rates)
     for w in sorted(typed):
         before = sup.production.get(w - dt.timedelta(days=1))
@@ -2279,7 +2281,14 @@ def build_supply(ctx: Ctx) -> Supply:
             r0 = sup.planned_attr_pct.get(w, 0.0) / 100.0
             before = sup.production.get(w, 0.0) / (1 - r0) if r0 < 1 else 0.0
         rates[w] = min(typed[w] / before * 100.0, 100.0) if before > 1e-9 else 0.0
+        if typed[w] > before + 0.005:
+            # Saved as typed, applied up to the headcount, and said (RC11-5, decision: save and
+            # warn): the grid showed a different number than typed, without a word.
+            capped.append((w, typed[w], max(before, 0.0)))
         sup = _build_supply(ctx, rates)
+    sup.leaver_warnings = [f"Planned Attrition HC (#) for the week of {w.isoformat()}: {t:g} leavers typed, but only "
+                           f"{b:.1f} people are in production then, so {b:.1f} are applied."
+                           for w, t, b in capped]
     return sup
 
 
@@ -3098,7 +3107,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
-                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings,
+                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings + sup.leaver_warnings,
                  "period_days": period_days(ctx, grain)},
     }
     queue = _queue_model_meta(ctx)
@@ -3583,6 +3592,20 @@ INTERVAL_COUNT_ROWS = ("Forecast", "Gross Forecast Volume", "Deflected Volume (#
 _LEVEL_ROWS = ("Productive FTE Demand (#)", "Total FTE Demand (#)", "FTE Required (#)", "Deflected FTE Demand (#)")
 
 
+def _weighted_slot_aht(slots: dict[str, dict]) -> dict[str, dict]:
+    """A slot's Forecast AHT/SUT over all its channels, contact-weighted (RC11-6: a blended
+    slot added the channels' Forecast but showed one channel's AHT, 300 s against 438.5 s)."""
+    for v in slots.values():
+        # The AHT each channel shows on its own row (as typed, before chat concurrency).
+        qs = [(float(q.get("volume") or 0.0), q.get("aht_shown", q.get("aht")))
+              for q in (v.get("_queues") or {}).values() if isinstance(q, dict)]
+        qs = [(vol, float(a)) for vol, a in qs if a is not None]
+        w = sum(vol for vol, _ in qs)
+        if len(qs) > 1 and w > 0:
+            v["Forecast AHT/SUT"] = sum(vol * a for vol, a in qs) / w
+    return slots
+
+
 def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
     """The day's interval slots plus every Voice/Chat channel sized from day totals (no interval
     rows that day), as the same queue in each interval of its open day, starting with the day's
@@ -3695,7 +3718,7 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
     s = ctx.settings(day)
     ivl_min = interval_length(ctx, day, dem.ivl_minutes)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
-    slots = _spread_coarse_queues(_add_day_queues(ctx, dem, day), ivl_min)
+    slots = _weighted_slot_aht(_spread_coarse_queues(_add_day_queues(ctx, dem, day), ivl_min))
     # Scheduled agents per interval from the shift roster, if one is loaded.
     scheduled = _scheduled_agents(ctx, day, ids, ivl_min)
     shr = ctx.shrink(day)
