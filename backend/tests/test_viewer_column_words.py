@@ -81,13 +81,42 @@ def test_org_identifiers_still_allowed():
         assert _allowed(col), col
 
 
-def test_contact_means_words_never_last():
-    """RA10-1: no allowed word turns a means of contact into a visible column."""
-    from app.access import VIEWER_COLUMN_WORDS, admin_column_allowed
+def test_guarded_words_refused_in_any_order():
+    """RA11-1 / RA11-3: a means-of-contact or leadership word is visible only inside a listed work
+    phrase, whatever the order, brackets or plural ("Contact (Home)", "Line - Work", "Contact(s)",
+    "Lead (Team)"). Every guarded word with every other vocabulary word, in nine forms, is refused."""
+    from app.access import GUARDED_NEXT_OK, GUARDED_PREV_OK, GUARDED_WORDS, VIEWER_COLUMN_WORDS, admin_column_allowed
+    leaks = []
+    for g in sorted(GUARDED_WORDS):
+        partners = GUARDED_NEXT_OK.get(g, frozenset()) | GUARDED_PREV_OK.get(g, frozenset()) | {"of", "business"}
+        for q in sorted(VIEWER_COLUMN_WORDS - partners - {g, "s"}):
+            for h in (f"{g} {q}", f"{q} {g}", f"{g} ({q})", f"{q} ({g})", f"{g} - {q}", f"{g}(s) {q}", f"{q} {g}(s)",
+                      f"{q}'s {g}", f"{g} of {q}"):
+                if admin_column_allowed(h):
+                    leaks.append(h)
+    assert not leaks, leaks[:20]
     for w in sorted(VIEWER_COLUMN_WORDS):
-        for tail in ("Contact", "Contacts", "Account", "Contact 2", "Account 01"):
+        for tail in ("Contact", "Contacts", "Contact 2"):
             assert not admin_column_allowed(f"{w} {tail}"), f"{w} {tail}"
-        if w not in {"service", "product"}:
-            assert not admin_column_allowed(f"{w} Line"), f"{w} Line"
-    for w in ("business", "contract", "service", "home", "work", "lead", "personal", "mobile"):
+    for w in ("business", "contract", "service", "home", "work", "lead", "personal", "mobile", "escalation", "routing"):
         assert not admin_column_allowed(f"{w} Number") and not admin_column_allowed(f"{w} ID"), w
+
+
+def test_home_with_a_place_in_any_order():
+    from app.access import HOME_PLACES_ANY, admin_column_allowed
+    for p in sorted(HOME_PLACES_ANY):
+        for h in (f"Home {p}", f"{p} (Home)", f"{p} - Home", f"{p} of Home"):
+            assert not admin_column_allowed(h), h
+
+
+def test_work_phrases_with_guarded_words_stay_visible():
+    from app.access import admin_column_allowed
+    for h in ("Account Type", "Client Account", "Routing Profile", "Escalation Tier", "Home Site", "Lead Time",
+              "Pod Lead Ratio", "Line of Business", "Service Line", "Contact Centre", "Contact Type"):
+        assert admin_column_allowed(h), h
+
+
+def test_entity_heads_have_no_person_heads():
+    """Heads a person can own are deliberately not ENTITY_HEADS (RA10-1, RA11-3)."""
+    from app.access import ENTITY_HEADS
+    assert not {"business", "contract", "service", "escalation", "routing"} & ENTITY_HEADS

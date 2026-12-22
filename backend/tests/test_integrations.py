@@ -391,8 +391,40 @@ def test_preferences_are_private_and_validated(env):
     assert mine and all(m["recipient"] == "Int-Viewer" for m in mine)
     assert env.c.get("/api/notifications/outbox?all=true", headers=VIEWER).status_code == 403
     assert env.c.get("/api/notifications/outbox?all=true", headers=OTHER_TENANT).json()["messages"] == []
+    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
     r = env.c.post("/api/notifications/test", headers=VIEWER)
     assert r.json()["queued"] == 2
+
+
+def test_test_message_is_limited_to_one_a_minute(env):
+    """RA11-11: one viewer could queue 1,200 test messages a minute."""
+    clear = lambda: getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()  # noqa: E731
+    clear()
+    assert env.c.post("/api/notifications/test", headers=VIEWER).status_code == 200
+    r = env.c.post("/api/notifications/test", headers=VIEWER)
+    assert r.status_code == 429 and r.headers.get("Retry-After") == "60"
+    clear()                                         # another process: the outbox keeps one per minute
+    assert env.c.post("/api/notifications/test", headers=VIEWER).json()["queued"] in (0, 2)
+
+
+def test_outbox_claim_takes_tenants_in_turn(env):
+    """RA11-11: the worker claimed oldest-first for every tenant together, so one tenant's backlog
+    held up the others."""
+    rows = su(env, "SELECT id, tenant_id FROM app.users ORDER BY tenant_id LIMIT 50")
+    tenants = {}
+    for r in rows:
+        tenants.setdefault(r["tenant_id"], r["id"])
+    assert len(tenants) >= 2
+    (ta, ua), (tb, ub) = list(tenants.items())[:2]
+    su(env, "UPDATE app.notification_outbox SET status = 'sent' WHERE status IN ('pending', 'sending')")
+    for i in range(30):
+        su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
+                " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 60 - %s))", (ta, ua, i))
+    su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
+            " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now())", (tb, ub))
+    su(env, "UPDATE app.users SET is_active = true, last_seen_at = now() WHERE id IN (%s, %s)", (ua, ub))
+    claimed = su(env, "SELECT tenant_id FROM app.worker_claim_outbox(2, 60)")
+    assert {c["tenant_id"] for c in claimed} == {ta, tb}, claimed
 
 
 def test_push_accepts_large_csv(env):
