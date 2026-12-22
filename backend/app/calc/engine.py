@@ -161,6 +161,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "bo_opening_backlog": None,     # items waiting when the plan starts (None = not set)
     # Outbound: "linear" (workload / utilisation, default) or "erlang" (dialler model).
     "ob_capacity_model": "linear",
+    # Upload dates that fit both readings (03/04/2027): day/month unless set (RB10-8).
+    "upload_date_order": "dmy",
     "ob_connect_rate": 1.0,         # share of dial attempts that connect (1 = volume is connects)
     "ob_attempt_sec": 0.0,          # agent seconds per unconnected attempt (0 = predictive dialler)
     "ob_abandon_rate": 0.03,        # max share of connects abandoned (nuisance calls), Erlang model
@@ -707,6 +709,7 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
     **{k: (1, 100, "int", "a whole number of years from 1 to 100") for k in ("dq_max_years_ahead", "dq_max_years_back")},
     "bo_capacity_model": (("linear", "tat_window", "erlang"), None, "choice", "linear, tat_window or erlang"),
     "ob_capacity_model": (("linear", "erlang"), None, "choice", "linear or erlang"),
+    "upload_date_order": (("dmy", "mdy"), None, "choice", "dmy (day/month) or mdy (month/day)"),
 }
 CURVE_RULES = {"nesting_productivity_pct": (0, 100), "sda_productivity_pct": (0, 100),
                "nesting_aht_uplift_pct": (0, 500), "sda_aht_uplift_pct": (0, 500)}

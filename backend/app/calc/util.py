@@ -336,6 +336,67 @@ def numberish(v: Any) -> bool:
             and _DOTTED_DATE.fullmatch(s) is None)
 
 
+# A date written with numbers only, day and month in either order: 03/04/2027, 3-4-27, 03.04.2027.
+_NUMERIC_DATE = re.compile(r"(\d{1,2})([/.-])(\d{1,2})\2(\d{4}|\d{2})")
+
+
+def detect_date_order(values: Iterable[str]) -> str | None:
+    """How a file writes its numeric dates (RB10-8, the backend twin of lib/bulk-edit.ts
+    detectDateOrder): "dmy" when some first part is above 12, "mdy" when some second part is,
+    "conflict" when both, None when every date fits both orders."""
+    dm = md = False
+    for v in values:
+        m = _NUMERIC_DATE.fullmatch(v.strip())
+        if not m:
+            continue
+        a, b = int(m.group(1)), int(m.group(3))
+        dm |= a > 12 and b <= 12
+        md |= b > 12 and a <= 12
+    return "conflict" if dm and md else "dmy" if dm else "mdy" if md else None
+
+
+def localize_dates(rows: list[dict], default_order: str = "dmy") -> dict:
+    """Read a whole uploaded file's numeric dates in ONE order (RB10-8): a US file (01/13/2027)
+    was read day-first value by value, so 132 days of a year landed on other dates. The order
+    comes from the file itself; a file whose dates all fit both orders uses ``default_order``
+    (the organisation's setting, day-first unless set). A column is read only when every value
+    in it is such a date, so numbers are never taken for dates. Cells are rewritten in place as
+    yyyy-mm-dd. Returns {"order": used, "conflict": example or None, "assumed": bool}."""
+    cols: dict[str, list[str]] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        for k, v in r.items():
+            if isinstance(v, str) and v.strip():
+                cols.setdefault(k, []).append(v)
+    date_cols = [k for k, vs in cols.items()
+                 if all(len(v) <= 12 and _NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
+    values = [v for k in date_cols for v in cols[k]]
+    if not values:
+        return {"order": None, "conflict": None, "assumed": False}
+    found = detect_date_order(values)
+    if found == "conflict":
+        ex = next((v for v in values if int(_NUMERIC_DATE.fullmatch(v.strip()).group(1)) > 12), values[0])
+        return {"order": None, "conflict": ex.strip(), "assumed": False}
+    order = found or (default_order if default_order in ("dmy", "mdy") else "dmy")
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        for k in date_cols:
+            v = r.get(k)
+            m = _NUMERIC_DATE.fullmatch(v.strip()) if isinstance(v, str) else None
+            if not m:
+                continue
+            a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
+            day, month = (a, b) if order == "dmy" else (b, a)
+            year = y + 2000 if y < 100 else y
+            try:
+                r[k] = dt.date(year, month, day).isoformat()
+            except ValueError:
+                pass                      # left as written: the date check names it
+    return {"order": order, "conflict": None, "assumed": found is None}
+
+
 def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:
     """Read a whole uploaded file's numbers in its own locale (RC9-8, RB9-7's rule on the server):
     when the file shows a decimal comma ("12,5", "1.250,5"), its number-like text cells are
