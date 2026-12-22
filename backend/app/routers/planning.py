@@ -1453,7 +1453,10 @@ def _curve_value(ms: list[float], vals: list[float], m: float) -> float:
 
 
 def _curve_limit(ms: list[float], vals: list[float], supply: float) -> float:
-    """The largest multiplier whose requirement the supply still covers."""
+    """The largest multiplier whose requirement the supply still covers. Between two curve
+    points the requirement rises in a whole-agent step somewhere, not along a straight line
+    (RB10-3: a week read 0.59 covered where the truth was 0.89), so the step is placed at the
+    middle of the bracket; refine_curve narrows the brackets that matter."""
     if vals[-1] <= 0:
         return math.inf
     if supply < vals[0]:
@@ -1461,7 +1464,7 @@ def _curve_limit(ms: list[float], vals: list[float], supply: float) -> float:
     j = next((i for i, v in enumerate(vals) if v > supply), None)
     if j is None:
         return ms[-1] * supply / vals[-1]
-    return ms[j - 1] + (supply - vals[j - 1]) * (ms[j] - ms[j - 1]) / (vals[j] - vals[j - 1])
+    return (ms[j - 1] + ms[j]) / 2
 
 
 def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float, draws: int, seed: int,
@@ -1562,7 +1565,7 @@ def _curve_lines(req: dict[str, float], curve: list, weeks: list[str]) -> tuple[
 
 
 def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
-                 steps: int = 4, cv: float | None = None) -> list:
+                 steps: int = 4, cv: float | None = None, week_steps: int = 5) -> list:
     """An Erlang requirement rises in whole-agent steps; between two curve points the step can
     sit anywhere. Locate the demand level where the FIRST week runs short with a few more
     recalculations: bisection on "any week short", across all weeks (RB9-1: bisecting only the
@@ -1586,8 +1589,8 @@ def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curv
         lo = demand_multiplier(0.001, cv) if cv else hi / 2
         r_lo = at(lo)
         out.append((lo, r_lo))
-        if short(r_lo):
-            return out                               # short even at the 0.1 % demand level
+        if short(r_lo):                              # short even at the 0.1 % demand level
+            return _refine_weeks(at, req, sup, out, weeks, week_steps)
     for _ in range(steps):
         mid = (lo + hi) / 2
         r = at(mid)
@@ -1596,6 +1599,28 @@ def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curv
             hi = mid
         else:
             lo = mid
+    return _refine_weeks(at, req, sup, out, weeks, week_steps)
+
+
+def _refine_weeks(at: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
+                  steps: int) -> list:
+    """Per-week coverage (RB10-3, decision: a few extra recalculations): each week runs short
+    at its own Erlang step. A few more recalculations, each in the bracket that the most weeks'
+    steps still fall in, so per-week coverage is read off a narrow bracket, not a wide one."""
+    out = list(curve)
+    for _ in range(steps):
+        ms, line = _curve_lines(req, out, weeks)
+        brackets: dict[tuple[float, float], int] = {}
+        for w in weeks:
+            vals, s = line[w], sup.get(w, 0.0)
+            j = next((i for i, v in enumerate(vals) if v > s + 1e-9), None)
+            if j and ms[j] - ms[j - 1] > 0.002 * ms[j]:
+                brackets[(ms[j - 1], ms[j])] = brackets.get((ms[j - 1], ms[j]), 0) + 1
+        if not brackets:
+            break
+        a, b = max(brackets, key=lambda k: (brackets[k], k[1] - k[0]))
+        mid = (a + b) / 2
+        out.append((mid, at(mid)))
     return out
 
 

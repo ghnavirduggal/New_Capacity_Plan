@@ -624,3 +624,29 @@ def test_new_model_settings_leave_voice_and_chat_alone():
         a = compute(inputs(p, timeseries=ts))
         b = compute(inputs(p, settings=s, timeseries=ts), whatif={"backlog_carryover": True})
         assert a["upper"] == b["upper"] and a["tables"]["fw"] == b["tables"]["fw"]
+
+
+def test_shrinkage_percent_rows_follow_the_hours_and_reach_the_plan():
+    """RB10-6 (decision: % cells come from the hours): a row's percentages are worked out from
+    its hours whatever came with it; a row with percentages only reaches the plan's Shrinkage
+    table instead of being saved and charted but never used."""
+    from app import domain
+    rec = domain.normalize_shrink_weekly([{"week": iso(W0), "base_hours": 400, "ooo_hours": 40, "ino_hours": 20,
+                                           "ooo_pct": "30%", "overall_pct": 90}])[0]
+    assert rec["ooo_pct"] == pytest.approx(10) and rec["ino_pct"] == pytest.approx(5)
+    assert rec["overall_pct"] == pytest.approx((1 - 0.9 * 0.95) * 100)
+    shr = [{"week": iso(W0), "program": "Retail", "ooo_pct": 12, "ino_pct": 8}]
+    res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=shr))
+    assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(12)
+    assert row(res, "shr", "Overall Shrinkage %")[iso(W0)] == pytest.approx((1 - 0.88 * 0.92) * 100)
+
+
+def test_shrinkage_percent_strings_and_hours_precedence():
+    """Review on #119: "12%" strings in %-only rows, and hours win within a period."""
+    pct = [{"week": iso(W0), "program": "Retail", "ooo_pct": "12%", "ino_pct": "8%"}]
+    res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=pct))
+    assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(12)
+    both = pct + [{"week": iso(W0), "program": "Retail", "base_hours": 400,
+                   "ooo_hours": 20, "ino_hours": 0}]
+    res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=both))
+    assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(5)          # 20 / 400 h

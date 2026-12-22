@@ -15,9 +15,7 @@ export type HubFilters = {
   grain?: string;
 };
 
-type Options = { business_areas: string[]; sub_business_areas: string[]; channels: string[]; locations: string[]; sites: string[] };
-
-const PLAN_TYPES = ["Volume Based", "Billable Hours Based", "FTE Based", "FTE Based Billable Transaction", "FTE Demand Based"];
+type Options = { business_areas: string[]; sub_business_areas: string[]; channels: string[]; locations: string[]; sites: string[]; plan_types?: string[] };
 const GRAINS: Array<[string, string]> = [["D", "Day"], ["W", "Week"], ["M", "Month"], ["Q", "Quarter"], ["Y", "Year"]];
 
 export const FILTER_LABELS: Record<string, string> = {
@@ -28,7 +26,7 @@ export const FILTER_LABELS: Record<string, string> = {
 export default function HubFilterBar({ value, onChange, showGrain = true }: {
   value: HubFilters; onChange: (next: HubFilters) => void; showGrain?: boolean;
 }) {
-  const [opts, setOpts] = useState<Options>({ business_areas: [], sub_business_areas: [], channels: [], locations: [], sites: [] });
+  const [opts, setOpts] = useState<Options>({ business_areas: [], sub_business_areas: [], channels: [], locations: [], sites: [], plan_types: [] });
 
   // Each list is narrowed by every other filter already chosen, so a site of another location
   // or sub business area is never offered (choosing one matched no plan and showed 0s).
@@ -41,7 +39,11 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
       if (!live) return;
       setOpts(o);
       // A choice that no longer fits the others (e.g. Site after Location changed) is cleared.
-      const lists: Partial<Record<keyof HubFilters, string[]>> = { sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites };
+      // Plan type and business area are faceted too (RC10-5): a type no matching plan has read 0s.
+      const lists: Partial<Record<keyof HubFilters, string[]>> = {
+        ba: o.business_areas, sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites,
+        ...(o.plan_types ? { plan_type: o.plan_types } : {})       // an older API without the list clears nothing
+      };
       const stale = (Object.keys(lists) as Array<keyof HubFilters>).filter((k) => value[k] && !lists[k]!.includes(value[k] as string));
       if (stale.length) onChange({ ...value, ...Object.fromEntries(stale.map((k) => [k, undefined])) });
     }).catch(() => undefined);
@@ -73,7 +75,7 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
         {select("ch", "LOB", opts.channels)}
         {select("loc", "Location", opts.locations)}
         {select("site", "Site", opts.sites)}
-        {select("plan_type", "Plan type", PLAN_TYPES)}
+        {select("plan_type", "Plan type", opts.plan_types ?? [])}
         <label className="hub-filter">
           <span>From</span>
           <input className="input" type="date" aria-label="From" value={value.start_date ?? ""} onChange={(e) => set("start_date", e.target.value)} />

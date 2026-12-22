@@ -237,3 +237,14 @@ def test_image_scan_runs_on_schedule_and_node_is_lts():
     web = (ROOT / "frontend" / "Dockerfile").read_text()
     majors = {int(m) for m in re.findall(r"FROM node:(\d+)-", web)}
     assert majors and all(m % 2 == 0 for m in majors), majors     # even majors are the LTS lines (RA8-6)
+
+
+def test_ci_validates_front_door_configs():
+    """RA10-5: Dependabot bumps of the nginx and Caddy images passed CI with nothing loading the
+    shipped configs; nginx follows mainline only with these checks (decision)."""
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "nginx -t" in ci and "caddy validate" in ci
+    for site in ("local", "pilot"):
+        assert (ROOT / "deploy" / "nginx" / site / "cap.conf.template").exists()
+    for f in ("Caddyfile", "Caddyfile.pilot"):
+        assert (ROOT / "deploy" / f).exists()

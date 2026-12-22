@@ -144,6 +144,30 @@ jobs:
       - run: docker build -t capacity-postgres:ci deploy/images/postgres
       - run: docker build -t capacity-caddy:ci deploy/images/caddy
       - run: docker build -t capacity-nginx:ci deploy/images/nginx
+      # The shipped front-door configs load in the images they run in (review RA10-5): a base
+      # image bump (e.g. nginx stable -> mainline) that rejects them fails here, not at start-up.
+      - name: Front-door configs (nginx -t, caddy validate)
+        run: |
+          certs="$(mktemp -d)"
+          openssl req -x509 -newkey rsa:2048 -nodes -subj "/CN=ci.example" -days 1 \
+            -keyout "$certs/tls.key" -out "$certs/tls.crt" 2>/dev/null
+          chmod 755 "$certs" && chmod 644 "$certs"/*
+          for site in local pilot; do
+            echo "nginx -t: deploy/nginx/$site"
+            docker run --rm -e CAP_HOST=ci.example -e TRUSTED_LB_CIDR=10.0.0.0/8 \
+              --add-host api:127.0.0.1 --add-host web:127.0.0.1 \
+              -v "$PWD/deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" \
+              -v "$PWD/deploy/nginx/proxy_web.conf:/etc/nginx/proxy_web.conf:ro" \
+              -v "$PWD/deploy/nginx/locations.conf:/etc/nginx/locations.conf:ro" \
+              -v "$PWD/deploy/nginx/$site:/etc/nginx/templates:ro" \
+              -v "$certs:/etc/nginx/certs:ro" \
+              capacity-nginx:ci nginx -t
+          done
+          for f in Caddyfile Caddyfile.pilot; do
+            echo "caddy validate: deploy/$f"
+            docker run --rm -e CAP_HOST=ci.example -v "$PWD/deploy/$f:/etc/caddy/Caddyfile:ro" \
+              capacity-caddy:ci caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+          done
       - name: Image scan (Trivy)
         run: |
           status=0
