@@ -47,10 +47,17 @@ router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 
 
+SCOPE_TYPES = ("global", "location", "hier", "hierarchy")
+
+
 def _scope_from_payload(scope: Any) -> tuple[str, dict]:
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
     stype = str(scope.get("scope_type") or "global").lower()
+    if stype not in SCOPE_TYPES:
+        # RC9-10: "site", "ba" or a typo used to fall through to the organisation-wide scope and
+        # replace its settings or holidays. Cost settings use another vocabulary; say which.
+        raise HTTPException(422, "scope_type must be global, location or hier")
     loc = text(scope.get("location"))
     ba, sba = text(scope.get("business_area") or scope.get("ba")), text(scope.get("sub_business_area") or scope.get("sba"))
     ch, site = text(scope.get("channel")), text(scope.get("site"))
@@ -67,6 +74,8 @@ def _scope_from_payload(scope: Any) -> tuple[str, dict]:
 
 def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba: str | None, channel: str | None, site: str | None) -> list[str]:
     st = (scope_type or "global").lower()
+    if st not in SCOPE_TYPES:
+        raise HTTPException(422, "scope_type must be global, location or hier")
     if st == "location":
         return settings_scope_keys(location or "")
     if st in ("hier", "hierarchy"):

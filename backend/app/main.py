@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError as PydanticValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from psycopg import errors as pg
@@ -140,6 +141,13 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         # Never leak stack traces or internals to clients.
         log.exception("unhandled error rid=%s", _rid(request))
         return JSONResponse({"detail": "Internal server error"}, status_code=500)
+
+    @app.exception_handler(PydanticValidationError)
+    async def _invalid_inside(request: Request, exc: PydanticValidationError):
+        # A model built inside a handler (e.g. intervals from an uploaded forecast) is bad input,
+        # not a server fault (RC9-7). Locations and messages only, never the values.
+        errors = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
 
     @app.exception_handler(RequestValidationError)
     async def _invalid(request: Request, exc: RequestValidationError):

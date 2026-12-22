@@ -554,3 +554,28 @@ test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formul
     && !/csvField/.test(readFileSync(p, "utf8")));
   assert.deepEqual(own.map((p) => relative(FRONT, p)), []);
 });
+
+test("RC9-1: Home cards never compare a future plan's first week with a later week", async () => {
+  const { pickKpiColumns } = await import("../lib/home-kpi.ts");
+  const today = new Date("2026-12-22T12:00:00");
+  const future = ["2027-01-04", "2027-01-11", "2029-12-17", "2029-12-24"];
+  const f = pickKpiColumns(future, today);
+  assert.deepEqual([f.current, f.previous], ["2027-01-04", null]);
+  assert.ok(!/Actual/.test(f.label) && /not started/.test(f.label));
+  const first = pickKpiColumns(["2026-12-21", "2026-12-28"], today);          // first live week
+  assert.deepEqual([first.current, first.previous], ["2026-12-21", null]);
+  const normal = pickKpiColumns(["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"], today);
+  assert.deepEqual([normal.current, normal.previous], ["2026-12-21", "2026-12-14"]);
+  const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
+  assert.match(page, /const named = currentColumn !== undefined;/);       // named columns: no fallback
+  assert.match(page, /const selected = column === undefined \? columns\[columns\.length - 1\] : column;/);
+  assert.doesNotMatch(page, /lastActualCol \|\| undefined/);
+  assert.doesNotMatch(page, /\$\{lastActualCol\} Actual/);
+});
+
+test("RC9-6: Help describes the Home cards' plan picker and the paste/CSV locale rules", () => {
+  const help = readFileSync(join(FRONT, "app/help/help-content.tsx"), "utf8");
+  assert.match(help, /Cards show/);
+  assert.match(help, /decimal comma/);
+  assert.doesNotMatch(help, /rolled up across plans\./);
+});
