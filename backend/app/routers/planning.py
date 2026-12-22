@@ -943,12 +943,18 @@ def _snapshot_key(db: Db, plan: dict) -> str | None:
     return f"{fp}|{engine.TODAY().isoformat()}|{ENGINE_VERSION}" if fp else None
 
 
-def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None) -> None:
+def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, started: dt.datetime) -> None:
+    """``started``: when the calculation began, before its inputs were read. An input changed
+    after that is newer than the snapshot, so the Workspace shows the card as stale."""
     pid = int(plan["id"])
     for k, rows in record["tables"].items():
         save_snapshot_table(db, pid, k, rows)
     save_snapshot_table(db, pid, "upper", record["upper"])
-    save_table(db, pid, "snapshot_meta", {"key": key, "at": dt.datetime.now(dt.timezone.utc).isoformat()})
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat()})
+
+
+def _now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
 
 
 def current_snapshot(db: Db, plan: dict, name: str) -> list:
@@ -961,13 +967,14 @@ def current_snapshot(db: Db, plan: dict, name: str) -> list:
     stored = load_table(db, pid, name)
     if plan.get("status") == "history":
         return stored if isinstance(stored, list) else []
+    started = _now()
     key = _snapshot_key(db, plan)
     meta = load_table(db, pid, "snapshot_meta")
     if key and isinstance(meta, dict) and meta.get("key") == key and isinstance(stored, list) and stored:
         return stored
     record = _run(db, plan, "week")
     if _can_write_plan(db, pid):
-        _save_week_snapshot(db, plan, record, key)
+        _save_week_snapshot(db, plan, record, key, started)
     rows = record["upper"] if name == "upper" else record["tables"].get(name)
     return rows if isinstance(rows, list) else []
 
@@ -1016,13 +1023,14 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
     # The snapshot key is taken BEFORE the run: an input that changes meanwhile then makes the
     # saved snapshot stale (recalculated on the next read), never wrongly "fresh".
+    started = _now()
     key_before = _snapshot_key(db, plan) if suffix == "" else None
     result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     if payload.get("persist", True) and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
         if suffix == "":
-            _save_week_snapshot(db, plan, record, key_before)                    # with its key (RC9-11)
+            _save_week_snapshot(db, plan, record, key_before, started)           # with its key (RC9-11)
         else:
             for k, rows in record["tables"].items():
                 save_snapshot_table(db, pid, f"{k}{suffix}", rows)

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
 import Modal from "../_components/Modal";
@@ -266,28 +266,34 @@ export default function PlanningClient() {
     void loadBusinessAreas();
   }, [loadBusinessAreas]);
 
+  // Only the latest load may update the cards: a slower one for an older filter is ignored.
+  const summaryRun = useRef(0);
   const loadSummary = useCallback(async () => {
-    const read = async () => {
+    const run = ++summaryRun.current;
+    const read = async (): Promise<number[] | null> => {
       const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${apiStatus(statusFilter)}`);
+      if (run !== summaryRun.current) return null;
       const plansById = res.plans ?? {};
       setSummary({ plans: plansById, business_areas: res.business_areas ?? {} });
       return Object.entries(plansById).filter(([, v]) => v?.stale && v?.refreshable).map(([id]) => Number(id));
     };
-    let stale: number[];
+    let stale: number[] | null;
     try {
       stale = await read();
     } catch {
-      setSummary({ plans: {}, business_areas: {} });
+      if (run === summaryRun.current) setSummary({ plans: {}, business_areas: {} });
       return;
     }
     // Cards calculated before their data or settings last changed show "updating" and are
-    // recalculated in the background (RC9-11), 20 per request, while each batch makes progress.
-    for (let round = 0; stale.length && round < 10; round += 1) {
+    // recalculated in the background (RC9-11), 20 per request; each plan is tried once.
+    const tried = new Set<number>();
+    for (let round = 0; stale && round < 10; round += 1) {
+      const batch = stale.filter((id) => !tried.has(id)).slice(0, 20);
+      if (!batch.length) break;
+      batch.forEach((id) => tried.add(id));
       try {
-        const res = await apiPost<{ refreshed?: number }>("/api/planning/workspace-refresh", { plan_ids: stale.slice(0, 20) });
-        const before = stale.length;
+        await apiPost("/api/planning/workspace-refresh", { plan_ids: batch });
         stale = await read();
-        if (!res?.refreshed || stale.length >= before) break;      // nothing more this caller can refresh
       } catch {
         break;                                                     // the cards keep saying "updating"
       }
