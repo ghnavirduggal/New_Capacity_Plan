@@ -37,7 +37,7 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, localize_numbers, monday, pick, to_date, to_float
+from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..security import ROLE_PLANNER, Principal, require_role
 from ..scope import name_key, same_name
@@ -88,9 +88,14 @@ def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba:
 # ---------------------------------------------------------------------------
 
 
-def _localized(raw: list[dict]) -> list[dict]:
-    """A preview reads the file's numbers exactly as its upload will (RC9-8): in the file's own
-    locale, refusing values that could be read two ways."""
+def _localized(raw: list[dict], db: Db | None = None) -> list[dict]:
+    """A preview reads the file's numbers and dates exactly as its upload will (RC9-8, RB10-8):
+    numbers in the file's own locale, dates in one order; values that could be read two ways
+    and files with both date orders are refused."""
+    dates = localize_dates(raw, dq.date_order(db))
+    if dates["conflict"]:
+        raise HTTPException(422, f"Dates in this file are written both day-first and month-first (e.g. {dates['conflict']}): "
+                                 "write them as yyyy-mm-dd.")
     two_way = localize_numbers(raw)
     if two_way:
         raise HTTPException(422, f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
@@ -147,7 +152,7 @@ ALLOWED_SETTINGS = {
     *SUPPLY_SETTING_KEYS,
     # Data-quality thresholds (app.dq)
     "dq_outlier_z", "dq_outlier_pct", "dq_outlier_min_history", "dq_stale_days_actual", "dq_stale_days_forecast",
-    "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back",
+    "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back", "upload_date_order",
 }
 
 
@@ -450,8 +455,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 
 
 @router.post("/api/uploads/timeseries/preview")
-def preview_timeseries(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
-    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), _localized(as_rows(payload.get("rows"))))
+def preview_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+    """Planners only, like the upload it previews (RA10-2: viewers never save uploads)."""
+    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), _localized(as_rows(payload.get("rows")), db))
     return {"rows": rows[:200], "count": len(rows)}
 
 
@@ -857,7 +863,7 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
 
 
 @router.post("/api/demand/preview")
-def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
+def preview_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     scope = payload.get("scope") or {}
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
@@ -869,7 +875,7 @@ def preview_demand(payload: dict = Body(...), _db: Db = Depends(get_db, scope="f
         raise HTTPException(422, "default_shrinkage_pct must be a number") from None
     if ds_ is not None and ds_ > 1:
         ds_ /= 100.0
-    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows"))), ch, ds_)
+    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows")), db), ch, ds_)
     return {"rows": rows[:5000], "grain": grain, "count": len(rows)}
 
 
