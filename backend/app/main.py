@@ -19,6 +19,7 @@ from .api_route import GuardedRoute
 from .security import (
     ROLE_VIEWER,
     BodySizeLimitMiddleware,
+    JsonTooLargeMiddleware,
     FixedWindowLimiter,
     HealthAwareTrustedHostMiddleware,
     Principal,
@@ -76,6 +77,7 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     # Middleware runs outermost-last-added. The body limit is innermost so the
     # route's body reader sees its counting receive() directly.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=settings.max_body_bytes, upload_bytes=settings.max_upload_bytes)
+    app.add_middleware(JsonTooLargeMiddleware)       # route-tier 413s answer in JSON (RA9-2)
     # Sign-in before any body is read, and the per-address limit (review RA7-5 / RA7-6).
     app.add_middleware(AuthGateMiddleware, settings=settings)
     app.add_middleware(SecurityHeadersMiddleware, hsts=not settings.is_dev)

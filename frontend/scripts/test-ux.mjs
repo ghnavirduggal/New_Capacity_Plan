@@ -426,3 +426,18 @@ test("RC8-1 guard: pointer and box positions go through lib/zoom (screen vs CSS 
 test("RC8-8: next dev does not write upgrade instructions into AGENTS.md", () => {
   assert.match(readFileSync(join(FRONT, "next.config.js"), "utf8"), /agentUpgrade:\s*false/);
 });
+
+test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formula)", async () => {
+  const { csvField, toCsv } = await import("../lib/csv.ts");
+  for (const v of ["Retail;=1+1", "Retail\t=1+1", "Retail|=1+1", "a; +SUM(A1)"]) {
+    const f = csvField(v);
+    assert.ok(f.startsWith("\"'"), `${JSON.stringify(v)} -> ${f}`);       // quoted and neutralised
+  }
+  assert.equal(csvField("Retail;Cards"), "\"Retail;Cards\"");
+  assert.equal(csvField("12.5"), "12.5");
+  assert.equal(toCsv([{ n: "x;=1" }]).split("\n")[1], "\"'x;=1\"");
+  // One rule: no page builds CSV lines itself.
+  const own = sources(join(FRONT, "app")).filter((p) => /text\/csv/.test(readFileSync(p, "utf8")) && /\.join\(","\)/.test(readFileSync(p, "utf8"))
+    && !/csvField/.test(readFileSync(p, "utf8")));
+  assert.deepEqual(own.map((p) => relative(FRONT, p)), []);
+});

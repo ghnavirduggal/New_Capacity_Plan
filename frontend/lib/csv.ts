@@ -7,7 +7,21 @@
  */
 export function neutralizeCsv(value: string): string {
   if (/^(?:[\t\r\n]|\s*[=+\-@])/.test(value) && !/^-?\d+(\.\d+)?(e-?\d+)?$/i.test(value)) return `'${value}`;
+  // A reader whose list separator is ";" (continental Excel), tab or "|" and that ignores quotes
+  // starts a new cell there: "Retail;=1+1" would become a live formula (RA9-6).
+  if (/[;\t|]\s*[=+\-@]/.test(value)) return `'${value}`;
   return value;
+}
+
+/**
+ * One CSV field, the ONE rule for every browser export (RA9-6): formulas neutralised, and
+ * quoted when it holds a quote, a line break or any common list separator (, ; tab |), so a
+ * reader with a different separator keeps it in one cell.
+ */
+export function csvField(val: unknown): string {
+  if (val === null || val === undefined) return "";
+  const str = neutralizeCsv(String(val)).replace(/"/g, '""');
+  return /[",;\t|\n\r]/.test(str) ? `"${str}"` : str;
 }
 
 export function toCsv(rows: Array<Record<string, any>>, columnsOverride?: string[]): string {
@@ -16,11 +30,7 @@ export function toCsv(rows: Array<Record<string, any>>, columnsOverride?: string
     columnsOverride?.length
       ? columnsOverride
       : Array.from(rows.reduce<Set<string>>((set, row) => { Object.keys(row || {}).forEach((k) => set.add(k)); return set; }, new Set()));
-  const escape = (val: any) => {
-    if (val === null || val === undefined) return "";
-    const str = neutralizeCsv(String(val)).replace(/"/g, '""');
-    return /[",\n\r]/.test(str) ? `"${str}"` : str;
-  };
+  const escape = csvField;
   return [columns.map(escape).join(","), ...rows.map((row) => columns.map((c) => escape(row?.[c])).join(","))].join("\n");
 }
 

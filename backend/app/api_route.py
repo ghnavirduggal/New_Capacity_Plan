@@ -65,6 +65,9 @@ LARGE_BODY_PATHS = frozenset({
     "/api/forecast/shrinkage", "/api/forecast/shrinkage/raw", "/api/hiring/actuals", "/api/planning/plan/table",
     "/api/planning/plan/table/append", "/api/planning/plan/new-hire/classes", "/api/staffing/plan",
     "/api/staffing/upload",
+    # API-key pushes from ETL tools carry the same files as the upload page (RA9-2: they were
+    # left in the 2 MB tier by #93 and got a plain-text 413 above it).
+    "/api/feeds/push/{kind}",
 })
 
 

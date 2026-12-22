@@ -167,7 +167,7 @@ notifications). Calculated numbers do not change.
 * **Worker.** Scheduled pulls, message delivery, daily digests and alert notifications run in a separate
   process: `python -m app.worker` (or `--once` from an external scheduler). In Docker it is the `worker`
   service. It uses the same `DATABASE_URL` (as `capacity_app`) as the API. Several workers may run at once.
-* **Push API.** `POST /api/feeds/push/<kind>` with header `X-API-Key: cck_…`. Kinds: `volume_forecast`,
+* **Push API.** `POST /api/feeds/push/<kind>` with header `X-API-Key: cck_…` (or `Authorization: Bearer cck_…`); both pass through the web front door. Kinds: `volume_forecast`,
   `volume_actual`, `volume_tactical`, `fte_demand`, `budget`, `attrition`, `shrinkage`, `headcount`,
   `roster`, `new_hire`, `hiring_results`. Body: `{"scope": {"business_area", "sub_business_area",
   "channel", "site"}, "rows": [...], "mode": "replace"|"append", "mapping": {"Source col": "field"}}`, or a
@@ -205,7 +205,7 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
 | `OIDC_AUDIENCE` | API | none (required) | expected `aud` of access tokens |
-| `MAX_BODY_BYTES` | API + web | 25 MB | largest request body, counted as it arrives (chunked bodies included); 413 beyond it. Set the same value on both. Only data uploads take this much; every other API route takes at most 2 MB. A JSON body is also refused (413) when it would parse into more than 5 million values, and at most 3 bodies over 1 MB are parsed at once (one per user; 503 with Retry-After beyond). Worst case one 25 MB body costs about 600 MB while it is parsed, so keep the api container at 2 GB or more (`mem_limit` in docker-compose) |
+| `MAX_BODY_BYTES` | API + web | 25 MB | largest request body, counted as it arrives (chunked bodies included); 413 beyond it. Set the same value on both. Only data uploads (including API-key pushes) take this much; every other API route takes at most 2 MB (a JSON 413 beyond it). A JSON body is also refused (413) when it would parse into more than 5 million values, and at most 3 bodies over 1 MB are parsed at once (one per user; 503 with Retry-After beyond). JSON nested more than 64 levels is refused (422), and table cells must be text or numbers. Worst case one 25 MB body costs about 600 MB while it is parsed (a roster preview returns at most 200 rows, and a roster save is refused above 500,000 person-day rows), so keep the api container at 2 GB or more (`mem_limit` in docker-compose) |
 | `MAX_UPLOAD_BYTES` | API | 10 MB | largest uploaded file (multipart uploads are cut off at this size plus 64 KB before they are spooled) |
 | `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute that are not signed in (no or invalid token, a token with no role in this application, a failed API key; with sign-in disabled, all requests). Signed-in users meet their own limit first, before the body is read, so everyone behind one load balancer or NAT address is not limited together. Rate limit at the gateway too |
 | `RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE` | API | 10 × `RATE_LIMIT_PER_MINUTE` | ceiling on signed-in requests per organisation and client address, counted only after each user's own limit admitted them (one user flooding cannot use it up). 0 = off |

@@ -246,3 +246,14 @@ def test_admin_visible_columns_use_one_rule():
     bad = [f"{rel}:{n}" for rel, n, line in _lines({"access.py"})
            if re.search(r"\b(is_pii_column|_word_pii|_squashed_pii)\(", line)]
     assert not bad, "judge viewer columns with access.is_visible_column / clean_extra_columns: " + ", ".join(bad)
+
+
+def test_image_python_is_the_tested_python():
+    """RA9-8: the API image's Python minor must be the one CI tests (a 3.15 image PR was green
+    because CI ran 3.13)."""
+    import pathlib
+    import re
+    root = pathlib.Path(__file__).resolve().parents[2]
+    image = set(re.findall(r"FROM python:(\d+\.\d+)", (root / "backend/Dockerfile").read_text()))
+    ci = set(re.findall(r'python-version:\s*"(\d+\.\d+)"', (root / ".github/workflows/ci.yml").read_text()))
+    assert image and image == ci, (image, ci)
