@@ -38,6 +38,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from .intervals import dominant_gap
 from ..scope import name_key, row_in_scope
 from ..erlang import MAX_AGENTS, average_speed_of_answer, erlang_a, required_agents, required_agents_a, service_level
 from . import deflection as dfl
@@ -1025,10 +1026,12 @@ def _merge_shift_rows(ctx: Ctx, rows: list[dict], shift: dict[tuple[dt.date, str
 INTERVAL_LENGTHS = (5, 10, 15, 30, 60)
 
 
-def interval_spacing(rows: list[tuple]) -> dict[dt.date, int]:
+def interval_spacing(rows: list[tuple], odd: dict[dt.date, int] | None = None) -> dict[dt.date, int]:
     """The interval length of each day's interval rows, from their own spacing (review RB7-14):
-    the smallest gap between consecutive interval starts, when it is one of 5, 10, 15, 30 or 60
-    minutes. A day with a single row, or an irregular gap, has no entry (Settings apply).
+    the most common gap between consecutive interval starts (intervals.dominant_gap, RB9-3),
+    when it is one of 5, 10, 15, 30 or 60 minutes. A day with a single row has no entry
+    (Settings apply); a day whose spacing is some other length goes in ``odd`` so it can be
+    reported rather than silently sized at the Settings length.
     15-minute rows used to be sized as if each held 30 minutes of calls (+14 % FTE)."""
     starts: dict[dt.date, set[int]] = {}
     for d, ivl, _row, grain in rows:
@@ -1040,10 +1043,11 @@ def interval_spacing(rows: list[tuple]) -> dict[dt.date, int]:
                 continue
     out: dict[dt.date, int] = {}
     for d, mins in starts.items():
-        ordered = sorted(mins)
-        gaps = [b - a for a, b in zip(ordered, ordered[1:]) if b > a]
-        if gaps and min(gaps) in INTERVAL_LENGTHS:
-            out[d] = min(gaps)
+        gap = dominant_gap([mins])
+        if gap in INTERVAL_LENGTHS:
+            out[d] = gap
+        elif gap is not None and odd is not None:
+            odd[d] = gap
     return out
 
 
@@ -1056,8 +1060,16 @@ def interval_length(ctx: Ctx, day: dt.date, spacing: dict[dt.date, int] | None =
     return int(to_float(ctx.settings(day).get("interval_minutes"), 30) or 30)  # guard: notional interval
 
 
-def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, int]) -> None:
-    """Record the data's interval length and say when it differs from Settings (RB7-14)."""
+def _note_spacing(ctx: Ctx, dem: Demand, channel: str, spacing: dict[dt.date, int],
+                  odd: dict[dt.date, int] | None = None) -> None:
+    """Record the data's interval length and say when it differs from Settings (RB7-14), or
+    when it is a length the engine does not take (RB9-3: 20-minute rows were sized silently)."""
+    if odd:
+        setting = int(to_float(ctx.settings(ctx.span.days[0]).get("interval_minutes"), 30) or 30)  # guard: notional interval
+        msg = (f"{channel} interval rows are every {', '.join(map(str, sorted(set(odd.values()))))} minutes, which is not "
+               f"an interval length the plan takes (5, 10, 15, 30 or 60); Settings ({setting}) were used for those days.")
+        if msg not in dem.warnings:
+            dem.warnings.append(msg)
     if not spacing:
         return
     kind = channel_kind(channel)
@@ -1105,9 +1117,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
             if which == "forecast" and channel in ctx.shift_targets:
                 _g, rows = _rows_by_grain(_merge_shift_rows(ctx, raw_rows, _shift_in_volumes(ctx, channel), channel))
             track = which == "forecast" and ctx.defl_active
-            spacing = interval_spacing(rows)
+            odd: dict[dt.date, int] = {}
+            spacing = interval_spacing(rows, odd)
             if which == "forecast":
-                _note_spacing(ctx, dem, channel, spacing)
+                _note_spacing(ctx, dem, channel, spacing, odd)
             for d, ivl, row, grain in rows:
                 start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
                 vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0

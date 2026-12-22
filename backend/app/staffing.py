@@ -8,6 +8,7 @@ import math
 from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 
+from .calc.intervals import dominant_gap
 from .erlang import MAX_AGENTS, required_agents
 from .schemas import (
     DailyResult,
@@ -48,21 +49,13 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
 
 
 def data_interval_minutes(starts: list[datetime]) -> int | None:
-    """The forecast rows' own interval length: the most common gap between consecutive starts on
-    the same day, when it is 15, 30 or 60 minutes (the lengths this calculator takes). None for
-    a single row per day or other gaps."""
-    by_day: dict[date, list[datetime]] = {}
+    """The forecast rows' own interval length (calc.intervals.dominant_gap: the most common gap
+    on the same day), when it is 15, 30 or 60 minutes (the lengths this calculator takes). None
+    for a single row per day or other gaps."""
+    by_day: dict[date, list[int]] = {}
     for st in starts:
-        by_day.setdefault(st.date(), []).append(st)
-    gaps = []
-    for day_starts in by_day.values():
-        ordered = sorted(set(day_starts))
-        gaps += [int((b - a).total_seconds() // 60) for a, b in zip(ordered, ordered[1:])]
-    # The most common gap, not the smallest: one stray pair of rows 15 minutes apart in 30-minute
-    # data must not resize every row (each still holds 30 minutes of calls).
-    counts = Counter(g for g in gaps if g > 0)
-    # Ties go to the longer gap, whatever order the rows came in.
-    gap = max(counts, key=lambda g: (counts[g], g)) if counts else None
+        by_day.setdefault(st.date(), []).append(st.hour * 60 + st.minute)
+    gap = dominant_gap(by_day.values())
     return gap if gap in (15, 30, 60) else None
 
 
