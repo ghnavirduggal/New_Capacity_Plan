@@ -565,7 +565,13 @@ def get_roster(db: Db = Depends(get_db, scope="function")) -> dict:
 @router.post("/api/forecast/roster")
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     wide = as_rows(payload.get("wide"), 20000)
-    long = as_rows(payload.get("long")) or domain.roster_wide_to_long(wide)
+    long = as_rows(payload.get("long"))
+    # The cap holds whether the long form is sent or built here (review on #108).
+    if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
+        raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
+                                 "Split it by site or business area and upload each part.")
+    if not long:
+        long = domain.roster_wide_to_long(wide)
     _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
     if wide:
         dq.start(db, "roster_wide", "global", wide).finish(wide)
@@ -575,9 +581,19 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
 
 
+# The long form of a saved roster is stored whole; above this it is refused (RA9-7: one body
+# under every intake bound expanded to 1.3 M rows and ~1.8 GB). About 5,500 people x 90 days.
+MAX_ROSTER_LONG_ROWS = 500_000
+ROSTER_PREVIEW_ROWS = 200
+
+
 @router.post("/api/forecast/roster/normalize")
-def normalize_roster(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"rows": domain.roster_wide_to_long(as_rows(payload.get("rows"), 20000))}
+def normalize_roster(payload: dict = Body(...), _db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+    """A preview of the long form (planners: it previews their save). Only the first rows are
+    built and returned, with the total count (RA9-7: any viewer could make the API build and
+    send the whole expansion)."""
+    wide = as_rows(payload.get("rows"), 20000)
+    return {"rows": domain.roster_wide_to_long(wide, ROSTER_PREVIEW_ROWS), "count": domain.roster_long_count(wide)}
 
 
 @router.get("/api/forecast/roster/template")

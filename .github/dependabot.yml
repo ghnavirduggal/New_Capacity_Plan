@@ -18,6 +18,11 @@ updates:
   - package-ecosystem: docker
     directory: /backend
     schedule: { interval: weekly }
+    # CI tests one Python minor (setup-python); the image must not move ahead of it (RA9-8: the
+    # 3.15 image PR was green only because CI ran 3.13). Move minors by hand, with CI.
+    ignore:
+      - dependency-name: python
+        update-types: [version-update:semver-minor, version-update:semver-major]
   - package-ecosystem: docker
     directory: /frontend
     schedule: { interval: weekly }

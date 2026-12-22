@@ -14,6 +14,7 @@ import bisect
 import copy
 import datetime as dt
 import io
+import json
 import logging
 import math
 import random
@@ -2485,6 +2486,8 @@ def _safe_cell(v: Any) -> Any:
     """Neutralise spreadsheet formula injection (CWE-1236), also after leading spaces, and
     drop characters an .xlsx cannot hold (RA6-7: one stored control character made the
     whole export fail)."""
+    if isinstance(v, (dict, list, tuple)):
+        v = json.dumps(v, default=str)          # a nested cell stored before RA9-4 still exports
     if isinstance(v, str):
         v = ILLEGAL_CHARACTERS_RE.sub("", v)
     if isinstance(v, str) and (v[:1] in _FORMULA_START or v.lstrip(" \t\r\n")[:1] in ("=", "+", "-", "@")):
