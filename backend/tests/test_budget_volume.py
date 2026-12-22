@@ -99,3 +99,93 @@ def test_budget_requirement_independent_of_forecast_erlang():
     # 2,000 calls over 100 half-hours = 20 per interval: the forecast of 20 needs exactly the same.
     same = _upper(_run(budget, interval_ts(20)), "FTE Required @ Forecast Volume")[iso(W[0])]
     assert need[1] == pytest.approx(same, abs=0.01)
+
+
+# RB10-1 / RB10-9: every alternative volume (a budget, a typed Tactical Forecast) is sized
+# exactly like the same volume uploaded, at every data grain and for every queue model.
+ERL = {**ST, "daily_volume_sizing": "erlang", "open_hours_per_day": 10, "interval_minutes": 30, "target_sl": 0.8,
+       "sl_seconds": 20, "bo_capacity_model": "erlang", "bo_hours_per_day": 8}
+
+
+def _erl(budget=(), ts=None, channel="Voice", overrides=None, whatif=None):
+    inputs = PlanInputs(plan=_plan(channel), settings_for=lambda d: ERL, timeseries=ts or {},
+                        budget_rows=list(budget), roster=ROSTER, overrides=overrides or {})
+    return compute(inputs, whatif=whatif)
+
+
+def _daily(key, per_day, aht=300, vol_key="volume", aht_key="aht_sec"):
+    return {key: [{"date": iso(w + dt.timedelta(days=d)), vol_key: per_day, aht_key: aht, "_grain": "day"}
+                  for w in W for d in range(5)]}
+
+
+def _need(res):
+    supply = _upper(res, "Projected Supply HC")[iso(W[0])]
+    return supply - _upper(res, "FTE Over/Under vs Budgeted")[iso(W[0])]
+
+
+@pytest.mark.parametrize("channel,key", [("Voice", "voice_forecast"), ("Chat", "chat_forecast")])
+def test_daily_budget_does_not_depend_on_the_forecast(channel, key):
+    budget = [{"week": iso(W[0]), "budget_volume": 2000, "budget_aht_sec": 300}]
+    need = [_need(_erl(budget, _daily(key, v), channel)) for v in (200, 400, 800)]
+    assert need[0] == pytest.approx(need[1], abs=0.01) and need[1] == pytest.approx(need[2], abs=0.01)
+    # The forecast of 400 a day (2,000 a week) needs exactly the budget's FTE.
+    same = _upper(_erl(budget, _daily(key, 400), channel), "FTE Required @ Forecast Volume")[iso(W[0])]
+    assert need[1] == pytest.approx(same, abs=0.01)
+
+
+def test_back_office_erlang_budget_does_not_depend_on_the_forecast():
+    """Blue's neighbour: the Back Office Erlang model was budget-scaled linearly too."""
+    budget = [{"week": iso(W[0]), "budget_volume": 2000, "budget_sut_sec": 300}]
+    need = [_need(_erl(budget, _daily("bo_forecast", v, vol_key="items", aht_key="sut_sec"), "Back Office"))
+            for v in (200, 400, 800)]
+    assert need[0] == pytest.approx(need[1], abs=0.01) and need[1] == pytest.approx(need[2], abs=0.01)
+
+
+def test_budget_week_past_the_forecast_is_sized_through_erlang():
+    """Decision RB10-1: a budget week with no forecast is spread over the working days and sized
+    through Erlang like a weekly upload, not linearly (35 % low for small queues)."""
+    budget = [{"week": iso(w), "budget_volume": 2000, "budget_aht_sec": 300} for w in W]
+    res = _erl(budget, {"voice_forecast": [r for r in _daily("voice_forecast", 400)["voice_forecast"]
+                                           if r["date"] < iso(W[1])]})
+    supply = _upper(res, "Projected Supply HC")
+    need = [supply[iso(w)] - _upper(res, "FTE Over/Under vs Budgeted")[iso(w)] for w in W]
+    assert need[1] == pytest.approx(need[0], abs=0.01)
+    assert need[1] > _fte(2000, 300) * 1.2               # linear (workload ÷ 85 %) under-sized it
+
+
+def test_budget_aht_alone_equals_the_forecast_at_that_aht():
+    budget = [{"week": iso(W[0]), "budget_aht_sec": 600}]
+    need = _need(_erl(budget, _daily("voice_forecast", 400)))
+    at_600 = _upper(_erl((), _daily("voice_forecast", 400, aht=600)), "FTE Required @ Forecast Volume")[iso(W[0])]
+    assert need == pytest.approx(at_600, abs=0.01)
+
+
+def test_typed_tactical_equals_the_same_volume_uploaded_and_follows_the_volume_dial():
+    """RB10-9: 4,000 typed calls needed 21.43 FTE against 17.86 uploaded, and ignored the dial."""
+    fc = _daily("voice_forecast", 400)
+    typed = _erl((), fc, overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}})
+    uploaded = _erl((), {**fc, "voice_tactical": _daily("voice_tactical", 800)["voice_tactical"]})
+    req = lambda r: r["upper"]  # noqa: E731
+    row = lambda r, m: next(x for x in req(r) if x["metric"] == m)[iso(W[0])]  # noqa: E731
+    metric = "FTE Over/Under vs Tactical"
+    assert row(typed, metric) == pytest.approx(row(uploaded, metric), abs=0.01)
+    dialled = _erl((), fc, overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}}, whatif={"vol_delta": 10})
+    assert row(dialled, metric) < row(typed, metric) - 0.5          # more volume, a bigger shortfall
+
+
+def test_budget_on_a_deflected_channel_is_not_deflected():
+    """Review on #115: a budget AHT alone keeps the forecast volume as uploaded (before
+    deflection), and a budget volume is sized the same with or without an initiative."""
+    init = {"id": "b1", "name": "Bot", "channel": "Voice", "start_date": iso(W[0]), "target_pct": 20,
+            "ramp_weeks": 0, "status": "active"}
+    fc = _daily("voice_forecast", 400)
+
+    def need(budget, deflection):
+        res = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ERL, timeseries=fc, budget_rows=budget,
+                                 roster=ROSTER, deflection=deflection))
+        return _need(res)
+
+    aht_only = [{"week": iso(W[0]), "budget_aht_sec": 600}]
+    assert need(aht_only, [init]) == pytest.approx(need(aht_only, []), abs=0.01)
+    volume = [{"week": iso(W[0]), "budget_volume": 2000, "budget_aht_sec": 300}]
+    assert need(volume, [init]) == pytest.approx(need(volume, []), abs=0.01)
