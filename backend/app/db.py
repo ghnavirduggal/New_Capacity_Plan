@@ -160,6 +160,16 @@ class Db:
         cm.__exit__(None, None, None)
         return True
 
+    def commit_and_release(self) -> None:
+        """Commit what was written so far and give the connection back; the next query opens a
+        new transaction. For batches of independent units, so one unit's row locks are not held
+        while the next is calculated (RA10-6: a Workspace refresh of 20 plans)."""
+        if self._pool is None or self._cm is None:
+            return
+        cm, self._cm, self._conn = self._cm, None, None
+        cm.__exit__(None, None, None)
+        self._dirty = False
+
     def close(self, exc: BaseException | None = None, keep: bool = False) -> None:
         """End the transaction: commit, or roll back on ``exc`` unless ``keep``."""
         cm, self._cm, self._conn = self._cm, None, None
