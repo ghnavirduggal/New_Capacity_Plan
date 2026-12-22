@@ -169,15 +169,17 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         # day) stays as uploaded, also inside the first or last week (review on #107).
         first_d, last_d = daily[0].date, daily[-1].date
 
-        def scaled(w) -> float:
+        def fill_days(w) -> list[int]:
             cut = [w.week_start + timedelta(days=i) for i in range(7)]
-            fill = [d.weekday() for d in cut if (d < first_d or d > last_d) and d.weekday() in open_weekdays]
-            return (w.scheduled_hours + sum(mean_wd[wd] for wd in fill)) / s.hours_per_fte_week
+            return [d.weekday() for d in cut if (d < first_d or d > last_d) and d.weekday() in open_weekdays]
+
+        def scaled(w) -> float:
+            return (w.scheduled_hours + sum(mean_wd[wd] for wd in fill_days(w))) / s.hours_per_fte_week
         required_fte = max(scaled(w) for w in weekly)
         if len(open_weekdays) < 7:
             notes.append(f"This forecast has rows on {len(open_weekdays)} weekday(s); the headline is the busiest week, "
                          "with no work assumed on the other days.")
-        if first_d.weekday() > min(open_weekdays) or last_d.weekday() < max(open_weekdays):
+        if any(fill_days(w) for w in weekly):
             notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
         required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
