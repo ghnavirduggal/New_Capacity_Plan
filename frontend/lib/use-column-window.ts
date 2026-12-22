@@ -31,6 +31,20 @@ export function windowFor(count: number, scrollLeft: number, viewport: number, c
   return { active: true, start, end, padLeft: start * colWidth, padRight: (count - end) * colWidth };
 }
 
+/** aria-colindex of a drawn cell (header or body) in a windowed table: 1 for the pinned first
+ * column, its position among all columns otherwise, so a screen reader announces the real
+ * column number past the spacer (RC8-3). Undefined when the table is drawn in full. */
+export function colIndex(win: ColumnWindow, drawnIdx: number): number | undefined {
+  if (!win.active) return undefined;
+  return drawnIdx === 0 ? 1 : win.start + drawnIdx + 1;
+}
+
+/** Style for a windowed table: the column width the window maths use, as the CSS variable the
+ * stylesheet sizes columns with (one source: RC8-7). */
+export function windowStyle(win: ColumnWindow): Record<string, string> | undefined {
+  return win.active ? { "--win-col": `${WINDOW_COL_WIDTH}px` } : undefined;
+}
+
 type Scrollable = HTMLDivElement & { __windowCols?: string[]; __windowColWidth?: number };
 
 /**

@@ -2,6 +2,9 @@
 // BACKEND_URL at runtime (rewrites would fix the address at build time).
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  // next dev must not write upgrade instructions into the tracked AGENTS.md (RC8-8): agent
+  // instructions stay human-authored, and CI fails if a build changes a tracked file.
+  experimental: { agentUpgrade: false },
   reactStrictMode: true,
   poweredByHeader: false,
   productionBrowserSourceMaps: false,

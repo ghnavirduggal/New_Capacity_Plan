@@ -2,12 +2,14 @@
 // Run: node --experimental-strip-types --test scripts/test-ux.mjs   (Node 22.6+)
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
 import { addEdits, changedCells, countEdits, saveBodies } from "../lib/grid-edits.ts";
 import { driftTicks, isFlat } from "../lib/drift.ts";
 import { plainErrorText } from "../lib/error-text.ts";
 import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
-import { WINDOW_THRESHOLD, windowFor } from "../lib/use-column-window.ts";
+import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { deriveInsights } from "../app/ops/insights.ts";
 import { applyCsv, applyPaste, applyValues, cleanNumber, decimalPointHint, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
@@ -370,4 +372,57 @@ test("review on #95 (2): multi-comma values are named, hints are valid or empty,
   const res = applyCsv(rows, "Metric,2027-01-04,2027-01-05\nTactical Forecast,,150", () => true);
   assert.equal(res.rows[0]["2027-01-04"], "150");
   assert.deepEqual(res.samePeriod, []);
+});
+
+// ---- Round 8 lows -------------------------------------------------------------------------
+
+const FRONT = new URL("..", import.meta.url).pathname;
+function sources(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...sources(p));
+    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
+  }
+  return out;
+}
+
+test("RC8-3: body cells of a windowed table carry the header's aria-colindex", () => {
+  const win = windowFor(1000, 50 * WINDOW_COL_WIDTH, 10 * WINDOW_COL_WIDTH);
+  assert.equal(colIndex(win, 0), 1);                    // the pinned metric column
+  assert.equal(colIndex(win, 1), win.start + 2);        // first drawn period, past the spacer
+  assert.equal(colIndex(windowFor(50, 0, 900), 3), undefined);   // drawn in full: no index
+  for (const file of ["app/_components/DataTable.tsx", "app/_components/EditableTable.tsx"]) {
+    const src = readFileSync(join(FRONT, file), "utf8");
+    const tds = src.match(/<td\s+data-col=\{col\}[^>]*>/g) || [];
+    assert.ok(tds.length >= 1, file);
+    for (const td of tds) assert.match(td, /aria-colindex=\{colIndex\(win, drawnIdx\)\}/, `${file}: ${td}`);
+  }
+});
+
+test("RC8-7: windowed columns take their width from WINDOW_COL_WIDTH, headers wrap", () => {
+  assert.deepEqual(windowStyle(windowFor(1000, 0, 900)), { "--win-col": `${WINDOW_COL_WIDTH}px` });
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  const rule = css.slice(css.indexOf(".table-windowed th:not(:first-child)"), css.indexOf(".table-windowed .col-spacer"));
+  assert.match(rule, /width: var\(--win-col\)/);
+  assert.doesNotMatch(rule, /\b\d+px\b/, "no second literal width that could drift from WINDOW_COL_WIDTH");
+  assert.match(rule, /thead th[^{]*\{[^}]*white-space: normal/);
+});
+
+test("RC8-1 guard: pointer and box positions go through lib/zoom (screen vs CSS pixels)", () => {
+  const bad = [];
+  for (const file of [...sources(join(FRONT, "app")), ...sources(join(FRONT, "lib"))]) {
+    const rel = relative(FRONT, file);
+    if (rel === "lib/zoom.ts") continue;
+    readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+      const raw = /getBoundingClientRect\(\)/.test(line) && !/zoom: /.test(line);
+      const math = /\b(clientX|clientY|pageX|pageY)\s*[-+]/.test(line);
+      if (raw || math) bad.push(`${rel}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(bad, [], "use localPoint / fixedPoint from lib/zoom.ts (the page is drawn with CSS zoom)");
+});
+
+test("RC8-8: next dev does not write upgrade instructions into AGENTS.md", () => {
+  assert.match(readFileSync(join(FRONT, "next.config.js"), "utf8"), /agentUpgrade:\s*false/);
 });
