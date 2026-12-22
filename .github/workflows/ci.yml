@@ -105,6 +105,8 @@ jobs:
         run: npm run build
         env:
           NEXT_TELEMETRY_DISABLED: "1"
+      - name: Build leaves tracked files unchanged (generated AGENTS.md, next-env.d.ts; RC8-8)
+        run: git diff --exit-code
       - run: npm audit --omit=dev --audit-level=high
 
   secrets:
@@ -209,6 +211,12 @@ jobs:
           BASE_URL: http://localhost:3000
           API_URL: http://localhost:8000
         run: node scripts/a11y.mjs
+      - name: Chart hover under page zoom (RC8-1)
+        working-directory: frontend
+        env:
+          BASE_URL: http://localhost:3000
+          API_URL: http://localhost:8000
+        run: node scripts/chart-hover.mjs
       - name: Server logs on failure
         if: failure()
         run: tail -n 80 api.log web.log || true

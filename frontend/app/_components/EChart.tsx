@@ -56,6 +56,13 @@ function themeColors() {
   };
 }
 
+/** Number of categories on a category x-axis (for the browser hover check, RC8-1). */
+function categoryCount(option: EChartsCoreOption): number | undefined {
+  const ax = (option as { xAxis?: unknown }).xAxis;
+  const first = (Array.isArray(ax) ? ax[0] : ax) as { type?: string; data?: unknown[] } | undefined;
+  return first && first.type === "category" && Array.isArray(first.data) ? first.data.length : undefined;
+}
+
 export default function EChart({ option, height = 300, title, csv, onSelect }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const chart = useRef<ECharts | null>(null);
@@ -150,7 +157,8 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
           </span>
         </figcaption>
       ) : null}
-      <div ref={ref} className={`echart-canvas${onSelect ? " echart-clickable" : ""}`} style={{ height }} />
+      <div ref={ref} className={`echart-canvas${onSelect ? " echart-clickable" : ""}`} style={{ height }}
+        data-categories={categoryCount(option)} />
     </figure>
   );
 }

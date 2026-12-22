@@ -1,7 +1,7 @@
 "use client";
 
-import { Fragment, useMemo, type ChangeEvent, type ReactNode, type Ref } from "react";
-import { useColumnWindow } from "../../lib/use-column-window";
+import { Fragment, useMemo, type ChangeEvent, type CSSProperties, type ReactNode, type Ref } from "react";
+import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type EditableTableProps = {
   data?: Array<Record<string, any>>;
@@ -92,12 +92,12 @@ export default function EditableTable({
 
   return (
     <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapRef}>
-      <table className={`table${win.active ? " table-windowed" : ""}`} aria-colcount={win.active ? columns.length : undefined}>
+      <table className={`table${win.active ? " table-windowed" : ""}`} style={windowStyle(win) as CSSProperties | undefined} aria-colcount={win.active ? columns.length : undefined}>
         <thead>
           <tr>
             {drawn.map((col, i) => (
               <Fragment key={col}>
-                <th data-col={col} aria-colindex={win.active ? (i === 0 ? 1 : win.start + i + 1) : undefined}>{headerLabel(col)}</th>
+                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col)}</th>
                 {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
               </Fragment>
             ))}
@@ -113,7 +113,7 @@ export default function EditableTable({
                 const locked = rowEditable && editableSet.has(col) ? cellLockReason?.(row, col) ?? null : null;
                 return (
                 <Fragment key={col}>
-                <td data-col={col} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
+                <td data-col={col} aria-colindex={colIndex(win, drawnIdx)} title={locked ?? undefined} className={locked ? "cell-locked" : undefined}>
                   {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"
