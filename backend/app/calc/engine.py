@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .intervals import dominant_gap
+from . import roles as role_rules
 from ..scope import name_key, row_in_scope
 from ..erlang import MAX_AGENTS, average_speed_of_answer, erlang_a, required_agents, required_agents_a, service_level
 from . import deflection as dfl
@@ -111,7 +112,7 @@ UPPER_SPEC = {
 }
 
 TABLE_SPEC = {
-    "hc": ["Budgeted HC (#)", "Planned/Tactical HC (#)", "Actual Agent HC (#)", "SME Billable HC (#)"],
+    "hc": ["Budgeted HC (#)", "Planned/Tactical HC (#)", "Actual Agent HC (#)", "SME Billable HC (#)", "Support HC (#)"],
     "attr": ["Planned Attrition HC (#)", "Actual Attrition HC (#)", "Planned Attrition %", "Actual Attrition %", "Variance vs Planned"],
     "shr": [
         "OOO Shrink Hours (#)", "In-Office Shrink Hours (#)", "OOO Shrinkage %", "In-Office Shrinkage %",
@@ -292,6 +293,7 @@ class Ctx:
         self.channels = plan_channels(self.plan.get("channel"))
         self.closed = set(inputs.holidays) - set(inputs.open_holidays or ())
         self._settings_cache: dict[dt.date, dict] = {}
+        self._role_class: Callable[[Any], str] | None = None
         self._cal_cache: dict[dt.date, tuple[float, float] | None] = {}
         self._leave_cache: dict[tuple, LeaveYear] = {}
         self.today = TODAY()
@@ -1880,6 +1882,7 @@ class Supply:
     training: dict[dt.date, float] = field(default_factory=dict)
     actual_hc: dict[dt.date, float] = field(default_factory=dict)     # roster agents in production (past)
     tl_count: dict[dt.date, float] = field(default_factory=dict)
+    support_count: dict[dt.date, float] = field(default_factory=dict)  # trainers, QA, WFM... (RB11-3)
     sme: dict[dt.date, float] = field(default_factory=dict)
     leavers: dict[dt.date, float] = field(default_factory=dict)       # actual (roster)
     planned_leavers: dict[dt.date, float] = field(default_factory=dict)
@@ -1909,15 +1912,27 @@ def _role(row: dict) -> str:
     return str(pick(row, "role", "position", "job_role") or "agent").strip().lower()
 
 
+def role_class_of(ctx: Ctx, row: dict) -> str:
+    """agent | sme | team_leader | support, by whole words and the tenant's Role mapping
+    (calc.roles, RB11-3)."""
+    if ctx._role_class is None:
+        ctx._role_class = role_rules.classifier(ctx.settings(ctx.span.days[0]).get("role_mapping"))
+    return ctx._role_class(_role(row))
+
+
 def _fte_weight(ctx: Ctx, row: dict, emp_type: Any = None) -> float:
-    status = str(emp_type or pick(row, "ftpt_status", "emp_type", "ft_pt") or "").strip().lower()
     hours = to_float(pick(row, "ftpt_hours", "weekly_hours", "hours"))
     if hours is not None:
         # A typed 0 (a zero-hours contract, or someone not scheduled) is 0 FTE, not a
         # full-timer; a blank falls back to FT / PT below (review round 5).
         return min(max(hours, 0.0) / ctx.ft_hours, 1.5)
-    if status.startswith("p"):
-        return ctx.pt_hours / ctx.ft_hours
+    # The first value that reads as FT or PT, by whole words (RB11-4: "Permanent" or
+    # "Probation" started with "p" and halved the agent). Not recognised: full-time.
+    values = (emp_type,) if emp_type is not None else (pick(row, "ftpt_status"), pick(row, "ft_pt"), pick(row, "emp_type"))
+    for v in values:
+        c = role_rules.ftpt_class(v)
+        if c is not None:
+            return ctx.pt_hours / ctx.ft_hours if c == "pt" else 1.0
     return 1.0
 
 
@@ -2120,7 +2135,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
     today = ctx.today
     first, last = (days[0], days[-1]) if days else (None, None)
     surv = [survival[d] for d in days]
-    b_tl, b_sme, b_train, b_nest, b_nest_eff, b_hc0, b_act, b_prod, b_sda = (_DayBuckets(n) for _ in range(9))
+    b_tl, b_sme, b_train, b_nest, b_nest_eff, b_hc0, b_act, b_prod, b_sda, b_support = (_DayBuckets(n) for _ in range(10))
     today_r = bisect.bisect_right(days, today)          # i < today_r  <=>  d <= today
 
     def lo(x: dt.date | None) -> int:                   # i >= lo(x)  <=>  d >= x
@@ -2131,7 +2146,6 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
 
     groups: dict[tuple, int] = {}
     for row in roster:
-        role = _role(row)
         weight = _fte_weight(ctx, row)
         status = str(pick(row, "current_status", "work_status", "status") or "").strip().lower()
         term = to_date(pick(row, "terminate_date", "termination_date", "exit_date"))
@@ -2153,8 +2167,8 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
         if tr_s:
             _event(sup, "Actual New Hire HC (#)", tr_s, 1)
             _event(sup, HIRES_EVENT, tr_s, 1)
-        is_tl = any(k in role for k in ("team leader", "team lead", "tl", "manager", "supervisor"))
-        is_sme = "sme" in role
+        cls = role_class_of(ctx, row)
+        is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
         if inactive_status or not n:
             continue
@@ -2177,10 +2191,10 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
         # Agents with the same phase boundaries, weight and role give exactly the same days:
         # they are added once with their count (performance pass: a 1,000-agent roster is
         # mostly a few dozen such groups).
-        key = (start, stop, loa_a, loa_b, is_tl, is_sme, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
+        key = (start, stop, loa_a, loa_b, is_tl, is_sme, is_support, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
                flat_base, sda_a, sda_b)
         groups[key] = groups.get(key, 0) + 1
-    for (start, stop, loa_a, loa_b, is_tl, is_sme, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
+    for (start, stop, loa_a, loa_b, is_tl, is_sme, is_support, weight, tr_a, tr_b, ne_a, ne_b, ne_s, pr_a, prod_s,
          flat_base, sda_a, sda_b), count in groups.items():
         heads = float(count)          # agents in the group (TL count)
         wsum = weight * count         # their FTE
@@ -2190,6 +2204,10 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
             if is_tl:
                 b_tl.vals[i] += heads
                 b_tl.seen[i] = 1
+                continue
+            if is_support:                # trainers, QA, WFM...: counted, not production supply
+                b_support.vals[i] += heads
+                b_support.seen[i] = 1
                 continue
             if is_sme:
                 b_sme.vals[i] += wsum
@@ -2222,7 +2240,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
                 if loss:
                     b_sda.vals[i] += wsum * k * loss
                     b_sda.seen[i] = 1
-    for acc, bucket in ((b_tl, sup.tl_count), (b_sme, sup.sme), (b_train, sup.training), (b_nest, sup.nesting),
+    for acc, bucket in ((b_tl, sup.tl_count), (b_support, sup.support_count), (b_sme, sup.sme), (b_train, sup.training), (b_nest, sup.nesting),
                         (b_nest_eff, sup.nesting_eff), (b_hc0, sup.hc_no_attr), (b_act, sup.actual_hc),
                         (b_prod, sup.production), (b_sda, sup.sda_loss)):
         acc.into(bucket, days)
@@ -2327,7 +2345,6 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     else:
         # Reference loop (tenure bands need each cohort's own curve and leavers).
         for row in roster:
-            role = _role(row)
             weight = _fte_weight(ctx, row)
             status = str(pick(row, "current_status", "work_status", "status") or "").strip().lower()
             term = to_date(pick(row, "terminate_date", "termination_date", "exit_date"))
@@ -2351,8 +2368,8 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
             if tr_s:
                 _event(sup, "Actual New Hire HC (#)", tr_s, 1)
                 _event(sup, HIRES_EVENT, tr_s, 1)
-            is_tl = any(k in role for k in ("team leader", "team lead", "tl", "manager", "supervisor"))
-            is_sme = "sme" in role
+            cls = role_class_of(ctx, row)
+            is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
             inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
             base_k = None   # tenure: survival at the production start of an agent still ramping up
             if tenure:
@@ -2379,6 +2396,9 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                     continue
                 if is_tl:
                     add(sup.tl_count, d, 1)
+                    continue
+                if is_support:
+                    add(sup.support_count, d, 1)
                     continue
                 if is_sme:
                     add(sup.sme, d, weight)
@@ -2945,6 +2965,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Planned/Tactical HC (#)": planned_hc,
         "Actual Agent HC (#)": {p: actual_hc[p] if _is_past(p, grain, ctx.today) else None for p in ids},
         "SME Billable HC (#)": sme,
+        # Roster support roles (trainer, QA, WFM...): counted, never production supply (RB11-3).
+        "Support HC (#)": _mean(sup.support_count, ctx, ids, grain),
     }, ids)
 
     # ---- attrition ---------------------------------------------------------------

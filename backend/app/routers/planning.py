@@ -32,12 +32,13 @@ from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
 from ..calc.periods import forward_start, shortfall_stats
+from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, pick, to_date, to_float
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -885,7 +886,13 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
             _log_rows(db, pid, name, before, rows)
-        return {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
+        out = {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
+        if name == "emp":
+            keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                                       (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+            mapping = role_rules.clean_mapping(make_settings_resolver(db, keys)(dt.date.today()).get("role_mapping"))
+            out["warnings"] = roster_warnings(rows, mapping)
+        return out
     elif base in GRID_KEYS or base == "upper":
         # Calculated snapshots (other grains, calculation-only grids) are written by
         # /detail/compute only; a posted snapshot is never stored (RC-5).
@@ -893,6 +900,34 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}
+
+
+def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> list[str]:
+    """What the plan reads differently from what the roster may mean (RB11-3 / RB11-4): FT/PT
+    values it does not recognise (counted as full-time) and roles it counts as team leaders
+    or support (not production supply)."""
+    unknown: dict[str, int] = {}
+    classed: dict[tuple[str, str], int] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if to_float(pick(r, "ftpt_hours", "weekly_hours", "hours")) is None:
+            vals = [pick(r, k) for k in ("ftpt_status", "ft_pt", "emp_type")]
+            given = [str(v).strip() for v in vals if str(v or "").strip()]
+            if given and all(role_rules.ftpt_class(v) is None for v in given):
+                unknown[given[0][:40]] = unknown.get(given[0][:40], 0) + 1
+        role = str(pick(r, "role", "position", "job_role") or "").strip()
+        c = role_rules.role_class(role, mapping)
+        if c in (role_rules.TEAM_LEADER, role_rules.SUPPORT):
+            classed[(role[:40], c)] = classed.get((role[:40], c), 0) + 1
+    out = []
+    if unknown:
+        vals = ", ".join(f'"{k}" ({n})' for k, n in sorted(unknown.items())[:5])
+        out.append(f"FT/PT status not recognised, counted as full-time: {vals}. Use FT or PT, or fill the weekly hours.")
+    if classed:
+        vals = ", ".join(f'"{k}" ({role_rules.ROLE_CLASS_LABELS[c]}, {n})' for (k, c), n in sorted(classed.items())[:8])
+        out.append(f"Not counted as production supply: {vals}. Settings › Role mapping changes how a role is read.")
+    return out
 
 
 TABLE_NOUNS = {"emp": "roster", "bulk_files": "bulk upload list", "notes": "notes", "nh_classes": "new hire classes"}
@@ -971,7 +1006,7 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
 
 # Bumped when the engine's results change for the same inputs, so every stored snapshot is
 # recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r11"
+ENGINE_VERSION = "2026-12-r11b"
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make

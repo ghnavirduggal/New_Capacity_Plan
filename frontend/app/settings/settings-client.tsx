@@ -20,6 +20,7 @@ import { apiGet, apiPost } from "../../lib/api";
 import { localMondayIso } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { parseExcelFile } from "../../lib/excel";
+import { formatRoleMapping, parseRoleMapping } from "../../lib/roster-rules";
 
 type UploadState = {
   rows: Record<string, any>[];
@@ -134,6 +135,7 @@ type SettingsState = {
   maxLendPct: number;
   lockCriticalTeams: string[];
   crossSkillGroup: string;
+  roleMapping: string;
 };
 
 const EMPTY_UPLOADS: Record<UploadKey, UploadState> = {
@@ -222,7 +224,8 @@ const DEFAULT_SETTINGS: SettingsState = {
   crossSkillEfficiencyPct: 85,
   maxLendPct: 60,
   lockCriticalTeams: [],
-  crossSkillGroup: ""
+  crossSkillGroup: "",
+  roleMapping: ""
 };
 
 const FORECAST_TABS = [
@@ -749,7 +752,8 @@ export default function SettingsClient({
       ),
       maxLendPct: toPctInput(data.max_lend_pct, DEFAULT_SETTINGS.maxLendPct),
       lockCriticalTeams: toStringList(data.lock_critical_teams ?? DEFAULT_SETTINGS.lockCriticalTeams),
-      crossSkillGroup: typeof data.cross_skill_group === "string" ? data.cross_skill_group : ""
+      crossSkillGroup: typeof data.cross_skill_group === "string" ? data.cross_skill_group : "",
+      roleMapping: formatRoleMapping(data.role_mapping)
     });
   };
 
@@ -815,6 +819,7 @@ export default function SettingsClient({
       max_lend_pct: settings.maxLendPct / 100,
       lock_critical_teams: settings.lockCriticalTeams,
       cross_skill_group: settings.crossSkillGroup.trim() || null,
+      role_mapping: Object.keys(parseRoleMapping(settings.roleMapping).mapping).length ? parseRoleMapping(settings.roleMapping).mapping : null,
       ...supplyPayload(supply)
   });
   // The form as loaded (to save only changes), what this scope sets itself, and where each
@@ -1605,6 +1610,27 @@ export default function SettingsClient({
               value={settings.tlAgentRatio}
               onChange={(event) => setSettings({ ...settings, tlAgentRatio: Number(event.target.value) || 0 })}
             />
+          </div>
+          <div style={{ gridColumn: "1 / -1" }}>
+            <label className="label" htmlFor="role-mapping">Role mapping{sourceMarker("role_mapping")}</label>
+            <textarea
+              id="role-mapping"
+              className="input"
+              rows={4}
+              placeholder={"Case Manager = agent\nTeam Coach = team leader\nQuality Analyst = support"}
+              value={settings.roleMapping}
+              onChange={(event) => setSettings({ ...settings, roleMapping: event.target.value })}
+              aria-describedby="role-mapping-help"
+            />
+            <p id="role-mapping-help" className="forecast-muted">
+              How roster roles are counted, one per line: role = agent, SME, team leader or support. Roles not listed are read by
+              their words: team leader, team lead, TL or supervisor is a team leader; SME or subject matter expert is an SME;
+              trainer, QA, quality, HR, WFM, AVP, VP or director is support (counted as Support HC, not supply); anything else,
+              including a bare &quot;manager&quot;, is an agent.
+              {parseRoleMapping(settings.roleMapping).errors.length
+                ? ` Not read: ${parseRoleMapping(settings.roleMapping).errors.slice(0, 3).join(", ")} (write "role = class").`
+                : ""}
+            </p>
           </div>
           <div>
             <div className="label">Working days per week (voice/chat){sourceMarker("workdays_per_week")}</div>

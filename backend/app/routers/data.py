@@ -22,6 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from .. import domain, dq
 from ..access import access, access_for, visible_rows
 from ..api_route import GuardedRoute
+from ..calc import roles as role_rules
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
                            settings_scope_keys, settings_versions)
@@ -153,6 +154,8 @@ ALLOWED_SETTINGS = {
     # Data-quality thresholds (app.dq)
     "dq_outlier_z", "dq_outlier_pct", "dq_outlier_min_history", "dq_stale_days_actual", "dq_stale_days_forecast",
     "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back", "upload_date_order",
+    # Roster role names -> agent / sme / team_leader / support (calc.roles, RB11-3)
+    "role_mapping",
 }
 
 
@@ -186,6 +189,7 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     # Ranges of the values sent now (RC6-5); a value stored before these checks keeps
     # working (the engine clamps it) until someone changes it.
     problems += validate_general_settings({k: v for k, v in body.items() if v is not None})
+    problems += role_rules.validate_role_mapping(body.get("role_mapping"))
     grp = merged.get("cross_skill_group")
     if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
         problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
@@ -351,8 +355,12 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
     for p in plans[:200]:
         emp = load_table(db, int(p["id"]), "emp")
+        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
+                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        classify = role_rules.classifier(make_settings_resolver(db, keys)(today).get("role_mapping"))
         for row in emp if isinstance(emp, list) else []:
-            if not isinstance(row, dict) or any(k in str(pick(row, "role") or "").lower() for k in ("team lead", "manager")):
+            # Agents only, by the shared role rule (RB11-3: "manager" and "team lead" substrings).
+            if not isinstance(row, dict) or classify(pick(row, "role", "position", "job_role")) not in (role_rules.AGENT, role_rules.SME):
                 continue
             hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "training_start", "production_start"))
             end = to_date(pick(row, "terminate_date", "termination_date"))
