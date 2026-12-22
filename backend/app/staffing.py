@@ -164,20 +164,20 @@ def build_plan(request: PlanRequest) -> PlanResponse:
             covered.setdefault(d.date - timedelta(days=d.date.weekday()), set()).add(d.date.weekday())
         mean_wd = {wd: sum(v) / len(v) for wd, v in by_wd.items()}
 
-        # Only the first and last weeks can be cut off by the upload's range; a day missing inside
-        # the range (a holiday, an empty day) stays as uploaded (review on #107).
-        edges = {weekly[0].week_start, weekly[-1].week_start}
+        # Only open weekdays that fall BEFORE the first or AFTER the last uploaded date are cut off
+        # by the upload's range and filled; a day missing inside the range (a holiday, an empty
+        # day) stays as uploaded, also inside the first or last week (review on #107).
+        first_d, last_d = daily[0].date, daily[-1].date
 
         def scaled(w) -> float:
-            if w.week_start not in edges:
-                return w.scheduled_hours / s.hours_per_fte_week
-            missing = open_weekdays - covered.get(w.week_start, set())
-            return (w.scheduled_hours + sum(mean_wd[wd] for wd in missing)) / s.hours_per_fte_week
+            cut = [w.week_start + timedelta(days=i) for i in range(7)]
+            fill = [d.weekday() for d in cut if (d < first_d or d > last_d) and d.weekday() in open_weekdays]
+            return (w.scheduled_hours + sum(mean_wd[wd] for wd in fill)) / s.hours_per_fte_week
         required_fte = max(scaled(w) for w in weekly)
         if len(open_weekdays) < 7:
             notes.append(f"This forecast has rows on {len(open_weekdays)} weekday(s); the headline is the busiest week, "
                          "with no work assumed on the other days.")
-        if any(w.days_covered < len(open_weekdays) for w in (weekly[0], weekly[-1])):
+        if first_d.weekday() > min(open_weekdays) or last_d.weekday() < max(open_weekdays):
             notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
         required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week

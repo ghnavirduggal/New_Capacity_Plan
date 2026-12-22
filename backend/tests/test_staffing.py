@@ -143,8 +143,15 @@ def test_staffing_partial_edge_weeks_of_a_7_day_operation_are_scaled():
 
 
 def test_staffing_interior_gap_is_not_filled():
-    """Review on #107: a missing day inside the upload (a holiday) is not filled with an average."""
-    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=21, weekly_calls=7000))
-            if r.start.date() != date(2026, 1, 14)]          # the middle week's Wednesday is closed
+    """Review on #107: a missing day inside the upload (a holiday) is never filled with an
+    average, not even inside the first or last week. Two Monday-to-Sunday weeks, each with its
+    Tuesday closed: nothing is cut off by the range, so nothing is added back."""
+    week = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))
+    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+            if r.start.date() not in (date(2026, 1, 6), date(2026, 1, 13))]
     plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
-    assert plan.summary.required_fte == pytest.approx(max(w.required_fte for w in plan.weekly if w.days_covered == 7))
+    full = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=week)).summary.required_fte
+    assert [w.days_covered for w in plan.weekly] == [6, 6]
+    assert plan.summary.required_fte == pytest.approx(plan.weekly[0].scheduled_hours / 37.5)
+    assert plan.summary.required_fte < full * 0.95                # filling the Tuesdays would give the full week
+    assert not any("scaled up" in n for n in plan.notes)

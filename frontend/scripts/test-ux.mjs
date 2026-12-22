@@ -518,13 +518,11 @@ test("review on #107: one extra or out-of-grid column does not flip a US file to
 });
 
 
-test("review on #107 (2): the order that places most headers off the grid does not win on one", () => {
-  // A January day grid with headers 1/1 .. 1/12/2027: month-first places all 12 (Jan 1-12);
-  // day-first places only "1/1" (the others are Feb-Dec 1st, off the grid).
-  const periods = [];
-  for (let d = Date.UTC(2027, 0, 1); d < Date.UTC(2027, 1, 1); d += 86400000) periods.push(new Date(d).toISOString().slice(0, 10));
-  const rows = [{ metric: "Tactical Forecast", ...Object.fromEntries(periods.map((p) => [p, ""])) }];
-  const heads = Array.from({ length: 12 }, (_v, i) => `1/${i + 1}/2027`);
-  const res = applyCsv(rows, `Metric,${heads.join(",")}\nTactical Forecast,${heads.map((_h, i) => i + 1).join(",")}`, () => true);
-  heads.forEach((_h, i) => assert.equal(res.rows[0][periods[i]], String(i + 1), periods[i]));
+test("review on #107 (2): headers an order cannot place count against it", async () => {
+  const { detectDateOrder } = await import("../lib/bulk-edit.ts");
+  // A January 2027 week grid. Month-first places 1/4 .. 1/7 (one week) and drops 4/1, 11/1;
+  // day-first places 4/1, 11/1 (two weeks) and drops the four others. On distinct weeks alone
+  // day-first would win (2 vs 1); counting the dropped headers, month-first does (-1 vs -2).
+  const periods = new Set(["2027-01-04", "2027-01-11", "2027-01-18", "2027-01-25"]);
+  assert.equal(detectDateOrder(["1/4/2027", "1/5/2027", "1/6/2027", "1/7/2027", "4/1/2027", "11/1/2027"], periods), "md");
 });
