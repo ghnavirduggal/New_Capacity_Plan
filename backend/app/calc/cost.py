@@ -434,7 +434,7 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     temp_unit = []
     if any(rt[w].overtime_hourly for w in future):
         temp_unit.append(("overtime", ah(future[0]) * (rt[future[0]].overtime_hourly or 0.0)))
-    if ag_ok:
+    if ag_ok and agency_offered:
         temp_unit.append(("agency", ah(future[0]) * (rt[future[0]].agency_hourly or 0.0)))
     temp_unit.sort(key=lambda t: t[1])
     hire_fw = sum(hire_cov.values())
