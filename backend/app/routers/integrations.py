@@ -647,12 +647,24 @@ def test_message(request: Request, db: Db = Depends(get_db, scope="function")) -
     if not _test_limit(request).hit(str(db.user_id)):
         raise HTTPException(429, "A test message was already sent in the last minute. Wait a minute and try again.",
                             headers={"Retry-After": "60"})
+    # Only channels that can deliver, and each one that cannot is named (RC11-12: "it arrives
+    # within a minute" was promised when no e-mail server was set up and no webhook saved).
+    prefs = _prefs_out(db, request.app.state.settings)
+    skipped = []
+    if not prefs["email_configured"]:
+        skipped.append({"channel": "email", "reason": "No e-mail server is set up for this installation (SMTP_HOST / SMTP_FROM)."})
+    elif not prefs["email"]:
+        skipped.append({"channel": "email", "reason": "Your account has no e-mail address."})
+    if not prefs["teams_webhook_set"]:
+        skipped.append({"channel": "teams", "reason": "No Teams webhook is saved."})
+    if len(skipped) == 2:
+        return {"queued": 0, "skipped": skipped}
     minute = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M")
     n = notify.enqueue(db, "test", "*", "capacity.viewer", [db.user_id], "", "CAP-CONNECT test message",
                        "This is a test message. If you can read it, your notification settings work.",
                        f"{request.app.state.settings.app_base_url}/settings#settings-notifications",
                        f"test:{minute}")
-    return {"queued": n}
+    return {"queued": n, "skipped": skipped}
 
 
 def _test_limit(request: Request) -> FixedWindowLimiter:

@@ -369,7 +369,8 @@ def test_quiet_hours_and_digest(env):
     prefs(env, TADMIN, [])
 
 
-def test_alert_notifications_follow_row_level_security(env):
+def test_alert_notifications_follow_row_level_security(env, monkeypatch):
+    monkeypatch.setattr(notify, "ALERT_SUMMARY_OVER", 10_000)     # alert by alert (the summary: RC11-12 test)
     prefs(env, VIEWER, ["alert"])
     prefs(env, MORT_VIEWER, ["alert"])
     res = run_once(env.pool, env.settings)
@@ -394,6 +395,31 @@ def test_preferences_are_private_and_validated(env):
     getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
     r = env.c.post("/api/notifications/test", headers=VIEWER)
     assert r.json()["queued"] == 2
+
+
+def test_opting_in_with_many_open_alerts_sends_one_summary(env, monkeypatch):
+    """RC11-12: opting into alert e-mails queued one e-mail per open alert (159)."""
+    monkeypatch.setattr(notify, "ALERT_SUMMARY_OVER", 0)
+    prefs(env, TADMIN, ["alert"])
+    su(env, "UPDATE app.notification_prefs SET last_alert_scan_at = NULL")
+    notify.scan_alerts(env.pool, env.settings)
+    sent = [m for m in outbox(env, "int-tadmin") if m["event_type"] == "alert" and m["status"] != "skipped"]
+    assert len(sent) == 1 and sent[0]["subject"].endswith("open alerts in CAP-CONNECT"), [m["subject"] for m in sent]
+    assert any(m["status"] == "skipped" for m in outbox(env, "int-tadmin"))
+    su(env, "UPDATE app.notification_prefs SET last_alert_scan_at = NULL")
+    notify.scan_alerts(env.pool, env.settings)                    # the alerts in the summary are not sent again
+    assert len([m for m in outbox(env, "int-tadmin") if m["event_type"] == "alert" and m["status"] != "skipped"]) == 1
+    prefs(env, TADMIN, [])
+
+
+def test_test_message_names_channels_that_cannot_deliver(env, monkeypatch):
+    """RC11-12: "it arrives within a minute" with no e-mail server and no webhook."""
+    from app.routers import integrations as I
+    real = I._prefs_out
+    monkeypatch.setattr(I, "_prefs_out", lambda db, s: {**real(db, s), "email_configured": False, "teams_webhook_set": False})
+    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
+    r = env.c.post("/api/notifications/test", headers=VIEWER).json()
+    assert r["queued"] == 0 and {x["channel"] for x in r["skipped"]} == {"email", "teams"}
 
 
 def test_test_message_is_limited_to_one_a_minute(env):
