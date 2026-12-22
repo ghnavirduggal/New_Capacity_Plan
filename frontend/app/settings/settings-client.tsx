@@ -856,6 +856,12 @@ export default function SettingsClient({
       notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
       return;
     }
+    // A role-mapping line that cannot be read is never dropped or saved as "no mapping" (review on #122).
+    const roleErrors = parseRoleMapping(settings.roleMapping).errors;
+    if (roleErrors.length) {
+      notify("error", `Not saved: Role mapping ${roleErrors.slice(0, 3).join(", ")} cannot be read. Write "role = agent", "role = SME", "role = team leader" or "role = support".`);
+      return;
+    }
     for (const [label, model, patience, abandon] of [
       ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
       ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
