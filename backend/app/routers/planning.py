@@ -2279,12 +2279,15 @@ _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 
 def _weight_levels(rows: list[dict]) -> None:
     """In place: each row's FTE fields × the days its plan covers / the days any plan covers
-    in that period (rows without coverage are left as they are)."""
+    in that period (a period with any row of unknown coverage is left as it is)."""
     by: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
-        if r.get("covered"):
-            by[r["date"]].append(r)
+        by[r["date"]].append(r)
     for _period, rs in by.items():
+        if not all(r.get("covered") for r in rs):
+            # A period with a row of unknown coverage is left whole: weighting only some rows
+            # would mix weighted and unweighted levels (review on #126), as combine_plan_results does.
+            continue
         spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
         union = _union_days(spans)
         for r, (a, b) in zip(rs, spans):
@@ -2446,13 +2449,15 @@ def combine_plan_results(results: list[dict]) -> dict:
         all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
         for m in order:
             kind = _combine_kind(table, m)
+            flow = m in FLOW_METRICS
             if m == "Training" and all_billable_hours:
                 kind = "sum"   # hours, not a % (RB6-9)
+                flow = True    # hours in the period add up; not a level (review on #126)
             periods = sorted({k for lk in lookup for k, v in (lk.get(m) or {}).items() if k != "metric" and isinstance(v, (int, float))})
             row: dict[str, Any] = {"metric": m}
             for p in periods:
                 vals = [(i, lk[m].get(p)) for i, lk in enumerate(lookup) if m in lk and isinstance(lk[m].get(p), (int, float))]
-                if kind == "sum" and m not in FLOW_METRICS and covered:
+                if kind == "sum" and not flow and covered:
                     # A level across plans: each plan's average weighted by the days it covers,
                     # over the days any plan covers (RB11-6, decision). Plans covering the same
                     # days add up as before.

@@ -66,3 +66,21 @@ def test_portfolio_rows_are_weighted_so_period_sums_are_levels():
     _weight_levels(rows)
     assert sum(r["required_fte"] for r in rows) == pytest.approx(11.6)
     assert rows[0]["supply_fte"] == pytest.approx(8.0) and rows[1]["productive_fte"] == pytest.approx(1.6)
+
+
+def test_a_period_with_a_row_of_unknown_coverage_is_left_whole():
+    """Review on #126: weighting only the covered rows mixed weighted and unweighted levels."""
+    rows = [{"date": "2030-01-01", "required_fte": 10.0, "covered": ["2030-01-28", "2030-01-31"]},
+            {"date": "2030-01-01", "required_fte": 10.0}]
+    _weight_levels(rows)
+    assert [r["required_fte"] for r in rows] == [10.0, 10.0] and "level_weight" not in rows[0]
+
+
+def test_billable_training_hours_add_up_at_month_grain():
+    """Review on #126: training hours (a flow) went through the level path and were under-counted."""
+    def res(start, hours):
+        return {"meta": {"plan_type": "Billable Hours Based", "periods": ["2030-01-01"],
+                         "period_days": {"2030-01-01": [iso(start), "2030-01-31"]}},
+                "upper": [{"metric": "Training", "2030-01-01": hours}], "tables": {}}
+    both = combine_plan_results([res(A0, 100.0), res(B0, 40.0)])
+    assert _upper(both, "Training")["2030-01-01"] == pytest.approx(140.0)
