@@ -493,5 +493,9 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         a = first.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()      # transaction left open
         b = second.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()
         assert len(a) == 1 and len(b) == 1 and a[0]["id"] != b[0]["id"], (a, b)
+        second.rollback()
+        # Only the rows claimed are locked: the other two are free for another worker.
+        c = second.execute("SELECT id FROM app.worker_claim_outbox(5, 60)").fetchall()
+        assert len(c) == 2 and a[0]["id"] not in {r["id"] for r in c}, (a, c)
         first.rollback()
         second.rollback()

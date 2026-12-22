@@ -29,27 +29,32 @@ BEGIN
     SELECT DISTINCT o.tenant_id FROM app.notification_outbox o
      WHERE (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
        AND o.next_attempt_at <= now()
-  ), locked AS (
-    -- Each tenant's oldest due rows that no other worker holds: rows are locked BEFORE the
-    -- fair order and the limit are applied, so a second worker claiming at the same time takes
-    -- the next free rows instead of nothing (review on #124). Rows locked here but not picked
-    -- are released when the claim's transaction ends.
-    SELECT c.id, c.tenant_id, c.next_attempt_at
-      FROM tenants t CROSS JOIN LATERAL (
-        SELECT o.id, o.tenant_id, o.next_attempt_at FROM app.notification_outbox o
-         WHERE o.tenant_id = t.tenant_id
-           AND (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
-           AND o.next_attempt_at <= now()
-         ORDER BY o.next_attempt_at, o.id
-         LIMIT greatest(least(p_limit, 500), 1)
-           FOR UPDATE SKIP LOCKED) c
+  ), cand AS (
+    -- Fair order first, without locks: each tenant's oldest due row, then each tenant's second
+    -- oldest... (round robin), over a window a few times the limit.
+    SELECT r.id, row_number() OVER (ORDER BY r.turn, r.next_attempt_at, r.id) AS pos FROM (
+      SELECT c.id, c.next_attempt_at,
+             row_number() OVER (PARTITION BY c.tenant_id ORDER BY c.next_attempt_at, c.id) AS turn
+        FROM tenants t CROSS JOIN LATERAL (
+          SELECT o.id, o.tenant_id, o.next_attempt_at FROM app.notification_outbox o
+           WHERE o.tenant_id = t.tenant_id
+             AND (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
+             AND o.next_attempt_at <= now()
+           ORDER BY o.next_attempt_at, o.id
+           LIMIT greatest(least(p_limit, 500), 1) * 4) c) r
+     ORDER BY r.turn, r.next_attempt_at, r.id
+     LIMIT greatest(least(p_limit, 500), 1) * 4
   ), due AS (
-    -- Each tenant's oldest first, then each tenant's second oldest...: round robin.
-    SELECT r.id FROM (
-      SELECT l.id, l.next_attempt_at,
-             row_number() OVER (PARTITION BY l.tenant_id ORDER BY l.next_attempt_at, l.id) AS turn
-        FROM locked l) r
-     ORDER BY r.turn, r.next_attempt_at, r.id LIMIT greatest(least(p_limit, 500), 1)
+    -- Then lock in that order, skipping rows another worker holds, up to the limit: only the
+    -- rows claimed are locked, and a second worker claiming at the same time takes the next
+    -- free candidates instead of nothing (reviews on #124). The due test is repeated because a
+    -- row can be claimed and committed between the two steps.
+    SELECT o.id FROM app.notification_outbox o JOIN cand ON cand.id = o.id
+     WHERE (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
+       AND o.next_attempt_at <= now()
+     ORDER BY cand.pos
+     LIMIT greatest(least(p_limit, 500), 1)
+       FOR UPDATE OF o SKIP LOCKED
   ), claimed AS (
     UPDATE app.notification_outbox o SET status = 'sending', attempts = o.attempts + 1,
            next_attempt_at = now() + make_interval(secs => greatest(p_lease_seconds, 30))
