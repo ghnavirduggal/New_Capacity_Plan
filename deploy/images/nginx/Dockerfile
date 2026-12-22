@@ -3,7 +3,7 @@
 # current (RA8-5); a registry mirror can be given with --build-arg NGINX_IMAGE=... (or NGINX_IMAGE
 # in .env); empty means the pinned base.
 ARG NGINX_IMAGE=
-FROM nginx/nginx-unprivileged:1.30.9-alpine@sha256:4d4a6da0f8f556d28219a23cf9560936a6c340575989adb5446e56847bf74829 AS pinned
+FROM nginx/nginx-unprivileged:1.31.10-alpine@sha256:0b6e0a5899ea3f5f9cb08ffa346501ffce05bc2e7b88f45e1289386667eaaf97 AS pinned
 FROM ${NGINX_IMAGE:-pinned}
 USER root
 RUN apk upgrade --no-cache
