@@ -1051,7 +1051,10 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     # A week snapshot whose key still matches is current: opening the plan writes nothing and
     # does not run the plan of record a second time under a what-if (RC10-6).
     saved_meta = load_table(db, pid, "snapshot_meta") if key_before else None
-    current = isinstance(saved_meta, dict) and saved_meta.get("key") == key_before
+    saved_upper = load_table(db, pid, "upper") if key_before else None
+    # The same test as current_snapshot: a matching key AND a stored grid (review on #113).
+    current = (isinstance(saved_meta, dict) and saved_meta.get("key") == key_before
+               and isinstance(saved_upper, list) and bool(saved_upper))
     if payload.get("persist", True) and not current and _can_write_plan(db, pid):
         # The saved snapshot (workspace cards, history) is always the plan of record.
         record = _run(db, plan, grain, None, interval_date) if whatif else result
