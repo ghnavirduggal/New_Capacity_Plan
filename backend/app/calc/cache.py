@@ -30,6 +30,7 @@ and stalled every tenant's requests): one caller may have at most ``CALC_PER_CAL
 
 from __future__ import annotations
 
+import contextvars
 import dataclasses
 import hashlib
 import json
@@ -80,6 +81,22 @@ def _caller() -> str | None:
     return db.request_caller()
 
 
+# Analyses (Monte Carlo, Risk Band, hiring solver) run in their own lane of one calculation per
+# caller, so they never take the grid's share: a grain switch is not refused while one runs
+# (RC9-4: it waited ~13 s behind a 429).
+_analysis: contextvars.ContextVar[bool] = contextvars.ContextVar("calc_analysis", default=False)
+ANALYSIS_PER_CALLER = 1
+
+
+@contextmanager
+def analysis_lane() -> Iterator[None]:
+    token = _analysis.set(True)
+    try:
+        yield
+    finally:
+        _analysis.reset(token)
+
+
 @contextmanager
 def _admitted() -> Iterator[None]:
     """Count this calculation against its caller (none outside a request: worker, tests)."""
@@ -87,8 +104,11 @@ def _admitted() -> Iterator[None]:
     if who is None:
         yield
         return
+    limit = PER_CALLER
+    if _analysis.get():
+        who, limit = f"{who}|analysis", ANALYSIS_PER_CALLER
     with _lock:
-        if _active[who] >= PER_CALLER:
+        if _active[who] >= limit:
             stats["too_many"] += 1
             raise TooMany()
         _active[who] += 1

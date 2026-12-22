@@ -285,3 +285,21 @@ def test_staffing_extreme_inputs_are_422(path, body):
     c = _secured()
     r = c.post(path, json=body, headers=auth(make_token()))
     assert r.status_code == 422, (path, r.status_code, r.text[:200])
+
+
+def test_analysis_never_takes_the_grids_share(monkeypatch):
+    """RC9-4: with a Monte Carlo and a Risk Band running for one caller, the grid's calculation
+    was refused (429) and waited ~13 s. Analyses have their own lane of one."""
+    from app.calc import cache
+    monkeypatch.setattr(cache, "_caller", lambda: "alice")
+    running = cache._admitted()
+    with cache.analysis_lane():
+        running.__enter__()                               # an analysis holds its lane...
+    try:
+        with cache._admitted(), cache._admitted():        # ...and the grid's full share is still free
+            pass
+        with pytest.raises(cache.TooMany), cache.analysis_lane(), cache._admitted():
+            pass                                          # a second analysis waits its turn
+    finally:
+        running.__exit__(None, None, None)
+    assert not cache._active

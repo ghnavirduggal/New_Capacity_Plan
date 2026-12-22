@@ -71,3 +71,37 @@ def test_curve_helpers():
     assert planning._curve_limit(ms, vals, 10.5) == pytest.approx(1.1)
     assert planning._curve_limit(ms, vals, 4.0) == pytest.approx(0.4)
     assert planning._curve_limit(ms, vals, 12.0) == pytest.approx(1.2 * 12 / 11)
+
+
+def test_monte_carlo_p50_is_exactly_the_plan_and_recalculates_little(monkeypatch):
+    """RC9-4: a cold run made 15 full recalculations (2-11 s) and its P50 tile, a sample
+    quantile, was ~0.3 % off the plan. P50 is now the plan; at most 10 recalculations."""
+    inp = voice(20)
+    calls = []
+    real = planning.compute
+    monkeypatch.setattr(planning, "compute", lambda *a, **k: calls.append(k.get("whatif")) or real(*a, **k))
+    res = planning.plan_coverage(inp, 0.2, 2000, 1)
+    assert res["required_p50"] == res["required_peak_base"]
+    assert len(calls) <= 10, len(calls)
+
+
+def test_coverage_bisects_on_every_week_not_one_guess():
+    """RB9-1: the bisection followed the week that looked binding on straight lines. Two weeks
+    whose Erlang steps fall in different places: the headline matches a dense grid."""
+    def two_weeks(vols):
+        rows = [{"date": iso(W0 + dt.timedelta(weeks=k, days=d)), "interval": f"{h:02d}:{m:02d}", "volume": v,
+                 "aht_sec": 300, "_grain": "interval"}
+                for k, v in enumerate(vols) for d in range(5) for h in range(8, 18) for m in (0, 30)]
+        return inputs(plan("Volume Based", weeks=2, channel="Voice"), timeseries={"voice_forecast": rows})
+    inp = two_weeks([20, 22])
+    base = compute(inp, "week")
+    req = {k: v for k, v in row(base, "upper", M).items() if k != "metric"}
+    sup = {w: v * 1.12 for w, v in req.items()}                     # 12 % above each week's need
+    weeks = list(req)
+    curve = planning.requirement_curve(inp, req, 0.15, weeks)
+    curve = planning.refine_curve(inp, req, sup, curve, weeks, cv=0.15)
+    got = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, curve)["coverage_prob"]
+    dense = [(m, {k: v for k, v in row(compute(inp, "week", whatif={"vol_delta": (m - 1) * 100}), "upper", M).items()
+                  if k != "metric"}) for m in [1 + i * 0.01 for i in range(-20, 41)]]
+    want = planning.coverage_simulation(req, sup, 0.15, 4000, 1, W0, dense)["coverage_prob"]
+    assert got == pytest.approx(want, abs=0.03)

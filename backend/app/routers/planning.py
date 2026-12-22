@@ -29,7 +29,7 @@ from .. import notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
-from ..calc.cache import Busy, TooMany, cached_compute as compute, fingerprint as cache_fingerprint
+from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
 from ..calc.periods import forward_start, shortfall_stats
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
@@ -1298,6 +1298,11 @@ def _cv(db: Db, payload: dict) -> tuple[float, str]:
 
 @router.post("/api/planning/plan/risk-band")
 def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    with analysis_lane():                      # never takes the grid's calculation share (RC9-4)
+        return _risk_band(payload, db)
+
+
+def _risk_band(payload: dict, db: Db) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
     cv, src = _cv(db, payload)
@@ -1352,7 +1357,9 @@ def demand_multiplier(prob: float, cv: float) -> float:
 # itself at P50): Erlang requirements grow less than in proportion to volume and in whole
 # agents, so scaling the requirement linearly overstated P90 and understated coverage for
 # small queues (RB8-2: 0.80 against 0.95).
-CURVE_PROBS = (0.001, 0.01, 0.05, 0.10, 0.25, 0.75, 0.90, 0.95, 0.99, 0.999)
+# Demand levels the plan is recalculated at (RC9-4: 10 levels made a cold run 2-11 s). The tiles'
+# own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
+CURVE_PROBS = (0.10, 0.90, 0.95, 0.999)
 
 
 def _curve_value(ms: list[float], vals: list[float], m: float) -> float:
@@ -1412,7 +1419,10 @@ def coverage_simulation(req: dict[str, float], sup: dict[str, float], cv: float,
     all_limit = min(limit.values())
     cover_all = bisect.bisect_right(mults, all_limit + 1e-12) / draws
     short_weeks = sum(1 - covered_w[w] for w in weeks)
-    q = lambda p: mults[min(int(p * draws), draws - 1)]  # noqa: E731
+    # The tiles' percentiles are the demand model's exact ones, as in the Risk Band, so P50 is the
+    # plan itself (RC9-4: the sample quantile of 2,000 draws was ~0.3 % off). The draws give the
+    # probabilities and the mean.
+    q = lambda p: demand_multiplier(p, cv)  # noqa: E731
     peak = max(weeks, key=lambda w: (req[w], req[w] - supply[w]))   # the week with the highest requirement
     # Peak at a percentile: the highest week at that demand level, which need not be the plan's
     # peak week (Erlang steps one week up first; RB9-2). The Risk Band's peak works the same way.
@@ -1444,7 +1454,8 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
     cv, src = _cv(db, payload)
-    return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
+    with analysis_lane():
+        return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
 
 
 def requirement_curve(inputs: Any, req: dict[str, float], cv: float, weeks: list[str]) -> list | None:
@@ -1473,27 +1484,40 @@ def _curve_lines(req: dict[str, float], curve: list, weeks: list[str]) -> tuple[
 
 
 def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
-                 steps: int = 4) -> list:
-    """An Erlang requirement rises in whole-agent steps; between two curve points the step
-    can sit anywhere. Locate it for the week that limits coverage with a few more
-    recalculations (bisection), so P(every week covered) is not read off a straight line."""
-    ms, line = _curve_lines(req, curve, weeks)
-    limits = {w: _curve_limit(ms, line[w], sup.get(w, 0.0)) for w in weeks}
-    w = min(weeks, key=lambda k: limits[k])
-    s = sup.get(w, 0.0)
-    j = next((i for i, v in enumerate(line[w]) if v > s), None)
-    if not j:
-        return curve
-    lo, hi = ms[j - 1], ms[j]
+                 steps: int = 4, cv: float | None = None) -> list:
+    """An Erlang requirement rises in whole-agent steps; between two curve points the step can
+    sit anywhere. Locate the demand level where the FIRST week runs short with a few more
+    recalculations: bisection on "any week short", across all weeks (RB9-1: bisecting only the
+    week that looked binding on straight lines overstated P(every week covered))."""
+    def short(r: dict[str, float]) -> bool:
+        return any(float(r.get(w, 0.0)) > sup.get(w, 0.0) + 1e-9 for w in weeks)
+
+    def at(m: float) -> dict[str, float]:
+        return _series(compute(inputs, "week", whatif={"vol_delta": (m - 1) * 100})["upper"], REQ_METRICS)
+
     out = list(curve)
+    pts = sorted([(1.0, req), *curve], key=lambda t: t[0])
+    bad = [m for m, r in pts if short(r)]
+    if not bad:
+        return out                                   # covered up to the far tail
+    hi = min(bad)
+    ok = [m for m, r in pts if m < hi and not short(r)]
+    if ok:
+        lo = max(ok)
+    else:
+        lo = demand_multiplier(0.001, cv) if cv else hi / 2
+        r_lo = at(lo)
+        out.append((lo, r_lo))
+        if short(r_lo):
+            return out                               # short even at the 0.1 % demand level
     for _ in range(steps):
         mid = (lo + hi) / 2
-        r = _series(compute(inputs, "week", whatif={"vol_delta": (mid - 1) * 100})["upper"], REQ_METRICS)
+        r = at(mid)
         out.append((mid, r))
-        if float(r.get(w, 0.0)) <= s:
-            lo = mid
-        else:
+        if short(r):
             hi = mid
+        else:
+            lo = mid
     return out
 
 
@@ -1509,7 +1533,7 @@ def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
     live = [w for w in req if dt.date.fromisoformat(w) >= this_w]
     curve = requirement_curve(inputs, req, cv, live) if live else None
     if curve:
-        curve = refine_curve(inputs, req, sup, curve, live)
+        curve = refine_curve(inputs, req, sup, curve, live, cv=cv)
     sim = coverage_simulation(req, sup, cv, draws, seed, this_w, curve)
     if sim is None:
         return {"status": "no_data", "reason": "No requirement in the current or future weeks of this plan."}
@@ -1518,6 +1542,11 @@ def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
 
 @router.post("/api/planning/plan/hiring-plan")
 def hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    with analysis_lane():                      # never takes the grid's calculation share (RC9-4)
+        return _hiring_plan(payload, db)
+
+
+def _hiring_plan(payload: dict, db: Db) -> dict:
     """Constraint-aware hiring solver: schedule classes so that graduates reach
     production by each week with a shortfall, after training + nesting lead time,
     within the site's hiring limits (Settings › Hiring limits). Read-only: it never
