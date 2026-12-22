@@ -298,7 +298,7 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
         if feed["auth_type"] != "none":
             if not feed["credentials_enc"]:
                 raise FetchError("Credentials are not set.")
-            creds = json.loads(vault_from(settings).decrypt(feed["credentials_enc"], CRED_PURPOSE, tenant_id))
+            creds = json.loads(vault_from(settings).decrypt(feed["credentials_enc"], CRED_PURPOSE, tenant_id))  # guard: not request data
         _code, data = http_request(feed_url(feed, settings, tenant_id), settings, headers=auth_headers(feed["auth_type"], creds))
         rows = apply_mapping(parse_table(data, feed["format"]), feed["mapping"] if isinstance(feed["mapping"], dict) else {})
         status, summary, errs, warns = execute_load(pool, principal, "pull", feed["kind"], _scope_of(feed), rows,

@@ -74,7 +74,7 @@ def parse_bands(value: Any) -> list[Band]:
     """
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = json.loads(value)  # guard: not request data
         except ValueError:
             return []
     if not isinstance(value, list):
