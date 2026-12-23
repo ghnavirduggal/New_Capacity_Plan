@@ -704,6 +704,47 @@ def auto_dates(row: dict, nesting_default: float | None = None) -> dict:
     return row
 
 
+def follows_settings(row: dict, nesting: float | None) -> bool:
+    """True when a class's nesting dates are the ones Settings gives (blank, or equal to them):
+    such a class keeps ``nesting_from_settings``. A different nesting end or production start
+    was typed, and wins from then on."""
+    cd = class_dates({**row, "nesting_from_settings": True}, nesting or 0.0)
+    if not cd:
+        return False
+    ne_e, prod = cd[3], cd[4]
+    return (str(row.get("nesting_end") or "") in ("", ne_e.isoformat() if ne_e else "")
+            and str(row.get("production_start") or "") in ("", prod.isoformat()))
+
+
+def mark_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float | None]]) -> list:
+    """Rows saved as they are (the plan table API): a class keeps ``nesting_from_settings``
+    only while its dates still match Settings; one whose dates were changed loses it."""
+    resolve = None
+    out = []
+    for c in rows:
+        if isinstance(c, dict) and _truthy(c.get("nesting_from_settings")):
+            resolve = resolve or nesting_for()
+            if to_float(c.get("nesting_weeks"), None) is not None or not follows_settings(c, resolve(c)):
+                c = {k: v for k, v in c.items() if k != "nesting_from_settings"}
+        out.append(c)
+    return out
+
+
+def current_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float | None]]) -> list:
+    """Classes as shown: one whose nesting dates came from Settings (``nesting_from_settings``)
+    gets them worked out again from today's Settings value, as the engine does, so the Hiring
+    Cadence, Governance and New Hire pages agree with the plan after a Settings change.
+    ``nesting_for`` is a factory, so Settings are only read when a marked class exists."""
+    resolve = None
+    out = []
+    for c in rows:
+        if isinstance(c, dict) and _truthy(c.get("nesting_from_settings")) and to_float(c.get("nesting_weeks"), None) is None:
+            resolve = resolve or nesting_for()
+            c = auto_dates(dict(c), resolve(c))
+        out.append(c)
+    return out
+
+
 def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
                        nesting_for: Callable[[dict], float | None] | None = None) -> list[dict]:
     """Uploaded or typed classes, cleaned. ``nesting_for(row)`` gives the Settings nesting
@@ -740,7 +781,8 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
             nest_default = nesting_for(rec)
             # Dates worked out from Settings (none typed, or saved before with the marker) are
             # worked out again whenever the class is read, so a Settings change reaches them.
-            if _truthy(row.get("nesting_from_settings")) or not (rec["nesting_end"] or rec["production_start"]):
+            if not (rec["nesting_end"] or rec["production_start"]) or (
+                    _truthy(row.get("nesting_from_settings")) and follows_settings(rec, nest_default)):
                 rec["nesting_from_settings"] = True
         out.append(auto_dates(rec, nest_default))
     return out
