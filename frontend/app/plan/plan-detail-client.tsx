@@ -1919,9 +1919,20 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   conflictAskRef.current = conflictAsk;
   useEffect(() => () => conflictAskRef.current?.answer(false), []);
   const resolveRosterConflict = useCallback(async (message: string) => {
-    // A second conflict while the dialog is open settles the first as "keep mine" (review on #125).
-    const reload = await new Promise<boolean>((answer) => setConflictAsk((prev) => { prev?.answer(false); return { message, answer }; }));
-    setConflictAsk(null);
+    // A second conflict while the dialog is open settles the first as "keep mine"; each call
+    // clears the dialog only if it still shows its own question (reviews on #125). The settle
+    // happens outside the state updater, and an answer counts once.
+    const prev = conflictAskRef.current;
+    let ask: { message: string; answer: (yes: boolean) => void } | null = null;
+    const reload = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      ask = { message, answer: (yes: boolean) => { if (!settled) { settled = true; resolve(yes); } } };
+      conflictAskRef.current = ask;
+      prev?.answer(false);
+      setConflictAsk(ask);
+    });
+    setConflictAsk((cur) => (cur === ask ? null : cur));
+    if (conflictAskRef.current === ask) conflictAskRef.current = null;
     if (!reload || !planId) {
       notify("warning", "Roster not saved: it was changed by someone else. Reload the plan to see their changes.");
       return;

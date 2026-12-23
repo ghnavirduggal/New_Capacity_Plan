@@ -715,6 +715,7 @@ test("review on #125: baselines follow write rights; what-if stays personal; a r
     const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
     assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);
   }
-  assert.match(src, /setConflictAsk\(\(prev\) => \{ prev\?\.answer\(false\); return \{ message, answer \}; \}\)/);
+  assert.match(src, /setConflictAsk\(\(cur\) => \(cur === ask \? null : cur\)\)/);     // clears only its own question
+  assert.match(src, /if \(!settled\) \{ settled = true; resolve\(yes\); \}/);
   assert.match(src, /useEffect\(\(\) => \(\) => conflictAskRef\.current\?\.answer\(false\), \[\]\)/);
 });
