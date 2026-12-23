@@ -53,7 +53,7 @@ def clean_scope(kind: str, scope: Any) -> dict:
     out = {k: text(s.get(k) or s.get(alt)) for k, alt in (("business_area", "ba"), ("sub_business_area", "sba"),
                                                          ("channel", "lob"), ("site", "site"))}
     if out["channel"]:
-        out["channel"] = canon_channel(out["channel"]) or out["channel"]
+        out["channel"] = canon_channel(out["channel"])
     fk = KINDS[kind]
     if fk.scope == "hier" and not (out["business_area"] and out["sub_business_area"] and out["channel"]):
         raise HTTPException(422, "scope needs business_area, sub_business_area and channel for this kind")
@@ -74,8 +74,6 @@ def target_ba(kind: str, scope: dict) -> str | None:
     """Business area a load writes to, or None for organisation-wide data."""
     fk = KINDS[kind]
     if fk.scope == "org":
-        return None
-    if fk.scope == "ba_optional" and not scope.get("business_area"):
         return None
     return scope.get("business_area") or None
 
@@ -136,10 +134,10 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
         res = data.save_attrition({"scope": hier if scope.get("business_area") else None, "rows": rows, "mode": mode}, db, None)
         loaded = res["count"]
     elif kind == "shrinkage":
-        res = data.save_shrinkage({"rows": rows}, db, None)
+        res = data.save_shrinkage({"rows": rows, "mode": mode}, db, None)
         loaded = res["count"]
     elif kind == "headcount":
-        res = data.save_headcount({"rows": rows}, db, None)
+        res = data.save_headcount({"rows": rows, "mode": mode}, db, None)
         loaded = res["saved"]["rows"]
     elif kind == "roster":
         res = data.save_roster({"wide": rows}, db, None)

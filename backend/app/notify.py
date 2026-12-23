@@ -77,9 +77,7 @@ def merged_prefs(stored: Any) -> dict:
 
 def _hhmm(v: Any) -> str | None:
     s = str(v or "")
-    if len(s) == 5 and s[2] == ":" and s[:2].isdigit() and s[3:].isdigit() and int(s[:2]) < 24 and int(s[3:]) < 60:
-        return s
-    return None
+    return s if re.fullmatch(r"([01][0-9]|2[0-3]):[0-5][0-9]", s) else None
 
 
 def _zone(name: Any) -> ZoneInfo | None:
@@ -190,14 +188,18 @@ class DeliveryError(Exception):
     pass
 
 
+class NotSetUp(DeliveryError):
+    """The channel is not set up (server or person): the message is skipped, not retried."""
+
+
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
 
 
 def send_email(settings, to: str, subject: str, body: str, link: str) -> None:
     if not settings.smtp_host or not settings.smtp_from:
-        raise DeliveryError("e-mail is not configured (SMTP_HOST / SMTP_FROM)")
+        raise NotSetUp("e-mail is not configured (SMTP_HOST / SMTP_FROM)")
     if not to or "@" not in to:
-        raise DeliveryError("recipient has no e-mail address")
+        raise NotSetUp("recipient has no e-mail address")
     if _CONTROL.search(to):
         raise DeliveryError("recipient e-mail address is not valid")
     msg = EmailMessage()
@@ -255,14 +257,12 @@ def send_teams(settings, url: str, subject: str, body: str, link: str) -> None:
     from .feeds import FetchError, http_request
 
     try:
-        status, _ = http_request(url, settings, method="POST", headers={"Content-Type": "application/json"},
-                                 body=json.dumps(teams_payload(subject, body, link)).encode(),
-                                 allowed_hosts=settings.teams_allowed_hosts, max_bytes=64 * 1024,
-                                 total_seconds=min(20.0, getattr(settings, "feeds_total_seconds", 20.0)))
+        http_request(url, settings, method="POST", headers={"Content-Type": "application/json"},
+                     body=json.dumps(teams_payload(subject, body, link)).encode(),
+                     allowed_hosts=settings.teams_allowed_hosts, max_bytes=64 * 1024,
+                     total_seconds=min(20.0, getattr(settings, "feeds_total_seconds", 20.0)))
     except FetchError as exc:
         raise DeliveryError(f"Teams: {exc}") from None
-    if status >= 300:
-        raise DeliveryError(f"Teams: HTTP {status}")
 
 
 def deliver_pending(pool, settings, now: dt.datetime | None = None, limit: int = 100) -> dict[str, int]:
@@ -279,39 +279,36 @@ def deliver_pending(pool, settings, now: dt.datetime | None = None, limit: int =
             status, nxt = "pending", hold
             counts["deferred"] += 1
         else:
+            skip = False
             try:
                 if m["channel"] == "email":
                     send_email(settings, m["email"], m["subject"], m["body"], m["link"])
                 else:
                     if not m["teams_webhook_enc"]:
-                        raise DeliveryError("no Teams webhook set in your notification settings")
+                        raise NotSetUp("no Teams webhook set in your notification settings")
                     try:
                         url = vault.decrypt(m["teams_webhook_enc"], TEAMS_PURPOSE, str(m["tenant_id"]))
                     except SecretsUnavailable as exc:
                         raise DeliveryError(f"Teams webhook unavailable: {exc}") from None
                     send_teams(settings, url, m["subject"], m["body"], m["link"])
-                counts["sent"] += 1
             except DeliveryError as exc:
-                err = str(exc)
-                if "not configured" in err or "no Teams webhook" in err or "no e-mail address" in err:
-                    status = "skipped"
-                    counts["skipped"] += 1
-                elif m["attempts"] >= MAX_ATTEMPTS:
-                    status = "failed"
-                    counts["failed"] += 1
-                else:
-                    status, nxt = "pending", now + dt.timedelta(minutes=2 ** m["attempts"])
-                    counts["retry"] += 1
-                log.info("message %s %s: %s", m["id"], status, err)
+                err, skip = str(exc), isinstance(exc, NotSetUp)
             except Exception as exc:  # noqa: BLE001 - one bad message must not stop the batch (RA5-4)
                 log.exception("message %s: unexpected error", m["id"])
                 err = f"internal error: {type(exc).__name__}"
-                if m["attempts"] >= MAX_ATTEMPTS:
-                    status = "failed"
-                    counts["failed"] += 1
-                else:
-                    status, nxt = "pending", now + dt.timedelta(minutes=2 ** m["attempts"])
-                    counts["retry"] += 1
+            if err is None:
+                counts["sent"] += 1
+            elif skip:
+                status = "skipped"
+                counts["skipped"] += 1
+            elif m["attempts"] >= MAX_ATTEMPTS:
+                status = "failed"
+                counts["failed"] += 1
+            else:
+                status, nxt = "pending", now + dt.timedelta(minutes=2 ** m["attempts"])
+                counts["retry"] += 1
+            if err is not None:
+                log.info("message %s %s: %s", m["id"], status, err)
         with pool.connection() as conn:
             conn.execute("SELECT app.worker_finish_outbox(%s, %s, %s, %s)", (m["id"], status, err, nxt))
     return counts

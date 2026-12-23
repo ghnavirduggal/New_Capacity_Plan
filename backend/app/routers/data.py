@@ -45,7 +45,7 @@ from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
 from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, row_in_scope, same_name
-from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
+from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -570,11 +570,18 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     # One spelling for the columns read by name (RA11-4: "Business area" made every row untagged).
     rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_HEADERS)
-    _refuse_empty_replace(db, "headcount", "global", rows, payload)
+    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
+    combined = rows
+    if mode == "append":
+        with heavy_read():      # the whole file, decoded in the fair read lane (RA12-6)
+            combined = domain.merge_headcount(ds_get(db, "headcount", "global"), rows)
+    if len(combined) > MAX_ROWS:
+        raise HTTPException(413, f"The headcount file would have too many rows (max {MAX_ROWS:,}).")
+    _refuse_empty_replace(db, "headcount", "global", combined, payload)
     if rows:
-        dq.start(db, "headcount", "global", rows).finish(rows)
-    ds_put(db, "headcount", "global", rows)
-    ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
+        dq.start(db, "headcount", "global", rows).finish(rows, combined)
+    ds_put(db, "headcount", "global", combined)
+    ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(combined))
     db.activity("uploaded headcount", "headcount", payload={"rows": len(rows), "scope": "global"})
     return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}, "data_quality": db.dq_last}
 
@@ -767,13 +774,16 @@ def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     raw = as_rows(payload.get("rows"), 50000)
     # The Weekly table sends every row back: older rows naming no business area pass unchanged
     # (RC12-4); new or edited ones need theirs.
-    gate = dq.start(db, "shrinkage_weekly", "global", raw, kept=ds_get(db, "shrinkage_weekly", "global")) if raw else None
+    stored = ds_get(db, "shrinkage_weekly", "global")
+    gate = dq.start(db, "shrinkage_weekly", "global", raw, kept=stored) if raw else None
     rows = domain.normalize_shrink_weekly(raw)
-    _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
-    quality = gate.finish(rows) if gate else None
-    ds_put(db, "shrinkage_weekly", "global", rows)
+    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
+    combined = domain.replace_shrink_weeks(stored, rows) if mode == "append" else rows
+    _refuse_empty_replace(db, "shrinkage_weekly", "global", combined, payload)
+    quality = gate.finish(rows, combined) if gate else None
+    ds_put(db, "shrinkage_weekly", "global", combined)
     db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows), "scope": "global"})
-    return {"status": "saved", "rows": rows, "count": len(rows), "data_quality": quality}
+    return {"status": "saved", "rows": combined, "count": len(rows), "data_quality": quality}
 
 
 @router.get("/api/forecast/shrinkage/template")
@@ -806,9 +816,7 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     else:
         # Replace only the weeks/scopes this upload covers (same channel), so a
         # Voice upload never removes Back Office shrinkage and vice versa.
-        new_keys = {domain.shrink_key(r) for r in new_rows}
-        combined = [r for r in domain.normalize_shrink_weekly(existing) if domain.shrink_key(r) not in new_keys] + new_rows
-        combined.sort(key=domain.shrink_key)
+        combined = domain.replace_shrink_weeks(existing, new_rows)
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")

@@ -49,7 +49,7 @@ from fastapi import HTTPException
 
 from .calc.util import duration_seconds, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
-from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows
+from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows, sql_name
 
 DEFAULTS = {
     "dq_outlier_z": 3.5,
@@ -63,7 +63,6 @@ DEFAULTS = {
 }
 MAX_DETAILS = 50
 
-DATE_ALIASES = ("date", "day", "week", "week_start", "month", "start_date", "start_week", "monday")
 INTERVAL_ALIASES = ("interval", "time", "interval start", "interval_start")
 
 
@@ -210,7 +209,6 @@ def _col(row: dict, aliases: tuple[str, ...]) -> tuple[str | None, Any]:
 def _safe(v: Any, limit: int = 12) -> str:
     """A short, sanitised snippet of a cell or column name for messages: only
     letters, digits and simple punctuation, at most `limit` characters."""
-    import re
     t = re.sub(r"[^A-Za-z0-9 .,:/_%+()#-]", "?", str(v))
     t = re.sub(r"\s+", " ", t).strip()
     return t if len(t) <= limit else t[:limit] + "…"
@@ -225,13 +223,11 @@ def _blank(v: Any) -> bool:
     return v is None or (isinstance(v, str) and not v.strip())
 
 
-def _issue(check: str, severity: str, message: str, details: list[str] | None = None, rows: list[int] | None = None) -> dict:
+def _issue(check: str, severity: str, message: str, details: list[str] | None = None) -> dict:
     out: dict[str, Any] = {"check": check, "severity": severity, "message": message}
     if details:
         out["details"] = details[:MAX_DETAILS]
         out["count"] = len(details)
-    if rows:
-        out["rows"] = rows[:MAX_DETAILS]
     return out
 
 
@@ -286,20 +282,14 @@ def _clock_change(keys: list[tuple], all_keys: list[tuple] | None = None) -> str
         return None
     if len({tuple(k[2:]) for k in keys}) != 1:
         return None                         # one site / team only: others' repeats are real (review on #123)
-    mins = []
-    for k in keys:
-        if len(k) < 2 or ":" not in str(k[1]):
-            return None
-        h, m = str(k[1]).split(":", 1)
-        try:
-            mins.append(int(h) * 60 + int(m[:2]))
-        except ValueError:
-            return None
-    mins.sort()
+    times = [_minutes(k[1]) if len(k) > 1 else None for k in keys]
+    mins = sorted(m for m in times if m is not None)
+    if len(mins) < len(times):
+        return None
     # The step is the file's own spacing that day (RC12-10: one repeated 01:15 in a 15-min file
     # read as "01:15-02:14", an hour that does not exist; one repeated slot of a 30-min file was
     # taken for the whole hour). An hourly file's one repeated 01:00 is the hour.
-    spacing = _day_spacing(all_keys or [], keys[0][0], tuple(keys[0][2:])) if all_keys else None
+    spacing = _day_spacing(all_keys or [], keys[0][0], tuple(keys[0][2:]))
     step = spacing or ((mins[1] - mins[0]) if len(mins) > 1 else 60)
     if step <= 0 or 60 % step or len(mins) * step != 60 or mins[0] % 60 \
             or any(b - a != step for a, b in zip(mins, mins[1:])):
@@ -433,7 +423,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
     # Only volume & AHT uploads add the repeated hour together (domain.sum_repeated_intervals); in
     # any other dataset a repeated row stays a duplicate (review on #123).
-    clock = _clock_change(dup_keys, list(seen)) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
+    clock = _clock_change(dup_keys, list(seen)) if dups and spec.sums_repeats else None
     if clock:
         # The autumn clock change: a file in local time lists the repeated hour twice (RB11-2:
         # the whole upload, or every run of a rolling feed, was refused). Decision: the two copies
@@ -446,7 +436,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("duplicates", spec.dup_severity, f"{len(dups)} duplicate row(s): {dups[0]}.{note}", dups))
     if out_of_range:
         issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}"
-                             " (Settings › Data quality › Reject dates more than N years ahead / back).", out_of_range))
+                             " (Settings › Data-quality checks › Reject dates more than (years) ahead).", out_of_range))
     return issues
 
 
@@ -481,8 +471,7 @@ def _series(rows: list[dict], date_field: str, value: str, grain: str) -> dict[d
     return dict(out)
 
 
-def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None,
-                 raw: list[dict] | None = None) -> list[dict]:
+def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
     """Warnings on the normalised rows (new = this load, combined = dataset after it)."""
     today = today or dt.date.today()
     issues: list[dict] = []
@@ -536,7 +525,7 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
     # outliers vs history
     if spec.outlier_field:
         field_ = spec.outlier_field
-        series = _series(combined, date_field, field_, grain) or {}
+        series = _series(combined, date_field, field_, grain)
         if field_ == "volume" and not series:
             series = _series(combined, date_field, "items", grain)
         new_periods = set(periods)
@@ -665,9 +654,7 @@ def raw_business_area_check(kind: str, scope_key: str, rows: list[dict]) -> dict
     files), so the preview and the save agree and row numbers are the user's file rows (review
     RC12-4: only the derived weekly rows were checked, after a preview that looked clean).
     A result to show (``status`` "blocked") or None."""
-    from types import SimpleNamespace
-
-    issues = business_area_issues(SimpleNamespace(ba_fields=BA_FIELDS[kind]), scope_key, rows)  # type: ignore[arg-type]
+    issues = business_area_issues(Spec(label="", ba_fields=BA_FIELDS[kind]), scope_key, rows)
     if not issues:
         return None
     return {"kind": kind, "scope_key": scope_key, "status": "blocked", "issues": issues,
@@ -742,7 +729,7 @@ class Gate:
 
     def finish(self, new: list[dict], combined: list[dict] | None = None) -> dict:
         combined = new if combined is None else combined
-        self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today, self.raw)
+        self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today)
         _tag_details(self.spec, self.scope_key, self.raw, self.issues)
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
@@ -776,7 +763,7 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
         issues.append(_issue("date_order", "warning",
                              "Every date in this file could be day/month or month/day; read as "
                              + ("month/day" if dates["order"] == "mdy" else "day/month")
-                             + " (Settings › Data quality › Date order of uploads)."))
+                             + " (Settings › Data-quality checks › Date order of uploads)."))
     if two_way:
         issues.append(_issue("number_format", "error",
                              f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
@@ -852,9 +839,9 @@ def _latest_plan_end(db: Db, scope_key: str) -> dt.date | None:
     """The last week of the current plans an upload for this scope can feed: the scope's business
     area (the first part of a hierarchy key), or every plan for an organisation-wide upload.
     Only plans the caller can read (RLS)."""
-    ba = scope_key.split("|", 1)[0] if "|" in scope_key and not is_org_wide_key(scope_key) else None
+    ba = None if is_org_wide_key(scope_key) else name_key(scope_key.split("|", 1)[0])
     row = db.one("SELECT max(end_week) AS e FROM app.plans WHERE status = 'current'"
-                 " AND (%s::text IS NULL OR lower(business_area) = lower(%s))", (ba, ba))
+                 f" AND (%s::text IS NULL OR {sql_name('business_area')} = %s)", (ba, ba))  # nosec B608 - fixed column
     return to_date((row or {}).get("e"))
 
 

@@ -368,3 +368,33 @@ def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811
     bid = next(b["id"] for b in baselines(client, plan)["baselines"] if b["name"] == "filler 0")
     assert client.post("/api/planning/plan/baselines/delete", headers=ADMIN, json={"id": bid}).status_code == 200
     assert client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "fits"}).status_code == 200
+
+
+# ---------------------------------------------------------------------------- history rules (no database)
+
+def test_long_change_lists_say_there_are_more():
+    """The "more" line was cut off in exactly the case it is for."""
+    from app.history import MAX_DETAILS, render, row_changes
+
+    diff = row_changes([], [{"brid": f"B{i}", "role": "Agent"} for i in range(250)], "emp")
+    d = render({"plan_id": 1, "entity_type": "emp", "action": "x", "payload": {"diff": diff}}, True)["details"]
+    assert len(d) == MAX_DETAILS + 1 and d[-1] == "… more rows changed"
+    cells = [{"metric": "m", "week": "2030-01-07", "old": 1, "new": 2}] * MAX_DETAILS
+    d = render({"plan_id": 1, "entity_type": "grid", "action": "x",
+                "payload": {"table": "fw", "changes": cells, "count": 250}}, True)["details"]
+    assert len(d) == MAX_DETAILS + 1 and d[-1] == "… and 50 more cells"
+
+
+@pytest.mark.parametrize("scope, kind, listed", [
+    ("Retail", "budget", True), ("retail|Cards", "budget", True), ("Retail|Cards|BO", "budget", True),
+    ("Retail|Cards|Voice|glasgow", "timeseries", True), ("Retail|Cards||", "attrition", True),
+    ("Retail|Cards|Voice|Leeds", "timeseries", False), ("Retail|Cards|Chat", "budget", False),
+    ("Retail|Loans|Voice", "budget", False), ("Mortgages|Cards|Voice", "budget", False),
+    # Another channel's volume can reach the plan through a channel shift.
+    ("Retail|Cards|Chat", "timeseries", True), ("Retail|Cards|Chat|Leeds", "timeseries", False),
+])
+def test_history_lists_only_uploads_that_can_feed_the_plan(scope, kind, listed):
+    from app.history import scope_matches
+
+    plan = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice, Back Office", "site": "Glasgow"}
+    assert scope_matches(scope, plan, ["global", "Retail|Cards|Voice|Glasgow"], kind) is listed

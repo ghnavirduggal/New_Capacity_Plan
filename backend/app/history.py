@@ -18,9 +18,9 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any
 
-from .scope import name_key, scope_norm
+from .scope import row_in_scope, scope_norm
 from .access import column_value_visible, is_safe_roster_field
-from .calc.util import pick
+from .calc.util import canon_channel, pick, plan_channels
 
 MAX_DETAILS = 200
 
@@ -77,9 +77,8 @@ def plan_changes(before: dict, after: dict) -> list[dict]:
     out = []
     for f, label in PLAN_FIELD_LABELS.items():
         a, b = before.get(f), after.get(f)
-        if f in before or f in after:
-            if not _same(a, b):
-                out.append({"field": f, "label": label, "old": _plain(a), "new": _plain(b)})
+        if not _same(a, b):
+            out.append({"field": f, "label": label, "old": _plain(a), "new": _plain(b)})
     return out
 
 
@@ -213,7 +212,7 @@ def render(row: dict, can_see_pii: bool, visible_columns: frozenset[str] = froze
         for k in ("requisitions", "offers", "offers_accepted", "joined", "early_dropouts"):
             if k in payload and (not old or not _same(old.get(k), payload.get(k))):
                 label = k.replace("_", " ")
-                details.append(f"{label}: {_fmt(old.get(k)) if old else '…'} → {_fmt(payload.get(k))}" if old
+                details.append(f"{label}: {_fmt(old.get(k))} → {_fmt(payload.get(k))}" if old
                                else f"{label}: {_fmt(payload.get(k))}")
     elif typ == "data":
         if payload.get("scope"):
@@ -224,7 +223,8 @@ def render(row: dict, can_see_pii: bool, visible_columns: frozenset[str] = froze
             details.append(f"{payload['rows']} rows")
     elif typ == "scenario" and payload.get("name"):
         details.append(f"Scenario '{payload['name']}'")
-    return {"type": typ, "type_label": TYPE_LABELS.get(typ, typ), "summary": action, "details": details[:MAX_DETAILS]}
+    # One more than the stored changes (capped at MAX_DETAILS): the "… more" line.
+    return {"type": typ, "type_label": TYPE_LABELS.get(typ, typ), "summary": action, "details": details[:MAX_DETAILS + 1]}
 
 
 TENANT_WIDE_UPLOADS = {"shrinkage", "attrition", "headcount", "roster"}
@@ -239,7 +239,7 @@ def scope_matches(scope: Any, plan: dict, settings_keys: list[str], entity_type:
     keys = {scope_norm(k) for k in settings_keys}
     if s in keys or s == "global":
         return True
-    ba = name_key(plan.get("business_area"))
-    sba = name_key(plan.get("sub_business_area"))
-    parts = [p.strip() for p in s.split("|")]
-    return parts[0] == ba and (len(parts) < 2 or parts[1] in ("", sba))
+    ba, sba, ch, site = (s.split("|") + ["", "", ""])[:4]
+    # Volume of another channel can feed the plan through a channel shift, so it stays listed.
+    ch = canon_channel(ch) if ch and entity_type != "timeseries" else ""
+    return row_in_scope(plan, ba, sba, ch, site, channels=plan_channels(plan.get("channel")))

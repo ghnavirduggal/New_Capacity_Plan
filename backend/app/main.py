@@ -146,14 +146,10 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
                             headers={**security_headers(not settings.is_dev), "X-Request-ID": _rid(request)})
 
     @app.exception_handler(PydanticValidationError)
-    async def _invalid_inside(request: Request, exc: PydanticValidationError):
-        # A model built inside a handler (e.g. intervals from an uploaded forecast) is bad input,
-        # not a server fault (RC9-7). Locations and messages only, never the values.
-        errors = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]
-        return JSONResponse({"detail": errors}, status_code=422)
-
     @app.exception_handler(RequestValidationError)
-    async def _invalid(request: Request, exc: RequestValidationError):
+    async def _invalid(request: Request, exc: PydanticValidationError | RequestValidationError):
+        # A model built inside a handler (e.g. intervals from an uploaded forecast) is bad input
+        # too, not a server fault (RC9-7).
         # Return field locations and messages only, without echoing input values back.
         errors = [{"loc": e.get("loc"), "msg": e.get("msg")} for e in exc.errors()]
         return JSONResponse({"detail": errors}, status_code=422)

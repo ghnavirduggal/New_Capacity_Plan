@@ -483,6 +483,16 @@ def shrink_key(r: dict) -> tuple[str, str, str, str]:
     return (r["week"], r["program"], r.get("sub_business_area") or "All", r.get("channel") or "")
 
 
+def replace_shrink_weeks(existing: list[dict], new: list[dict]) -> list[dict]:
+    """The stored weekly rows with ``new`` (normalised) put in: a week and scope in ``new``
+    replaces the stored one, everything else is kept. Hours are never added up, so the same
+    file sent twice changes nothing. Names are compared without case and extra spaces."""
+    def key(r: dict) -> tuple[str, ...]:
+        return tuple(name_key(p) for p in shrink_key(r))
+    sent = {key(r) for r in new}
+    return sorted([r for r in normalize_shrink_weekly(existing) if key(r) not in sent] + new, key=shrink_key)
+
+
 def shrinkage_template(kind: str, business_area: str = "Retail") -> list[dict]:
     """A raw shrinkage template that uploads as it is: every row names a business area (RC12-4),
     the caller's own where known."""
@@ -834,6 +844,16 @@ def headcount_template(rows: int = 5) -> list[dict]:
               "Active", "Permanent", "BA4", "BR0100", "Chris Lee", "OU1", "Cards Servicing", "UK", "Glasgow",
               "Glasgow Campus", "CC1", "Cards Ops", "Retail", "Voice"]
     return [dict(zip(HEADCOUNT_COLUMNS, sample))] + [{c: "" for c in HEADCOUNT_COLUMNS} for _ in range(max(rows - 1, 0))]
+
+
+def merge_headcount(existing: list[dict], new: list[dict]) -> list[dict]:
+    """The stored headcount with the people in ``new`` added or updated (by BRID, compared as the
+    duplicate check does). Rows without a BRID are kept, unless the same row is sent again."""
+    def key(r: dict) -> Any:
+        brid = str(pick(r, "brid", "employee id", "employee_id") or "").strip().lower()
+        return brid or tuple(sorted((name_key(k), name_key(v)) for k, v in r.items()))
+    sent = {key(r) for r in new}
+    return [r for r in existing if key(r) not in sent] + new
 
 
 def hierarchy_from_headcount(rows: list[dict]) -> list[dict]:

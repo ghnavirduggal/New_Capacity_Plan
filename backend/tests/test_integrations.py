@@ -732,3 +732,137 @@ def test_a_run_that_fails_before_it_starts_hands_its_claim_back(env, monkeypatch
     state = su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked, claim_token FROM app.data_feeds "
                     "WHERE id = %s", (f["id"],))[0]
     assert state == {"last_status": None, "asked": True, "claim_token": None}
+
+
+# ---------------------------------------------------------------------------- "append" pushes, failed pushes
+
+def _push_client(env, kinds):
+    h = {"X-API-Key": make_key(env, kinds, ["*"]).json()["secret"]}
+
+    def push(kind, rows, **body):
+        r = env.c.post(f"/api/feeds/push/{kind}", headers=h, json={"rows": rows, **body})
+        assert r.status_code == 200 and r.json()["status"] in ("ok", "warning"), r.text
+        return r.json()
+    return push
+
+
+def _stored(env, kind):
+    return su(env, "SELECT d.rows FROM app.datasets d JOIN app.tenants t ON t.id = d.tenant_id"
+                   " WHERE d.kind = %s AND d.scope_key = 'global' AND t.tenant_key = 'org-a'", (kind,))[0]["rows"]
+
+
+def test_shrinkage_push_append_keeps_history_and_never_adds_hours_up(env):
+    """A rolling weekly push in append mode replaced the whole history with its one week."""
+    push = _push_client(env, ["shrinkage"])
+
+    def wk(i, ooo=10, program="Retail", channel="Voice"):
+        return {"week": (MON - dt.timedelta(weeks=i)).isoformat(), "program": program, "channel": channel,
+                "base_hours": 100, "ooo_hours": ooo, "ino_hours": 5}
+    push("shrinkage", [wk(i) for i in range(2, 10)], mode="replace")
+    assert push("shrinkage", [wk(1)], mode="append")["rows_loaded"] == 1
+    assert len(_stored(env, "shrinkage_weekly")) == 9
+    # The same week again (a retry, or corrected figures) replaces that week: 20 of 100 hours.
+    for sent in (wk(1), wk(1, ooo=20), wk(1, ooo=20, program=" retail ")):
+        push("shrinkage", [sent], mode="append")
+    rows = _stored(env, "shrinkage_weekly")
+    last = [r for r in rows if r["week"] == wk(1)["week"]]
+    assert len(rows) == 9 and [(r["base_hours"], r["ooo_hours"], r["ooo_pct"]) for r in last] == [(100, 20, 20)]
+    # Another channel or business area of that week is another row.
+    push("shrinkage", [wk(1, channel="Chat"), wk(1, program="Mortgages")], mode="append")
+    assert len(_stored(env, "shrinkage_weekly")) == 11
+    # Without a mode, or with "replace", the file is the whole dataset, as before.
+    push("shrinkage", [wk(1), wk(2)])
+    assert len(_stored(env, "shrinkage_weekly")) == 2
+
+
+def test_headcount_push_append_adds_and_updates_people(env):
+    """An append of one person deleted everyone else, and the hierarchy with them."""
+    push = _push_client(env, ["headcount"])
+
+    def hc(i, sba="Cards", **extra):
+        return {"BRID": f"B{i}", "Business Area": "Retail", "Sub Business Area": sba, **extra}
+    push("headcount", [hc(i) for i in range(5)], mode="replace")
+    for _ in range(2):                                         # sent twice: nothing doubles
+        push("headcount", [hc(9, "Loans"), {"Business Area": "Retail", "Sub Business Area": "Vacancy", "BRID": ""}], mode="append")
+    rows = _stored(env, "headcount")
+    assert [r["BRID"] for r in rows] == ["B0", "B1", "B2", "B3", "B4", "B9", ""]
+    assert {r["sba"] for r in _stored(env, "hierarchy")} == {"Cards", "Loans", "Vacancy"}
+    push("headcount", [{"Employee ID": " b1 ", "Business Area": "Retail", "Sub Business Area": "Savings"}], mode="append")
+    rows = _stored(env, "headcount")
+    assert len(rows) == 7 and rows[-1]["Sub Business Area"] == "Savings" and "B1" not in [r.get("BRID") for r in rows]
+    push("headcount", [hc(7)])
+    assert [r["BRID"] for r in _stored(env, "headcount")] == ["B7"]
+    assert [r["sba"] for r in _stored(env, "hierarchy")] == ["Cards"]
+
+
+def test_push_that_fails_unexpectedly_closes_its_run(env, monkeypatch):
+    """A busy pool answered 503 but left the run "running" for ever."""
+    from psycopg_pool import PoolTimeout
+
+    h = {"X-API-Key": make_key(env, ["fte_demand"], ["Retail"]).json()["secret"]}
+
+    def busy(*_a, **_k):
+        raise PoolTimeout("secret detail")
+    monkeypatch.setattr(feeds.ingest, "load", busy)
+    r = env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": SCOPE, "rows": demand_rows()})
+    assert r.status_code == 503
+    run = su(env, "SELECT status, finished_at, rows_loaded, errors FROM app.feed_runs ORDER BY id DESC LIMIT 1")[0]
+    assert run["status"] == "failed" and run["finished_at"] and run["rows_loaded"] == 0
+    assert run["errors"] == [{"check": "internal", "message": "Unexpected error while loading."}]
+
+
+def test_push_unreadable_csv_is_a_422(env):
+    h = {"X-API-Key": make_key(env, ["fte_demand"], ["Retail"]).json()["secret"], "Content-Type": "text/csv"}
+    url = "/api/feeds/push/fte_demand?business_area=Retail&sub_business_area=Cards&channel=Voice&format=csv"
+    r = env.c.post(url, headers=h, content=b"week,total_fte\n2030-01-07,5\r6\n")
+    assert r.status_code == 422 and "could not be read near line" in r.text
+
+
+# ---------------------------------------------------------------------------- notifications and plan window
+
+def test_quiet_hours_with_odd_digits_is_a_422(env):
+    r = env.c.post("/api/notifications/prefs", headers=VIEWER, json={
+        "prefs": {"quiet_hours": {"enabled": True, "start": "1\u00b2:00", "end": "07:00"}}})
+    assert r.status_code == 422 and "HH:MM" in r.text
+
+
+def test_teams_message_is_retried_while_the_worker_lacks_the_key(env):
+    """During a key rotation the message was skipped at once: the error text held "not configured"."""
+    import dataclasses
+
+    r = env.c.post("/api/notifications/prefs", headers=MORT_ADMIN, json={
+        "prefs": {"events": {"plan_submitted": {"email": False, "teams": True}}, "timezone": "UTC"},
+        "teams_webhook_url": env.web.base + "/teams/hook"})
+    assert r.status_code == 200, r.text
+    submit_plan(env, name="Rotated key plan", ba="Mortgages")
+    other_key = base64.b64encode(os.urandom(32)).decode()
+    notify.deliver_pending(env.pool, dataclasses.replace(env.settings, secrets_key=other_key))
+    m = [x for x in outbox(env, "int-madmin") if x["channel"] == "teams"][-1]
+    assert m["status"] == "pending" and m["attempts"] == 1 and "not configured" in m["last_error"]
+    assert m["next_attempt_at"] > dt.datetime.now(dt.timezone.utc)
+    # A person without a webhook is still skipped.
+    su(env, "UPDATE app.notification_prefs SET teams_webhook_enc = NULL WHERE user_id = %s", (m["user_id"],))
+    su(env, "UPDATE app.notification_outbox SET next_attempt_at = now() WHERE id = %s", (m["id"],))
+    assert notify.deliver_pending(env.pool, env.settings)["skipped"] == 1
+
+
+def test_latest_plan_end_of_one_business_area(env):
+    """A key that is only a business area took the last week of every area's plans."""
+    from app import dq
+    from app.db import session
+    from app.security import Principal
+
+    def plan(ba, weeks):
+        r = env.c.post("/api/planning/plan", headers=TADMIN, json={
+            "business_area": ba, "sub_business_area": "End", "channels": ["Voice"], "plan_name": f"End {ba}",
+            "plan_type": "FTE Demand Based", "start_week": MON.isoformat(),
+            "end_week": (MON + dt.timedelta(weeks=weeks)).isoformat(), "location": "UK", "site": "End", "is_current": True})
+        assert r.status_code == 200, r.text
+    plan("Window North", 10)
+    plan("Window South", 60)
+    p = Principal(subject="int-tadmin", roles=frozenset({"capacity.admin"}), issuer=ISSUER, name="", email="", tenant_key="org-a")
+    with session(env.pool, p) as db:
+        north = MON + dt.timedelta(weeks=10)
+        assert dq._latest_plan_end(db, "Window North") == north
+        assert dq._latest_plan_end(db, "window   north|Cards|Voice") == north
+        assert dq._latest_plan_end(db, "global") >= MON + dt.timedelta(weeks=60)
