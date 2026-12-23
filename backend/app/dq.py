@@ -260,7 +260,25 @@ _LIMITS = {"dq_max_years_ahead": (1.0, 100.0), "dq_max_years_back": (1.0, 100.0)
 
 # ---------------------------------------------------------------------------- checks
 
-def _clock_change(keys: list[tuple]) -> str | None:
+def _minutes(t: object) -> int | None:
+    if ":" not in str(t):
+        return None
+    h, m = str(t).split(":", 1)
+    try:
+        return int(h) * 60 + int(m[:2])
+    except ValueError:
+        return None
+
+
+def _day_spacing(all_keys: list[tuple], day: object, rest: tuple) -> int | None:
+    """The file's own interval length that day (the smallest gap between its times)."""
+    mins = sorted({m for k in all_keys if len(k) > 1 and k[0] == day and tuple(k[2:]) == rest
+                   for m in [_minutes(k[1])] if m is not None})
+    gaps = [b - a for a, b in zip(mins, mins[1:]) if b > a]
+    return min(gaps) if gaps else None
+
+
+def _clock_change(keys: list[tuple], all_keys: list[tuple] | None = None) -> str | None:
     """"<date> 01:00-01:59" when the repeated keys are ONE day's intervals forming one block of
     exactly an hour, each listed twice (the autumn clock change, RB11-2); else None. Real
     duplicates (another day, another hour, a row three times) still block."""
@@ -278,8 +296,13 @@ def _clock_change(keys: list[tuple]) -> str | None:
         except ValueError:
             return None
     mins.sort()
-    step = (mins[1] - mins[0]) if len(mins) > 1 else 60
-    if step <= 0 or 60 % step or len(mins) * step != 60 or any(b - a != step for a, b in zip(mins, mins[1:])):
+    # The step is the file's own spacing that day (RC12-10: one repeated 01:15 in a 15-min file
+    # read as "01:15-02:14", an hour that does not exist; one repeated slot of a 30-min file was
+    # taken for the whole hour). An hourly file's one repeated 01:00 is the hour.
+    spacing = _day_spacing(all_keys or [], keys[0][0], tuple(keys[0][2:])) if all_keys else None
+    step = spacing or ((mins[1] - mins[0]) if len(mins) > 1 else 60)
+    if step <= 0 or 60 % step or len(mins) * step != 60 or mins[0] % 60 \
+            or any(b - a != step for a, b in zip(mins, mins[1:])):
         return None
     # Clocks go back in the small hours (00:00-03:59 local), in March-April or September-November
     # (southern / northern hemisphere): a repeat at 09:00, or in July, is a real duplicate.
@@ -409,7 +432,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
     # Only volume & AHT uploads add the repeated hour together (domain.sum_repeated_intervals); in
     # any other dataset a repeated row stays a duplicate (review on #123).
-    clock = _clock_change(dup_keys) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
+    clock = _clock_change(dup_keys, list(seen)) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
     if clock:
         # The autumn clock change: a file in local time lists the repeated hour twice (RB11-2:
         # the whole upload, or every run of a rolling feed, was refused). Decision: the two copies

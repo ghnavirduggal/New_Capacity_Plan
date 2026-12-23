@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from .calc.intervals import dominant_gap
 from .erlang import MAX_AGENTS, required_agents
 from .schemas import (
+    check_one_time_form,
     DailyResult,
     IntervalInput,
     IntervalResult,
@@ -283,6 +284,10 @@ def parse_forecast_csv(content: str) -> list[IntervalInput]:
 
     if not out:
         raise ForecastParseError("CSV contains no data rows")
+    try:
+        check_one_time_form([r.start for r in out])     # said at upload, not at Calculate (RD12-3)
+    except ValueError as exc:
+        raise ForecastParseError(str(exc)) from None
     return out
 
 

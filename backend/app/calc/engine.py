@@ -877,8 +877,15 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
         util = max(frac(s0.get("util_bo"), 0.85), 0.05)
         open_hours = opening * sut_sec / 3600.0 / util
     first_wd = _working_window(ctx, first, 1, workdays)[0]
+    backlog_win = _working_window(ctx, first, tat_window(s0), workdays) if open_hours else []
     for which, hours in held.items():
         if not hours and not open_hours:
+            continue
+        # The opening backlog is real work, but it belongs in the actual (or tactical)
+        # requirement only when that series covers the backlog window (RB12-7: an empty series
+        # got 8.4 FTE of backlog, a tactical gap built from nothing).
+        with_backlog = bool(open_hours) and (which == "forecast" or any(d in hours for d in backlog_win))
+        if not hours and not with_backlog:
             continue
         if model == "tat":
             out: dict[dt.date, float] = {}
@@ -906,8 +913,8 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
             hours = out
         else:
             hours = {d: h for d, h in hours.items() if first <= d <= last}
-        if open_hours:
-            win = _working_window(ctx, first, tat_window(s0), workdays)
+        if with_backlog:
+            win = backlog_win
             for d in win:
                 if d <= last:
                     hours[d] = hours.get(d, 0.0) + open_hours / len(win)
@@ -1356,7 +1363,10 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             # The same queue in each interval of the open day (RC10-7).
                             dq_ = dem.day_queues.setdefault((d_, canon_channel(channel)), {
                                 "contacts": 0.0, "agents": 0.0, "traffic": 0.0, "fte": 0.0, "minutes": ivl_min,
-                                "slots": max(int(round(open_h * 60.0 / ivl_min)), 1), "aht": max(a_, 1.0),
+                                # Whole slots plus the part of the last one (RB12-12: 7.5 open hours
+                                # at 60-min intervals were laid into round(7.5) = 8 slots: +6.7 %).
+                                "slots": max(math.ceil(open_h * 60.0 / ivl_min - 1e-9), 1),
+                                "exact": open_h * 60.0 / ivl_min, "aht": max(a_, 1.0),
                                 # The AHT the channel's own row shows (before chat concurrency), for
                                 # a blended slot's weighted AHT (review on #127).
                                 "aht_shown": aht * am(d_),
@@ -3627,22 +3637,27 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
         # The whole open day fits before midnight: a late first slot moves the block earlier
         # (RB11-12: starting at 18:00 cut a 10-hour day at midnight, 600 of 840 contacts).
         start = max(min(h0 * 60 + m0, 24 * 60 - n * mins), 0)
+        exact = float(q.get("exact") or n)
         for k in range(n):
             tm = start + k * mins
             if tm >= 24 * 60:
                 break
+            # The last slot of a day that is not a whole number of intervals carries its part, so
+            # the slots add up to the day (RB12-12).
+            f = min(max(exact - k, 0.0), 1.0) if k == n - 1 else 1.0
             key = f"{tm // 60:02d}:{tm % 60:02d}"
             slot = slots.setdefault(key, {"_queues": {}})
-            slot.setdefault("_queues", {})[ch] = {"volume": q["contacts"], "gross": q["contacts"], "contacts": q["contacts"],
-                                                  "agents": q["agents"], "traffic": q["traffic"], "aht": q["aht"],
+            slot.setdefault("_queues", {})[ch] = {"volume": q["contacts"] * f, "gross": q["contacts"] * f,
+                                                  "contacts": q["contacts"] * f,
+                                                  "agents": q["agents"] * f, "traffic": q["traffic"] * f, "aht": q["aht"],
                                                   "aht_shown": q.get("aht_shown", q["aht"]),
                                                   "sl_seconds": q["sl_seconds"], "sl_req": q["sl_req"],
-                                                  "occupancy": q["occupancy"], "minutes": mins, "fte": q["fte"],
+                                                  "occupancy": q["occupancy"], "minutes": mins, "fte": q["fte"] * f,
                                                   "patience": q.get("patience"), "ab_req": q.get("ab_req")}
-            slot["Forecast"] = slot.get("Forecast", 0.0) + q["contacts"]
-            slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + q["agents"]
-            slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + q["fte"]
-            slot["_traffic"] = slot.get("_traffic", 0.0) + q["traffic"]
+            slot["Forecast"] = slot.get("Forecast", 0.0) + q["contacts"] * f
+            slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + q["agents"] * f
+            slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + q["fte"] * f
+            slot["_traffic"] = slot.get("_traffic", 0.0) + q["traffic"] * f
             slot.setdefault("Occupancy", q["occupancy"] * 100)
             slot.setdefault("SL at Required Staffing", q["sl_req"] * 100)
             slot.setdefault("_aht", q["aht"])
