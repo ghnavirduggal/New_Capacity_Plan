@@ -25,7 +25,7 @@ from ..db import Db, get_db
 from ..scope import name_key
 from ..store import list_plans, text
 from ..calc.periods import shortfall_stats
-from .planning import _norm_grain, portfolio
+from .planning import _norm_grain, group_levels, portfolio
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -111,8 +111,11 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         for p in plans:
             plan_groups[_norm(p[col])].add(p["id"])
             groups.setdefault(_norm(p[col]), {"value": str(p[col] or "").strip(), "label": _label(p[col])})
+        # A child is weighted over its own plans' days, so it reads as it does when opened
+        # (decision for RB12-11: it used the union of every plan under this node).
+        group_of = {pid: gk for gk, ids in plan_groups.items() for pid in ids}
         by_plan_period: dict[int, dict[str, tuple[float, float]]] = defaultdict(dict)
-        for r in rows:
+        for r in group_levels(rows, lambda r: group_of.get(r["plan_id"])):
             by_plan_period[r["plan_id"]][r["date"]] = (r["required_fte"], r["supply_fte"])
         for gk, g in groups.items():
             ids = plan_groups[gk]
