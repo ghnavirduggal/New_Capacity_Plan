@@ -17,10 +17,13 @@ is that test.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
+from functools import lru_cache
 from typing import Any
 
 _SPACES = re.compile(r"\s+")
+_NON_ALNUM = re.compile(r"[^0-9a-z]+")
 
 
 def name_key(value: Any) -> str:
@@ -84,10 +87,88 @@ def rows_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     return [r if isinstance(r, list) else [] for r in stored_by_scope(db, kind, keys)]
 
 
+@lru_cache(maxsize=4096)
+def _header_key(text: str) -> str:
+    return _NON_ALNUM.sub("", unicodedata.normalize("NFKC", text).casefold())
+
+
 def header_key(name: Any) -> str:
-    """A column header as compared: case, spaces and underscores ignored ("Business area",
-    "BUSINESS AREA" and "business_area" are one column)."""
-    return re.sub(r"[\s_]+", " ", str(name or "")).strip().lower()
+    """A column header as compared: case, spaces, punctuation and invisible characters ignored
+    ("Business Area", "business_area", "BusinessArea", "Business-Area" and "Busi\u200bness Area"
+    are one column). The ONE header rule: the upload checks, the read filter, the normalisers
+    and the engine all compare headers with it (review RA12-1: two rules disagreed, so a
+    "BusinessArea" column passed the upload check but read as untagged)."""
+    return _header_key(str(name if name is not None else ""))
+
+
+# ---------------------------------------------------------------------------- business areas
+# The columns that name a row's business area, per data kind, in the order they are read. One
+# list per kind for the upload rule, the read filter and the normalisers (review RA12-1/RA12-8).
+# "Level 3" is not a business area: the calculation reads it as the sub business area, so it no
+# longer tags a row (decision after round 12).
+BA_FIELDS: dict[str, tuple[str, ...]] = {
+    "headcount": ("business area", "journey"),
+    "roster_wide": ("business area",),
+    "attrition_raw": ("business area", "journey"),
+    "attrition_weekly": ("program", "business area"),
+    "shrinkage_weekly": ("program", "business area"),
+    "shrinkage_raw": ("business area", "program", "journey"),
+    "new_hire": ("business area", "program"),
+    "hierarchy": ("ba",),
+}
+NOT_A_BUSINESS_AREA = frozenset({"", "all", "*"})
+
+
+def ba_values(row: dict, fields: Iterable[str]) -> list[str]:
+    """Every distinct non-blank business area the row names under any spelling of ``fields``,
+    in field order."""
+    want = [header_key(f) for f in fields]
+    found: dict[str, str] = {}
+    by_field: dict[str, list[str]] = {}
+    for k, v in row.items():
+        hk = header_key(k)
+        text = str(v if v is not None else "").strip()
+        if hk in want and text:
+            by_field.setdefault(hk, []).append(text)
+    for f in want:
+        for text in by_field.get(f, []):
+            found.setdefault(name_key(text), text)
+    return list(found.values())
+
+
+def ba_of(row: dict, fields: Iterable[str]) -> tuple[str, bool]:
+    """(the business area a row names, whether it names two different ones). Blank when it
+    names none. The ONE reading: the upload rule, the read filter and the normalisers agree."""
+    vals = ba_values(row, fields)
+    return (vals[0] if vals else ""), len(vals) > 1
+
+
+def is_org_wide_key(key: Any) -> bool:
+    """A scope key that belongs to no business area: the Python twin of the database's
+    ``app.dataset_ba(key) IS NULL`` (blank first part, "global" or "location|..." in any
+    case). Such data is organisation-wide: every row names its own business area (RA12-5)."""
+    if key is None:
+        return True
+    text = str(key)
+    low = text.strip().lower()
+    return low == "global" or text.lower().startswith("location|") or not text.split("|", 1)[0].strip()
+
+
+def location_of(key: Any) -> str:
+    """The location named by a "location|<name>" scope key (any case), else ""."""
+    text = str(key or "")
+    return text.split("|", 1)[1] if text.lower().startswith("location|") else ""
+
+
+def numbered_rows(rows: Iterable[Any]) -> list[tuple[int, dict]]:
+    """(spreadsheet row number, row) for every non-blank row: the header is row 1, so the
+    first data row is 2. The ONE numbering for every check (review RA12-9: two bases named one
+    bad row "row 2" and "row 3")."""
+    out = []
+    for i, r in enumerate(rows):
+        if isinstance(r, dict) and any(str(v if v is not None else "").strip() for v in r.values()):
+            out.append((i + 2, r))
+    return out
 
 
 def canonical_columns(rows: list[dict], names: Iterable[str]) -> list[dict]:

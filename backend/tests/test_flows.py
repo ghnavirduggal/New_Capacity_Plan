@@ -234,7 +234,8 @@ def test_dataflow_debug_lists_sources(client):  # noqa: F811
 # --------------------------------------------------------------------------- Accidental empty saves
 
 def test_empty_save_does_not_wipe_org_data(client):  # noqa: F811
-    hc = [{"Level 3": "Retail", "Level 4": "Cards", "BRID": "B1", "Full Name": "A"}]
+    # "Level 3" is the sub business area, not the business area (decision after round 12).
+    hc = [{"Journey": "Retail", "Level 3": "Cards", "BRID": "B1", "Full Name": "A"}]
     assert client.post("/api/forecast/headcount", headers=BOSS, json={"rows": hc}).status_code == 200
     for url, body in (("/api/forecast/headcount", {"rows": []}), ("/api/forecast/new-hire", {"rows": []}),
                       ("/api/forecast/roster", {"wide": []}), ("/api/forecast/shrinkage", {"rows": []})):

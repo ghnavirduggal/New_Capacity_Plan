@@ -50,20 +50,28 @@ function fmtWeek(iso?: string) {
 }
 
 export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
-  const [tw, setTw] = useState(4);
-  const [nw, setNw] = useState(2);
+  // Filled from the first answer: 4 training weeks and the plan's Settings nesting weeks
+  // (0 included; RB12-8: the dialog always sent 2).
+  // null until the first answer: a rerun then omits them, so the server uses the plan's own
+  // defaults (review on #134: an early rerun sent nesting 0).
+  const [tw, setTw] = useState<number | null>(null);
+  const [nw, setNw] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<GapResult | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
-  const run = async (training = tw, nesting = nw) => {
+  const run = async (training: number | null = tw, nesting: number | null = nw) => {
     setBusy(true);
     setError(null);
     try {
-      setRes(await apiPost<GapResult>("/api/planning/plan/close-gap", {
-        plan_id: planId, params: { training_weeks: training, nesting_weeks: nesting }
-      }));
+      const params: Record<string, number> = {};
+      if (training !== null) params.training_weeks = training;
+      if (nesting !== null) params.nesting_weeks = nesting;
+      const r = await apiPost<GapResult>("/api/planning/plan/close-gap", { plan_id: planId, params });
+      setRes(r);
+      if (typeof r?.training_weeks === "number") setTw(r.training_weeks);
+      if (typeof r?.nesting_weeks === "number") setNw(r.nesting_weeks);
     } catch (e: any) {
       setError(e?.message || "Could not compare the options.");
     } finally {
@@ -72,7 +80,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
   };
   useEffect(() => {
     closeRef.current?.focus();
-    void run(4, 2);
+    void run(null, null);     // the plan's own defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId]);
 
@@ -111,11 +119,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
           <div className="hub-actions" style={{ marginBottom: 10, alignItems: "flex-end" }}>
             <label>
               <span className="label">Training weeks</span>
-              <input className="input" type="number" min={0} max={52} value={tw} onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <label>
               <span className="label">Nesting weeks</span>
-              <input className="input" type="number" min={0} max={52} value={nw} onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
               {busy ? "Comparing…" : "Compare"}
