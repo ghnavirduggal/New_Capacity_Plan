@@ -18,6 +18,7 @@ RETURNS TABLE (id bigint, channel text, subject text, body text, link text, atte
                email text, prefs jsonb, teams_webhook_enc text, tenant_id uuid, user_id uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 #variable_conflict use_column
+DECLARE v_n int;
 BEGIN
   UPDATE app.notification_outbox o
      SET status = 'skipped', last_error = 'recipient inactive or not signed in recently'
@@ -65,6 +66,29 @@ BEGIN
          CASE WHEN c.channel = 'teams' THEN np.teams_webhook_enc END, c.tenant_id, c.user_id
     FROM claimed c JOIN app.users u ON u.id = c.user_id
     LEFT JOIN app.notification_prefs np ON np.user_id = c.user_id;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF v_n < greatest(least(p_limit, 500), 1) THEN
+    -- The fair window was mostly held by other workers (a deep backlog with several workers):
+    -- the rest of the limit is taken oldest first from any free due row (review on #124).
+    RETURN QUERY
+    WITH due AS (
+      SELECT o.id FROM app.notification_outbox o
+       WHERE (o.status = 'pending' OR (o.status = 'sending' AND o.next_attempt_at <= now()))
+         AND o.next_attempt_at <= now()
+       ORDER BY o.next_attempt_at, o.id
+       LIMIT greatest(least(p_limit, 500), 1) - v_n
+         FOR UPDATE SKIP LOCKED
+    ), claimed AS (
+      UPDATE app.notification_outbox o SET status = 'sending', attempts = o.attempts + 1,
+             next_attempt_at = now() + make_interval(secs => greatest(p_lease_seconds, 30))
+        FROM due WHERE o.id = due.id
+      RETURNING o.*
+    )
+    SELECT c.id, c.channel, c.subject, c.body, c.link, c.attempts, u.email, coalesce(np.prefs, '{}'::jsonb),
+           CASE WHEN c.channel = 'teams' THEN np.teams_webhook_enc END, c.tenant_id, c.user_id
+      FROM claimed c JOIN app.users u ON u.id = c.user_id
+      LEFT JOIN app.notification_prefs np ON np.user_id = c.user_id;
+  END IF;
 END $$;
 
 COMMIT;

@@ -412,6 +412,37 @@ def test_opting_in_with_many_open_alerts_sends_one_summary(env, monkeypatch):
     prefs(env, TADMIN, [])
 
 
+def test_a_refused_test_message_does_not_use_the_minute(env, monkeypatch):
+    """Review on #124: a test refused for having no channel locked the user out for a minute."""
+    from app.routers import integrations as I
+    real = I._prefs_out
+    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
+    monkeypatch.setattr(I, "_prefs_out", lambda db, s: {**real(db, s), "email_configured": False, "teams_webhook_set": False})
+    assert env.c.post("/api/notifications/test", headers=VIEWER).json()["queued"] == 0
+    monkeypatch.setattr(I, "_prefs_out", real)
+    assert env.c.post("/api/notifications/test", headers=VIEWER).status_code == 200
+
+
+def test_a_summary_already_sent_never_falls_back_to_one_by_one(env, monkeypatch):
+    """Review on #124: when the summary queued nothing, every alert went out on its own."""
+    monkeypatch.setattr(notify, "ALERT_SUMMARY_OVER", 0)
+    monkeypatch.setattr(notify, "enqueue", lambda *a, **k: 0)
+    calls = []
+    monkeypatch.setattr(notify, "safe_enqueue", lambda db, *a, **k: calls.append(list(a[3] or [])) or 0)
+    from app.routers import alerts as A
+    fake = [{"id": f"rc11-12-{i}", "sig": "s", "kind": "gap", "plan_id": 1, "business_area": "Retail", "text": "t"}
+            for i in range(3)]
+    monkeypatch.setattr(A, "compute_alerts", lambda db, q: fake)
+    monkeypatch.setattr(A, "split_snoozed", lambda db, a: (a, []))
+    fresh = as_("int-fresh", ["capacity.viewer@Retail"], tid="org-a")      # no alert sent to them yet
+    prefs(env, fresh, ["alert"])
+    fid = str(su(env, "SELECT id FROM app.users WHERE idp_subject = 'int-fresh'")[0]["id"])
+    su(env, "UPDATE app.notification_prefs SET last_alert_scan_at = NULL")
+    notify.scan_alerts(env.pool, env.settings)
+    assert not [c for c in calls if fid in [str(x) for x in c]], calls
+    prefs(env, fresh, [])
+
+
 def test_test_message_names_channels_that_cannot_deliver(env, monkeypatch):
     """RC11-12: "it arrives within a minute" with no e-mail server and no webhook."""
     from app.routers import integrations as I
@@ -497,5 +528,16 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         # Only the rows claimed are locked: the other two are free for another worker.
         c = second.execute("SELECT id FROM app.worker_claim_outbox(5, 60)").fetchall()
         assert len(c) == 2 and a[0]["id"] not in {r["id"] for r in c}, (a, c)
+        second.rollback()
+        first.rollback()
+        # A fair window held by other workers: the claim takes the next free row past it.
+        for i in range(6):
+            su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
+                    " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 20 - %s))",
+               (u["tenant_id"], u["id"], i))
+        held = first.execute("SELECT id FROM app.notification_outbox WHERE status = 'pending' AND next_attempt_at <= now()"
+                             " ORDER BY next_attempt_at, id LIMIT 8 FOR UPDATE").fetchall()
+        d = second.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()
+        assert len(d) == 1 and d[0]["id"] not in {r["id"] for r in held}, (held, d)
         first.rollback()
         second.rollback()

@@ -60,9 +60,10 @@ export default function NotificationPrefs() {
     try {
       const r = await apiPost<{ queued: number; skipped?: Array<{ channel: string; reason: string }> }>("/api/notifications/test", {});
       // Each channel that cannot deliver is named (RC11-12), not promised.
-      const why = (r.skipped ?? []).map((x) => `${x.channel === "teams" ? "Teams" : "E-mail"}: ${x.reason}`).join(" ");
+      const label = (c: string) => (c === "teams" ? "Teams" : c === "email" ? "E-mail" : c);
+      const why = (r.skipped ?? []).map((x) => `${label(x.channel)}: ${x.reason}`).join("; ");
       notify(r.queued ? (why ? "warning" : "success") : "warning",
-        r.queued ? `Test message queued; it arrives within a minute.${why ? ` Not sent by ${why}` : ""}`
+        r.queued ? `Test message queued; it arrives within a minute.${why ? ` Not sent: ${why}` : ""}`
           : why || "Save your settings first.");
       await load();
     } catch (e: any) {

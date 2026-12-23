@@ -370,27 +370,33 @@ def run_digests(pool, settings, now: dt.datetime | None = None) -> int:
 ALERT_SUMMARY_OVER = 5
 
 
-def _queue_summary(db: Db, settings, user_id: str, active: list[dict]) -> bool:
+def _queue_summary(db: Db, settings, user_id: str, active: list[dict]) -> int | None:
     """More than ALERT_SUMMARY_OVER new alerts for one person in one pass (typically just after
     opting in): one summary message, and the alerts are marked as sent so they are not sent one by
-    one later (RC11-12: opting in queued 159 e-mails)."""
+    one later (RC11-12: opting in queued 159 e-mails). Returns None when the alerts go one by one,
+    else the number of messages queued (0 when the summary was already sent or no channel is on:
+    the alerts are still not sent one by one, reviews on #124)."""
     keyed = [(a, f"alert:{a['id']}:{a['sig']}") for a in active]
     if len(keyed) <= ALERT_SUMMARY_OVER:
-        return False
+        return None
     seen = {r["dedupe_key"] for r in db.all("SELECT DISTINCT dedupe_key FROM app.notification_outbox"
                                             " WHERE user_id = %s::uuid AND dedupe_key = ANY(%s)",
                                             (user_id, [k for _a, k in keyed]))}
     new = [(a, k) for a, k in keyed if k not in seen]
     if len(new) <= ALERT_SUMMARY_OVER:
-        return False
-    n = safe_enqueue(db, "alert", "*", "capacity.viewer", [user_id], "", f"{len(new)} open alerts in CAP-CONNECT",
-                     f"You have {len(new)} open alerts. Open the bell in CAP-CONNECT to see them all; from now on, "
-                     "new alerts are sent one by one.", _link(settings, "/"), f"alert-summary:{len(new)}:{new[0][1]}")
-    if n:
-        # Each alert in the summary is recorded as handled (a 'skipped' outbox row under its dedupe
-        # key), so it is not sent on its own later.
-        db.one("SELECT app.notify_mark_handled(%s::text[]) AS n", ([key for _a, key in new],))
-    return n > 0
+        return None
+    try:
+        # The summary and the handled marks commit together or not at all: a failure leaves both
+        # undone, and the next pass tries again (no flood, no second summary).
+        with db.conn.transaction():
+            n = enqueue(db, "alert", "*", "capacity.viewer", [user_id], "", f"{len(new)} open alerts in CAP-CONNECT",
+                        f"You have {len(new)} open alerts. Open the bell in CAP-CONNECT to see them all; from now on, "
+                        "new alerts are sent one by one.", _link(settings, "/"), f"alert-summary:{len(new)}:{new[0][1]}")
+            db.one("SELECT app.notify_mark_handled(%s::text[]) AS n", ([key for _a, key in new],))
+        return n
+    except Exception as exc:  # noqa: BLE001 - one person's summary never stops the others
+        log.warning("alert summary not queued: %s", type(exc).__name__)
+        return 0
 
 
 def scan_alerts(pool, settings) -> int:
@@ -408,8 +414,9 @@ def scan_alerts(pool, settings) -> int:
                 tenant = conn.execute("SELECT app.current_tenant_id()::text AS t").fetchone()["t"]
                 db = Db(conn, principal, str(u["user_id"]), tenant)
                 active, _snoozed = split_snoozed(db, compute_alerts(db, {}))
-                if _queue_summary(db, settings, str(u["user_id"]), active):
-                    queued += 1
+                summary = _queue_summary(db, settings, str(u["user_id"]), active)
+                if summary is not None:
+                    queued += summary
                     continue
                 for a in active:
                     href = "/new-hire" if a["kind"] == "achievement" else ("/settings#settings-uploads" if a["kind"] == "data_quality"
