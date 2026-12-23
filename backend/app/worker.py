@@ -75,7 +75,9 @@ class FeedRunner:
             f.result()
 
     def close(self) -> None:
-        self._ex.shutdown(wait=True, cancel_futures=True)
+        # Feeds already claimed still run (each ends within FEEDS_TOTAL_SECONDS): cancelling them
+        # would lose a "Run now" whose request the claim has cleared (review on #133).
+        self._ex.shutdown(wait=True)
 
 
 def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner | None = None) -> dict:

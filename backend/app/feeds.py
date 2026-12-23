@@ -159,6 +159,46 @@ def _proxy_for(u: urllib.parse.SplitResult) -> str | None:
     return urllib.request.getproxies().get(u.scheme)
 
 
+class _Tracked:
+    """Connections an urllib opener makes, so the deadline watchdog can cut them (the proxy
+    path; review on #133: without it a proxy or server dripping headers held the fetch)."""
+
+    def __init__(self):
+        self.conns: list[http.client.HTTPConnection] = []
+
+    def http(self, *a: Any, **kw: Any) -> http.client.HTTPConnection:
+        conn = http.client.HTTPConnection(*a, **kw)
+        self.conns.append(conn)
+        return conn
+
+    def https(self, *a: Any, **kw: Any) -> http.client.HTTPSConnection:
+        conn = http.client.HTTPSConnection(*a, **kw)
+        self.conns.append(conn)
+        return conn
+
+    def abort(self) -> None:
+        for conn in list(self.conns):
+            _abort(conn)
+
+
+class _TrackedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, tracked: _Tracked):
+        super().__init__()
+        self._tracked = tracked
+
+    def http_open(self, req):  # noqa: D401
+        return self.do_open(self._tracked.http, req)
+
+
+class _TrackedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, tracked: _Tracked):
+        super().__init__(context=ssl.create_default_context())
+        self._tracked = tracked
+
+    def https_open(self, req):  # noqa: D401
+        return self.do_open(self._tracked.https, req, context=self._context)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
         raise FetchError(f"The server redirected (HTTP {code}); use the final URL instead.")
@@ -206,10 +246,17 @@ def http_request(url: str, settings, *, method: str = "GET", headers: dict | Non
     hdrs = {"User-Agent": "cap-connect-feeds/1", **(headers or {})}
     try:
         if _proxy_for(u):
-            opener = urllib.request.build_opener(_NoRedirect)
+            tracked = _Tracked()
+            opener = urllib.request.build_opener(_NoRedirect, _TrackedHTTPHandler(tracked), _TrackedHTTPSHandler(tracked))
             req = urllib.request.Request(url, data=body, method=method, headers=hdrs)
-            with opener.open(req, timeout=min(settings.feeds_timeout, total)) as resp:  # nosec B310 - scheme and host checked above
-                data, status = _read_all(resp, limit, deadline, total), resp.status
+            watchdog = threading.Timer(total, tracked.abort)
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                with opener.open(req, timeout=min(settings.feeds_timeout, total)) as resp:  # nosec B310 - scheme and host checked above
+                    data, status = _read_all(resp, limit, deadline, total), resp.status
+            finally:
+                watchdog.cancel()
         else:
             status, data = _pinned(u, ips, settings.feeds_timeout, method, hdrs, body, limit, deadline, total)
     except urllib.error.HTTPError as exc:
@@ -384,12 +431,17 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
             "rows_loaded": summary.get("rows_loaded", 0), "errors": errs, "warnings": warns}
 
 
+# A claimed pull ends within FEEDS_TOTAL_SECONDS; the lease only matters if a worker dies
+# mid-run, when the tenant's other feeds wait for it to expire.
+CLAIM_LEASE_SECONDS = 900
+
+
 def claim_feeds(pool, limit: int = 10) -> list[dict]:
     """Feeds to run now: due on their schedule or asked for with "Run now". At most one per
     tenant, oldest first across tenants, and none for a tenant with a pull still running
     (app.worker_claim_feeds, migration 022), so one tenant's feeds cannot hold up another's."""
     with pool.connection() as conn:
-        return conn.execute("SELECT * FROM app.worker_claim_feeds(%s, %s)", (limit, 3600)).fetchall()
+        return conn.execute("SELECT * FROM app.worker_claim_feeds(%s, %s)", (limit, CLAIM_LEASE_SECONDS)).fetchall()
 
 
 def run_claimed(pool, settings, f: dict) -> dict | None:

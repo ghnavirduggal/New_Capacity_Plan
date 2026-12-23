@@ -5,7 +5,8 @@
 --   worker runs the feed at its next pass (also a disabled feed, as before).
 -- * app.worker_claim_feeds hands out at most ONE feed per tenant per claim, oldest first
 --   across tenants, and none for a tenant that already has a pull running under an active
---   lease, so a tenant with many (or slow) feeds cannot take every worker thread.
+--   lease (a claimed feed is marked running at once), so a tenant with many (or slow) feeds
+--   cannot take every worker thread.
 --   It also says whether the run was asked for ("manual") or scheduled.
 --
 -- Run as capacity_owner (scripts/init_db.py applies pending migrations).
@@ -39,8 +40,10 @@ BEGIN
       FROM app.data_feeds f JOIN pick p ON p.id = f.id
      FOR UPDATE OF f SKIP LOCKED
   ), claimed AS (
+    -- marked running at once, so no other claim hands out a second feed of this tenant before
+    -- the run record is opened
     UPDATE app.data_feeds f SET next_run_at = now() + make_interval(secs => greatest(p_lease_seconds, 60)),
-                                run_requested_at = NULL
+                                run_requested_at = NULL, last_status = 'running'
       FROM due WHERE f.id = due.id
     RETURNING f.id, f.tenant_id, f.name, f.kind, f.scope, due.manual
   )

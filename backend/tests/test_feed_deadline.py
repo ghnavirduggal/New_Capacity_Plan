@@ -125,3 +125,22 @@ def test_every_outbound_http_call_goes_through_http_request():
         if any(s in src for s in ("urlopen(", "HTTPConnection(", "HTTPSConnection(", "import requests", "import httpx")):
             bad[str(path.relative_to(APP))] = True
     assert not bad, bad
+
+
+@pytest.mark.parametrize("headers_slow", [False, True], ids=["slow body", "slow headers"])
+def test_fetch_through_a_proxy_stops_at_the_overall_deadline(monkeypatch, headers_slow):
+    """Review on #133: the egress-proxy path had no watchdog."""
+    srv = Drip(headers_slow=headers_slow)
+    target = Drip()          # never reached: the "proxy" answers itself
+    try:
+        for k in ("http_proxy", "HTTP_PROXY"):
+            monkeypatch.setenv(k, f"http://127.0.0.1:{srv.port}")
+        for k in ("no_proxy", "NO_PROXY"):
+            monkeypatch.setenv(k, "")
+        t0 = time.monotonic()
+        with pytest.raises(feeds.FetchError, match="too slow"):
+            feeds.http_request(f"http://127.0.0.1:{target.port}/f.csv", _settings())
+        assert time.monotonic() - t0 < 3.5
+    finally:
+        srv.close()
+        target.close()
