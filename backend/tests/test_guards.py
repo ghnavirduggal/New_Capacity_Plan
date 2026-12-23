@@ -387,8 +387,9 @@ def test_business_area_guard_sees_every_form(tmp_path):
     assert re.search(pat, "re.sub(r'[^a-z0-9]+', '', h)") and re.search(pat, 're.compile(r"[\\s_]+")')
     assert not re.search(pat, 're.sub(r"\\d+", "", h)')
     src = ("F = BA_FIELDS['x']\nG = ('a',)\nvisible_rows(r, a, F)\nvisible_rows(r, a, G)\n"
-           "visible_rows(r, a, ba_fields=['b'])\nfoo(ba_fields=BA_FIELDS['y'])\nfoo(ba_fields=('c',))\n")
-    assert _business_area_field_lists(ast.parse(src)) == [4, 5, 7]
+           "visible_rows(r, a, ba_fields=['b'])\nfoo(ba_fields=BA_FIELDS['y'])\nfoo(ba_fields=('c',))\n"
+           "visible_rows(r, a, F, ba_fields=('d',))\n")
+    assert _business_area_field_lists(ast.parse(src)) == [4, 5, 7, 8]
 
 def test_whole_file_reads_in_routes_use_the_fair_read_lane():
     """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
@@ -427,12 +428,10 @@ def _business_area_field_lists(tree) -> list[int]:
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows":
-            given = node.args[2] if len(node.args) >= 3 else next(
-                (k.value for k in node.keywords if k.arg in ("ba_fields", "fields")), None)
-            if given is not None and not ok(given):
-                lines.append(node.lineno)
-        elif any(k.arg == "ba_fields" and not ok(k.value) for k in node.keywords):
+        is_vr = getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows"
+        given = [node.args[2]] if is_vr and len(node.args) >= 3 else []
+        given += [k.value for k in node.keywords if k.arg == "ba_fields" or (is_vr and k.arg == "fields")]
+        if any(not ok(v) for v in given):
             lines.append(node.lineno)
     return sorted(lines)
 
@@ -445,8 +444,8 @@ def test_one_business_area_rule():
     import re
     from pathlib import Path
 
-    # Files whose "[^a-z0-9...]" cleaning is not a header rule, with why.
-    NOT_HEADER_RULES = {"config.py": "cleans the DEV_USER name, not a column header"}
+    # Lines whose "[^a-z0-9...]" cleaning is not a header rule: (file, text on the line), with why.
+    NOT_HEADER_RULES = {("config.py", "DEV_USER"): "cleans the DEV_USER name, not a column header"}
 
     app = Path(__file__).resolve().parents[1] / "app"
     bad = []
@@ -458,8 +457,10 @@ def test_one_business_area_rule():
         if re.search(r'startswith\("location\|"\)', src):
             bad.append(f"{rel}: tests a location key itself (use is_org_wide_key)")
         # Any re.sub/compile on a "[^a-z0-9..." or "[\s_]..." class, either quote (Gitar on #136).
-        if rel not in NOT_HEADER_RULES and re.search(r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])', src):
-            bad.append(f"{rel}: its own header normaliser (use header_key)")
+        for m in re.finditer(r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])', src):
+            line = src[src.rfind("\n", 0, m.start()) + 1:src.find("\n", m.start())]
+            if not any(f == rel and mark in line for f, mark in NOT_HEADER_RULES):
+                bad.append(f"{rel}:{src.count(chr(10), 0, m.start()) + 1}: its own header normaliser (use header_key)")
         bad += [f"{rel}:{ln}: a business-area field list of its own (use BA_FIELDS[kind])"
                 for ln in _business_area_field_lists(ast.parse(src))]
     assert not bad, bad
