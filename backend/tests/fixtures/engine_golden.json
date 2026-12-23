@@ -1,10 +1,18 @@
 {
-  "engine_version": "2026-12-r11f",
   "digests": {
-    "voice_week": "af57a40fed5d",
-    "chat_day_month": "b8a792da5538",
-    "back_office_week": "e9c8e4e70c10",
-    "fte_demand_week": "c67a041a9730",
-    "voice_interval_budget": "d027d57f826e"
+    "back_office_tat_backlog_week": "ccc7dac43bab",
+    "back_office_week": "05b3df9b8901",
+    "billable_hours_month": "17b51349d2e4",
+    "chat_concurrency_day": "b16ef6e3705d",
+    "chat_day_month": "e24ee3c8aac1",
+    "fte_based_billable_txn_week": "cdec5836c2e1",
+    "fte_based_week": "a435858c831e",
+    "fte_demand_week": "32d381e1af25",
+    "outbound_erlang_week": "8574d1509768",
+    "outbound_linear_week": "df094296b105",
+    "voice_erlang_a_supply_month": "2dee3e392496",
+    "voice_erlang_a_supply_week": "f33fa423df2b",
+    "voice_interval_budget": "0c43b0e09598",
+    "voice_week": "8c38f76dac04"
   }
 }
