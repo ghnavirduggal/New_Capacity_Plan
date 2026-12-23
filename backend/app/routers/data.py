@@ -24,6 +24,7 @@ from ..access import access, access_for, canonical_columns, visible_rows
 from ..api_route import GuardedRoute
 from ..calc import roles as role_rules
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
+from ..calc.supply_model import class_phase_defaults
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
                            settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
@@ -322,7 +323,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     the throughput %), so people who left before reaching production are left out, and
     so are agents still in training or nesting. A row's production start is used when
     it has one; otherwise anyone whose tenure is within ``pre_production_weeks`` (default:
-    4 training weeks + the scope's nesting weeks, else 2) counts as pre-production."""
+    4 training weeks + the scope's nesting weeks, 0 included) counts as pre-production."""
     today = dt.date.today()
     since = today - dt.timedelta(weeks=52)
     leavers: list[tuple[dt.date, dt.date]] = []
@@ -330,8 +331,8 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     if pre_production_weeks is None:
         keys = settings_scope_keys("", ba or "", sba or "", channel or "", site or "") if ba else ["global"]
-        nest = to_float(make_settings_resolver(db, keys)(today).get("nesting_weeks"))
-        pre_production_weeks = 4.0 + (nest if nest else 2.0)
+        tw, nw = class_phase_defaults(make_settings_resolver(db, keys)(today))
+        pre_production_weeks = float(tw + nw)      # Settings nesting, 0 included (RB12-8)
     pre = dt.timedelta(weeks=pre_production_weeks)
     skipped = {"leavers": 0, "active": 0}
 

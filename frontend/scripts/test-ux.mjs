@@ -752,17 +752,18 @@ test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)"
 test("A plan the caller cannot change is read-only (RC11-3)", () => {
   const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
   assert.ok(/can_edit !== false/.test(src), "the page reads the server's can_edit");
-  assert.ok(/const isLocked = isHistory \|\| !canWrite/.test(src));
-  assert.ok(/onClick=\{\(\) => void saveAll\(\)\} disabled=\{isRollup \|\| isLocked/.test(src), "Save is off when read-only");
-  assert.equal((src.match(/<fieldset className="plan-toolbar plan-fieldset" disabled=\{isLocked\}/g) ?? []).length, 3,
-    "roster, roster upload and new-hire toolbars are disabled as a whole");
+  assert.ok(/const editLocked = isHistory \|\| !canWrite/.test(src));
+  assert.ok(/onClick=\{\(\) => void saveAll\(\)\} disabled=\{isRollup \|\| editLocked/.test(src), "Save is off when read-only");
+  assert.equal((src.match(/<fieldset className="plan-toolbar plan-fieldset" disabled=\{editLocked\}/g) ?? []).length, 2,
+    "roster and roster upload toolbars are disabled as a whole");
+  assert.match(src, /<fieldset className="plan-fieldset plan-fieldset--inline" disabled=\{editLocked\}/, "new-hire Add New");
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
   assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 3, "New plan buttons need planner rights");
 });
 
 test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
   const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
-  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isLocked=\{isLocked\} \/>/);
+  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isHistory=\{isHistory\} canWrite=\{canWrite\} \/>/);
   for (const h of ["handleApplyWhatIf = async () => {", "handleClearWhatIf = async () => {", "handleApplyScenario = async (scenario: SavedScenario) => {"]) {
     const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
     assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);
@@ -812,4 +813,34 @@ test("RC12-4/RC12-9: raw previews say when a file cannot be saved; the missing-a
   assert.ok(warn >= 0 && grid >= 0 && warn < grid, "the warning is rendered before the grid, not inside it");
   assert.match(up, /key=\{`\$\{d\.kind\}\|\$\{d\.scope_key \?\? ""\}`\}/);
   assert.match(up, /MISSING_BA_FIX\[d\.kind\]/);
+});
+
+test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on the plan page", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  const gov = readFileSync(join(FRONT, "app/plan/GovernancePanels.tsx"), "utf8");
+  const cell = readFileSync(join(FRONT, "app/plan/RosterCell.tsx"), "utf8");
+  assert.ok(!/\bisLocked\b/.test(src) && !/\bisLocked\b/.test(gov), "no flag answers both questions");
+  // Roster cells cannot be typed into on a read-only plan, and every roster write stops first.
+  assert.match(src, /onCommit=\{commitRosterCell\}\s*readOnly=\{editLocked\}/);
+  assert.match(cell, /readOnly=\{readOnly\}/);
+  for (const h of ["const handleRosterCellChange = ", "const saveRoster = ", "const handleRosterUndo = ", "const handleRosterUpload = ",
+                   "const applyRosterAction = ", "const handleConfirmNhClasses = "]) {
+    const at = src.indexOf(h);
+    assert.ok(at >= 0, `${h} not found`);
+    assert.match(src.slice(at, at + 220), /editLocked/, h);
+  }
+  // Readers see drift; History does not; taking a baseline needs write rights.
+  assert.match(gov, /if \(!selected \|\| isHistory\) \{ setDrift\(null\)/);
+  assert.match(gov, /\{canTake && canWrite && !isHistory \? \(/);
+  // Exports and views stay outside the disabled toolbars.
+  for (const label of ["Workstatus Dataset", "Download Template", "Training Details", "Download Dataset"]) {
+    const at = src.indexOf(`>\n                ${label}`) >= 0 ? src.indexOf(`>\n                ${label}`) : src.indexOf(`${label}\n`);
+    assert.ok(at >= 0, `${label} button not found`);     // review on #135: -1 made the check vacuous
+    const before = src.slice(0, at);
+    assert.ok(before.lastIndexOf("</fieldset>") > before.lastIndexOf("<fieldset"), `${label} is outside a disabled fieldset`);
+  }
+  // A note cannot be typed on a read-only plan; what-ifs and scenarios are personal, closed only on History.
+  assert.match(src, /readOnly=\{editLocked\}\s*aria-readonly=\{editLocked\}\s*onChange=\{\(event\) => setNoteText/);
+  assert.match(src, /onClick=\{\(\) => void handleApplyScenario\(scenario\)\}\s*disabled=\{scenarioBusy \|\| isHistory\}/);
+  assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory\}/);
 });
