@@ -171,7 +171,7 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     a = plans["a"]
     st = client.get("/api/planning/plan/approval", headers=PLANNER, params={"plan_id": a}).json()
     if st["status"] != "submitted":
-        client.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": a, "action": "submit"})
+        assert client.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": a, "action": "submit"}).status_code == 200
     run_id, ver = _versions(client)
     week = (MON + dt.timedelta(weeks=2)).isoformat()
     body = {"business_area": "OptBA", "apply_overtime": True, "run_id": run_id,
@@ -220,8 +220,8 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     assert r.status_code == 422 and "Nothing to apply" in r.json()["detail"]
     # Tidy up for the other tests: remove the optimiser's classes and the overtime.
     rest = [c for c in classes2 if c.get("source_system_id") != "ba-optimiser"]
-    client.post("/api/planning/plan/table", headers=PLANNER,
-                json={"plan_id": a, "name": "nh_classes", "rows": rest, "allow_empty": True})
+    assert client.post("/api/planning/plan/table", headers=PLANNER,
+                json={"plan_id": a, "name": "nh_classes", "rows": rest, "allow_empty": True}).status_code == 200
     r = client.post("/api/planning/plan/table", headers=PLANNER, json={
         "plan_id": a, "name": "fw", "cells": [{"metric": "Overtime Hours (#)", "period": week, "value": None}]})
     assert r.status_code == 200, r.text

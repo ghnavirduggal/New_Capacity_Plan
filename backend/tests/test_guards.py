@@ -324,6 +324,20 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
     assert not bad, bad
 
 
+def test_test_write_calls_check_their_status():
+    """RE12-3: setup calls whose status was never read turned three regression tests vacuous
+    (notes sent to a route that refused them with 422, so nothing was tested). Every
+    post/put/patch/delete call written as a bare statement in a test must assert its status."""
+    import ast
+    bare = []
+    for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
+        for n in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+                    and n.value.func.attr in ("post", "put", "patch", "delete")
+                    and ast.unparse(n.value.func.value).split(".")[-1] in ("client", "c")):   # the HTTP test clients
+                bare.append(f"{path.name}:{n.lineno}")
+    assert not bare, f"write calls with no status check (wrap in assert ... .status_code == N): {bare}"
+
 def test_whole_file_reads_in_routes_use_the_fair_read_lane():
     """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
     headcount file) does it inside ``with heavy_read():``, so two viewers cannot hold every
