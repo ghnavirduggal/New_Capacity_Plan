@@ -402,9 +402,13 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         one_off += c["grads_needed"] * rs.per_hire
         salary_train += (to_float(c.get("trainee_fte_weeks")) if to_float(c.get("trainee_fte_weeks")) is not None
                          else c["grads_needed"] * lead) * (rs.weekly or 0.0)
+    # Production pay from the graduates paid each week (RB11-5): ``added`` is output, which also
+    # counts nesting weeks (already paid above as trainee weeks) and leaves out the SDA ramp.
+    paid_series = hiring.get("added_paid")
+    paid = {w: paid_series[idx[w]] for w in future} if paid_series else added
     for w in weeks:
-        if w in added:
-            salary_prod += added[w] * weekly(w)
+        if w in paid:
+            salary_prod += paid[w] * weekly(w)
     hire_cost = one_off + salary_train + salary_prod
     hire_opt = _option("hiring", "Hire (new classes)", hire_cost, hire_cov, gap,
                        {"classes": hiring["classes"], "new_hires": sum(c["grads_needed"] for c in hiring["classes"]),
