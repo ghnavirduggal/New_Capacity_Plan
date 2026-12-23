@@ -324,19 +324,72 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
     assert not bad, bad
 
 
+def _unchecked_writes(src: str) -> list[int]:
+    """Lines of post/put/patch/delete calls on an HTTP test client whose result is thrown away:
+    a bare statement, an awaited one, or ``_ = ...``. HTTP clients are the shared fixtures and
+    any name the file binds to ``TestClient(...)`` (Gitar on #140: only client/c were seen)."""
+    import ast
+    tree = ast.parse(src)
+    clients = {"client", "c", "secured", "first", "second", "cl"}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.withitem) and isinstance(n.context_expr, ast.Call) \
+                and getattr(n.context_expr.func, "id", "") == "TestClient" and isinstance(n.optional_vars, ast.Name):
+            clients.add(n.optional_vars.id)
+        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "TestClient":
+            clients |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+    lines = []
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Expr):
+            v = n.value
+        elif isinstance(n, ast.Assign) and all(isinstance(t, ast.Name) and t.id == "_" for t in n.targets):
+            v = n.value
+        else:
+            continue
+        v = v.value if isinstance(v, ast.Await) else v
+        if isinstance(v, ast.Call) and isinstance(v.func, ast.Attribute) and v.func.attr in ("post", "put", "patch", "delete"):
+            r = v.func.value
+            if (isinstance(r, ast.Call) and getattr(r.func, "id", "") == "TestClient") or ast.unparse(r).split(".")[-1] in clients:
+                lines.append(n.lineno)
+    return sorted(lines)
+
+
 def test_test_write_calls_check_their_status():
     """RE12-3: setup calls whose status was never read turned three regression tests vacuous
-    (notes sent to a route that refused them with 422, so nothing was tested). Every
-    post/put/patch/delete call written as a bare statement in a test must assert its status."""
-    import ast
-    bare = []
-    for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
-        for n in ast.walk(ast.parse(path.read_text())):
-            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
-                    and n.value.func.attr in ("post", "put", "patch", "delete")
-                    and ast.unparse(n.value.func.value).split(".")[-1] in ("client", "c")):   # the HTTP test clients
-                bare.append(f"{path.name}:{n.lineno}")
+    (notes sent to a route that refused them with 422, so nothing was tested). Every write call
+    on an HTTP test client whose result is thrown away must assert its status."""
+    bare = [f"{path.name}:{ln}" for path in sorted(Path(__file__).resolve().parent.glob("test_*.py"))
+            for ln in _unchecked_writes(path.read_text())]
     assert not bare, f"write calls with no status check (wrap in assert ... .status_code == N): {bare}"
+
+
+def test_write_status_guard_sees_every_form():
+    src = (
+        "async def t():\n"
+        "    tc = TestClient(app)\n"
+        "    tc.post('/x')\n"
+        "    _ = client.put('/x')\n"
+        "    await c.delete('/x')\n"
+        "    with TestClient(app) as admin_client:\n"
+        "        admin_client.patch('/x')\n"
+        "    TestClient(app).post('/x')\n"
+        "    s.put(key)\n"
+        "    assert client.post('/x').status_code == 200\n"
+    )
+    assert _unchecked_writes(src) == [3, 4, 5, 7, 8]
+
+
+def test_business_area_guard_sees_every_form(tmp_path):
+    """The rule below catches either quote style, keyword field lists and lists or constants
+    that are not BA_FIELDS[...] (Gitar on #136)."""
+    import ast
+    import re
+    pat = r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])'
+    assert re.search(pat, "re.sub(r'[^a-z0-9]+', '', h)") and re.search(pat, 're.compile(r"[\\s_]+")')
+    assert not re.search(pat, 're.sub(r"\\d+", "", h)')
+    src = ("F = BA_FIELDS['x']\nG = ('a',)\nvisible_rows(r, a, F)\nvisible_rows(r, a, G)\n"
+           "visible_rows(r, a, ba_fields=['b'])\nfoo(ba_fields=BA_FIELDS['y'])\nfoo(ba_fields=('c',))\n"
+           "visible_rows(r, a, F, ba_fields=('d',))\n")
+    assert _business_area_field_lists(ast.parse(src)) == [4, 5, 7, 8]
 
 def test_whole_file_reads_in_routes_use_the_fair_read_lane():
     """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
@@ -359,6 +412,30 @@ def test_whole_file_reads_in_routes_use_the_fair_read_lane():
                 bad.append(f"{path.name}:{c.lineno}")
     assert not bad, f"whole-file reads outside heavy_read(): {bad}"
 
+def _business_area_field_lists(tree) -> list[int]:
+    """Lines where visible_rows gets a field list (third argument, ``ba_fields=`` or ``fields=``),
+    or any call gets ``ba_fields=``, that is not BA_FIELDS[...] or a module name bound to it."""
+    import ast
+
+    def is_ba_fields(v: ast.AST) -> bool:
+        return isinstance(v, ast.Subscript) and ast.unparse(v.value).split(".")[-1] == "BA_FIELDS"
+    aliases = {t.id for n in tree.body if isinstance(n, ast.Assign) and is_ba_fields(n.value)
+               for t in n.targets if isinstance(t, ast.Name)}
+
+    def ok(v: ast.AST) -> bool:
+        return is_ba_fields(v) or (isinstance(v, ast.Name) and v.id in aliases)
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        is_vr = getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows"
+        given = [node.args[2]] if is_vr and len(node.args) >= 3 else []
+        given += [k.value for k in node.keywords if k.arg == "ba_fields" or (is_vr and k.arg == "fields")]
+        if any(not ok(v) for v in given):
+            lines.append(node.lineno)
+    return sorted(lines)
+
+
 def test_one_business_area_rule():
     """RA12-1/RA12-5: two header rules and two "organisation-wide key" tests disagreed. Headers are
     compared with scope.header_key, a row's business area is read with scope.ba_of over
@@ -366,6 +443,9 @@ def test_one_business_area_rule():
     import ast
     import re
     from pathlib import Path
+
+    # Lines whose "[^a-z0-9...]" cleaning is not a header rule: (file, text on the line), with why.
+    NOT_HEADER_RULES = {("config.py", "DEV_USER"): "cleans the DEV_USER name, not a column header"}
 
     app = Path(__file__).resolve().parents[1] / "app"
     bad = []
@@ -376,14 +456,13 @@ def test_one_business_area_rule():
         rel = path.relative_to(app).as_posix()
         if re.search(r'startswith\("location\|"\)', src):
             bad.append(f"{rel}: tests a location key itself (use is_org_wide_key)")
-        if re.search(r're\.(sub|compile)\(r"\[\^a-z0-9\]', src) or re.search(r're\.sub\(r"\[\\s_\]\+"', src):
-            bad.append(f"{rel}: its own header normaliser (use header_key)")
-        for node in ast.walk(ast.parse(src)):
-            if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows":
-                if len(node.args) >= 3 and isinstance(node.args[2], ast.Tuple):
-                    bad.append(f"{rel}:{node.lineno}: visible_rows with its own field list (use BA_FIELDS[kind])")
-            if isinstance(node, ast.keyword) and node.arg == "ba_fields" and isinstance(node.value, ast.Tuple):
-                bad.append(f"{rel}:{node.lineno}: ba_fields spelled out (use BA_FIELDS[kind])")
+        # Any re.sub/compile on a "[^a-z0-9..." or "[\s_]..." class, either quote (Gitar on #136).
+        for m in re.finditer(r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])', src):
+            line = src[src.rfind("\n", 0, m.start()) + 1:src.find("\n", m.start())]
+            if not any(f == rel and mark in line for f, mark in NOT_HEADER_RULES):
+                bad.append(f"{rel}:{src.count(chr(10), 0, m.start()) + 1}: its own header normaliser (use header_key)")
+        bad += [f"{rel}:{ln}: a business-area field list of its own (use BA_FIELDS[kind])"
+                for ln in _business_area_field_lists(ast.parse(src))]
     assert not bad, bad
 
 def test_every_plan_owned_table_carries_the_history_lock():
