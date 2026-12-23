@@ -105,3 +105,70 @@ def test_joiners_replace_planned_graduates_in_supply(client, hire_plan):  # noqa
     assert nh["Planned New Hire HC (#)"][PAST.isoformat()] == pytest.approx(10)
     assert nh["Actual New Hire HC (#)"][PAST.isoformat()] == pytest.approx(8)
     assert nh["Recruitment Achievement"][PAST.isoformat()] == pytest.approx(80)
+
+
+# ---------------------------------------------------------------------------- round 12: RD12-1, RD12-2, RC12-2, RC12-11
+MIXED = as_("hire-mixed", ["capacity.recruiter@HireBA", "capacity.viewer@OtherBA"], tid="org-b")
+OTHER_PLANNER_READER = as_("hire-op", ["capacity.planner@OtherBA", "capacity.viewer@HireBA"], tid="org-b")
+
+
+def _plan_with_class(client, ba, sba, name, ref):  # noqa: F811
+    body = {"business_area": ba, "sub_business_area": sba, "channels": ["Back Office"], "plan_name": name,
+            "plan_type": "FTE Demand Based", "start_week": (MON - dt.timedelta(weeks=4)).isoformat(),
+            "end_week": (MON + dt.timedelta(weeks=10)).isoformat(), "location": "UK", "site": "Leeds", "is_current": True,
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "confirm_demote": True}
+    pid = client.post("/api/planning/plan", json=body, headers=ADMIN).json()["id"]
+    r = client.post("/api/planning/plan/new-hire/class", headers=ADMIN, json={"plan_id": pid, "data": {
+        "class_reference": ref, "training_start": FUTURE.isoformat(), "training_weeks": 1, "nesting_weeks": 0,
+        "grads_needed": 5, "status": "confirmed"}})
+    assert r.status_code == 200, r.text
+    return pid
+
+
+def test_hiring_results_cannot_change_a_history_plan(client):  # noqa: F811
+    old = _plan_with_class(client, "HireBA", "Motor", "Old motor plan", "NH-OLD")
+    _plan_with_class(client, "HireBA", "Motor", "New motor plan", "NH-NEW")      # the old one goes to History
+    assert client.get("/api/planning/plan", headers=ADMIN, params={"plan_id": old}).json()["plan"]["status"] == "history"
+    r = client.post("/api/hiring/actuals", headers=HR, json={"rows": [{"plan_id": old, "class_reference": "NH-OLD", "joined": 2}]})
+    assert r.status_code == 409 and "locked (history)" in r.json()["detail"] and "Row 1" in r.json()["detail"]
+    # The database refuses it too, whatever the route does (migration 023).
+    from app.routers import hiring
+
+    real = hiring._editable_plans
+    try:
+        hiring._editable_plans = lambda db, plans: {int(p["id"]) for p in plans}
+        plan_status = hiring.get_plan
+        hiring.get_plan = lambda db, pid: {**plan_status(db, pid), "status": "current"}
+        r = client.post("/api/hiring/actuals", headers=HR, json={"rows": [{"plan_id": old, "class_reference": "NH-OLD", "joined": 2}]})
+        assert r.status_code == 409 and "locked (history)" in r.json()["detail"], r.text
+    finally:
+        hiring._editable_plans = real
+        hiring.get_plan = plan_status
+    # A History plan offers nothing to submit or approve.
+    st = client.get("/api/planning/plan/approval", headers=ADMIN, params={"plan_id": old}).json()
+    assert st["available_actions"] == []
+
+
+def test_hiring_edit_boxes_and_refusals_are_per_class(client, hire_plan):  # noqa: F811
+    other = _plan_with_class(client, "OtherBA", "Cards", "Other area plan", "NH-OTH")
+    r = client.post("/api/hiring/cadence", headers=MIXED, json={
+        "start_date": (MON - dt.timedelta(weeks=6)).isoformat(), "end_date": (MON + dt.timedelta(weeks=10)).isoformat()})
+    assert r.status_code == 200, r.text
+    rows = {c["class_reference"]: c for c in r.json()["classes"]}
+    assert rows["NH-FUT"]["can_edit"] is True and rows["NH-OTH"]["can_edit"] is False and r.json()["can_edit"] is True
+    # A batch with another area's class names the row and writes nothing.
+    r = client.post("/api/hiring/actuals", headers=MIXED, json={"rows": [
+        {"plan_id": hire_plan, "class_reference": "NH-FUT", "requisitions": 26},
+        {"plan_id": other, "class_reference": "NH-OTH", "joined": 1}]})
+    assert r.status_code == 403 and "Row 2" in r.json()["detail"] and "Other area plan" in r.json()["detail"]
+    assert {c["class_reference"]: c for c in cadence(client)["classes"]}["NH-FUT"]["requisitions"] != 26
+
+
+def test_roster_save_by_a_reader_of_the_plan_is_403_not_a_stale_copy(client, hire_plan):  # noqa: F811
+    """RC12-2: a planner of another area who can read the plan was told the roster was changed by
+    someone else (the version check ran first and RLS hid the row it locks)."""
+    cur = client.get("/api/planning/plan/table", headers=OTHER_PLANNER_READER, params={"plan_id": hire_plan, "name": "emp"})
+    assert cur.status_code == 200
+    r = client.post("/api/planning/plan/table", headers=OTHER_PLANNER_READER, json={
+        "plan_id": hire_plan, "name": "emp", "rows": [{"brid": "x", "role": "Agent"}], "base_version": cur.json().get("version", "")})
+    assert r.status_code == 403 and "read this plan" in r.json()["detail"]

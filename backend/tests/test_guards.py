@@ -322,3 +322,30 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
         if not prepared:
             bad.append(fn.name)
     assert not bad, bad
+
+
+def test_every_plan_owned_table_carries_the_history_lock():
+    """RD12-1: app.hiring_actuals (003) was the one table owned by a plan without the History
+    lock. Every table that references app.plans must have a BEFORE INSERT OR UPDATE OR DELETE
+    trigger calling plan_tables_guard or plan_locked_guard, unless it is listed here with why."""
+    import re
+    from pathlib import Path
+
+    allowed = {
+        "plan_whatif": "a personal what-if overlay, never part of the plan of record",
+        "plan_baselines": "immutable snapshots with their own guard",
+        "activity": "a log",
+        "plans": "the plan row itself (plans_guard)",
+    }
+    sql = "\n".join(p.read_text() for p in sorted((Path(__file__).resolve().parents[2] / "db" / "migrations").glob("*.sql")))
+    owned = set()
+    for m in re.finditer(r"CREATE TABLE app\.(\w+) \((.*?)\n\);", sql, re.S):
+        if re.search(r"REFERENCES app\.plans\s*\(id\)", m.group(2)):
+            owned.add(m.group(1))
+    for m in re.finditer(r"ALTER TABLE app\.(\w+) ADD COLUMN \w+ bigint[^;]*REFERENCES app\.plans", sql):
+        owned.add(m.group(1))
+    locked = set(re.findall(r"CREATE TRIGGER \w+ BEFORE INSERT OR UPDATE OR DELETE ON app\.(\w+)\s+FOR EACH ROW EXECUTE FUNCTION "
+                            r"app\.(?:plan_tables_guard|plan_locked_guard)\(\)", sql))
+    assert "hiring_actuals" in owned and "plan_tables" in owned
+    missing = sorted(owned - locked - set(allowed))
+    assert not missing, f"plan-owned tables without the History lock: {missing}"
