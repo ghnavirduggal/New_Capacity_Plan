@@ -322,3 +322,92 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
         if not prepared:
             bad.append(fn.name)
     assert not bad, bad
+
+
+def test_test_write_calls_check_their_status():
+    """RE12-3: setup calls whose status was never read turned three regression tests vacuous
+    (notes sent to a route that refused them with 422, so nothing was tested). Every
+    post/put/patch/delete call written as a bare statement in a test must assert its status."""
+    import ast
+    bare = []
+    for path in sorted(Path(__file__).resolve().parent.glob("test_*.py")):
+        for n in ast.walk(ast.parse(path.read_text())):
+            if (isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and isinstance(n.value.func, ast.Attribute)
+                    and n.value.func.attr in ("post", "put", "patch", "delete")
+                    and ast.unparse(n.value.func.value).split(".")[-1] in ("client", "c")):   # the HTTP test clients
+                bare.append(f"{path.name}:{n.lineno}")
+    assert not bare, f"write calls with no status check (wrap in assert ... .status_code == N): {bare}"
+
+def test_whole_file_reads_in_routes_use_the_fair_read_lane():
+    """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
+    headcount file) does it inside ``with heavy_read():``, so two viewers cannot hold every
+    pooled connection and most of the CPU while another tenant waits."""
+    import ast
+    heavy = {"roster_wide", "headcount"}
+    bad = []
+    for path in sorted((Path(__file__).resolve().parents[1] / "app" / "routers").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        guarded: set[int] = set()
+        for w in ast.walk(tree):
+            if isinstance(w, ast.With) and any(isinstance(i.context_expr, ast.Call)
+                                               and getattr(i.context_expr.func, "id", "") == "heavy_read" for i in w.items):
+                guarded |= {n.lineno for n in ast.walk(w) if hasattr(n, "lineno")}
+        for c in ast.walk(tree):
+            if (isinstance(c, ast.Call) and getattr(c.func, "id", "") == "ds_get" and len(c.args) >= 3
+                    and all(isinstance(a, ast.Constant) for a in c.args[1:3])
+                    and c.args[1].value in heavy and c.args[2].value == "global" and c.lineno not in guarded):
+                bad.append(f"{path.name}:{c.lineno}")
+    assert not bad, f"whole-file reads outside heavy_read(): {bad}"
+
+def test_one_business_area_rule():
+    """RA12-1/RA12-5: two header rules and two "organisation-wide key" tests disagreed. Headers are
+    compared with scope.header_key, a row's business area is read with scope.ba_of over
+    scope.BA_FIELDS, and org-wide keys are tested with scope.is_org_wide_key."""
+    import ast
+    import re
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parents[1] / "app"
+    bad = []
+    for path in sorted(app.rglob("*.py")):
+        if path.name == "scope.py" or "__pycache__" in path.parts:
+            continue
+        src = path.read_text()
+        rel = path.relative_to(app).as_posix()
+        if re.search(r'startswith\("location\|"\)', src):
+            bad.append(f"{rel}: tests a location key itself (use is_org_wide_key)")
+        if re.search(r're\.(sub|compile)\(r"\[\^a-z0-9\]', src) or re.search(r're\.sub\(r"\[\\s_\]\+"', src):
+            bad.append(f"{rel}: its own header normaliser (use header_key)")
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows":
+                if len(node.args) >= 3 and isinstance(node.args[2], ast.Tuple):
+                    bad.append(f"{rel}:{node.lineno}: visible_rows with its own field list (use BA_FIELDS[kind])")
+            if isinstance(node, ast.keyword) and node.arg == "ba_fields" and isinstance(node.value, ast.Tuple):
+                bad.append(f"{rel}:{node.lineno}: ba_fields spelled out (use BA_FIELDS[kind])")
+    assert not bad, bad
+
+def test_every_plan_owned_table_carries_the_history_lock():
+    """RD12-1: app.hiring_actuals (003) was the one table owned by a plan without the History
+    lock. Every table that references app.plans must have a BEFORE INSERT OR UPDATE OR DELETE
+    trigger calling plan_tables_guard or plan_locked_guard, unless it is listed here with why."""
+    import re
+    from pathlib import Path
+
+    allowed = {
+        "plan_whatif": "a personal what-if overlay, never part of the plan of record",
+        "plan_baselines": "immutable snapshots with their own guard",
+        "activity": "a log",
+        "plans": "the plan row itself (plans_guard)",
+    }
+    sql = "\n".join(p.read_text() for p in sorted((Path(__file__).resolve().parents[2] / "db" / "migrations").glob("*.sql")))
+    owned = set()
+    for m in re.finditer(r"CREATE TABLE app\.(\w+) \((.*?)\n\);", sql, re.S):
+        if re.search(r"REFERENCES app\.plans\s*\(id\)", m.group(2)):
+            owned.add(m.group(1))
+    for m in re.finditer(r"ALTER TABLE app\.(\w+) ADD COLUMN \w+ bigint[^;]*REFERENCES app\.plans", sql):
+        owned.add(m.group(1))
+    locked = set(re.findall(r"CREATE TRIGGER \w+ BEFORE INSERT OR UPDATE OR DELETE ON app\.(\w+)\s+FOR EACH ROW EXECUTE FUNCTION "
+                            r"app\.(?:plan_tables_guard|plan_locked_guard)\(\)", sql))
+    assert "hiring_actuals" in owned and "plan_tables" in owned
+    missing = sorted(owned - locked - set(allowed))
+    assert not missing, f"plan-owned tables without the History lock: {missing}"

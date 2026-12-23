@@ -167,10 +167,9 @@ export default function FeedsSettings() {
   const runNow = async (f: Feed) => {
     setBusy(true);
     try {
-      const r = await apiPost<{ status: string; rows_loaded: number; errors: Array<{ message: string }> }>("/api/integrations/feeds/run", { id: f.id });
-      notify(r.status === "ok" ? "success" : r.status === "warning" ? "warning" : "error",
-        r.status === "ok" || r.status === "warning" ? `${f.name}: ${r.rows_loaded} rows loaded${r.status === "warning" ? " with warnings" : ""}.`
-          : `${f.name}: ${r.errors[0]?.message ?? r.status}`);
+      // The worker runs it (RA12-2): the result appears in the feed's status and run history.
+      const r = await apiPost<{ status: string; message?: string }>("/api/integrations/feeds/run", { id: f.id });
+      notify("success", r.message ?? `${f.name}: queued. It runs within a minute; the result appears in its run history.`);
       await load();
     } catch (e: any) {
       notify("error", e?.message || "Could not run the feed.");

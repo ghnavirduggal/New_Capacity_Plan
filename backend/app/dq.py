@@ -49,6 +49,7 @@ from fastapi import HTTPException
 
 from .calc.util import duration_seconds, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
+from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows
 
 DEFAULTS = {
     "dq_outlier_z": 3.5,
@@ -133,7 +134,7 @@ SPECS: dict[str, Spec] = {
         nonneg=("leavers_fte", "avg_active_fte", "attrition_pct"), key=("program",),
         key_aliases={"program": ("program", "business area")}, identity_columns=True, dup_severity="warning",
         dup_note="In append mode the last of them is kept; in replace mode they are averaged.",
-        ba_fields=("program", "business area", "business_area")),
+        ba_fields=BA_FIELDS["attrition_weekly"]),
     "shrinkage_weekly": Spec(
         label="Shrinkage", dates=("week", "date"), weekly=True, actual=True,
         values={k: (k, k.replace("_", " ")) for k in ("ttw_hours", "ooo_hours", "ino_hours", "base_hours", "ooo_pct", "ino_pct",
@@ -142,21 +143,21 @@ SPECS: dict[str, Spec] = {
         key=("program", "sub_business_area", "channel"),
         key_aliases={"program": ("program", "business area"), "sub_business_area": ("sub_business_area", "sub business area"),
                      "channel": ("channel", "lob")}, identity_columns=True, dup_severity="warning",
-        dup_note="Their hours are added together.", ba_fields=("program", "business area", "business_area")),
+        dup_note="Their hours are added together.", ba_fields=BA_FIELDS["shrinkage_weekly"]),
     "headcount": Spec(
         label="Headcount", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id")},
         required={"BRID / employee id": ("brid", "employee id", "employee_id")}, personal=True,
-        ba_fields=("journey", "level 3", "business area", "business_area")),
+        ba_fields=BA_FIELDS["headcount"]),
     "roster_wide": Spec(
         label="Shift schedule", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id", "agent id")},
         required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}, personal=True,
-        ba_fields=("business area", "business_area"), date_headers=True),
+        ba_fields=BA_FIELDS["roster_wide"], date_headers=True),
     "new_hire": Spec(
         label="New-hire classes", need_value=False, key=("class_reference",),
         key_aliases={"class_reference": ("class_reference", "class reference")},
         values={k: (k, k.replace("_", " ")) for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks")},
         nonneg=("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"),
-        ba_fields=("business_area", "business area", "program")),
+        ba_fields=BA_FIELDS["new_hire"]),
     "hiring_actuals": Spec(
         label="Hiring results", need_value=False, key=("plan_id", "class_reference"),
         key_aliases={"plan_id": ("plan_id",), "class_reference": ("class_reference",)},
@@ -189,8 +190,7 @@ class DQBlocked(HTTPException):
 # ---------------------------------------------------------------------------- helpers
 
 def _norm(k: Any) -> str:
-    import re
-    return re.sub(r"[^a-z0-9]", "", str(k).lower())
+    return header_key(k)       # the one header rule (review RA12-1)
 
 
 def _col(row: dict, aliases: tuple[str, ...]) -> tuple[str | None, Any]:
@@ -240,8 +240,8 @@ def thresholds(db: Db | None, scope_key: str) -> dict[str, float]:
         return dict(DEFAULTS)
     from .calc.loader import make_settings_resolver, settings_scope_keys
 
-    parts = (scope_key.split("|") + ["", "", "", ""])[:4] if scope_key not in ("global", "") and not scope_key.startswith("location|") else ["", "", "", ""]
-    loc = scope_key.split("|", 1)[1] if scope_key.startswith("location|") else ""
+    parts = (scope_key.split("|") + ["", "", "", ""])[:4] if not is_org_wide_key(scope_key) else ["", "", "", ""]
+    loc = location_of(scope_key)
     keys = settings_scope_keys(loc, parts[0], parts[1], parts[2], parts[3]) if any(parts) or loc else ["global"]
     s = make_settings_resolver(db, keys)(dt.date.today())
     out = {}
@@ -317,6 +317,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     """Blocking checks on the rows as received (after column mapping)."""
     today = today or dt.date.today()
     issues: list[dict] = []
+    raw_rows = rows
     rows = [r for r in rows if isinstance(r, dict) and any(not _blank(v) for v in r.values())]
     if not rows:
         return [_issue("schema", "error", "The file has no data rows.")]
@@ -355,7 +356,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     plan_end = cfg.get("_plan_end")
     if isinstance(plan_end, dt.date) and plan_end + dt.timedelta(days=6) > hi:
         hi = plan_end + dt.timedelta(days=6)
-    for n, row in enumerate(rows, start=1):
+    for n, row in numbered_rows(raw_rows):     # spreadsheet row numbers, as every check (RA12-9)
         d = None
         if spec.dates:
             col, raw = _col(row, spec.dates)
@@ -619,37 +620,78 @@ def source_of(db: Db) -> str:
     return getattr(db, "source", "upload") or "upload"
 
 
-def business_area_issues(spec: Spec, scope_key: str, rows: list[dict]) -> list[dict]:
+def business_area_issues(spec: Spec, scope_key: str, rows: list[dict], kept: list[dict] | None = None) -> list[dict]:
     """Every row of an organisation-wide file names its business area (decision after round 11:
     a blank, "All" or "*" business area is refused, with the rows listed). A file uploaded for
     one business area takes it from the upload, so its rows need not repeat it."""
-    if not spec.ba_fields or (scope_key not in ("global", "") and not scope_key.startswith("location|")):
+    if not spec.ba_fields or not is_org_wide_key(scope_key):
         return []
-    missing = [f"row {n}" for n, r in enumerate(rows, start=2)
-               if isinstance(r, dict) and any(not _blank(v) for v in r.values())
-               and str(_col(r, spec.ba_fields)[1] or "").strip().lower() in ("", "all", "*")]
-    if not missing:
-        return []
-    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
-    return [_issue("business_area", "error",
-                   f"{len(missing)} row(s) name no business area ({shown}). Every row needs its business area "
-                   "(\"All\" is not accepted): fill it in and upload again.", missing)]
+    missing: list[str] = []
+    twice: list[str] = []
+    # Rows saved before the rule and sent back unchanged (a table edited on screen) are let
+    # through; they stay listed in Settings › Data uploads (RC12-4: no weekly edit could be
+    # saved while any older row lacked a business area).
+    unchanged = {_row_identity(r) for r in (kept or []) if isinstance(r, dict)}
+    for n, r in numbered_rows(rows):
+        if unchanged and _row_identity(r) in unchanged:
+            continue
+        ba, conflict = ba_of(r, spec.ba_fields)
+        if conflict:
+            # Two columns naming different business areas (review RA12-1: one reader took the
+            # first, another the second, so the row was shown to one area and counted in another).
+            twice.append(f"row {n}")
+        elif name_key(ba) in NOT_A_BUSINESS_AREA:
+            missing.append(f"row {n}")
+    out = []
+    if missing:
+        shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+        out.append(_issue("business_area", "error",
+                          f"{len(missing)} row(s) name no business area ({shown}). Every row needs its business area "
+                          "(\"All\" is not accepted): fill it in and upload again.", missing))
+    if twice:
+        shown = ", ".join(twice[:5]) + (f" and {len(twice) - 5} more" if len(twice) > 5 else "")
+        out.append(_issue("business_area", "error",
+                          f"{len(twice)} row(s) name two different business areas ({shown}): keep one business-area "
+                          "column, or give both the same value.", twice))
+    return out
+
+
+def _row_identity(row: dict) -> tuple:
+    return tuple(sorted((header_key(k), str(v if v is not None else "").strip()) for k, v in row.items()))
+
+
+def raw_business_area_check(kind: str, scope_key: str, rows: list[dict]) -> dict | None:
+    """The business-area rule on the rows of a raw file as uploaded (raw shrinkage and leaver
+    files), so the preview and the save agree and row numbers are the user's file rows (review
+    RC12-4: only the derived weekly rows were checked, after a preview that looked clean).
+    A result to show (``status`` "blocked") or None."""
+    from types import SimpleNamespace
+
+    issues = business_area_issues(SimpleNamespace(ba_fields=BA_FIELDS[kind]), scope_key, rows)  # type: ignore[arg-type]
+    if not issues:
+        return None
+    return {"kind": kind, "scope_key": scope_key, "status": "blocked", "issues": issues,
+            "rows_in": len(rows), "latest_period": None}
 
 
 def row_business_areas(spec: Spec, scope_key: str, rows: list[dict]) -> list[str] | None:
     """Business areas a result of a tenant-wide file is about (None = everyone who
     can read the dataset). Business-area keyed results follow their key (RLS).
     A personal file whose rows name no business area is for tenant admins only ([])."""
-    if scope_key not in ("global", "") and not scope_key.startswith("location|"):
+    if not is_org_wide_key(scope_key):
         return None
     found: dict[str, str] = {}
     if spec.ba_fields:
         for r in rows:
             if not isinstance(r, dict):
                 continue
-            _c, v = _col(r, spec.ba_fields)
-            b = str(v or "").strip()
-            if b and b.lower() not in ("all", "*"):
+            b, conflict = ba_of(r, spec.ba_fields)
+            if conflict:
+                # A row naming two areas is for readers of every area (as row_ba), so the result is
+                # not tagged to one of them: tenant administrators only (review on #136).
+                return []
+            b = b.strip()
+            if b and name_key(b) not in NOT_A_BUSINESS_AREA:
                 found.setdefault(b.lower(), b[:200])
             if len(found) >= 50:
                 break
@@ -680,7 +722,8 @@ class Gate:
         g.finish(rows, combined_rows_after_load)         # warnings; records the result
     """
 
-    def __init__(self, db: Db, kind: str, scope_key: str, raw: list[dict], today: dt.date | None = None):
+    def __init__(self, db: Db, kind: str, scope_key: str, raw: list[dict], today: dt.date | None = None,
+                 kept: list[dict] | None = None):
         self.db, self.kind, self.scope_key, self.raw, self.today = db, kind, scope_key, raw, today
         self.spec = spec_for(kind)
         self.cfg = {**thresholds(db, scope_key), "_plan_end": _latest_plan_end(db, scope_key)}
@@ -690,7 +733,8 @@ class Gate:
         # at all: its phone numbers and dotted dates are text. Other personal files never have
         # their values quoted (RA10-3).
         extra = prepare(db, self.spec, scope_key, raw)
-        self.issues = check_raw(self.spec, raw, self.cfg, today) + extra + business_area_issues(self.spec, scope_key, raw)
+        self.issues = (check_raw(self.spec, raw, self.cfg, today) + extra
+                       + business_area_issues(self.spec, scope_key, raw, kept))
         self.bas = row_business_areas(self.spec, scope_key, raw)
         _tag_details(self.spec, scope_key, raw, self.issues)
         if status_of(self.issues) == "blocked":
@@ -808,18 +852,20 @@ def _latest_plan_end(db: Db, scope_key: str) -> dt.date | None:
     """The last week of the current plans an upload for this scope can feed: the scope's business
     area (the first part of a hierarchy key), or every plan for an organisation-wide upload.
     Only plans the caller can read (RLS)."""
-    ba = scope_key.split("|", 1)[0] if "|" in scope_key and not scope_key.startswith("location|") else None
+    ba = scope_key.split("|", 1)[0] if "|" in scope_key and not is_org_wide_key(scope_key) else None
     row = db.one("SELECT max(end_week) AS e FROM app.plans WHERE status = 'current'"
                  " AND (%s::text IS NULL OR lower(business_area) = lower(%s))", (ba, ba))
     return to_date((row or {}).get("e"))
 
 
-def start(db: Db, kind: str, scope_key: str, raw: list[dict]) -> Gate:
+def start(db: Db, kind: str, scope_key: str, raw: list[dict], kept: list[dict] | None = None) -> Gate:
+    """``kept``: the rows stored now, when the upload is the whole table sent back after an
+    edit on screen; unchanged rows among them are not refused for the business-area rule."""
     from .store import check_dataset_write
 
     if kind != "hiring_actuals":
         check_dataset_write(db, kind, scope_key)  # a clean 403 before any check is recorded
-    return Gate(db, kind, scope_key, raw)
+    return Gate(db, kind, scope_key, raw, kept=kept)
 
 
 # ---------------------------------------------------------------------------- status
@@ -828,20 +874,24 @@ def _tag_details(spec: Spec, scope_key: str, raw: list[dict], issues: list[dict]
     """For an organisation-wide file, the business area of the row each detail line is about
     ("row 7: ..."), so a reader sees only the lines of areas they can read (RA11-7: one area's
     cell values were quoted to every area). In place; never sent to the browser."""
-    if not spec.ba_fields or (scope_key not in ("global", "") and not scope_key.startswith("location|")):
+    if not spec.ba_fields or not is_org_wide_key(scope_key):
         return
-    rows = [r for r in raw if isinstance(r, dict) and any(not _blank(v) for v in r.values())]
+    by_number = dict(numbered_rows(raw))      # the same numbering as every check (RA12-9)
     for i in issues:
         if not i.get("details") or "detail_ba" in i:
             continue
         tags = []
         for d in i["details"]:
             m = re.match(r"row (\d+)", str(d))
-            n = int(m.group(1)) if m else 0
-            r = rows[n - 1] if 0 < n <= len(rows) else None
+            r = by_number.get(int(m.group(1))) if m else None
             # None: a line not traceable to one row, shown only to readers of every area (fails
             # closed, review on #128). "": a row with no business area, which every viewer reads.
-            tags.append(str(_col(r, spec.ba_fields)[1] or "").strip() if r else None)
+            # A row naming two areas is treated as untraceable too.
+            if r is None:
+                tags.append(None)
+                continue
+            ba, conflict = ba_of(r, spec.ba_fields)
+            tags.append(None if conflict else ba.strip())
         i["detail_ba"] = tags
 
 

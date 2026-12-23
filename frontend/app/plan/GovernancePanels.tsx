@@ -177,7 +177,10 @@ function HistoryList({ entries, empty }: { entries: HistoryEntry[]; empty: strin
 
 /* --------------------------------------------------------------- baselines */
 
-export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLocked: boolean }) {
+/** ``isHistory``: a frozen plan (no drift, no new baselines). ``canWrite``: may this user change
+ * the plan (take baselines). Readers of a current plan see drift (RC12-3: one flag answered both
+ * questions, so viewers were told the plan was "locked (history)"). */
+export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: number; isHistory: boolean; canWrite: boolean }) {
   const { notify } = useToast();
   const [list, setList] = useState<Baseline[]>([]);
   const [canTake, setCanTake] = useState(false);
@@ -213,7 +216,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
   useEffect(() => { void loadList(); }, [loadList]);
 
   useEffect(() => {
-    if (!selected || isLocked) { setDrift(null); return; }
+    if (!selected || isHistory) { setDrift(null); return; }
     let cancelled = false;
     setBusy(true);
     setError("");
@@ -222,7 +225,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
       .catch((e: any) => { if (!cancelled) { setDrift(null); setError(e?.message || "Could not calculate drift."); } })
       .finally(() => { if (!cancelled) setBusy(false); });
     return () => { cancelled = true; };
-  }, [planId, selected, grain, isLocked]);
+  }, [planId, selected, grain, isHistory]);
 
   const take = async () => {
     if (!name.trim()) return;
@@ -295,7 +298,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
                     <td className="num">{fmt(b.summary.avg_over_under, true)}</td>
                     <td className="gov-actions">
                       <button type="button" className="btn btn-light btn-sm" aria-pressed={selected === b.id} onClick={() => setSelected(b.id)}
-                        disabled={isLocked}>
+                        disabled={isHistory}>
                         {selected === b.id ? "Showing drift" : "Show drift"}
                       </button>
                       {b.kind === "manual" && canDelete ? (
@@ -310,9 +313,9 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             </table>
           </div>
         ) : (
-          <p className="plan-message plan-message--info">No baselines yet. {canTake && !isLocked ? "Take one below, or approve the plan." : "One is taken when the plan is approved."}</p>
+          <p className="plan-message plan-message--info">No baselines yet. {canTake && canWrite && !isHistory ? "Take one below, or approve the plan." : "One is taken when the plan is approved."}</p>
         )}
-        {canTake && !isLocked ? (
+        {canTake && canWrite && !isHistory ? (
           <form className="gov-take" onSubmit={(e) => { e.preventDefault(); void take(); }}>
             <label>
               Baseline name
@@ -334,7 +337,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             <label>
               <span className="visually-hidden">Baseline to compare with</span>
               <select className="select" aria-label="Baseline to compare with" value={selected} onChange={(e) => setSelected(e.target.value ? Number(e.target.value) : "")}
-                disabled={!list.length || isLocked}>
+                disabled={!list.length || isHistory}>
                 {!list.length ? <option value="">No baselines</option> : null}
                 {list.map((b) => <option key={b.id} value={b.id}>{b.name} ({b.kind === "approval" ? "approval" : "manual"}, {when(b.created_at)})</option>)}
               </select>
@@ -355,7 +358,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             </div>
           </div>
         </div>
-        {isLocked ? <p className="plan-message plan-message--info">This plan is locked (history); drift is shown for current and draft plans.</p> : null}
+        {isHistory ? <p className="plan-message plan-message--info">This plan is locked (history); drift is shown for current and draft plans.</p> : null}
         {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
         {busy ? <p className="plan-message plan-message--info" role="status">Calculating drift…</p> : null}
         {drift && !busy ? (

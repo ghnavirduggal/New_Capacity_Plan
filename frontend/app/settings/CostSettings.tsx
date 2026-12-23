@@ -84,6 +84,7 @@ export default function CostSettings() {
   const [busy, setBusy] = useState(false);
   // Removing a version asks first, opening on Cancel (RC11-9: it was one click).
   const [askRemove, setAskRemove] = useState<string | null>(null);
+  const [askReplace, setAskReplace] = useState<string | null>(null);
 
   const loadScopes = useCallback(() => {
     apiGet<{ scopes: ScopeRow[] }>("/api/cost/scopes").then((r) => setScopes(r.scopes ?? [])).catch(() => setScopes([]));
@@ -118,7 +119,10 @@ export default function CostSettings() {
         setCanEdit(Boolean(r.can_edit));
         const latest = vs[vs.length - 1];
         setForm(toForm(latest?.settings));
-        if (latest) setEff(latest.effective_date);
+        // A save is a new version from this week (RD12-5: the form opened on the latest
+        // version's date, so "change and Save" silently replaced that past version). Only the
+        // Edit button on a row opens an old date.
+        setEff(mondayIso());
       })
       .catch((e: any) => {
         if (!active) return;
@@ -131,7 +135,11 @@ export default function CostSettings() {
   }, [ba, canSeeAny, needsBa, needsSite, notify, scopeReady, scopeType, site]);
 
   const payloadScope = { scope_type: scopeType, ba: needsBa ? ba.trim() : "", site: needsSite ? site.trim() : "" };
-  const save = async () => {
+  const save = async (replace = false) => {
+    if (!replace && versions.some((v) => v.effective_date === eff)) {
+      setAskReplace(eff);
+      return;
+    }
     const settings: Record<string, any> = {};
     NUM_KEYS.forEach((k) => { if (form[k].trim() !== "") settings[k] = Number(form[k]); });
     if (form.currency) settings.currency = form.currency;
@@ -143,11 +151,14 @@ export default function CostSettings() {
     }
     setBusy(true);
     try {
-      const r = await apiPost<{ versions: Version[] }>("/api/cost/settings", { scope: payloadScope, effective_date: eff, settings });
+      const r = await apiPost<{ versions: Version[] }>("/api/cost/settings", { scope: payloadScope, effective_date: eff, settings, replace });
       setVersions(r.versions ?? []);
       loadScopes();
       notify("success", `Cost settings saved (effective ${eff}).`);
     } catch (e: any) {
+      // Someone saved a version on this date since the page loaded: ask, as for a known one
+      // (review on #141).
+      if (e?.status === 409 && !replace) { setAskReplace(eff); return; }
       notify("error", e?.message || "Could not save cost settings.");
     } finally {
       setBusy(false);
@@ -187,6 +198,11 @@ export default function CostSettings() {
 
   return (
     <div className="cost-settings">
+      {askReplace ? (
+        <ConfirmDialog title="Replace this cost version?" body={`A version effective ${askReplace} already exists. Saving replaces it, and plans are re-priced from that date with the new figures. To record a change from this week instead, set "Effective from" to this week.`}
+          confirmLabel="Replace" onCancel={() => setAskReplace(null)}
+          onConfirm={() => { setAskReplace(null); void save(true); }} />
+      ) : null}
       {askRemove ? (
         <ConfirmDialog title="Remove cost version?" body={`Remove the cost settings effective ${askRemove}? Plans priced from that date use the version before it.`}
           confirmLabel="Remove" onCancel={() => setAskRemove(null)}

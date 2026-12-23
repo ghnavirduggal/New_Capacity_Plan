@@ -45,7 +45,7 @@ from ..security import ROLE_PLANNER, ROLE_VIEWER, Principal, require_role
 from ..store import get_plan, list_plans, load_table, save_table, text
 from ..calc.cache import Busy, TooMany
 from .cost import can_see_costs
-from .planning import (_actor_name, _apply_overrides, _approval, _can_write_plan, _hiring_context, _next_class_ref,
+from .planning import (_actor_name, _plan_class_defaults, _apply_overrides, _approval, _can_write_plan, _hiring_context, _next_class_ref,
                        _reopen_if_signed_off, _solve_hiring_plan)
 
 router = APIRouter(route_class=GuardedRoute)
@@ -576,12 +576,8 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
 
 def _plan_tw_nw(db: Db, plan: dict) -> tuple[int, int]:
     """Training and nesting weeks the optimiser assumes for a plan's new classes (the
-    hiring solver's defaults: 4 training weeks; nesting from Settings, else 2)."""
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-    s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(monday(engine.TODAY())) or {})}
-    nw = to_float(s_now.get("nesting_weeks")) or 2
-    return 4, int(min(max(nw, 0), 52))
+    hiring solver's defaults: 4 training weeks; nesting from Settings, 0 included)."""
+    return _plan_class_defaults(db, plan)
 
 
 @router.post("/api/planning/optimiser/apply")

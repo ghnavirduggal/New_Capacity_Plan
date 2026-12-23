@@ -14,7 +14,7 @@ from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
 from ..calc.periods import forward_start, portfolio_shortfall, shortfall_stats
-from .planning import lending_groups, portfolio, workforce_preview
+from .planning import group_levels, lending_groups, portfolio, workforce_preview
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -127,10 +127,6 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
         p = r["date"]
         per[p]["req"] += r["required_fte"]
         per[p]["sup"] += r["supply_fte"]
-        dims["ba"][r["ba"]][p] += r["required_fte"]
-        dims["ba"][r["ba"]][p + "|sup"] += r["supply_fte"]
-        dims["ch"][r["ch"] or "(none)"][p] += r["required_fte"]
-        dims["site"][r["site"] or "(no site)"][p] += r["required_fte"]
         vol = r["volume"] or 0.0
         if _is_items(r["ch"]):
             items += vol
@@ -139,6 +135,14 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
         if r.get("aht") and vol:
             aht_num += r["aht"] * vol
             aht_den += vol
+    # Each breakdown group is weighted over its own plans' days (decision for RB12-11).
+    for r in group_levels(rows, lambda r: r["ba"]):
+        dims["ba"][r["ba"]][r["date"]] += r["required_fte"]
+        dims["ba"][r["ba"]][r["date"] + "|sup"] += r["supply_fte"]
+    for r in group_levels(rows, lambda r: r["ch"] or "(none)"):
+        dims["ch"][r["ch"] or "(none)"][r["date"]] += r["required_fte"]
+    for r in group_levels(rows, lambda r: r["site"] or "(no site)"):
+        dims["site"][r["site"] or "(no site)"][r["date"]] += r["required_fte"]
     eng_periods = sorted(per)
     n = max(len(eng_periods), 1)
     # Display buckets (quarter/year group months; otherwise one bucket per period).

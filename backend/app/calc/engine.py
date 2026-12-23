@@ -407,13 +407,19 @@ class Ctx:
         return self._leave_cache[key]
 
     def calendar_warnings(self) -> list[str]:
+        return [msg for _topic, msg in self.calendar_notes()]
+
+    def calendar_notes(self) -> list[tuple[str, str]]:
+        """(topic, text): "leave" for the leave calendar, "calendar" for working days."""
         for w in self.span.weeks:
             self.calendar(w)
         out: list[str] = []
+        topics: dict[str, str] = {}
         for ly in self._leave_cache.values():
             for msg in ly.warnings:
                 if msg not in out:
                     out.append(msg)
+                    topics[msg] = "leave"
         # Working days per week are read from the plan's first week (review RB6-11): say so
         # when Settings change them inside the plan.
         for ch in dict.fromkeys(self.channels):
@@ -426,8 +432,9 @@ class Ctx:
                            f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
                     if msg not in out:
                         out.append(msg)
+                        topics[msg] = "calendar"
                     break
-        return out
+        return [(topics[m], m) for m in out]
 
     def days_in(self, grain: str) -> dict[str, list[dt.date]]:
         """The plan's days grouped by period at ``grain`` (worked out once per grain: a
@@ -716,7 +723,8 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
     "bo_opening_backlog": (0, 1e9, "num", "0 or more"),
     "chat_concurrency": (1, 10, "num", "1-10"),
     **{k: (0, 52, "int", "a whole number of weeks from 0 to 52") for k in ("nesting_weeks", "sda_weeks")},
-    **{k: (0, 100, "num", "0-100 (%)") for k in ("throughput_train_pct", "throughput_nest_pct")},
+    # 0 % would mean nobody ever reaches production; read as "not set" before RB12-8, so refused.
+    **{k: (0, 100, "num_pos", "more than 0 and at most 100 (%)") for k in ("throughput_train_pct", "throughput_nest_pct")},
     # Annualised: replaced leavers mean contact centres can exceed 100 % a year.
     "planned_attrition_annual_pct": (0, 500, "num", "0-500 (% a year)"),
     "tl_agent_ratio": (1, 200, "num", "1-200 agents per team leader"),
@@ -1927,6 +1935,41 @@ class Supply:
 HIRES_EVENT = "_hires"
 
 
+class Survival(dict):
+    """Day (or Monday) -> share of a cohort still there, 0 after a 100 % week.
+
+    ``parts[d]`` = (product of the weekly factors that are not 0, number of 100 % weeks) up to
+    ``d``. A cohort that joins production after a 100 % week is not wiped out with the people
+    who left in it (review RB12-10): ``survival_between`` divides products and compares the
+    counts, where a plain ratio of cumulative products was 0/0."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts: dict[dt.date, tuple[float, int]] = {}
+
+    def put(self, d: dt.date, parts: tuple[float, int]) -> None:
+        self.parts[d] = parts
+        self[d] = 0.0 if parts[1] else parts[0]
+
+
+def survival_step(parts: tuple[float, int], factor: float) -> tuple[float, int]:
+    """Apply one week's factor (1 - attrition rate)."""
+    p, z = parts
+    return (p, z + 1) if factor <= 1e-12 else (p * factor, z)
+
+
+def survival_between(start: tuple[float, int] | None, end: tuple[float, int] | None) -> float:
+    """Share of the people there at ``start`` still there at ``end`` (``start`` None: since
+    the beginning). 0 when a 100 % week falls between the two."""
+    if end is None:
+        return 1.0 if start is None else 0.0 if start[1] else 1.0
+    if start is None:
+        return 0.0 if end[1] else end[0]
+    if end[1] > start[1]:
+        return 0.0
+    return end[0] / start[0] if start[0] > 0 else 0.0
+
+
 def class_throughput(s: dict, has_nesting: bool) -> tuple[float, float]:
     """(training pass rate, nesting retention) as fractions for a class starting under
     settings ``s``. Throughput covers ALL losses before production; attrition (flat or
@@ -1941,11 +1984,17 @@ def _role(row: dict) -> str:
     return str(pick(row, "role", "position", "job_role") or "agent").strip().lower()
 
 
+def _agent_leaver(cls: str, term: dt.date, prod_s: dt.date | None) -> bool:
+    """A termination counted in Actual Attrition: an agent or SME who left on or after the
+    production start (RB12-2)."""
+    return role_rules.is_agent(cls) and not (prod_s and term < prod_s)
+
+
 def role_class_of(ctx: Ctx, row: dict) -> str:
     """agent | sme | team_leader | support, by whole words and the tenant's Role mapping
     (calc.roles, RB11-3)."""
     if ctx._role_class is None:
-        ctx._role_class = role_rules.classifier(ctx.settings(ctx.span.days[0]).get("role_mapping"))
+        ctx._role_class = role_rules.classifier_at(ctx.settings, ctx.span.days[0], ctx.today)
     return ctx._role_class(_role(row))
 
 
@@ -2101,7 +2150,7 @@ class AttritionModel:
         b = band_for(self.bands(w), self.tenure_week(w, hire))
         return b.label if b else "Flat rate"
 
-    def survival(self, hire: dt.date | None) -> dict[dt.date, float]:
+    def survival(self, hire: dt.date | None) -> "Survival":
         """Share of a cohort still there in each week (keyed by Monday).
 
         Attrition is applied on each Monday after today (the current week is never
@@ -2113,14 +2162,14 @@ class AttritionModel:
         if hm in self._curves:
             return self._curves[hm]
         span = self.ctx.span
-        curve: dict[dt.date, float] = {}
-        f = 1.0
+        curve = Survival()
+        f = (1.0, 0)
         m = monday(self.today) + dt.timedelta(weeks=1)
         last = span.weeks[-1] if span.weeks else m
         while m <= last:
             if hm is None or m > hm:
-                f *= max(1.0 - self.rate(m, hm) / 100.0, 0.0)
-            curve[m] = f
+                f = survival_step(f, max(1.0 - self.rate(m, hm) / 100.0, 0.0))
+            curve.put(m, f)
             m += dt.timedelta(weeks=1)
         self._curves[hm] = curve
         return curve
@@ -2150,8 +2199,8 @@ class _DayBuckets:
                 bucket[d] = bucket.get(d, 0.0) + vals[i] if d in bucket else vals[i]
 
 
-def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: dict, survival: dict[dt.date, float],
-                 pre_plan: dict[dt.date, float] | None = None) -> None:
+def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: dict, survival: "Survival",
+                 pre_plan: "Survival | None" = None) -> None:
     """The plan roster's contribution to supply with flat attrition (tenure bands off):
     the same rules as the reference loop in _build_supply, with every per-agent constant
     (phase boundaries, SDA window, attrition base) worked out once per agent instead of on
@@ -2164,6 +2213,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
     today = ctx.today
     first, last = (days[0], days[-1]) if days else (None, None)
     surv = [survival[d] for d in days]
+    surv_parts = [survival.parts[d] for d in days]
     b_tl, b_sme, b_train, b_nest, b_nest_eff, b_hc0, b_act, b_prod, b_sda, b_support = (_DayBuckets(n) for _ in range(10))
     today_r = bisect.bisect_right(days, today)          # i < today_r  <=>  d <= today
 
@@ -2190,18 +2240,23 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
             cd = _class_dates(ctx, cls)
             if cd:
                 tr_s, tr_e, ne_s, ne_e, prod_s = cd
-        if term:
+        cls = role_class_of(ctx, row)
+        # Actual attrition and new hires count production staff only (RB12-2): team leaders and
+        # support are not in the headcount it is divided by, and a leaver who left before the
+        # production start is a training loss, not attrition (decision: as Planned Attrition %).
+        if term and _agent_leaver(cls, term, prod_s):
             if term in survival or first <= term <= last:
                 sup.leavers[term] = sup.leavers.get(term, 0.0) + weight
-        if tr_s:
+        if tr_s and role_rules.is_agent(cls):
             _event(sup, "Actual New Hire HC (#)", tr_s, 1)
             _event(sup, HIRES_EVENT, tr_s, 1)
-        cls = role_class_of(ctx, row)
         is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
         if inactive_status or not n:
             continue
-        flat_base = (survival.get(prod_s) or (pre_plan or {}).get(prod_s)) if prod_s else None
+        # Survival when the agent's production starts (the plan's or the pre-plan days').
+        flat_base = (survival.parts.get(prod_s) or (pre_plan.parts.get(prod_s) if pre_plan is not None else None)) \
+            if prod_s else None
         first_day = tr_s or ne_s or prod_s
         start = lo(first_day) if first_day else 0
         stop = lo(term) if term else n                   # d >= term is excluded
@@ -2257,7 +2312,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
                 b_act.vals[i] += wsum
                 b_act.seen[i] = 1
             if flat_base:
-                k = surv[i] / flat_base if i >= pr_a else 1.0
+                k = survival_between(flat_base, surv_parts[i]) if i >= pr_a else 1.0
             else:
                 k = surv[i]
             b_prod.vals[i] += wsum * k
@@ -2296,14 +2351,17 @@ def build_supply(ctx: Ctx) -> Supply:
             r0 = sup.planned_attr_pct.get(w, 0.0) / 100.0
             before = sup.production.get(w, 0.0) / (1 - r0) if r0 < 1 else 0.0
         rates[w] = min(typed[w] / before * 100.0, 100.0) if before > 1e-9 else 0.0
-        if typed[w] > before + 0.005:
+        if typed[w] > before + 0.005 or (typed[w] > 0 and typed[w] >= before - 0.005):
             # Saved as typed, applied up to the headcount, and said (RC11-5, decision: save and
             # warn): the grid showed a different number than typed, without a word.
             capped.append((w, typed[w], max(before, 0.0)))
         sup = _build_supply(ctx, rates)
-    sup.leaver_warnings = [f"Planned Attrition HC (#) for the week of {w.isoformat()}: {t:g} leavers typed, but only "
-                           f"{b:.1f} people are in production then, so {b:.1f} are applied."
-                           for w, t, b in capped]
+    sup.leaver_warnings = [
+        (f"Planned Attrition HC (#) for the week of {w.isoformat()}: {t:g} leavers typed, but only "
+         f"{b:.1f} people are in production then, so {b:.1f} are applied." if t > b + 0.005 else
+         f"Planned Attrition HC (#) for the week of {w.isoformat()}: all {b:.1f} people in production then leave.")
+        + " People who reach production later (classes, joiners) and a typed Tactical HC are not affected."
+        for w, t, b in capped]
     return sup
 
 
@@ -2325,24 +2383,26 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     # Cumulative survival factor for future days (planned attrition applies after today).
     # For a plan that starts in the future, the roster also erodes over the weeks
     # between today and the plan start.
-    survival: dict[dt.date, float] = {}
+    # A 100 % week is kept apart (Survival.parts), so people who join production after it
+    # are not wiped out with those who left in it (review RB12-10).
+    survival = Survival()
     # Days between today and the plan start, too (review RB6-7): a class or joiner whose
     # production starts there erodes from that production start, not from today, so its
     # supply does not depend on the date the plan happens to start.
-    pre_plan: dict[dt.date, float] = {}
-    f = 1.0
+    pre_plan = Survival()
+    f = (1.0, 0)
     if days:
         d = today + dt.timedelta(days=1)
         while d < days[0]:
             if d.weekday() == 0:
-                f *= max(1.0 - model.flat_rate(d) / 100.0, 0.0)
-            pre_plan[d] = f
+                f = survival_step(f, max(1.0 - model.flat_rate(d) / 100.0, 0.0))
+            pre_plan.put(d, f)
             d += dt.timedelta(days=1)
     for d in days:
         w = monday(d)
         if d > today and d.weekday() == 0:
-            f *= max(1.0 - sup.planned_attr_pct.get(w, 0.0) / 100.0, 0.0)
-        survival[d] = f
+            f = survival_step(f, max(1.0 - sup.planned_attr_pct.get(w, 0.0) / 100.0, 0.0))
+        survival.put(d, f)
 
     # Tenure attrition: every cohort (roster agent by hire date, new-hire class by its
     # training start) erodes at the rate of its own tenure band (tenure counted from
@@ -2352,19 +2412,23 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     hc_before: dict[dt.date, float] = {}
 
     def cohort(hire: dt.date | None):
-        """(survival on day d, record leavers for a value counted on day d)."""
+        """(survival of the cohort on day d since ``start`` (None: since its hire), record
+        leavers for ``base`` people counted from ``start`` on day d)."""
         curve = model.survival(hire)
 
-        def surv(d: dt.date) -> float:
-            return curve.get(monday(d), 1.0)
+        def parts(d: dt.date | None) -> tuple[float, int] | None:
+            return None if d is None else curve.parts.get(monday(d), (1.0, 0))
 
-        def leave(d: dt.date, base: float) -> None:
+        def surv(d: dt.date, start: dt.date | None = None) -> float:
+            return survival_between(parts(start), parts(d))
+
+        def leave(d: dt.date, base: float, start: dt.date | None = None) -> None:
             # Leavers are booked on the Monday the week's attrition is applied.
             if d.weekday() != 0 or d not in curve or base <= 0:
                 return
-            prev = curve.get(d - dt.timedelta(weeks=1), 1.0)
+            prev = surv(d - dt.timedelta(weeks=1), start)
             hc_before[d] = hc_before.get(d, 0.0) + base * prev
-            gone = base * (prev - curve[d])
+            gone = base * (prev - surv(d, start))
             if gone <= 0:
                 return
             label = model.label_for(d, hire)
@@ -2399,27 +2463,27 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                 cd = _class_dates(ctx, cls)
                 if cd:
                     tr_s, tr_e, ne_s, ne_e, prod_s = cd
-            if term:
+            cls = role_class_of(ctx, row)
+            if term and _agent_leaver(cls, term, prod_s):          # (RB12-2, as _roster_flat)
                 if term in survival or ctx.span.days[0] <= term <= ctx.span.days[-1]:
                     add(sup.leavers, term, weight)
-            if tr_s:
+            if tr_s and role_rules.is_agent(cls):
                 _event(sup, "Actual New Hire HC (#)", tr_s, 1)
                 _event(sup, HIRES_EVENT, tr_s, 1)
-            cls = role_class_of(ctx, row)
             is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
             inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
-            base_k = None   # tenure: survival at the production start of an agent still ramping up
+            from_prod = None   # tenure: an agent still ramping up erodes from its production start
             if tenure:
                 hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "joining_date")) or tr_s or ne_s or prod_s
                 surv, leave = cohort(hire)
                 if prod_s and (tr_s or ne_s):
-                    base_k = max(surv(prod_s), 1e-12)
+                    from_prod = prod_s
             else:
                 # Flat: an agent who joins during the plan (production start inside it) erodes
                 # from that production start, like a class (review RB-7), not from the plan start.
-                flat_base = (survival.get(prod_s) or pre_plan.get(prod_s)) if prod_s else None
+                flat_base = (survival.parts.get(prod_s) or pre_plan.parts.get(prod_s)) if prod_s else None
                 if flat_base:
-                    surv = (lambda d, b=flat_base: survival[d] / b if d >= prod_s else 1.0)  # type: ignore[misc]
+                    surv = (lambda d, b=flat_base: survival_between(b, survival.parts[d]) if d >= prod_s else 1.0)  # type: ignore[misc]
                 else:
                     surv = (lambda d: survival[d])
                 leave = None
@@ -2442,10 +2506,10 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                 # Attrition erodes agents in production only (flat and tenure alike) when the
                 # production start is known; tenure without one erodes every phase.
                 ramping = bool(prod_s and d < prod_s)
-                if tenure and base_k is not None:
-                    k = 1.0 if ramping else surv(d) / base_k
+                if tenure and from_prod is not None:
+                    k = 1.0 if ramping else surv(d, from_prod)
                     if leave and not ramping and monday(d) > monday(prod_s):
-                        leave(d, weight / base_k)
+                        leave(d, weight, from_prod)
                 else:
                     k = surv(d) if tenure else 1.0
                     if leave:
@@ -2460,7 +2524,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                     continue
                 if d <= today:
                     add(sup.actual_hc, d, weight)
-                k = surv(d) / base_k if (tenure and base_k is not None) else surv(d)
+                k = surv(d, from_prod) if (tenure and from_prod is not None) else surv(d)
                 add(sup.production, d, weight * k)
                 add(sup.hc_no_attr, d, weight)
                 loss = _sda_loss(ctx, d, prod_s)
@@ -2505,10 +2569,10 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
         if ne_e:
             _event(sup, "Nesting Start (#)", ne_s, n * tp_train)
             _event(sup, "Nesting End (#)", ne_e, n * tp_train * tp_nest)
-        surv, leave = cohort(tr_s) if tenure else ((lambda d: 1.0), None)
+        surv, leave = cohort(tr_s) if tenure else ((lambda d, start=None: 1.0), None)
         # Tenure months count from the class start (band choice); the erosion starts at
-        # production: survival is re-based on the production start.
-        base_k = max(surv(prod_s), 1e-12) if tenure else 1.0
+        # production: survival is counted from the production start.
+        flat_from = (survival.parts.get(prod_s) or pre_plan.parts.get(prod_s)) if not tenure else None
         for d in days:
             if d < tr_s:
                 continue
@@ -2522,10 +2586,10 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                 base = weight * tp_train * tp_nest
                 if tenure:
                     if leave and monday(d) > monday(prod_s):
-                        leave(d, base / base_k)
-                    prod_fte = base * surv(d) / base_k
+                        leave(d, base, prod_s)
+                    prod_fte = base * surv(d, prod_s)
                 else:
-                    prod_fte = base * survival[d] / max(survival.get(prod_s) or pre_plan.get(prod_s) or 1.0, 1e-9)
+                    prod_fte = base * survival_between(flat_from, survival.parts[d])
                 add(sup.production, d, prod_fte)
                 add(sup.hc_no_attr, d, base)
                 loss = _sda_loss(ctx, d, prod_s)
@@ -2536,7 +2600,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     if tenure:
         # Sum of every cohort's leavers; the effective weekly % is leavers ÷ headcount
         # before that week's attrition, and the aggregate curve re-bases tactical HC.
-        f = 1.0
+        f = (1.0, 0)
         for d in days:
             if d > today and d.weekday() == 0:
                 gone = sum(b.get(d, 0.0) for b in sup.leavers_by_band.values())
@@ -2545,24 +2609,25 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                     sup.planned_attr_pct[d] = gone / hc_before[d] * 100.0
                 else:
                     sup.planned_attr_pct[d] = model.rate(d, None)
-                f *= max(1.0 - sup.planned_attr_pct[d] / 100.0, 0.0)
-            survival[d] = f
+                f = survival_step(f, max(1.0 - sup.planned_attr_pct[d] / 100.0, 0.0))
+            survival.put(d, f)
     sup.production_natural = dict(sup.production)
 
     # --- tactical HC overrides: re-base the projection from that week on -----
     # The uplift (or cut) attrites from the override week on, like the rest of the roster.
-    carry, anchor = 0.0, 1.0
+    # A typed Tactical HC re-bases the level from its week whatever happened before (RB12-10).
+    carry, anchor = 0.0, None
     carry_add: dict[dt.date, float] = {}
     for w in ctx.span.weeks:
         ov = ctx.override("hc", "Planned/Tactical HC (#)", w)
         natural = sum(sup.production.get(w + dt.timedelta(days=i), 0.0) + sup.nesting.get(w + dt.timedelta(days=i), 0.0) for i in range(7)) / 7
         if ov is not None:
-            carry, anchor = ov - natural, survival.get(w, 1.0)
+            carry, anchor = ov - natural, survival.parts.get(w)
         if carry:
             for i in range(7):
                 d = w + dt.timedelta(days=i)
                 if d in survival:
-                    add_c = carry * survival[d] / max(anchor, 1e-9)
+                    add_c = carry * survival_between(anchor, survival.parts[d])
                     carry_add[d] = add_c
                     sup.production[d] = max(sup.production.get(d, 0.0) + add_c, 0.0)
 
@@ -2577,9 +2642,9 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
         prev = d - dt.timedelta(days=1)
         rate = sup.planned_attr_pct.get(d, 0.0) / 100.0
         if tenure:
-            if prev in survival and survival[prev] > 1e-12 and carry_add.get(prev):
+            if prev in survival and carry_add.get(prev):
                 sup.planned_leavers[d] = sup.planned_leavers.get(d, 0.0) + \
-                    carry_add[prev] * max(1.0 - survival[d] / survival[prev], 0.0)
+                    carry_add[prev] * max(1.0 - survival_between(survival.parts[prev], survival.parts[d]), 0.0)
             continue
         if prev in sup.production:
             before = sup.production[prev]
@@ -3114,6 +3179,10 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Variance (#)": {p: (actual_fte[p] - budget_fte[p]) if actual_fte[p] is not None and p in budget_fte else None for p in ids},
     }, ids)
 
+    # Each note carries its topic, so the page shows it where it applies (RC12-6: demand and
+    # working-day notes were shown only on the Shrinkage tab, as "Leave calendar warnings").
+    notes = (ctx.calendar_notes() + [("demand", m) for m in dem.warnings]
+             + [("leavers", m) for m in sup.leaver_warnings])
     out = {
         "grain": grain,
         "upper": upper_rows,
@@ -3122,7 +3191,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
-                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings + sup.leaver_warnings,
+                 "tenure_attrition": sup.tenure_on, "warnings": [m for _t, m in notes], "warning_topics": [t for t, _m in notes],
                  "period_days": period_days(ctx, grain)},
     }
     queue = _queue_model_meta(ctx)

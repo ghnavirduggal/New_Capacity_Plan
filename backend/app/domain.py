@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .scope import canonical_columns, name_key
+from .scope import BA_FIELDS, ba_of, canonical_columns, name_key
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -346,7 +346,9 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
         d = to_date(pick(row, "date"))
         if d is None:
             continue
-        ba = str(pick(row, "business area", "journey") or "All").strip() or "All"
+        # One reading of the business area (scope.ba_of); a raw file's blank business area is
+        # refused before this runs (RC12-4), so "All" only marks a row with none.
+        ba = str(ba_of(row, BA_FIELDS["shrinkage_raw"])[0] or "All").strip() or "All"
         sba = str(pick(row, "sub business area", "level 3") or "All").strip() or "All"
         key = (d.isoformat(), ba, sba, channel)
         if voice:
@@ -481,16 +483,19 @@ def shrink_key(r: dict) -> tuple[str, str, str, str]:
     return (r["week"], r["program"], r.get("sub_business_area") or "All", r.get("channel") or "")
 
 
-def shrinkage_template(kind: str) -> list[dict]:
+def shrinkage_template(kind: str, business_area: str = "Retail") -> list[dict]:
+    """A raw shrinkage template that uploads as it is: every row names a business area (RC12-4),
+    the caller's own where known."""
     today = dt.date.today()
     if kind in {"bo", "back office", "backoffice"}:
         cats = ["Staff Complement", "Flextime", "Borrowed Staff", "Lend Staff", "Overtime", "Core Time", "Diverted", "Downtime", "Time Worked", "Work out"]
         return [{"Category": "Shrinkage", "Date": today.isoformat(), "Activity": c, "AgentID(BRID)": f"IN{1000 + i}",
-                 "DurationSeconds": 1800 if c in ("Diverted", "Downtime") else 3600, "Business Area": "", "Sub Business Area": ""}
+                 "DurationSeconds": 1800 if c in ("Diverted", "Downtime") else 3600, "Business Area": business_area,
+                 "Sub Business Area": ""}
                 for i, c in enumerate(cats)]
     states = ["SC_INCLUDED_TIME", "SC_ABSENCE_TOTAL", "SC_A_Sick_Long_Term", "SC_HOLIDAY", "SC_TRAINING_TOTAL", "SC_BREAKS", "SC_SYSTEM_EXCEPTION"]
     return [{"BRID": f"UK{2000 + i}", "Superstate": s_, "Date": today.isoformat(), "Hours": "08:00" if s_ == "SC_INCLUDED_TIME" else "00:30",
-             "Business Area": "", "Sub Business Area": "", "Channel": "Voice"} for i, s_ in enumerate(states)]
+             "Business Area": business_area, "Sub Business Area": "", "Channel": "Voice"} for i, s_ in enumerate(states)]
 
 
 # ---------------------------------------------------------------------------
@@ -505,7 +510,7 @@ def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | 
         term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
         if term is None:
             continue
-        program = str(pick(row, "business area", "journey") or scope_ba or "All").strip() or "All"
+        program = str(ba_of(row, BA_FIELDS["attrition_raw"])[0] or scope_ba or "All").strip() or "All"
         fte = to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
         leavers[(monday(term).isoformat(), program)] += fte
     # Denominator: average active FTE per week from the schedule roster (people
@@ -695,6 +700,9 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
     for i, row in enumerate(rows):
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
         rec = {k: ("" if v is None else v) for k, v in rec.items()}
+        # The business area under any column the upload rule reads ("Program" included; review
+        # RA12-8: the rule accepted "Program" but the class was stored with a blank one).
+        rec["business_area"] = ba_of(row, BA_FIELDS["new_hire"])[0]
         if not rec["business_area"] and default_ba:
             rec["business_area"] = default_ba
         if not rec["class_reference"]:

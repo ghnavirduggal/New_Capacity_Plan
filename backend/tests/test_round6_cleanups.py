@@ -23,10 +23,15 @@ def test_merged_prefs_ignores_malformed_parts():
 
 
 def test_pdf_footer_says_saved_values_not_plan_of_record():
-    import inspect
+    """The footer is checked in the drawn PDF (RE12-4e: a source-text check passed with the
+    sentence left in a comment and no longer drawn)."""
+    import pytest
 
-    from app import pdf_pack
+    pytest.importorskip("reportlab")
+    from app.pdf_pack import build_pack
+    from tests.pdftext import pdf_text
 
-    src = inspect.getsource(pdf_pack)
-    assert "Figures are the plan of record" not in src
-    assert "Figures are this plan's saved values" in src
+    text = pdf_text(build_pack({"title": "P", "kind": "plan", "scope": [], "kpis": {}, "chart": {}, "monthly": [],
+                                "hiring": [], "risks": [], "notes": [], "drift": None}))
+    assert "Figures are the plan of record" not in text
+    assert "Figures are this plan's saved values" in text
