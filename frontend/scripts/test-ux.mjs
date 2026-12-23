@@ -798,6 +798,19 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
 
+test("RD12-5: Settings › Cost opens each scope on this week and asks before replacing a version", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.doesNotMatch(src, /if \(latest\) setEff\(latest\.effective_date\)/);
+  assert.match(src, /setEff\(mondayIso\(\)\);/);
+  assert.match(src, /versions\.some\(\(v\) => v\.effective_date === eff\)\) \{\s*setAskReplace\(eff\)/);
+  assert.match(src, /settings, replace \}/);
+});
+
+test("RD12-5 (review on #141): a 409 from the server opens the replace question", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.match(src, /if \(e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
+});
+
 test("RA12-6: a tab keeps at most 3 requests in progress and retries only a short busy refusal", async () => {
   const { createGate, retryDelayMs } = await import("../lib/request-gate.ts");
   const gate = createGate(3);

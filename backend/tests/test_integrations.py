@@ -545,6 +545,20 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         second.rollback()
 
 
+def test_activity_hides_key_name_from_viewers(env):
+    """RA12-3 (decision): a viewer sees "API key" as the actor of a key's upload, not the key's
+    name; tenant admins see the name."""
+    r = make_key(env, ["fte_demand"], ["Retail"], name="Workday HR export (layoffs Q1)")
+    assert r.status_code == 200, r.text
+    ok = env.c.post("/api/feeds/push/fte_demand", headers={"X-API-Key": r.json()["secret"]},
+                    json={"scope": SCOPE, "rows": demand_rows()})
+    assert ok.status_code == 200, ok.text
+    seen = env.c.get("/api/planning/activity?limit=200", headers=VIEWER).json()["rows"]
+    mine = [x for x in seen if x["actor"] == "API key"]
+    assert mine and "layoffs" not in str(seen)
+    admin = env.c.get("/api/planning/activity?limit=200", headers=TADMIN).json()["rows"]
+    assert any("Workday HR export (layoffs Q1)" in str(x["actor"]) for x in admin)
+
 # ---------------------------------------------------------------------------- RA12-2: feeds run in the worker, fairly
 def test_run_now_queues_and_never_fetches_in_the_request(env, monkeypatch):
     f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/q.csv", name="Queued")).json()["feed"]

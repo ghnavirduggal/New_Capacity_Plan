@@ -398,9 +398,40 @@ def access_for(db: Any) -> Access:
     return Access(db.principal, tenant_visible_columns(db))
 
 
+# Values that read as an address or a contact (review RA12-7, decision: every round found new
+# header synonyms for an address: "Remote City", "Worker Location"). In a column a tenant admin
+# added to the viewer list, such a value is hidden whatever the header says.
+_CONTACT_VALUE = re.compile(
+    r"[^\s@]+@[^\s@]+\.[a-z]{2,}"                                    # e-mail
+    # Phone: international (+...), a national trunk 0, or (ddd) ddd-dddd / ddd-ddd-dddd; never a
+    # bare run of digits, so dates, times and work codes stay visible (review on #141).
+    r"|(?:\+|\b0)\d(?:[\s().-]{0,2}\d){8,}"
+    r"|\(\d{3}\)\s*\d{3}[\s.-]?\d{4}\b|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b"
+    r"|\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b"                           # UK postcode
+    r"|\b[a-z]{2}\s+\d{5}(?:-\d{4})?\b|\b\d{5}-\d{4}\b"                  # US state + ZIP, or ZIP+4
+    r"|\b\d+[a-z]?\s+(?:[a-z]+\s+){0,3}(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|close|way|court|ct|"
+    r"place|pl|crescent|terrace|boulevard|blvd|gardens|grove|square|sq|row|hill|park)\b",  # house number + street
+    re.I)
+
+
+def looks_like_contact(value: Any) -> bool:
+    """Does a value read as an e-mail, phone number, postcode or street address?"""
+    return isinstance(value, str) and bool(_CONTACT_VALUE.search(value[:500]))
+
+
+def column_value_visible(key: Any, value: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
+    """May a reader without planner rights see this value? Built-in work columns by header;
+    admin-added columns by header AND value (RA12-7)."""
+    if value in (None, "") or _DATE_KEY.match(str(key or "")):
+        return True
+    if not is_visible_column(key, extra):
+        return False
+    return _norm(key) in ROSTER_SAFE_FIELDS or not looks_like_contact(value)
+
+
 def mask_row(row: dict, extra: frozenset[str] | set[str] = frozenset()) -> dict:
     """Blank every non-allow-listed value (for readers without planner rights)."""
-    return {k: (v if v in (None, "") or is_visible_column(k, extra) else HIDDEN) for k, v in row.items()}
+    return {k: (v if column_value_visible(k, v, extra) else HIDDEN) for k, v in row.items()}
 
 
 def row_ba(row: dict, ba_fields: Iterable[str]) -> Any:

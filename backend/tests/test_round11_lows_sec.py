@@ -62,3 +62,32 @@ def test_dq_lines_not_traceable_to_a_row_are_for_readers_of_every_area():
     everyone = access(Principal(subject="o", roles=frozenset({"capacity.viewer"}), issuer="t"))
     assert _visible_issue(issue, scoped)["details"] == ["row 1: Retail value"]
     assert len(_visible_issue(issue, everyone)["details"]) == 2
+
+
+def test_activity_deleted_plan_scoped(client):  # noqa: F811
+    """RA12-3: "deleted plan" had no scope, so every viewer of the tenant saw another area's
+    deletions."""
+    pid = new_plan(client, ALICE, name="ra12-3 deleted").json()["id"]
+    assert client.post("/api/planning/plan/delete", headers=ALICE, json={"plan_id": pid}).status_code == 200
+    stranger = as_("ra12-3-viewer", ["capacity.viewer@Mortgages"])
+    feed = lambda h: [x for x in client.get("/api/planning/activity?limit=200", headers=h).json()["rows"]  # noqa: E731
+                      if x["action"] == "deleted plan"]
+    assert feed(ALICE) and not feed(stranger)
+
+
+def test_every_unplanned_activity_line_is_scoped():
+    """Guard (RA12-3): an activity line with no plan names its scope (a business area, 'global'
+    or 'admin'); the database treats a missing scope as admins only (migration 024)."""
+    import ast
+    from pathlib import Path
+    bad = []
+    for p in sorted((Path(__file__).resolve().parents[1] / "app").rglob("*.py")):
+        for n in ast.walk(ast.parse(p.read_text())):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "activity":
+                kw = {k.arg: k.value for k in n.keywords}
+                plan = n.args[2] if len(n.args) > 2 else kw.get("plan_id")
+                payload = n.args[3] if len(n.args) > 3 else kw.get("payload")
+                if (plan is None or (isinstance(plan, ast.Constant) and plan.value is None)) \
+                        and (payload is None or "scope" not in ast.unparse(payload)):
+                    bad.append(f"{p.name}:{n.lineno}")
+    assert not bad, bad
