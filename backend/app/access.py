@@ -29,6 +29,13 @@ from typing import Any, Iterable
 from .security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, ROLE_VIEWER, Principal
 from .scope import ba_of, canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
 
+
+def is_tenant_admin(db: Any) -> bool:
+    """Whether the signed-in user is a tenant administrator (the database's rule)."""
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    return bool(row and row["ok"])
+
+
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
     "name", "fullname", "firstname", "lastname", "surname", "employeename", "agentname", "agent", "employee",

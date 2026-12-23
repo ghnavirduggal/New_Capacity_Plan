@@ -3,6 +3,8 @@ re-surfaces when the numbers change, and the top-bar summary."""
 
 from __future__ import annotations
 
+import datetime as dt
+
 import pytest
 
 from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
@@ -72,3 +74,46 @@ def test_summary_counts(client, alert_plans):  # noqa: F811
     # threshold, so only the (now 11 FTE) shortfall remains for this person.
     assert s["count"] == s["red"] + s["amber"] == 1 and s["top"][0]["kind"] == "shortfall"
     assert s["top"][0]["value"] == pytest.approx(11, abs=0.01)
+
+
+def freshness(c, ba):
+    r = c.post("/api/ops/hub", headers=BOSS, json={"tab": "freshness", "filters": {"ba": ba}})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]
+
+
+def test_stale_status_uses_the_plans_own_threshold(client):  # noqa: F811
+    # Shrinkage last uploaded for a week 10+ days back: inside the default days, but this team
+    # allows 7. The alert said stale while the plan's row in the same tab said "ok".
+    pid = plan(client, "StaleBA", "Cards", "Back Office", "Leeds")
+    demand(client, "StaleBA", "Cards", "Back Office", "Leeds", [{"week": w, "total_fte": 20} for w in WEEKS])
+    day = dt.date.today() - dt.timedelta(days=10)
+    week = (day - dt.timedelta(days=day.weekday())).isoformat()
+    up = client.post("/api/forecast/shrinkage", headers=BOSS, json={"rows": [{
+        "week": week, "business_area": "StaleBA", "sub_business_area": "Cards", "channel": "Back Office", "site": "Leeds",
+        "program": "StaleBA", "overall_pct": 30, "ooo_hours": 10, "ino_hours": 2, "base_hours": 100}]})
+    assert up.status_code == 200, up.text
+    for scope, days in (({"scope_type": "global"}, 30), ({"scope_type": "hier", "business_area": "StaleBA",
+                                                          "sub_business_area": "Cards", "channel": "Back Office"}, 7)):
+        r = client.post("/api/forecast/settings", headers=BOSS, json={
+            "scope": scope, "effective_date": "2000-01-03", "settings": {"alert_stale_days": days}})
+        assert r.status_code == 200, r.text
+    d = freshness(client, "StaleBA")
+    assert [a["plan_id"] for a in d["alerts"] if a["kind"] == "stale_shrinkage"] == [pid]
+    assert [(p["shrinkage_to"], p["status"]) for p in d["plans"]] == [(week, "stale")]
+    assert d["thresholds"]["alert_stale_days"] == 30          # the page shows the organisation's defaults
+
+
+@pytest.mark.parametrize("as_sent", [lambda ba: ba, lambda ba: [ba]])
+def test_data_quality_follows_the_business_area_filter(client, as_sent):  # noqa: F811
+    # The page sends the filter as text; only the list form was applied.
+    # A gap of four weeks in the uploaded demand is a data-quality warning.
+    for ba in ("DqOneBA", "DqTwoBA"):
+        demand(client, ba, "Cards", "Back Office", "Leeds", [{"week": w, "total_fte": 20} for w in (WEEKS[0], WEEKS[5])])
+
+    def areas(rows):          # organisation-wide datasets show under every filter
+        return {x["scope_key"].split("|")[0].lower() for x in rows} - {"global"}
+
+    assert areas(freshness(client, as_sent("DqOneBA"))["data_quality"]) == {"dqoneba"}
+    dq = [a for a in alerts(client, ba=as_sent("DqOneBA"))["alerts"] if a["kind"] == "data_quality"]
+    assert areas(dq) == {"dqoneba"}

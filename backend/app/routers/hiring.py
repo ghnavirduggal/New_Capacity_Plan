@@ -67,9 +67,6 @@ def _rag(planned: float, started: bool, joined: float | None, accepted: float | 
 def cadence(db: Db, f: dict) -> dict[str, Any]:
     start, end = _window(f)
     plans = _filtered_plans(db, f)
-    if f.get("plan_type"):
-        wanted = {str(t).strip().lower() for t in (f["plan_type"] if isinstance(f["plan_type"], list) else str(f["plan_type"]).split(","))}
-        plans = [p for p in plans if p["plan_type"].lower() in wanted]
     from .alerts import thresholds_for
 
     alerts = thresholds_for(db, None)
@@ -78,7 +75,7 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     actuals = {(a["plan_id"], str(a["class_reference"]).strip().lower()): a for a in hiring_actuals_for(db, [p["id"] for p in plans])}
     # Per plan, from the same rule as RLS (RD12-2: one global flag offered edit boxes for
     # every class to a recruiter of any area); History plans are frozen (RD12-1).
-    editable = _editable_plans(db, [p for p in plans])
+    editable = _editable_plans(db, plans)
     rows: list[dict] = []
     weekly: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     nest_cache: dict = {}
@@ -86,7 +83,7 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
         classes = load_table(db, p["id"], "nh_classes")
         # Dates from Settings follow today's Settings, as in the plan (#145).
         classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
-        for c in classes if isinstance(classes, list) else []:
+        for c in classes:
             st = str(c.get("status") or "").lower()
             tr_s = to_date(c.get("training_start"))
             if not tr_s or st in ("cancelled", "canceled") or not (start <= tr_s <= end):

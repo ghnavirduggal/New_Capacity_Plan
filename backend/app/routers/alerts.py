@@ -32,7 +32,7 @@ from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_ke
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
-from .insights import _filtered_plans
+from .insights import _filtered_plans, _list
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -158,7 +158,7 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
     snoozed alert."""
     from ..dq import latest_status
 
-    want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
+    want = name_set(_list(f.get("ba")))
     out = []
     for d in latest_status(db):
         if d["status"] == "ok":

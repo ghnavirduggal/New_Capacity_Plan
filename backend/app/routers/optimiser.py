@@ -35,7 +35,7 @@ from ..scope import name_key, same_name, scope_norm
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
 from ..calc.lending import lending_group
-from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
+from ..calc.loader import load_inputs
 from ..calc.supply_model import MAX_CLASS_SIZE
 from ..calc.optimiser import ClassOption, Levers, PlanModel, Pool, TooLarge, as_dict, optimise
 from ..calc.util import monday, to_date, to_float
@@ -93,8 +93,9 @@ def _parse_run(payload: dict) -> dict:
     ba = text(payload.get("business_area") or payload.get("ba"))
     if not ba:
         errors.append("business_area is required")
-    cov = to_float(payload.get("coverage_pct"), 100.0)
-    if cov is None or isinstance(payload.get("coverage_pct"), bool) or not 50.0 <= cov <= 100.0:
+    raw_cov, raw_tl = payload.get("coverage_pct"), payload.get("time_limit_s")
+    cov = 100.0 if raw_cov in (None, "") else to_float(raw_cov)
+    if cov is None or isinstance(raw_cov, bool) or not 50.0 <= cov <= 100.0:
         errors.append("coverage_pct must be a number between 50 and 100")
         cov = 100.0
     unmet = payload.get("unmet") or {}
@@ -109,7 +110,7 @@ def _parse_run(payload: dict) -> dict:
         penalty = to_float(unmet.get("penalty_per_fte_week"))
         if penalty is None or not 0 <= penalty <= 1e7:
             errors.append("unmet.penalty_per_fte_week must be a number between 0 and 10,000,000 (reporting currency)")
-    tl = to_float(payload.get("time_limit_s"), 5.0)
+    tl = 5.0 if raw_tl in (None, "") else to_float(raw_tl)
     if tl is None or not 0.5 <= tl <= 20:
         errors.append("time_limit_s must be between 0.5 and 20")
     policy = payload.get("policy") or {}
@@ -139,9 +140,6 @@ def _parse_run(payload: dict) -> dict:
     filters = {k: text(payload.get(k)) or None for k in ("sub_business_area", "channel", "site")}
     return {"ba": ba, "coverage": cov / 100.0, "levers": levers, "penalty": penalty, "time_limit": tl,
             "policy": policy, "filters": filters, "cross_site": cross_site, "loan_cost": float(loan_cost)}
-
-
-_lending_group = lending_group   # shared with Preview Rebalance (app/calc/lending.py, RB5-2)
 
 
 def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date,
@@ -233,7 +231,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     locked_list = policy.get("lock_critical_teams") if isinstance(policy.get("lock_critical_teams"), list) \
         else s_now.get("lock_critical_teams")
     locked = {scope_norm(x) for x in (locked_list or []) if str(x).strip()}
-    group, group_label = _lending_group(plan, s_now, cross_site)
+    group, group_label = lending_group(plan, s_now, cross_site)
     model = PlanModel(
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
         avail_hours={w: avail.get(w) or ft for w in weeks},
@@ -349,8 +347,6 @@ def _load(db: Db, q: dict, today: dt.date) -> dict:
         metas[m.plan_id] = meta
     if not models:
         return {"status": "no_plans", "reason": "None of the matching plans can be priced.", "excluded": excluded}
-    if not any(metas[m.plan_id].get("_agency_rate") for m in models):
-        levers = dataclasses.replace(levers, agency=False, agency_offered=False)     # RD9-5
     # Site training pools: the tightest limit among the plans at the site; classes already
     # planned by every plan at the site (any business area, filtered out or not) count.
     pools: dict[str, Pool] = {}
@@ -453,8 +449,11 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
     with session(pool, principal) as db:
         loaded = _load(db, q, today)
     if loaded["status"] != "ok":
-        return {k: v for k, v in loaded.items()}
+        return loaded
     models, metas, pools = loaded["models"], loaded["metas"], loaded["pools"]
+    # No agency rate on any plan (a captive operation, RD9-5): agency is not a lever at all.
+    offered = any(m["_agency_rate"] for m in metas.values())
+    levers = q["levers"] if offered else dataclasses.replace(q["levers"], agency=False, agency_offered=False)
     load_s = time.perf_counter() - t0
     deadline = t0 + q["time_limit"] + LOAD_ALLOWANCE_S
     # 2. Plan-by-plan close-the-gap for comparison (no database).
@@ -462,7 +461,7 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
     for m in models:
         meta = metas[m.plan_id]
         try:
-            b = _baseline(meta, m, q["coverage"], q["levers"], today, q["penalty"])
+            b = _baseline(meta, m, q["coverage"], levers, today, q["penalty"])
         except Exception:
             log.warning("optimiser: baseline for plan %s failed", m.plan_id, exc_info=True)
             b = {"cost": None, "uncovered_fte_weeks": None, "status": "failed"}
@@ -474,7 +473,7 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
             base_uncovered += b["uncovered_fte_weeks"] or 0.0
     # 3. Solve within what is left of the budget (no database).
     try:
-        result = optimise(models, pools, q["levers"], unmet_penalty=q["penalty"], time_limit=q["time_limit"],
+        result = optimise(models, pools, levers, unmet_penalty=q["penalty"], time_limit=q["time_limit"],
                           loan_cost=q["loan_cost"], deadline=deadline)
     except TooLarge as e:
         raise HTTPException(422, str(e)) from e
@@ -488,16 +487,16 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
     comparison = _comparison(q, result["summary"], base_total, base_uncovered, base_ok)
     cur = loaded["rep_cur"] or "GBP"
     run_id = hashlib.sha256(json.dumps({"v": loaded["versions"], "q": {
-        "ba": q["ba"], "filters": q["filters"], "coverage": q["coverage"], "levers": vars(q["levers"]),
+        "ba": q["ba"], "filters": q["filters"], "coverage": q["coverage"], "levers": vars(levers),
         "penalty": q["penalty"], "cross_site": q["cross_site"], "loan_cost": q["loan_cost"]}},
         sort_keys=True, default=str).encode()).hexdigest()[:24]
     return {**result, "status": "ok", "run_id": run_id, "business_area": q["ba"], "filters": q["filters"],
-            "coverage_pct": round(q["coverage"] * 100, 1), "levers": vars(q["levers"]),
+            "coverage_pct": round(q["coverage"] * 100, 1), "levers": vars(levers),
             "allow_cross_site_lending": q["cross_site"], "loan_cost_per_fte_week": q["loan_cost"],
             "currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "comparison": comparison,
             "excluded": loaded["excluded"], "from_week": monday(today).isoformat(), "read_only": True,
             # No agency rate on any plan: the page leaves agency out instead of showing zeros.
-            "agency_offered": any(m.get("_agency_rate") for m in metas.values())}
+            "agency_offered": offered}
 
 
 # ---------------------------------------------------------------------------
@@ -518,6 +517,10 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             errors.append(f"plans[{i}] must be an object")
+            continue
+        bad = [k for k in ("classes", "overtime") if not isinstance(item.get(k) or [], list)]
+        if bad:
+            errors.append(f"plans[{i}]: {' and '.join(bad)} must be a list")
             continue
         plan = get_plan(db, item.get("plan_id"))
         if plan["id"] in seen:
@@ -550,16 +553,20 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
         if len(classes) > 100:
             errors.append(f"plans[{i}]: at most 100 classes")
         overtime = []
+        weeks: set[dt.date] = set()
         for j, o in enumerate((item.get("overtime") or [])):
             w = to_date(o.get("week")) if isinstance(o, dict) else None
             h = to_float(o.get("hours")) if isinstance(o, dict) else None
             if not w or w != monday(w) or w < this_w:
                 errors.append(f"plans[{i}].overtime[{j}]: week must be a Monday from this week on")
+            elif w in weeks:      # only the last one used to be written
+                errors.append(f"plans[{i}].overtime[{j}]: week {w.isoformat()} is listed twice")
             elif h is None or not 0 < h <= 100000:
                 errors.append(f"plans[{i}].overtime[{j}]: hours must be between 0 and 100,000")
             elif not to_date(plan.get("start_week")) or not (to_date(plan["start_week"]) <= w <= to_date(plan["end_week"])):
                 errors.append(f"plans[{i}].overtime[{j}]: {w.isoformat()} is outside the plan")
             else:
+                weeks.add(w)
                 overtime.append({"week": w.isoformat(), "hours": h})
         version = item.get("version")
         if not isinstance(version, str) or not version:
@@ -567,17 +574,11 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
             continue
         # Training / nesting weeks come from the plan's settings, as the optimiser used them
         # (not from the request).
-        tw, nw = _plan_tw_nw(db, plan)
+        tw, nw = _plan_class_defaults(db, plan)
         out.append({"plan": plan, "classes": classes, "overtime": overtime, "tw": tw, "nw": nw, "version": version})
     if errors:
         raise HTTPException(422, "; ".join(errors[:20])[:2000])
     return ba, out
-
-
-def _plan_tw_nw(db: Db, plan: dict) -> tuple[int, int]:
-    """Training and nesting weeks the optimiser assumes for a plan's new classes (the
-    hiring solver's defaults: 4 training weeks; nesting from Settings, 0 included)."""
-    return _plan_class_defaults(db, plan)
 
 
 @router.post("/api/planning/optimiser/apply")

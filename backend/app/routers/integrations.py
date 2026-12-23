@@ -21,6 +21,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from .. import cron, dq, feeds, ingest, notify
 from ..crypto import SecretsUnavailable, new_api_key, parse_api_key, vault_from
+from ..access import is_tenant_admin
 from ..api_route import GuardedRoute, hold_large_body, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
@@ -34,9 +35,22 @@ AUTH_TYPES = ("none", "bearer", "basic", "header")
 
 
 def _require_tenant_admin(db: Db) -> None:
-    row = db.one("SELECT app.is_tenant_admin() AS ok")
-    if not row or not row["ok"]:
+    if not is_tenant_admin(db):
         raise HTTPException(403, "Only a system administrator can manage data feeds and API keys.")
+
+
+def _whole(v: Any) -> int:
+    """A whole number from a request, or ValueError (never 1.9 -> 1, true -> 1, or 1e999 -> a crash)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float, str)) or isinstance(v, float) and not v.is_integer():
+        raise ValueError("must be a whole number")
+    return int(v)
+
+
+def _feed_id(v: Any) -> int:
+    try:
+        return _whole(v)
+    except ValueError:
+        raise HTTPException(422, "id must be a feed id") from None
 
 
 def _iso(v: Any) -> str | None:
@@ -104,8 +118,8 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         expires = None
     elif payload.get("expires_days") not in (None, ""):
         try:
-            days = int(payload["expires_days"])
-        except (TypeError, ValueError):
+            days = _whole(payload["expires_days"])
+        except ValueError:
             raise HTTPException(422, "expires_days must be a whole number") from None
         if not 1 <= days <= 730:
             raise HTTPException(422, "expires_days must be between 1 and 730")
@@ -202,15 +216,15 @@ async def push(kind: str, request: Request, business_area: str = "", sub_busines
             if isinstance(doc.get("scope"), dict):
                 scope_in = doc["scope"]
             options = {"mode": doc.get("mode") or mode, "default_shrinkage_pct": doc.get("default_shrinkage_pct")}
-            mapping = doc.get("mapping") if isinstance(doc.get("mapping"), dict) else {}
+            mapping = doc.get("mapping")
         if not rows:
             raise HTTPException(422, "No rows to load")
         scope = ingest.clean_scope(kind, scope_in)
         ingest.check_allowed(kind, scope, key["kinds"], key["business_areas"])
         rows = apply_mapping(rows, _clean_mapping(mapping))
         res = await run_in_threadpool(feeds.push, request.app.state.pool, request.state.principal, str(key_id), kind, scope, rows, options)
-        code = {"ok": 200, "warning": 200, "blocked": 422}.get(res["status"], 422 if res["errors"] and res["errors"][0].get("status") == 422
-                                                                 else (403 if res["errors"] and res["errors"][0].get("status") in (403, 404) else 400))
+        err = res["errors"][0].get("status") if res["errors"] else None
+        code = {"ok": 200, "warning": 200, "blocked": 422}.get(res["status"]) or {422: 422, 403: 403, 404: 403}.get(err, 400)
         return JSONResponse(res, status_code=code)
 
 
@@ -348,9 +362,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     fid = payload.get("id")
     existing = None
     if fid not in (None, ""):
-        if isinstance(fid, bool) or not isinstance(fid, (int, str)) or not str(fid).strip().isdigit():
-            raise HTTPException(422, "id must be a feed id")
-        existing = db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (int(fid),))  # nosec B608
+        existing = db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (_feed_id(fid),))  # nosec B608
         if not existing:
             raise HTTPException(404, "Feed not found")
     name = text(payload.get("name"), 120)
@@ -376,10 +388,10 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
         old_query = ""
     try:
         query = _merge_query(u.query, old_query)
-    except HTTPException as exc:
+    except HTTPException:
         if origin_changed:
             raise HTTPException(422, ORIGIN_CHANGED_MSG.format(what="the URL parameter values")) from None
-        raise exc
+        raise
     if len(url) > 2000 or len(query) > 4000 or u.scheme not in ("https", "http") or not u.hostname or u.username or u.password \
             or (u.scheme == "http" and not settings.feeds_allow_http):
         raise HTTPException(422, "url must be an https:// address with a host name and no user name or password "
@@ -393,9 +405,13 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     options: dict[str, Any] = {"mode": "append" if opts_in.get("mode") == "append" else "replace"}
     if opts_in.get("default_shrinkage_pct") not in (None, ""):
         try:
-            options["default_shrinkage_pct"] = float(opts_in["default_shrinkage_pct"])
+            shrink = float(opts_in["default_shrinkage_pct"])
         except (TypeError, ValueError):
             raise HTTPException(422, "default_shrinkage_pct must be a number") from None
+        # Read as the load reads it (a percentage above 1, else a fraction): refused here, not at the first run.
+        if not 0 <= (shrink / 100.0 if shrink > 1 else shrink) < 1:
+            raise HTTPException(422, "default_shrinkage_pct must be a percentage from 0 to below 100 (30, or 0.3)")
+        options["default_shrinkage_pct"] = shrink
     mapping = _clean_mapping(payload.get("mapping"))
     auth_type = str(payload.get("auth_type") or "none")
     if auth_type not in AUTH_TYPES:
@@ -419,7 +435,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
         raise HTTPException(422, ORIGIN_CHANGED_MSG.format(what="the credentials"))
     elif not creds_enc or (existing and existing["auth_type"] != auth_type):
         raise HTTPException(422, "credentials are required for this authentication type")
-    elif creds_enc:
+    else:
         # Kept credentials move to the current key on every save (RA5-6), so re-saving a
         # feed after a key rotation is enough; no need to type them again.
         try:
@@ -430,9 +446,9 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     every = payload.get("every_hours")
     every = None if every in (None, "") or sched_cron else every
     try:
-        every = int(every) if every is not None else None
+        every = _whole(every) if every is not None else None
         cron.validate(sched_cron, every)
-    except (cron.CronError, ValueError, TypeError) as exc:
+    except (cron.CronError, ValueError) as exc:
         raise HTTPException(422, f"schedule: {exc}") from None
     enabled = bool(payload.get("enabled", False))
     if enabled and not (sched_cron or every):
@@ -457,10 +473,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
 @router.post("/api/integrations/feeds/delete")
 def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
-    try:
-        fid = int(payload.get("id"))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "id must be a feed id") from None
+    fid = _feed_id(payload.get("id"))
     if not db.run("DELETE FROM app.data_feeds WHERE id = %s", (fid,)):
         raise HTTPException(404, "Feed not found")
     db.activity("deleted data feed", "integration", payload={"feed": fid, "scope": "admin"})
@@ -474,10 +487,7 @@ def run_feed_now(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
     inside this request (RA12-2: a slow server held a request thread and a database connection
     for ever)."""
     _require_tenant_admin(db)
-    try:
-        fid = int(payload.get("id"))
-    except (TypeError, ValueError):
-        raise HTTPException(422, "id must be a feed id") from None
+    fid = _feed_id(payload.get("id"))
     f = db.one("SELECT id, name FROM app.data_feeds WHERE id = %s", (fid,))
     if not f or not feeds.request_run(db, fid):
         raise HTTPException(404, "Feed not found")
@@ -596,7 +606,7 @@ def _prefs_out(db: Db, settings) -> dict:
     return {"prefs": notify.merged_prefs(row["prefs"] if row else {}), "teams_webhook_set": bool(row and row["teams_set"]),
             "email": me.get("email") or "", "email_configured": bool(settings.smtp_host and settings.smtp_from),
             "secrets_configured": vault_from(settings).available,
-            "is_tenant_admin": bool((db.one("SELECT app.is_tenant_admin() AS ok") or {}).get("ok"))}
+            "is_tenant_admin": is_tenant_admin(db)}
 
 
 @router.get("/api/notifications/prefs")
@@ -620,7 +630,7 @@ def save_prefs(request: Request, payload: dict = Body(...), db: Db = Depends(get
                                                        and not isinstance(raw["digest_hour"], bool) and 0 <= raw["digest_hour"] <= 23):
         raise HTTPException(422, "digest_hour must be a whole hour from 0 to 23")
     prefs = notify.merged_prefs(raw)
-    if not (db.one("SELECT app.is_tenant_admin() AS ok") or {}).get("ok"):
+    if not is_tenant_admin(db):
         prefs["events"]["feed_failure"] = {c: False for c in notify.CHANNELS}
     enc_sql, enc_val = "", None
     hook = payload.get("teams_webhook_url")

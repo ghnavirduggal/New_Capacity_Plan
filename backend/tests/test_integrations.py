@@ -235,6 +235,42 @@ def test_feed_validation(env):
         assert env.c.post("/api/integrations/feeds", headers=TADMIN, json=b).status_code == 422, b
 
 
+def post_raw(env, path, body):
+    """JSON as text: 1e999 (read as infinity) cannot be sent with json=."""
+    return env.c.post(path, headers={**TADMIN, "content-type": "application/json"}, content=body.encode())
+
+
+@pytest.mark.parametrize("path", ["feeds", "feeds/delete", "feeds/run"])
+def test_a_feed_id_must_be_a_whole_number(env, path):
+    fid = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", name=f"id {path}")).json()["feed"]["id"]
+    # {fid}.7 used to act on feed {fid} (delete included); 1e999 and "\u00b2" were a 500.
+    for bad in (f"{fid}.7", "1e999", "true", '"\u00b2"', "[1]"):
+        r = post_raw(env, f"/api/integrations/{path}", '{"id": %s}' % bad)
+        assert r.status_code == 422 and "feed id" in r.json()["detail"], (bad, r.text)
+    assert fid in [f["id"] for f in env.c.get("/api/integrations/feeds", headers=TADMIN).json()["feeds"]]
+    assert env.c.post("/api/integrations/feeds/delete", headers=TADMIN, json={"id": str(fid)}).status_code == 200
+
+
+def test_whole_number_fields_refuse_fractions_and_infinity(env):
+    for bad in ("1e999", "2.9", "true"):
+        r = post_raw(env, "/api/integrations/feeds", '{"name": "f", "url": "https://x/y", "kind": "headcount", "every_hours": %s}' % bad)
+        assert r.status_code == 422 and "schedule" in r.json()["detail"], (bad, r.text)
+        r = post_raw(env, "/api/integrations/keys",
+                     '{"name": "k", "kinds": ["fte_demand"], "business_areas": ["Retail"], "expires_days": %s}' % bad)
+        assert r.status_code == 422 and "whole number" in r.json()["detail"], (bad, r.text)
+
+
+def test_feed_default_shrinkage_is_checked_on_save(env):
+    # Out of range used to save, then fail at every scheduled run. 1 is read as 100%.
+    for bad in (5000, 100, 1, -5, "nan", "inf"):
+        r = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", options={"default_shrinkage_pct": bad}))
+        assert r.status_code == 422 and "default_shrinkage_pct" in r.json()["detail"], (bad, r.text)
+    for good in (0, 0.3, 30, "30"):
+        r = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", options={"default_shrinkage_pct": good}))
+        assert r.status_code == 200 and r.json()["feed"]["options"]["default_shrinkage_pct"] == float(good), r.text
+        assert env.c.post("/api/integrations/feeds/delete", headers=TADMIN, json={"id": r.json()["feed"]["id"]}).status_code == 200
+
+
 def test_scheduled_feed_failure_notifies_tenant_admins(env):
     prefs(env, TADMIN, ["feed_failure"])
     prefs(env, RETAIL_ADMIN, ["feed_failure"])   # not a tenant admin: switched off on save

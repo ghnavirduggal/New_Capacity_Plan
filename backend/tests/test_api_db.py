@@ -269,6 +269,12 @@ def test_hierarchy_and_location_rollups(client):
     seen = client.post("/api/planning/rollup/hierarchy", headers=mort, json={"dimension": "business", "path": {}}).json()
     assert seen["summary"]["plans"] == 1 and [c["label"] for c in seen["children"]] == ["Mortgages"]
     assert client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "galaxy"}).status_code == 422
+    # A path that skips a level is refused: it used to answer with the whole organisation's figures.
+    for path in ({"site": "Nowhere"}, {"ba": "Retail", "channel": "Voice"}):
+        r = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "business", "path": path})
+        assert r.status_code == 422 and "path" in r.json()["detail"], path
+    blank = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"path": {"ba": "Retail", "sba": None, "site": None}})
+    assert blank.status_code == 200 and blank.json()["summary"]["plans"] == 3
 
 
 def test_submitter_sees_withdraw_not_approve(client):

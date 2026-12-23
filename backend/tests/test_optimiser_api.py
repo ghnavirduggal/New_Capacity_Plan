@@ -90,6 +90,8 @@ def test_only_planners_and_admins_of_the_ba_may_run_it(client, plans):  # noqa: 
 @pytest.mark.parametrize("body,reason", [
     ({"business_area": ""}, "business_area"),
     ({"business_area": "OptBA", "coverage_pct": 30}, "coverage_pct"),
+    ({"business_area": "OptBA", "coverage_pct": "abc"}, "coverage_pct"),       # used to run at 100%
+    ({"business_area": "OptBA", "time_limit_s": "abc"}, "time_limit_s"),       # used to run for 5 s
     ({"business_area": "OptBA", "levers": {"magic": True}}, "Unknown levers"),
     ({"business_area": "OptBA", "unmet": {"mode": "priced"}}, "penalty_per_fte_week"),
     ({"business_area": "OptBA", "unmet": {"mode": "ignore"}}, "unmet.mode"),
@@ -335,3 +337,43 @@ def test_run_sizes_classes_within_the_shared_limit(client, plans):  # noqa: F811
         assert p["levers"]["max_class_size"] == MAX_CLASS_SIZE
         for c in p.get("classes") or []:
             assert max(c["class_sizes"]) <= MAX_CLASS_SIZE
+
+
+def test_apply_refuses_malformed_lists_and_repeated_weeks(client, plans):  # noqa: F811
+    a, week = plans["a"], MON.isoformat()
+    _run_id, ver = _versions(client)
+
+    def refused(**item):
+        r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json={
+            "business_area": "OptBA", "apply_overtime": True, "plans": [{"plan_id": a, "version": ver[a], **item}]})
+        assert r.status_code == 422, r.text
+        return r.json()["detail"]
+
+    for bad in (5, True, "x", {"week": week}):          # 5 and true were a 500
+        assert "classes must be a list" in refused(classes=bad)
+        assert "overtime must be a list" in refused(overtime=bad)
+    # The same week twice: only the last value used to be written (7 of 17 hours).
+    assert f"{week} is listed twice" in refused(overtime=[{"week": week, "hours": 10}, {"week": week, "hours": 7}])
+    assert overtime(client, a, week) == pytest.approx(0)
+
+
+def test_no_agency_rate_leaves_agency_out(client, plans):  # noqa: F811
+    # RD9-5: a captive operation sets no agency rate. Every run was a 500; now agency is not a
+    # lever and no unmet reason mentions it. With hiring off some weeks stay unmet.
+    def save(costs):
+        r = client.post("/api/cost/settings", headers=ADMIN, json={
+            "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": costs, "replace": True})
+        assert r.status_code == 200, r.text
+
+    save({k: v for k, v in COSTS.items() if k != "agency_cost_per_hour"})
+    try:
+        r = run(client, PLANNER, levers={"hiring": False})
+    finally:
+        save(COSTS)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "ok" and out["agency_offered"] is False and out["levers"]["agency"] is False
+    assert out["summary"]["unmet_fte_weeks"] > 0 and out["unmet"]
+    for u in out["unmet"]:
+        assert "hiring switched off" in u["binding"] and "agency" not in str(u["binding"]).lower()
+    assert run(client, PLANNER, levers={"hiring": False}).json()["agency_offered"] is True

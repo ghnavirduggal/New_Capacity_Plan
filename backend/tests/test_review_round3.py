@@ -340,6 +340,9 @@ def test_colleague_names_never_fall_back_to_email_and_renames_are_marked(env):
         assert "j.smith@corp.example" not in json.dumps(hist)
         names = c.post("/api/users/display", headers=who, json={"keys": [st["history"][0]["actor_id"]]}).json()
         assert "@" not in json.dumps(names)
+        # One key that only looks like an id used to refuse the whole call, hiding every name.
+        mixed = c.post("/api/users/display", headers=who, json={"keys": [st["history"][0]["actor_id"], "-" * 36]})
+        assert mixed.status_code == 200 and mixed.json() == names
         plan = c.get(f"/api/planning/plan?plan_id={pid}", headers=who).json()["plan"]
         assert "@" not in plan["owner"] and "@" not in plan["created_by"]
     # History stores the user id.
