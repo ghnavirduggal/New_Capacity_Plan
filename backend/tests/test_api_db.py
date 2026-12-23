@@ -816,3 +816,15 @@ def test_plan_get_reports_can_edit_per_role(client):
     get = lambda h: client.get(f"/api/planning/plan?plan_id={pid}", headers=h).json()["plan"]["can_edit"]  # noqa: E731
     assert get(ALICE) is True and get(DAVE) is True
     assert get(BOB) is False and get(recruiter) is False and get(other_planner) is False
+
+
+def test_holiday_upload_with_unreadable_rows_saves_nothing(client):
+    """RC12-8: the upload is refused with the file's row numbers, and what was saved stays."""
+    scope = {"scope_type": "location", "location": "RC12Land"}
+    ok = client.post("/api/forecast/holidays", headers=DAVE, json={"scope": scope, "rows": [{"date": "2030-12-25"}]})
+    assert ok.status_code == 200 and len(ok.json()["rows"]) == 1
+    r = client.post("/api/forecast/holidays", headers=DAVE, json={"scope": scope, "rows": [
+        {"date": "2030-12-26", "status": "working day"}, {"date": "26th Dec"}]})
+    assert r.status_code == 422 and "row 2" in r.text and "row 3" in r.text, r.text
+    got = client.get("/api/forecast/holidays?scope_type=location&location=RC12Land", headers=DAVE).json()["rows"]
+    assert [g["date"] for g in got] == ["2030-12-25"]

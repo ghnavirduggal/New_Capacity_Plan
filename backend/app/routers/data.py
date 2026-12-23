@@ -406,14 +406,33 @@ def get_holidays(scope_type: str = "global", location: str | None = None, ba: st
     return {"status": "ok", "rows": rows}
 
 
+HOLIDAY_OPEN = ("open", "opened", "working", "worked")
+HOLIDAY_CLOSED = ("closed", "close", "shut")
+
+
+def _holiday_problems(rows: list[dict]) -> list[str]:
+    """Rows the holiday reader would misread (RC12-8, decision): a date it cannot read was
+    dropped without a word, and a status it does not know ("Opne", "working day", "Partially
+    open") was taken as Closed. A blank status is still Closed, as documented."""
+    out = []
+    for n, r in enumerate(rows, start=2):           # spreadsheet row numbers: the header is row 1
+        raw_date = pick(r, "date", "holiday_date")
+        if str(raw_date or "").strip() and not to_date(raw_date):
+            out.append(f"row {n}: date \"{str(raw_date)[:40]}\" is not a date (use yyyy-mm-dd)")
+        status = str(pick(r, "status", "centre", "center", "centre_status") or "").strip()
+        if status and status.lower() not in HOLIDAY_OPEN + HOLIDAY_CLOSED:
+            out.append(f"row {n}: status \"{status[:40]}\" is not Open or Closed")
+    return out
+
+
 def _holiday_closed_flag(r: dict) -> bool:
     """Closed (the default) or open, from a 'closed' / 'open' / 'status' column:
     closed = true/yes/1/closed; open = 'open' status or closed = false/no/0. Anything else
     (or no column) is closed: staff are paid but unavailable and demand moves off the day."""
     status = str(pick(r, "status", "centre", "center", "centre_status") or "").strip().lower()
-    if status in ("open", "opened", "working", "worked"):
+    if status in HOLIDAY_OPEN:
         return False
-    if status in ("closed", "close", "shut"):
+    if status in HOLIDAY_CLOSED:
         return True
     c = pick(r, "closed", "is_closed")
     if c is not None:
@@ -429,7 +448,12 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     key, _scope = _scope_from_payload(payload.get("scope") or {})
     rows = []
     # One date order for the whole file (RB11-10: a US "07/04/2030" was saved as 7 April).
-    for r in _localized(as_rows(payload.get("rows"), 5000), db):
+    source = _localized(as_rows(payload.get("rows"), 5000), db)
+    problems = _holiday_problems(source)
+    if problems:
+        more = f" (and {len(problems) - 10} more)" if len(problems) > 10 else ""
+        raise HTTPException(422, "Nothing was saved. Fix these rows and upload again: " + "; ".join(problems[:10]) + more + ".")
+    for r in source:
         d = to_date(pick(r, "date", "holiday_date"))
         if d:
             rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200),

@@ -184,6 +184,15 @@ type PlanComputeResponse = {
 /** Engine warnings about typed leavers above the headcount start with this (RC11-5). */
 const LEAVER_WARNING = "Planned Attrition HC (#)";
 
+/** The plan's notes on the given topics. A result saved before notes had topics falls back to
+ * the old reading: leaver notes by their wording, the rest as leave notes. */
+export function notesFor(meta: { warnings: string[]; topics: string[] }, topics: string[]): string[] {
+  return meta.warnings.filter((w, i) => {
+    const t = meta.topics[i] ?? (w.startsWith(LEAVER_WARNING) ? "leavers" : "leave");
+    return topics.includes(t);
+  });
+}
+
 const TABLES: PlanTableConfig[] = [
   { key: "fw", label: "Forecast & Workload", editable: true },
   { key: "hc", label: "Headcount", editable: true },
@@ -1065,7 +1074,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [saveAsOpen, setSaveAsOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
-  const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[] }>({ tenure: false, warnings: [] });
+  const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[]; topics: string[] }>({ tenure: false, warnings: [], topics: [] });
   // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
   const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
   /** Day grain (RC5-11): days that are not worked and the rate rows that cannot be typed on them. */
@@ -1614,7 +1623,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setPlanCost(((res.data as any)?.cost as PlanCost | undefined) ?? null);
         if (String(res.data?.grain || "") !== "interval") {
           const m = (res.data as any)?.meta ?? {};
-          setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [] });
+          setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [],
+                          topics: Array.isArray(m.warning_topics) ? m.warning_topics.map(String) : [] });
           setQueueModel(Array.isArray(m.queue_model) ? (m.queue_model as QueueModelNote[]) : []);
           if (String(res.data?.grain || "") === "day" && Array.isArray(m.non_working_days)) {
             const rates: Record<string, Set<string>> = {};
@@ -4116,15 +4126,22 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 attrition are shown at the bottom.
               </p>
             ) : null}
-            {activeConfig.key === "shr" && supplyMeta.warnings.some((w) => !w.startsWith(LEAVER_WARNING)) ? (
-              <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
-                {supplyMeta.warnings.filter((w) => !w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
+            {/* Each note shows where it applies (RC12-6): demand and working-day notes on every tab,
+                leave-calendar notes on Shrinkage, leaver notes on Attrition. */}
+            {notesFor(supplyMeta, ["demand", "calendar"]).length ? (
+              <ul className="plan-hiring-warn" role="note" aria-label="Calculation notes">
+                {notesFor(supplyMeta, ["demand", "calendar"]).map((w) => <li key={w}>{w}</li>)}
               </ul>
             ) : null}
-            {activeConfig.key === "attr" && supplyMeta.warnings.some((w) => w.startsWith(LEAVER_WARNING)) ? (
+            {activeConfig.key === "shr" && notesFor(supplyMeta, ["leave"]).length ? (
+              <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
+                {notesFor(supplyMeta, ["leave"]).map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            ) : null}
+            {activeConfig.key === "attr" && notesFor(supplyMeta, ["leavers"]).length ? (
               // Leavers typed above the headcount are kept as typed and applied up to it (RC11-5).
               <ul className="plan-hiring-warn" role="note" aria-label="Leaver warnings">
-                {supplyMeta.warnings.filter((w) => w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
+                {notesFor(supplyMeta, ["leavers"]).map((w) => <li key={w}>{w}</li>)}
               </ul>
             ) : null}
           </div>
