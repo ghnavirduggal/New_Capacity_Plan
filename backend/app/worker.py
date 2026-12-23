@@ -75,22 +75,24 @@ class FeedRunner:
             f.result()
 
     def close(self, wait_seconds: float = 5.0) -> None:
-        """Stop within a container's stop grace period (review on #133): runs not started are
-        cancelled, runs still going after ``wait_seconds`` are left to finish or be killed, and
-        both have their claim handed back, so a "Run now" is never lost."""
+        """Stop within a container's stop grace period (review on #133). Runs not started are
+        cancelled and their claims handed back. Runs still going after ``wait_seconds`` keep
+        their claim (no second run starts while they finish); if the process is killed, the
+        lease expires and the feed is due again, with any "Run now" still recorded."""
         from . import feeds
 
+        with self._lock:
+            items = list(self._running.items())
         self._ex.shutdown(wait=False, cancel_futures=True)
         until = time.monotonic() + wait_seconds
-        for fut, claim in list(self._running.items()):
-            if not fut.cancelled():
-                try:
-                    fut.result(timeout=max(until - time.monotonic(), 0.0))
-                    continue
-                except Exception:  # noqa: BLE001 - TimeoutError: still running; anything else: run_claimed logs
-                    if fut.done():
-                        continue
-            feeds.release_claim(self.pool, claim)
+        for fut, claim in items:
+            if fut.cancelled():
+                feeds.release_claim(self.pool, claim)
+                continue
+            try:
+                fut.result(timeout=max(until - time.monotonic(), 0.0))
+            except Exception:  # noqa: BLE001 - still running past the wait, or run_claimed logged it
+                pass
 
 
 def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner | None = None) -> dict:

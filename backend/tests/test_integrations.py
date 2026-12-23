@@ -560,8 +560,12 @@ def test_run_now_queues_and_never_fetches_in_the_request(env, monkeypatch):
     assert env.c.post("/api/integrations/feeds/run", headers=OTHER_TENANT, json={"id": f["id"]}).status_code == 404
     # The worker picks it up as a manual run, although the feed is disabled.
     claimed = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
-    assert [x["trigger"] for x in claimed] == ["manual"]
-    assert su(env, "SELECT run_requested_at FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["run_requested_at"] is None
+    assert [x["trigger"] for x in claimed] == ["manual"] and claimed[0]["claim_token"]
+    asked = lambda: su(env, "SELECT run_requested_at IS NOT NULL AS a FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["a"]  # noqa: E731
+    assert asked()                       # kept until the run finishes (review on #133)
+    assert all(x["feed_id"] != f["id"] for x in feeds.claim_feeds(env.pool, 10))   # not handed out twice
+    feeds.run_claimed(env.pool, env.settings, claimed[0])
+    assert not asked()
 
 
 def test_claim_gives_one_feed_per_tenant_and_waits_for_a_running_pull(env):
@@ -612,9 +616,9 @@ def test_worker_delivery_does_not_wait_for_a_slow_feed(env, monkeypatch):
         runner.close()
 
 
-def test_stopping_worker_hands_back_unfinished_claims(env, monkeypatch):
-    """Review on #133: shutdown waits only briefly, and a claimed "Run now" that did not finish
-    is asked for again rather than lost."""
+def test_stopping_worker_keeps_a_running_claim_and_its_run_now(env, monkeypatch):
+    """Review on #133: shutdown waits only briefly; a run still going keeps its claim (no second
+    run), and its "Run now" stays recorded until the run has finished."""
     from app.worker import FeedRunner
 
     su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
@@ -633,6 +637,26 @@ def test_stopping_worker_hands_back_unfinished_claims(env, monkeypatch):
     t0 = time.monotonic()
     runner.close(wait_seconds=0.5)
     assert time.monotonic() - t0 < 2
-    row = su(env, "SELECT run_requested_at IS NOT NULL AS asked, last_status FROM app.data_feeds WHERE id = %s", (f["id"],))[0]
-    assert row["asked"] and row["last_status"] is None
+    row = lambda: su(env, "SELECT run_requested_at IS NOT NULL AS asked, last_status FROM app.data_feeds WHERE id = %s",  # noqa: E731
+                     (f["id"],))[0]
+    assert row() == {"asked": True, "last_status": "running"}
+    assert all(x["feed_id"] != f["id"] for x in feeds.claim_feeds(env.pool, 10))     # no second run meanwhile
     release.set()
+    for _ in range(50):
+        if not row()["asked"]:
+            break
+        time.sleep(0.1)
+    assert row() == {"asked": False, "last_status": "failed"}
+
+
+def test_only_the_claims_own_token_releases_it(env):
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Token")).json()["feed"]
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+    feeds.release_claim(env.pool, {**claim, "claim_token": "00000000-0000-0000-0000-000000000000"})   # a stale worker
+    state = lambda: su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked FROM app.data_feeds WHERE id = %s",  # noqa: E731
+                       (f["id"],))[0]
+    assert state() == {"last_status": "running", "asked": True}
+    feeds.release_claim(env.pool, claim)
+    assert state() == {"last_status": None, "asked": True}       # due again, still asked for

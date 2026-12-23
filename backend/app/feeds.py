@@ -169,12 +169,23 @@ class _Tracked:
         self._lock = threading.Lock()
 
     def _track(self, conn):
-        # A connection opened after the deadline fired is cut at once (review on #133).
+        # http.client connects lazily, so cutting a socket is not enough (review on #133): a
+        # connection refuses to connect once the deadline has fired, and is cut if it fires
+        # while connecting.
         with self._lock:
+            if self.aborted:
+                raise FetchError("The server was too slow: no complete answer in time.")
             self.conns.append(conn)
-            dead = self.aborted
-        if dead:
-            _abort(conn)
+        connect = conn.connect
+
+        def guarded_connect() -> None:
+            if self.aborted:
+                raise FetchError("The server was too slow: no complete answer in time.")
+            connect()
+            if self.aborted:
+                _abort(conn)
+
+        conn.connect = guarded_connect  # type: ignore[method-assign]
         return conn
 
     def http(self, *a: Any, **kw: Any) -> http.client.HTTPConnection:
@@ -461,16 +472,27 @@ def run_claimed(pool, settings, f: dict) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - one bad feed must not stop the others
         log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
         return None
+    finally:
+        finish_claim(pool, f)
+
+
+def _claim_call(pool, fn: str, f: dict) -> None:
+    try:
+        with pool.connection() as conn:
+            conn.execute(f"SELECT app.{fn}(%s, %s)", (f["feed_id"], f.get("claim_token")))  # nosec B608 - fixed names
+    except Exception as exc:  # noqa: BLE001 - the lease expires anyway
+        log.warning("feed %s claim not updated (%s): %s", f.get("feed_id"), fn, type(exc).__name__)
 
 
 def release_claim(pool, f: dict) -> None:
-    """Hand a claimed feed back (worker stopping before its run finished): due again at once,
-    and a "Run now" stays asked for, so the next worker runs it (review on #133)."""
-    try:
-        with pool.connection() as conn:
-            conn.execute("SELECT app.worker_release_feed(%s, %s)", (f["feed_id"], f.get("trigger") == "manual"))
-    except Exception as exc:  # noqa: BLE001 - shutting down; the lease expires anyway
-        log.warning("feed %s claim not released: %s", f.get("feed_id"), type(exc).__name__)
+    """Hand back a claim whose run never started (worker stopping): due again at once; a "Run
+    now" is still recorded. Only this claim's token counts (review on #133)."""
+    _claim_call(pool, "worker_release_feed", f)
+
+
+def finish_claim(pool, f: dict) -> None:
+    """The claimed run is over: a "Run now" asked before the claim is done."""
+    _claim_call(pool, "worker_finish_feed", f)
 
 
 def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:

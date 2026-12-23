@@ -8,17 +8,24 @@
 --   lease (a claimed feed is marked running at once), so a tenant with many (or slow) feeds
 --   cannot take every worker thread.
 --   It also says whether the run was asked for ("manual") or scheduled.
+-- * Each claim carries a token (review on #133). Only the claim's own token can finish it
+--   (worker_finish_feed) or hand it back (worker_release_feed), so a stale worker never
+--   clobbers a newer claim. A "Run now" stays recorded until a run that started after it
+--   finishes, so a worker killed mid-run never loses it: the feed is asked for again once
+--   the lease expires.
 --
 -- Run as capacity_owner (scripts/init_db.py applies pending migrations).
 -- =============================================================================
 BEGIN;
 
-ALTER TABLE app.data_feeds ADD COLUMN run_requested_at timestamptz;
+ALTER TABLE app.data_feeds ADD COLUMN run_requested_at timestamptz,
+                           ADD COLUMN claim_token uuid,
+                           ADD COLUMN claimed_at timestamptz;
 CREATE INDEX data_feeds_run_requested ON app.data_feeds (run_requested_at) WHERE run_requested_at IS NOT NULL;
 
 DROP FUNCTION app.worker_claim_feeds(int, int);
 CREATE FUNCTION app.worker_claim_feeds(p_limit int, p_lease_seconds int)
-RETURNS TABLE (feed_id bigint, tenant_key text, name text, kind text, scope jsonb, trigger text)
+RETURNS TABLE (feed_id bigint, tenant_key text, name text, kind text, scope jsonb, trigger text, claim_token uuid)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 #variable_conflict use_column
 BEGIN
@@ -40,30 +47,43 @@ BEGIN
       FROM app.data_feeds f JOIN pick p ON p.id = f.id
      FOR UPDATE OF f SKIP LOCKED
   ), claimed AS (
-    -- marked running at once, so no other claim hands out a second feed of this tenant before
-    -- the run record is opened
+    -- Marked running at once, so no other claim hands out a second feed of this tenant before
+    -- the run record is opened. run_requested_at is kept until the run finishes.
     UPDATE app.data_feeds f SET next_run_at = now() + make_interval(secs => greatest(p_lease_seconds, 60)),
-                                run_requested_at = NULL, last_status = 'running'
+                                last_status = 'running', claim_token = gen_random_uuid(), claimed_at = now()
       FROM due WHERE f.id = due.id
-    RETURNING f.id, f.tenant_id, f.name, f.kind, f.scope, due.manual
+    RETURNING f.id, f.tenant_id, f.name, f.kind, f.scope, due.manual, f.claim_token
   )
-  SELECT c.id, t.tenant_key, c.name, c.kind, c.scope, CASE WHEN c.manual THEN 'manual' ELSE 'schedule' END
+  SELECT c.id, t.tenant_key, c.name, c.kind, c.scope, CASE WHEN c.manual THEN 'manual' ELSE 'schedule' END, c.claim_token
     FROM claimed c JOIN app.tenants t ON t.id = c.tenant_id;
 END $$;
 
--- A worker stopping before a claimed run finished hands the claim back: due again at once, and
--- a "Run now" stays asked for (review on #133: a stopped worker lost it).
-CREATE FUNCTION app.worker_release_feed(p_feed bigint, p_manual boolean) RETURNS void
+-- The claimed run has finished (its run record is closed): a "Run now" asked before the claim
+-- is done; one asked while it ran stays for the next pass. Only the claim's own token counts.
+CREATE FUNCTION app.worker_finish_feed(p_feed bigint, p_token uuid) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
 BEGIN
   UPDATE app.data_feeds
-     SET last_status = NULL,
-         next_run_at = CASE WHEN enabled THEN now() ELSE NULL END,
-         run_requested_at = CASE WHEN p_manual THEN now() ELSE run_requested_at END
-   WHERE id = p_feed AND last_status = 'running';
+     SET run_requested_at = CASE WHEN run_requested_at <= claimed_at THEN NULL ELSE run_requested_at END,
+         claim_token = NULL
+   WHERE id = p_feed AND claim_token = p_token;
 END $$;
 
-REVOKE ALL ON FUNCTION app.worker_claim_feeds(int, int), app.worker_release_feed(bigint, boolean) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.worker_claim_feeds(int, int), app.worker_release_feed(bigint, boolean) TO capacity_app;
+-- A claim whose run never started (worker stopping) is handed back: due again at once; a
+-- "Run now" is still recorded. Only the claim's own token counts, so a stale worker cannot
+-- release a newer claim.
+CREATE FUNCTION app.worker_release_feed(p_feed bigint, p_token uuid) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  UPDATE app.data_feeds
+     SET last_status = NULL, claim_token = NULL,
+         next_run_at = CASE WHEN enabled THEN now() ELSE NULL END
+   WHERE id = p_feed AND claim_token = p_token AND last_status = 'running';
+END $$;
+
+REVOKE ALL ON FUNCTION app.worker_claim_feeds(int, int), app.worker_finish_feed(bigint, uuid),
+  app.worker_release_feed(bigint, uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.worker_claim_feeds(int, int), app.worker_finish_feed(bigint, uuid),
+  app.worker_release_feed(bigint, uuid) TO capacity_app;
 
 COMMIT;
