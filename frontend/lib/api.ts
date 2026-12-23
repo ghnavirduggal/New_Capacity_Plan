@@ -7,6 +7,7 @@
 import { accessToken, ensureSignedIn, forgetSession } from "./auth";
 import { logChange } from "./activity";
 import { plainErrorText } from "./error-text";
+import { createGate, retryDelayMs } from "./request-gate";
 
 /** Window event fired after every successful write (detail: { path }). */
 export const API_WRITE_EVENT = "cap:api-write";
@@ -64,20 +65,30 @@ async function errorMessage(res: Response, fallback: string): Promise<string> {
   return (await errorInfo(res, fallback)).message;
 }
 
+// At most 3 requests of this tab in progress at once, under the server's 4 per user (RA12-6).
+const gate = createGate(3);
+
 async function send(path: string, init: RequestInit): Promise<Response> {
   assertApiPath(path);
   await ensureSignedIn();
-  const attempt = () => {
+  const attempt = () => gate(() => {
     const headers = new Headers(init.headers);
     const token = accessToken();
     if (token) headers.set("Authorization", `Bearer ${token}`);
     headers.set("X-Request-ID", requestId());
     return fetch(path, { ...init, headers, credentials: "omit", cache: "no-store" });
-  };
+  });
   let res = await attempt();
   if (res.status === 401 && typeof window !== "undefined") {
     forgetSession();
     if (await ensureSignedIn()) res = await attempt();
+  }
+  // A short "busy / too many in progress" refusal (another tab, the alert bell) is tried again.
+  for (let n = 0; ; n += 1) {
+    const wait = retryDelayMs(res.status, res.headers.get("Retry-After"), n);
+    if (wait === null || init.signal?.aborted) break;
+    await new Promise((r) => setTimeout(r, wait));
+    res = await attempt();
   }
   return res;
 }

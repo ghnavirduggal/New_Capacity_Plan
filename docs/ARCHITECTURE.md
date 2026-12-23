@@ -599,7 +599,7 @@ API (`backend`):
 | `OIDC_TENANT_CLAIM` or `TENANT_KEY` | tenant from a token claim (multi-tenant) or a fixed key |
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
-| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `INFLIGHT_PER_USER` (8), `INFLIGHT_PER_TENANT` (24), `DB_POOL_MAX` | limits (in-flight: requests in progress at once, checked at sign-in) |
+| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `INFLIGHT_PER_USER` (4), `INFLIGHT_PER_TENANT` (`DB_POOL_MAX` ÷ 2, never more), `HEAVY_READ_CONCURRENCY` (2), `DB_POOL_MAX` | limits (in-flight: requests in progress at once, checked at sign-in) |
 | `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (10), `CALC_PER_CALLER` (2), `CALC_QUEUE` (4 × concurrency) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry"; calculations one person or API key may have running or waiting (429 beyond); requests that may wait for a slot (503 at once beyond). A freed slot goes to the tenant, then caller, with the fewest running, then the tenant served least recently |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
