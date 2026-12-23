@@ -53,7 +53,7 @@ class FeedRunner:
         self.pool, self.settings = pool, settings
         self.size = max(int(getattr(settings, "feeds_workers", 2) or 2), 1)
         self._ex = ThreadPoolExecutor(max_workers=self.size, thread_name_prefix="feed")
-        self._running: set[Future] = set()
+        self._running: dict[Future, dict] = {}       # run -> its claim
         self._lock = threading.Lock()
 
     def start_due(self) -> int:
@@ -61,23 +61,36 @@ class FeedRunner:
         from . import feeds
 
         with self._lock:
-            self._running = {f for f in self._running if not f.done()}
+            self._running = {f: c for f, c in self._running.items() if not f.done()}
             free = self.size - len(self._running)
             if free <= 0:
                 return 0
             claimed = feeds.claim_feeds(self.pool, free)
             for f in claimed:
-                self._running.add(self._ex.submit(feeds.run_claimed, self.pool, self.settings, f))
+                self._running[self._ex.submit(feeds.run_claimed, self.pool, self.settings, f)] = f
             return len(claimed)
 
     def wait(self) -> None:
         for f in list(self._running):
             f.result()
 
-    def close(self) -> None:
-        # Feeds already claimed still run (each ends within FEEDS_TOTAL_SECONDS): cancelling them
-        # would lose a "Run now" whose request the claim has cleared (review on #133).
-        self._ex.shutdown(wait=True)
+    def close(self, wait_seconds: float = 5.0) -> None:
+        """Stop within a container's stop grace period (review on #133): runs not started are
+        cancelled, runs still going after ``wait_seconds`` are left to finish or be killed, and
+        both have their claim handed back, so a "Run now" is never lost."""
+        from . import feeds
+
+        self._ex.shutdown(wait=False, cancel_futures=True)
+        until = time.monotonic() + wait_seconds
+        for fut, claim in list(self._running.items()):
+            if not fut.cancelled():
+                try:
+                    fut.result(timeout=max(until - time.monotonic(), 0.0))
+                    continue
+                except Exception:  # noqa: BLE001 - TimeoutError: still running; anything else: run_claimed logs
+                    if fut.done():
+                        continue
+            feeds.release_claim(self.pool, claim)
 
 
 def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner | None = None) -> dict:

@@ -610,3 +610,29 @@ def test_worker_delivery_does_not_wait_for_a_slow_feed(env, monkeypatch):
         release.set()
         runner.wait()
         runner.close()
+
+
+def test_stopping_worker_hands_back_unfinished_claims(env, monkeypatch):
+    """Review on #133: shutdown waits only briefly, and a claimed "Run now" that did not finish
+    is asked for again rather than lost."""
+    from app.worker import FeedRunner
+
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/hang.csv", name="Hangs")).json()["feed"]
+    release = threading.Event()
+
+    def hang(*_a, **_k):
+        release.wait(10)
+        raise feeds.FetchError("stop")
+
+    monkeypatch.setattr(feeds, "http_request", hang)
+    runner = FeedRunner(env.pool, env.settings)
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    assert runner.start_due() == 1
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    runner.close(wait_seconds=0.5)
+    assert time.monotonic() - t0 < 2
+    row = su(env, "SELECT run_requested_at IS NOT NULL AS asked, last_status FROM app.data_feeds WHERE id = %s", (f["id"],))[0]
+    assert row["asked"] and row["last_status"] is None
+    release.set()

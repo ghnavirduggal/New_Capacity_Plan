@@ -51,7 +51,19 @@ BEGIN
     FROM claimed c JOIN app.tenants t ON t.id = c.tenant_id;
 END $$;
 
-REVOKE ALL ON FUNCTION app.worker_claim_feeds(int, int) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION app.worker_claim_feeds(int, int) TO capacity_app;
+-- A worker stopping before a claimed run finished hands the claim back: due again at once, and
+-- a "Run now" stays asked for (review on #133: a stopped worker lost it).
+CREATE FUNCTION app.worker_release_feed(p_feed bigint, p_manual boolean) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $$
+BEGIN
+  UPDATE app.data_feeds
+     SET last_status = NULL,
+         next_run_at = CASE WHEN enabled THEN now() ELSE NULL END,
+         run_requested_at = CASE WHEN p_manual THEN now() ELSE run_requested_at END
+   WHERE id = p_feed AND last_status = 'running';
+END $$;
+
+REVOKE ALL ON FUNCTION app.worker_claim_feeds(int, int), app.worker_release_feed(bigint, boolean) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION app.worker_claim_feeds(int, int), app.worker_release_feed(bigint, boolean) TO capacity_app;
 
 COMMIT;

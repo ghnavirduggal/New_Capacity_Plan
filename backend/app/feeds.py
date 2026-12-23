@@ -165,19 +165,29 @@ class _Tracked:
 
     def __init__(self):
         self.conns: list[http.client.HTTPConnection] = []
+        self.aborted = False
+        self._lock = threading.Lock()
+
+    def _track(self, conn):
+        # A connection opened after the deadline fired is cut at once (review on #133).
+        with self._lock:
+            self.conns.append(conn)
+            dead = self.aborted
+        if dead:
+            _abort(conn)
+        return conn
 
     def http(self, *a: Any, **kw: Any) -> http.client.HTTPConnection:
-        conn = http.client.HTTPConnection(*a, **kw)
-        self.conns.append(conn)
-        return conn
+        return self._track(http.client.HTTPConnection(*a, **kw))
 
     def https(self, *a: Any, **kw: Any) -> http.client.HTTPSConnection:
-        conn = http.client.HTTPSConnection(*a, **kw)
-        self.conns.append(conn)
-        return conn
+        return self._track(http.client.HTTPSConnection(*a, **kw))
 
     def abort(self) -> None:
-        for conn in list(self.conns):
+        with self._lock:
+            self.aborted = True
+            conns = list(self.conns)
+        for conn in conns:
             _abort(conn)
 
 
@@ -451,6 +461,16 @@ def run_claimed(pool, settings, f: dict) -> dict | None:
     except Exception as exc:  # noqa: BLE001 - one bad feed must not stop the others
         log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
         return None
+
+
+def release_claim(pool, f: dict) -> None:
+    """Hand a claimed feed back (worker stopping before its run finished): due again at once,
+    and a "Run now" stays asked for, so the next worker runs it (review on #133)."""
+    try:
+        with pool.connection() as conn:
+            conn.execute("SELECT app.worker_release_feed(%s, %s)", (f["feed_id"], f.get("trigger") == "manual"))
+    except Exception as exc:  # noqa: BLE001 - shutting down; the lease expires anyway
+        log.warning("feed %s claim not released: %s", f.get("feed_id"), type(exc).__name__)
 
 
 def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:
