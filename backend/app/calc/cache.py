@@ -212,7 +212,12 @@ def heavy_read() -> Iterator[None]:
     waits (the request's read-only connection is given back first; the next query takes one)."""
     _release_connection()
     who = _caller() or "|worker"
-    if not _reads.acquire(who, WAIT_SECONDS, 4 * READ_CONCURRENCY):
+    try:
+        ok = _reads.acquire(who, WAIT_SECONDS, 4 * READ_CONCURRENCY)
+    except Busy:
+        stats["busy"] += 1     # a full queue counts too (review on #137)
+        raise
+    if not ok:
         stats["busy"] += 1
         raise Busy()
     try:

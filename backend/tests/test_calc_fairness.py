@@ -199,3 +199,18 @@ def test_inflight_caps_validated_against_pool(monkeypatch):
     assert config._inflight_caps(10) == {"inflight_per_user": 2, "inflight_per_tenant": 2}
     monkeypatch.setenv("INFLIGHT_PER_TENANT", "0")                    # 0 still switches it off
     assert config._inflight_caps(10) == {"inflight_per_user": 4, "inflight_per_tenant": 0}
+
+
+def test_heavy_read_counts_a_full_queue_as_busy(monkeypatch):
+    """Review on #137: a heavy read refused because the queue was full was not counted."""
+    monkeypatch.setattr(cache, "_release_connection", lambda: None)
+    monkeypatch.setattr(cache, "_caller", lambda: "t|alice")
+    slots = cache._FairSlots(1)
+    slots._take("t", "t|bob")
+    slots.waiters.extend([(1, "t", "t|x"), (2, "t", "t|y")])          # t already holds its share
+    monkeypatch.setattr(cache, "_reads", slots)
+    before = cache.stats["busy"]
+    with pytest.raises(cache.Busy):
+        with cache.heavy_read():
+            pass
+    assert cache.stats["busy"] == before + 1

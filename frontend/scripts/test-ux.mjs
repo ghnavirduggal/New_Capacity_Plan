@@ -814,3 +814,16 @@ test("RA12-6: a tab keeps at most 3 requests in progress and retries only a shor
   const api = readFileSync(join(FRONT, "lib/api.ts"), "utf8");
   assert.match(api, /const gate = createGate\(3\);/);
 });
+
+test("RA12-6 (review on #137): a call arriving while a slot is handed over cannot push the tab past the limit", async () => {
+  const { createGate } = await import("../lib/request-gate.ts");
+  const gate = createGate(1);
+  let active = 0, peak = 0;
+  const job = (ms) => gate(async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, ms)); active -= 1; });
+  const first = job(5);
+  const second = job(1);                       // waits for the first
+  await first;
+  const late = job(1);                         // arrives in the same tick as the hand-over
+  await Promise.all([second, late]);
+  assert.equal(peak, 1);
+});

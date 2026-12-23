@@ -10,7 +10,9 @@ export function createGate(max: number) {
   let active = 0;
   const waiting: Array<() => void> = [];
   return async function run<T>(fn: () => Promise<T>): Promise<T> {
-    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    // Re-checked after waking (review on #137): a call that arrived between the release and the
+    // wake-up may have taken the slot, and the tab must never exceed ``max``.
+    while (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
     active += 1;
     try {
       return await fn();

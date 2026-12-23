@@ -819,7 +819,9 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     # Active headcount comes from the tenant-wide roster: only rows of business
     # areas the caller may read count (RA-8).
     with heavy_read():          # the whole schedule, decoded in the fair read lane (RA12-6)
-        roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
+        stored = ds_get(db, "roster_wide", "global")
+        db.release()            # no pooled connection held while it decodes (review on #137)
+        roster = visible_rows(stored, acc, ROSTER_BA_FIELDS, mask=False)[0]
         weekly = domain.attrition_from_raw(raw, roster, scope)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
