@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .scope import name_key
+from .scope import canonical_columns, name_key
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -600,14 +600,16 @@ def roster_template(start: dt.date, end: dt.date, sample: bool) -> list[dict]:
 def roster_wide_to_long(rows: list[dict], limit: int | None = None) -> list[dict]:
     """The long form (one row per person per dated column) of a wide roster. Each distinct
     header is read as a date once, not once per cell (RA9-7: 73 us per non-date column, for
-    every row). ``limit`` stops building after that many rows (a preview)."""
+    every row). ``limit`` stops building after that many rows (a preview). ID columns are
+    read in any spelling ("Business area", RA11-4)."""
+    rows = canonical_columns(rows, ROSTER_ID_COLS)
     return list(islice(_roster_long_iter(rows), limit)) if limit is not None else list(_roster_long_iter(rows))
 
 
 def roster_long_count(rows: list[dict]) -> int:
     """How many long rows a wide roster makes, without building them (no row dicts). Shares
     _roster_cells with the expansion, so the cap and the real expansion cannot disagree."""
-    return sum(1 for _ in _roster_cells(rows))
+    return sum(1 for _ in _roster_cells(canonical_columns(rows, ROSTER_ID_COLS)))
 
 
 def _roster_cells(rows: list[dict]):

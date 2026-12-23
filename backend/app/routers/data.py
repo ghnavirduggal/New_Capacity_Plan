@@ -20,8 +20,9 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Upl
 from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
-from ..access import access, access_for, visible_rows
+from ..access import access, access_for, canonical_columns, visible_rows
 from ..api_route import GuardedRoute
+from ..calc import roles as role_rules
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
                            settings_scope_keys, settings_versions)
@@ -157,6 +158,8 @@ ALLOWED_SETTINGS = {
     # Data-quality thresholds (app.dq)
     "dq_outlier_z", "dq_outlier_pct", "dq_outlier_min_history", "dq_stale_days_actual", "dq_stale_days_forecast",
     "dq_reconcile_tolerance_pct", "dq_max_years_ahead", "dq_max_years_back", "upload_date_order",
+    # Roster role names -> agent / sme / team_leader / support (calc.roles, RB11-3)
+    "role_mapping",
 }
 
 
@@ -190,6 +193,7 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     # Ranges of the values sent now (RC6-5); a value stored before these checks keeps
     # working (the engine clamps it) until someone changes it.
     problems += validate_general_settings({k: v for k, v in body.items() if v is not None})
+    problems += role_rules.validate_role_mapping(body.get("role_mapping"))
     grp = merged.get("cross_skill_group")
     if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
         problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
@@ -355,8 +359,12 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
     for p in plans[:200]:
         emp = load_table(db, int(p["id"]), "emp")
+        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
+                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        classify = role_rules.classifier(make_settings_resolver(db, keys)(today).get("role_mapping"))
         for row in emp if isinstance(emp, list) else []:
-            if not isinstance(row, dict) or any(k in str(pick(row, "role") or "").lower() for k in ("team lead", "manager")):
+            # Agents only, by the shared role rule (RB11-3: "manager" and "team lead" substrings).
+            if not isinstance(row, dict) or classify(pick(row, "role", "position", "job_role")) not in (role_rules.AGENT, role_rules.SME):
                 continue
             hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "training_start", "production_start"))
             end = to_date(pick(row, "terminate_date", "termination_date"))
@@ -514,7 +522,8 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
 
 @router.post("/api/forecast/headcount")
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    rows = as_rows(payload.get("rows"))
+    # One spelling for the columns read by name (RA11-4: "Business area" made every row untagged).
+    rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_BA_FIELDS[:3])
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
     if rows:
         dq.start(db, "headcount", "global", rows).finish(rows)
@@ -586,17 +595,18 @@ ROSTER_BA_FIELDS = ("Business Area", "business_area")
 
 
 @router.get("/api/forecast/roster")
-def get_roster(db: Db = Depends(get_db, scope="function")) -> dict:
-    acc = access_for(db)
-    wide, h1 = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS)
-    long, h2 = visible_rows(ds_get(db, "roster_long", "global"), acc, ROSTER_BA_FIELDS)
-    return {"wide": wide, "long": long, "pii_hidden": h1 or h2}
+def get_roster(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, scope="function")) -> dict:
+    """The first ``rows`` rows of the saved shift schedule the caller may see, and how many
+    there are. Not the long form (RA11-9: up to 500,000 person-day rows, ~0.5 GB per request
+    for any viewer); the calculation reads that itself."""
+    wide, hidden = visible_rows(ds_get(db, "roster_wide", "global"), access_for(db), ROSTER_BA_FIELDS)
+    return {"wide": wide[:rows], "total": len(wide), "pii_hidden": hidden}
 
 
 @router.post("/api/forecast/roster")
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    wide = as_rows(payload.get("wide"), 20000)
-    long = as_rows(payload.get("long"))
+    wide = canonical_columns(as_rows(payload.get("wide"), 20000), domain.ROSTER_ID_COLS)
+    long = canonical_columns(as_rows(payload.get("long")), domain.ROSTER_ID_COLS)
     # The cap holds whether the long form is sent or built here (review on #108); checked first,
     # before any heavier work.
     if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:

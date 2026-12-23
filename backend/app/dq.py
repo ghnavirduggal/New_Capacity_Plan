@@ -422,6 +422,15 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     if out_of_range:
         issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}"
                              " (Settings › Data quality › Reject dates more than N years ahead / back).", out_of_range))
+    if spec.personal and spec.ba_fields:
+        # A row naming no business area could be anyone's: only tenant admins see its personal
+        # details, and no plan uses it (RA11-4 decision).
+        untagged = [f"row {n}" for n, r in enumerate(rows, start=2)
+                    if str(_col(r, spec.ba_fields)[1] or "").strip().lower() in ("", "all", "*")]
+        if untagged:
+            issues.append(_issue("business_area", "warning",
+                                 f"{len(untagged)} row(s) name no business area ({untagged[0]}): only tenant admins "
+                                 "see their personal details, and no plan uses them.", untagged[:50]))
     return issues
 
 
