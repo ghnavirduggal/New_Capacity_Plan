@@ -361,7 +361,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
         emp = load_table(db, int(p["id"]), "emp")
         keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
                                    (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
-        classify = role_rules.classifier(make_settings_resolver(db, keys)(today).get("role_mapping"))
+        classify = role_rules.classifier_at(make_settings_resolver(db, keys), to_date(p.get("start_week")), today)
         for row in emp if isinstance(emp, list) else []:
             # Agents only, by the shared role rule (RB11-3: "manager" and "team lead" substrings).
             if not isinstance(row, dict) or classify(pick(row, "role", "position", "job_role")) not in (role_rules.AGENT, role_rules.SME):

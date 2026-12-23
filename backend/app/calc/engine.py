@@ -1931,11 +1931,17 @@ def _role(row: dict) -> str:
     return str(pick(row, "role", "position", "job_role") or "agent").strip().lower()
 
 
+def _agent_leaver(cls: str, term: dt.date, prod_s: dt.date | None) -> bool:
+    """A termination counted in Actual Attrition: an agent or SME who left on or after the
+    production start (RB12-2)."""
+    return role_rules.is_agent(cls) and not (prod_s and term < prod_s)
+
+
 def role_class_of(ctx: Ctx, row: dict) -> str:
     """agent | sme | team_leader | support, by whole words and the tenant's Role mapping
     (calc.roles, RB11-3)."""
     if ctx._role_class is None:
-        ctx._role_class = role_rules.classifier(ctx.settings(ctx.span.days[0]).get("role_mapping"))
+        ctx._role_class = role_rules.classifier_at(ctx.settings, ctx.span.days[0], ctx.today)
     return ctx._role_class(_role(row))
 
 
@@ -2180,13 +2186,16 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
             cd = _class_dates(ctx, cls)
             if cd:
                 tr_s, tr_e, ne_s, ne_e, prod_s = cd
-        if term:
+        cls = role_class_of(ctx, row)
+        # Actual attrition and new hires count production staff only (RB12-2): team leaders and
+        # support are not in the headcount it is divided by, and a leaver who left before the
+        # production start is a training loss, not attrition (decision: as Planned Attrition %).
+        if term and _agent_leaver(cls, term, prod_s):
             if term in survival or first <= term <= last:
                 sup.leavers[term] = sup.leavers.get(term, 0.0) + weight
-        if tr_s:
+        if tr_s and role_rules.is_agent(cls):
             _event(sup, "Actual New Hire HC (#)", tr_s, 1)
             _event(sup, HIRES_EVENT, tr_s, 1)
-        cls = role_class_of(ctx, row)
         is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
         inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
         if inactive_status or not n:
@@ -2389,13 +2398,13 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                 cd = _class_dates(ctx, cls)
                 if cd:
                     tr_s, tr_e, ne_s, ne_e, prod_s = cd
-            if term:
+            cls = role_class_of(ctx, row)
+            if term and _agent_leaver(cls, term, prod_s):          # (RB12-2, as _roster_flat)
                 if term in survival or ctx.span.days[0] <= term <= ctx.span.days[-1]:
                     add(sup.leavers, term, weight)
-            if tr_s:
+            if tr_s and role_rules.is_agent(cls):
                 _event(sup, "Actual New Hire HC (#)", tr_s, 1)
                 _event(sup, HIRES_EVENT, tr_s, 1)
-            cls = role_class_of(ctx, row)
             is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
             inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
             base_k = None   # tenure: survival at the production start of an agent still ramping up
