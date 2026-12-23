@@ -26,7 +26,7 @@ from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, level_grain, ops_summary
-from .planning import combine_plan_results, plan_dataflow
+from .planning import combine_plan_results, group_levels, plan_dataflow
 
 router = APIRouter(route_class=GuardedRoute)
 TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "cost", "freshness")
@@ -100,9 +100,8 @@ def capacity_tab(db: Db, f: dict) -> dict:
     level_rows = rows if lg == grain else _rows(db, {**f, "grain": lg}, ENGINE_GRAIN[lg])
     per_plan: dict[int, dict[str, Any]] = {}
     first_open = forward_start(ENGINE_GRAIN[lg]).isoformat()
-    periods = sorted({r["date"] for r in level_rows})
-    n = max(len(periods), 1)
-    for r in level_rows:
+    # Each plan's own level (RB12-11: a plan's figure depended on the other plans in the filter).
+    for r in group_levels(level_rows, lambda r: r["plan_id"]):
         a = per_plan.setdefault(r["plan_id"], {"plan_id": r["plan_id"], "plan_name": r["plan_name"], "business_area": r["ba"],
                                                 "sub_business_area": r["sba"], "channel": r["ch"], "location": r["location"],
                                                 "site": r["site"], "plan_type": r["plan_type"], "req": 0.0, "sup": 0.0,
@@ -120,10 +119,15 @@ def capacity_tab(db: Db, f: dict) -> dict:
               "avg_over_under": round((a["sup"] - a["req"]) / a["n"], 2),
               "peak_hiring_need": round(max(a["peak_need"], 0.0), 2)} for a in per_plan.values()]
     by: dict[str, dict[str, dict[str, float]]] = {k: defaultdict(lambda: defaultdict(float)) for k in ("sba", "location", "plan_type")}
-    for r in level_rows:
-        for dim, val in (("sba", r["sba"]), ("location", r["location"]), ("plan_type", r["plan_type"])):
-            by[dim][val or "(not set)"]["req"] += r["required_fte"] / n
-            by[dim][val or "(not set)"]["sup"] += r["supply_fte"] / n
+    # A group is weighted over its own plans' days (decision for RB12-11), as the Attrition and
+    # Shrinkage tab's breakdowns are, so the parts need not add up to the total.
+    # Across periods a breakdown stays an average over the whole range, where a plan that is not
+    # running counts 0 (RB7-6); within a period a group is weighted over its own plans' days.
+    n = max(len({r["date"] for r in level_rows}), 1)
+    for dim in ("sba", "location", "plan_type"):
+        for r in group_levels(level_rows, lambda r, dim=dim: r[dim] or "(not set)"):
+            by[dim][r[dim] or "(not set)"]["req"] += r["required_fte"] / n
+            by[dim][r[dim] or "(not set)"]["sup"] += r["supply_fte"] / n
     summary["breakdowns"] = {dim: [{"name": k, "required": round(v["req"], 2), "supply": round(v["sup"], 2)} for k, v in sorted(d.items())]
                              for dim, d in by.items()}
     summary["plans"] = sorted(plans, key=lambda p: p["avg_over_under"])

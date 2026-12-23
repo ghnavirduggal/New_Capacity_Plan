@@ -22,7 +22,7 @@ import random
 import re
 import statistics
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -2381,9 +2381,33 @@ def _weight_levels(rows: list[dict]) -> None:
         for r, (a, b) in zip(rs, spans):
             w = ((b - a).days + 1) / union if union else 1.0
             r["level_weight"] = round(w, 6)
+            r["own"] = {f: r[f] for f in _LEVEL_FIELDS if isinstance(r.get(f), (int, float))}
             for f in _LEVEL_FIELDS:
                 if isinstance(r.get(f), (int, float)):
                     r[f] = r[f] * w
+
+
+def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
+    """Copies of portfolio rows whose FTE levels are weighted over the days covered by the plans
+    of THEIR group (decision for RB12-11): a level for one plan is its own period value
+    (``key`` = plan id), and a group of plans (a breakdown, a roll-up child) is Σ level × days
+    covered ÷ the days covered by that group's plans, so a child reads as it does when opened.
+    Totals over every row keep portfolio's weighting (over all listed plans). Rows that were not
+    weighted (week grain, unknown coverage) are returned unchanged."""
+    by: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        by[(key(r), r["date"])].append(r)
+    out = []
+    for rs in by.values():
+        if not all("own" in r for r in rs):
+            out += [dict(r) for r in rs]
+            continue
+        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
+        union = _union_days(spans)
+        for r, (a, b) in zip(rs, spans):
+            w = ((b - a).days + 1) / union if union else 1.0
+            out.append({**r, **{f: v * w for f, v in r["own"].items()}, "level_weight": round(w, 6)})
+    return out
 
 
 def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
@@ -2493,6 +2517,11 @@ FLOW_METRICS = frozenset({
     "Total Demand Hours (#)", "In-Office Shrink Hours (#)", "OOO Shrink Hours (#)", "Actual Attrition HC (#)",
     "Planned Attrition HC (#)", "Actual New Hire HC (#)", "Planned New Hire HC (#)", "Training Start (#)",
     "Training End (#)", "Nesting Start (#)", "Nesting End (#)", "Projected Handling Capacity (#)",
+    # Counts and hours the engine sums over a month (RB12-5: they were averaged as levels in
+    # roll-ups). tests/test_round12_aggregation.py checks this list against the engine itself.
+    "Billable Hours", "Billable Txns", "Billable Transactions", "Channel Shift In (#)", "Connected Contacts (#)",
+    "Deflected Billable Hours (#)", "Deflected Volume (#)", "Gross Billable Hours", "Gross Forecast Volume",
+    "Net Billable Hours", "Net Forecast Volume", "Projected Items Worked (#)",
 })
 
 
