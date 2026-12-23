@@ -26,7 +26,7 @@ from .. import baselines as bl
 from ..api_route import GuardedRoute
 from ..calc import deflection as dfl
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, settings_scope_keys
+from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, plan_settings_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
 from ..calc.util import to_date, to_float
 from ..downloads import content_disposition
@@ -224,8 +224,7 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
         f" WHERE {' AND '.join(where)} ORDER BY a.at DESC, a.id DESC LIMIT 3000",  # nosec B608
         tuple(params),
     )
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     pii = _can_write_plan(db, pid)
     visible_cols = tenant_visible_columns(db)
     entries, users = [], {}

@@ -26,7 +26,7 @@ from ..calc import roles as role_rules
 from ..calc.engine import GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
 from ..calc.cache import heavy_read
 from ..calc.loader import (channel_label_variants, holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
-                           settings_scope_keys, settings_versions)
+                           plan_settings_keys, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
@@ -377,8 +377,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
     for p in plans[:200]:
         emp = load_table(db, int(p["id"]), "emp")
-        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
-                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        keys = plan_settings_keys(p)
         classify = role_rules.classifier_at(make_settings_resolver(db, keys), to_date(p.get("start_week")), today)
         for row in emp if isinstance(emp, list) else []:
             # Agents only, by the shared role rule (RB11-3: "manager" and "team lead" substrings).

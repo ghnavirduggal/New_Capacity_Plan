@@ -28,7 +28,7 @@ from psycopg.types.json import Jsonb
 from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
+from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
@@ -43,9 +43,7 @@ REQ = ("FTE Required @ Forecast Volume", "FTE Required (#)", "Headcount Required
 
 def thresholds_for(db: Db, plan: dict | None, cache: dict | None = None) -> dict[str, float]:
     """Alert thresholds effective today for a plan's scope (or organisation-wide)."""
-    keys = ["global"] if plan is None else settings_scope_keys(
-        plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-        (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = ["global"] if plan is None else plan_settings_keys(plan)
     ck = "|".join(keys)
     if cache is not None and ck in cache:
         return cache[ck]

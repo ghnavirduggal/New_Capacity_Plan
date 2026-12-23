@@ -38,7 +38,7 @@ from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
-from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, settings_scope_keys
+from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
@@ -943,8 +943,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         _log_rows(db, pid, name, before, rows)
         out = {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
         if name == "emp":
-            keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                                       (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+            keys = plan_settings_keys(plan)
             mapping = role_rules.mapping_at(make_settings_resolver(db, keys), to_date(plan.get("start_week")), dt.date.today())
             out["warnings"] = roster_warnings(rows, mapping)
         return out
@@ -1232,8 +1231,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
     from ..calc.engine import shrinkage_rows_for
     from ..calc.util import days_in_month, month_start, plan_channels
 
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     settings_scopes = []
     for k in keys:
         versions = ds_get(db, "settings", k)
@@ -2065,8 +2063,7 @@ def _plan_class_defaults(db: Db, plan: dict) -> tuple[int, int]:
     """Training and nesting weeks for a plan's new classes when none are given: 4, and the
     plan's Settings nesting weeks (0 included, RB12-8). Shared by the hiring solver's Apply
     and the optimiser."""
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(monday(engine.TODAY())) or {})}
     return class_phase_defaults(s_now)
 
@@ -2802,8 +2799,7 @@ def lending_groups(db: Db, plans: list[dict], cross_site: bool = False) -> dict[
     today_w = monday(engine.TODAY())
     out: dict[Any, str] = {}
     for p in plans:
-        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
-                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        keys = plan_settings_keys(p)
         s_now = make_settings_resolver(db, keys)(today_w) or {}
         out[p["id"]] = lending_group(p, s_now, cross_site)[0]
     return out
