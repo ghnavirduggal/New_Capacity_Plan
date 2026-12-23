@@ -43,19 +43,45 @@ def scope_norm(key: Any) -> str:
     return "|".join(name_key(p) for p in str(key or "").split("|"))
 
 
+def stored_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
+    """The stored rows for each scope key (same order as ``keys``), or None where there are
+    none: the exact key first, else the newest key that matches under scope_norm. A dataset
+    that is empty or not a list counts as none (an emptied upload does not hide another).
+
+    Only the matching datasets are fetched: the fallback reads the kind's scope keys (no rows)
+    and then the datasets of the matching keys, so a plan never pays for other scopes'
+    uploads (review RC11-7)."""
+    keys = [k[:600] for k in keys]
+    usable = lambda v: isinstance(v, list) and bool(v)  # noqa: E731
+    found: dict[str, Any] = {r["scope_key"]: r["rows"] for r in db.all(
+        "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, keys))}
+    out: list[Any] = [found.get(k) if usable(found.get(k)) else None for k in keys]
+    missing = [i for i, v in enumerate(out) if v is None]
+    if missing:
+        wanted: dict[str, list[int]] = {}
+        for i in missing:
+            wanted.setdefault(scope_norm(keys[i]), []).append(i)
+        matches: dict[str, list[str]] = {}            # norm -> matching keys, newest first
+        for row in db.all("SELECT scope_key FROM app.datasets WHERE kind = %s ORDER BY updated_at DESC, scope_key",
+                          (kind,)):
+            n = scope_norm(row["scope_key"])
+            if n in wanted:
+                matches.setdefault(n, []).append(row["scope_key"])
+        every = sorted({k for ks in matches.values() for k in ks})
+        if every:
+            rows = {r["scope_key"]: r["rows"] for r in db.all(
+                "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, every))}
+            for n, idx in wanted.items():
+                best = next((rows.get(k) for k in matches.get(n, []) if usable(rows.get(k))), None)
+                for i in idx:
+                    out[i] = best
+    return out
+
+
 def rows_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     """The dataset rows stored for each scope key (same order as ``keys``): the exact key
-    first, else a key that matches under scope_norm. At most two queries for all keys."""
-    exact = {r["scope_key"]: r["rows"] for r in db.all(
-        "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, [k[:600] for k in keys]))}
-    out: list[Any] = [exact.get(k[:600]) or [] for k in keys]
-    if not all(out):
-        wanted = {scope_norm(k): i for i, k in enumerate(keys)}
-        for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s ORDER BY updated_at DESC", (kind,)):
-            i = wanted.get(scope_norm(row["scope_key"]))
-            if i is not None and not out[i] and isinstance(row["rows"], list):
-                out[i] = row["rows"]
-    return [r if isinstance(r, list) else [] for r in out]
+    first, else a key that matches under scope_norm; [] where there is none."""
+    return [r if isinstance(r, list) else [] for r in stored_by_scope(db, kind, keys)]
 
 
 def sql_name(column: str) -> str:
