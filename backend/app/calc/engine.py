@@ -3652,7 +3652,10 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
                                                   "agents": q["agents"] * f, "traffic": q["traffic"] * f, "aht": q["aht"],
                                                   "aht_shown": q.get("aht_shown", q["aht"]),
                                                   "sl_seconds": q["sl_seconds"], "sl_req": q["sl_req"],
-                                                  "occupancy": q["occupancy"], "minutes": mins, "fte": q["fte"] * f,
+                                                  # The part of the interval it covers, so a finer grid
+                                                  # spreads it only over that part (review on #143).
+                                                  "occupancy": q["occupancy"], "minutes": max(int(round(mins * f)), 1),
+                                                  "fte": q["fte"] * f,
                                                   "patience": q.get("patience"), "ab_req": q.get("ab_req")}
             slot["Forecast"] = slot.get("Forecast", 0.0) + q["contacts"] * f
             slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + q["agents"] * f

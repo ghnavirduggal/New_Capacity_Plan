@@ -282,7 +282,8 @@ def _cell(v):
         return f"{v.hour:02d}:{v.minute:02d}:{v.second:02d}"
     if isinstance(v, _dt.timedelta):
         total = int(round(v.total_seconds()))
-        return f"{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+        sign, total = ("-" if total < 0 else ""), abs(total)    # (review on #143: -330 s read "-1:54:30")
+        return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
     return v
 
 

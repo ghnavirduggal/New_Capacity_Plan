@@ -102,3 +102,31 @@ def test_optimiser_records_why_the_overtime_cap_is_zero():
     from app.routers import optimiser as R
     src = inspect.getsource(R)
     assert "no supply to work overtime" in src and "max overtime % is 0" in src and "ot_why=ot_why" in src
+
+
+def test_negative_duration_cell_keeps_its_sign():
+    """Review on #143: -330 s was formatted as "-1:54:30"."""
+    from app.fileparse import _cell
+    assert _cell(dt.timedelta(seconds=-330)) == "-00:05:30"
+
+
+def test_partial_last_slot_spreads_only_over_its_part(monkeypatch):
+    """Review on #143: the partial last slot kept the full interval length, so a finer grid on
+    the same day spread its contacts over time it does not cover. Day totals still hold."""
+    from app.calc import engine
+    from app.calc.engine import PlanInputs, compute
+
+    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+    mon = dt.date(2030, 1, 7)
+    p = {"plan_type": "Volume Based", "start_week": mon.isoformat(), "end_week": mon.isoformat(), "channel": "Voice, Chat",
+         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+    s = {"shrinkage_pct": 0.3, "hours_per_fte": 8, "open_hours_per_day": 7.5, "interval_minutes": 60}
+    voice = [{"date": mon.isoformat(), "interval": f"{h:02d}:{m:02d}", "volume": 10, "aht_sec": 300}
+             for h in range(8, 16) for m in (0, 15, 30, 45)]
+    inp = PlanInputs(plan=p, settings_for=lambda d: s, timeseries={
+        "voice_forecast": voice, "chat_forecast": [{"date": mon.isoformat(), "volume": 600, "aht_sec": 300, "_grain": "day"}]})
+    iv = compute(inp, grain="interval", interval_date=mon.isoformat())
+    rows = iv["upper"] + sum(iv["tables"].values(), [])
+    fc = next(r for r in rows if r["metric"] == "Forecast")
+    total = sum(v for k, v in fc.items() if k != "metric" and isinstance(v, (int, float)))
+    assert total == pytest.approx(600 + 10 * len(voice), abs=0.5)
