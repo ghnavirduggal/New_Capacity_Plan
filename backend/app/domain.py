@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 from collections import defaultdict
 from itertools import islice
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -680,8 +680,10 @@ def class_dates(row: dict, nesting_default: float = 0.0):
     return tr_s, tr_e, ne_s, ne_e, prod_s
 
 
-def auto_dates(row: dict) -> dict:
-    cd = class_dates(row)
+def auto_dates(row: dict, nesting_default: float | None = None) -> dict:
+    """The class's dates filled in. A class with no nesting weeks of its own takes
+    ``nesting_default`` (the Settings value for its scope; promised on #134)."""
+    cd = class_dates(row, nesting_default or 0.0)
     if not cd:
         return row
     tr_s, tr_e, ne_s, ne_e, prod = cd
@@ -695,7 +697,11 @@ def auto_dates(row: dict) -> dict:
     return row
 
 
-def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[dict]:
+def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
+                       nesting_for: Callable[[dict], float | None] | None = None) -> list[dict]:
+    """Uploaded or typed classes, cleaned. ``nesting_for(row)`` gives the Settings nesting
+    weeks for a class that names none (its business area or plan, at its training start): a
+    blank nesting value is kept blank, never read as 0, so the class follows Settings."""
     out = []
     for i, row in enumerate(rows):
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
@@ -709,6 +715,8 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
             rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{i + 1:03d}"
         for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
             raw = rec[k]
+            if k == "nesting_weeks" and str(raw).strip() == "":
+                continue                      # blank: Settings decides (not 0)
             v = 0.0 if str(raw).strip() == "" else to_float(raw)
             if v is None or v < 0:
                 raise HTTPException(422, f"{k.replace('_', ' ').capitalize()} must be a number of 0 or more "
@@ -719,7 +727,7 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
             rec[k] = d.isoformat() if d else ""
         rec["status"] = str(rec["status"] or "tentative").lower()
         rec["emp_type"] = str(rec["emp_type"] or "full-time").lower()
-        out.append(auto_dates(rec))
+        out.append(auto_dates(rec, nesting_for(rec) if nesting_for and rec["nesting_weeks"] == "" else None))
     return out
 
 
