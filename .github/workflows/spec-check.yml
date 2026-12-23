@@ -22,7 +22,7 @@ jobs:
           text = re.sub(r"^\s*- \[[ xX]\].*$", "", m.group(1), flags=re.M).strip() if m else ""
           if not m or len(text) < 10:
               sys.exit("The PR description needs a '## Spec' section: link docs/specs/NNNN-....md, or say why no spec is needed.")
-          if "docs/specs/" not in text and not re.search(r"\bno (feature )?spec\b|\bnot needed\b|\bspec not needed\b", text, re.I):
-              sys.exit("The Spec section neither links docs/specs/... nor says why no spec is needed ('No spec: ...').")
+          if not re.search(r"docs/specs/\d{4}-", text) and not re.search(r"\bno (feature )?spec\b|\bnot needed\b", text, re.I):
+              sys.exit("The Spec section neither links docs/specs/NNNN-... nor says why no spec is needed ('No spec: ...').")
           print("Spec section:", text[:200])
           PY

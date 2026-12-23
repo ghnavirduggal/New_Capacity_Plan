@@ -102,7 +102,8 @@ def test_nginx_pilot_is_tls_only_for_the_pilot_host():
     assert proxy["ports"] == ["80:8080", "443:8443"] and "ports: !override" in text
     assert "cap_add: !reset []" in text                         # no privileged ports inside
     assert "cap_certs:/etc/nginx/certs:ro" in proxy["volumes"]     # owner 101, mode 400 (RC7-2)
-    assert "deploy/certs/" in (ROOT / ".gitignore").read_text()  # a key kept in the checkout is never committed
+    # A key kept in the checkout is never committed: also the recipe's $PWD/private.key (B10-2).
+    assert {"deploy/certs/", "*.pem", "*.key"} <= set((ROOT / ".gitignore").read_text().splitlines())
 
 
 def test_nginx_local_stays_local_and_images_are_pinned():
@@ -273,6 +274,17 @@ def test_pilot_links_use_cap_host():
     pilot = _pilot_services()
     for svc in ("api", "worker"):
         assert pilot[svc]["environment"]["APP_BASE_URL"].startswith("https://${CAP_HOST"), svc
+
+
+def test_pilot_passes_and_names_the_identity_provider_settings():
+    """B10-6/B10-7: Entra's signing keys are not at <issuer>/.well-known/jwks.json, and compose
+    did not pass OIDC_JWKS_URL on; OIDC_SCOPE was read by compose but named nowhere."""
+    pilot = _pilot_services()
+    assert pilot["api"]["environment"]["OIDC_JWKS_URL"] == "${OIDC_JWKS_URL:-}"
+    example = (ROOT / "deploy" / "pilot.env.example").read_text()
+    readme = (ROOT / "README.md").read_text()
+    for var in ("OIDC_JWKS_URL", "OIDC_SCOPE"):
+        assert f"\n{var}=" in example and f"`{var}`" in readme, var
 
 
 def test_pilot_passes_every_feed_and_notification_variable():

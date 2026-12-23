@@ -102,7 +102,7 @@ code cannot expose another tenant's or business area's data.
 | No production source maps; `x-powered-by` off | ✅ |
 | Fonts self-hosted (`@fontsource-variable/*`); no third-party font CDN, so CSP needs no external origins | ✅ `frontend/app/layout.tsx` |
 | Theme boot script carries the per-request CSP nonce | ✅ `frontend/app/layout.tsx` |
-| WCAG 2.1 AA checked with axe-core on every page in light and dark themes (0 violations) | ✅ `frontend/lib/a11y.ts` |
+| WCAG 2.1 AA checked with axe-core on the main pages and a plan page in light and dark themes (0 violations) | ✅ `frontend/scripts/a11y.mjs` (CI job `a11y`) |
 
 ### 4.2 Edge & network
 | Control | Status |
@@ -159,7 +159,7 @@ code cannot expose another tenant's or business area's data.
 | CI: unit + API + **API-with-database RLS** tests, Bandit (medium+ fails), pip-audit, npm audit, Trivy | ✅ `.github/workflows/ci.yml` |
 | Supply chain: hash-locked Python requirements (`--require-hashes`), base and CI images pinned by digest, Actions by commit SHA, Dependabot (pip, npm, Docker, compose, Actions); CI fails on unhashed requirements, `:latest` images or tag-pinned actions | ✅ |
 | IdP: MFA, conditional access, short token lifetime, role groups with access reviews | 📋 |
-| Image signing + admission policy; Dependabot/Renovate | 📋 |
+| Image signing + admission policy | 📋 |
 | Ship request + DB audit logs to SIEM; alert on 401/403/429 spikes and RLS refusals | 📋 |
 
 ## 5. Data model & Row-Level Security

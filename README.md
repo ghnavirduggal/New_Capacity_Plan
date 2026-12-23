@@ -151,7 +151,8 @@ pip-compile --allow-unsafe --generate-hashes --strip-extras -o requirements-dev.
 ```
 
 Docker base images and CI images are pinned by digest and GitHub Actions by commit SHA;
-`.github/dependabot.yml` proposes updates for pip, npm, Docker, docker-compose and Actions weekly.
+`.github/dependabot.yml` proposes updates for pip, npm, Docker, docker-compose and Actions weekly. The
+images named in `ci.yml` itself (the PostgreSQL service, gitleaks, Trivy) are bumped by hand.
 
 ## FTE demand file format
 
@@ -187,7 +188,7 @@ notifications). Calculated numbers do not change.
 | Variable | Used by | Purpose |
 |---|---|---|
 | `CAPACITY_SECRETS_KEY` | API + worker | 32 random bytes, base64 (`python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"`). Encrypts feed credentials, feed URL query strings (e.g. SAS tokens) and Teams webhook URLs (AES-256-GCM). Required for those features; keep it in your secrets manager |
-| `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only). To rotate: set the new key as `CAPACITY_SECRETS_KEY` and the old one here, restart, run `python -m scripts.rotate_secrets --admin-dsn "<superuser DSN>"` with the same two variables (moves every feed credential, feed URL query and Teams webhook to the new key; `--dry-run` only counts), and once it reports `0 still on an old key` remove this variable and restart |
+| `CAPACITY_SECRETS_KEY_OLD` | API + worker | previous key during rotation (decrypt only). To rotate: set the new key as `CAPACITY_SECRETS_KEY` and the old one here, restart, run `python -m scripts.rotate_secrets --admin-dsn "<superuser DSN with dbname=capacity>"` with the same two variables (moves every feed credential, feed URL query and Teams webhook to the new key; `--dry-run` only counts), and once it reports `0 still on an old key` remove this variable and restart |
 | `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
 | `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login (needs `SMTP_TLS=starttls` or `ssl` outside development) |
@@ -207,8 +208,12 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
   `ALLOWED_HOSTS`, and either `TENANT_KEY` or `OIDC_TENANT_CLAIM`. **`OIDC_AUDIENCE` is required**: the
   API refuses to start without it, and every token must carry it in `aud` (tokens the identity provider
   issued for other applications are refused). Use the API's application ID URI / client id.
+  Set `OIDC_JWKS_URL` when the provider does not serve its signing keys at
+  `<issuer>/.well-known/jwks.json` (Microsoft Entra: `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`).
 * **Web:** build with `NEXT_PUBLIC_OIDC_AUTHORITY` and `NEXT_PUBLIC_OIDC_CLIENT_ID`, and set
   `BACKEND_URL`, `TRUSTED_PROXY_HOPS` and `MAX_BODY_BYTES` at runtime (below).
+* **Tokens** carry roles in the `roles` claim: `capacity.viewer`, `capacity.planner`, `capacity.recruiter` or
+  `capacity.admin`. Each can be scoped to one business area, e.g. `capacity.planner@Retail`.
 
 | Variable | Used by | Default | Purpose |
 |---|---|---|---|
@@ -258,8 +263,10 @@ The override (Docker Compose 2.24+) sets `APP_ENV=production` with sign-in on (`
 `OIDC_AUDIENCE`, `OIDC_CLIENT_ID`), builds the web app with sign-in, uses your database passwords,
 and publishes Caddy on ports 80/443 with `deploy/Caddyfile.pilot`, which obtains and renews a TLS
 certificate for `CAP_HOST` (kept in the `caddy_data` volume). Compose refuses to start until every
-required value is set. `CAP_HOST` must resolve to the machine and ports 80/443 must be reachable for
-the certificate. Start a pilot on a fresh database volume (`docker compose down -v`): an existing
+required value is set. Two more depend on your identity provider: `OIDC_JWKS_URL` (where it publishes
+its signing keys; needed for Microsoft Entra) and `OIDC_SCOPE` (include the API's own scope, so the
+access token is issued for `OIDC_AUDIENCE`). `CAP_HOST` must resolve to the machine and ports 80/443
+must be reachable for the certificate. Start a pilot on a fresh database volume (`docker compose down -v`): an existing
 local volume keeps the local passwords.
 
 ### Front door without Caddy (nginx)
@@ -319,5 +326,3 @@ AWS ALB, IIS with ARR), you can use that instead. It must set or append the clie
 **Uploads** are read in a worker thread with caps of 1,000 columns and 2,000,000 cells per file (413
 with a plain reason beyond that). Files over 1 MB are spooled to the API's temporary directory (`TMPDIR`,
 `/tmp`); in Docker give it a size limit (the compose file uses a 128 MB tmpfs).
-* **Tokens** carry roles in the `roles` claim: `capacity.viewer`, `capacity.planner` or
-  `capacity.admin`. Each can be scoped to one business area, e.g. `capacity.planner@Retail`.

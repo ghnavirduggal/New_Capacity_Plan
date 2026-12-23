@@ -66,3 +66,20 @@ def test_an_unreadable_minutes_cell_stays_under_its_own_name():
     raw = [{"date": "2030-01-07", "volume": 10, "AHT (min)": "five"}]
     _handling_times(spec_for("ts_voice_forecast"), raw)
     assert raw[0]["AHT (min)"] == "five" and "aht_sec" not in raw[0]
+
+
+def test_the_shipped_samples_load():
+    """B10-13: samples/forecast_example.csv had a `start` column no upload reads as a date."""
+    from pathlib import Path
+
+    from app import domain
+    from app.fileparse import parse_table
+
+    def rows(name):
+        return parse_table((Path(__file__).resolve().parents[2] / "samples" / name).read_bytes(), "csv")
+
+    volume = domain.normalize_timeseries("voice_forecast", rows("forecast_example.csv"))
+    assert len(volume) == 10 and all(r["interval"] for r in volume)
+    assert (volume[0]["volume"], volume[0]["aht_sec"]) == (42, 290)
+    assert len(domain.normalize_demand(rows("fte_demand_interval_voice.csv"), "Voice")[0]) == 5
+    assert len(domain.normalize_demand(rows("fte_demand_weekly.csv"), "Voice")[0]) == 4

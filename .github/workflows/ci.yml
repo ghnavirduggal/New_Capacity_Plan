@@ -16,7 +16,9 @@ permissions:
 # Supply chain: third-party actions are pinned to a commit SHA and container images to a
 # digest (the tag is kept in a comment / alongside for readers); Python packages are
 # installed from hash-locked files (backend/requirements*.txt compiled from *.in).
-# .github/dependabot.yml keeps all of these up to date.
+# .github/dependabot.yml keeps the actions, packages and Dockerfile bases up to date.
+# It does not read the images named in this file (postgres service, gitleaks, Trivy): bump
+# those by hand.
 
 # This repository uses SHA-256 object IDs, which actions/checkout cannot handle
 # (it initialises a SHA-1 repository and fails with "mismatched algorithms").

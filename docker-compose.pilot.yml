@@ -8,6 +8,22 @@
 # 80/443 must be reachable from the internet for Caddy to obtain a certificate.
 # The database volume of a local stack keeps its old passwords: start a pilot on a fresh
 # volume (docker compose down -v) or change the passwords in PostgreSQL first.
+
+# Shared by the api and the worker.
+x-messaging-env: &messaging
+  # Links in messages point at the pilot host (decision for RE12-2); feeds, Teams and e-mail
+  # read these (all optional: features fail closed while unset). .env only fills these in.
+  APP_BASE_URL: https://${CAP_HOST:?set CAP_HOST to the pilot host name}
+  CAPACITY_SECRETS_KEY: ${CAPACITY_SECRETS_KEY:-}
+  CAPACITY_SECRETS_KEY_OLD: ${CAPACITY_SECRETS_KEY_OLD:-}
+  TEAMS_ALLOWED_HOSTS: ${TEAMS_ALLOWED_HOSTS:-webhook.office.com,logic.azure.com,api.powerplatform.com,environment.api.powerplatform.com}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_FROM: ${SMTP_FROM:-}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_TLS: ${SMTP_TLS:-starttls}
+
 services:
   db:
     environment:
@@ -31,42 +47,21 @@ services:
 
   api:
     environment:
+      <<: *messaging
       APP_ENV: production
       AUTH_DISABLED: "false"
       OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:?set OIDC_AUDIENCE}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
       DATABASE_URL: host=db dbname=capacity user=capacity_app password=${CAPACITY_APP_PASSWORD:?set CAPACITY_APP_PASSWORD}
       TENANT_KEY: ${TENANT_KEY:-default}
       ALLOWED_HOSTS: api
-      # Links in messages point at the pilot host (decision for RE12-2); feeds, Teams and e-mail
-      # read these (all optional: features fail closed while unset). .env only fills these in.
-      APP_BASE_URL: https://${CAP_HOST:?set CAP_HOST to the pilot host name}
-      CAPACITY_SECRETS_KEY: ${CAPACITY_SECRETS_KEY:-}
-      CAPACITY_SECRETS_KEY_OLD: ${CAPACITY_SECRETS_KEY_OLD:-}
-      TEAMS_ALLOWED_HOSTS: ${TEAMS_ALLOWED_HOSTS:-webhook.office.com,logic.azure.com,api.powerplatform.com,environment.api.powerplatform.com}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_FROM: ${SMTP_FROM:-}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_TLS: ${SMTP_TLS:-starttls}
 
   worker:
     environment:
+      <<: *messaging
       APP_ENV: production
       DATABASE_URL: host=db dbname=capacity user=capacity_app password=${CAPACITY_APP_PASSWORD:?set CAPACITY_APP_PASSWORD}
-      # Links in messages point at the pilot host (decision for RE12-2); feeds, Teams and e-mail
-      # read these (all optional: features fail closed while unset). .env only fills these in.
-      APP_BASE_URL: https://${CAP_HOST:?set CAP_HOST to the pilot host name}
-      CAPACITY_SECRETS_KEY: ${CAPACITY_SECRETS_KEY:-}
-      CAPACITY_SECRETS_KEY_OLD: ${CAPACITY_SECRETS_KEY_OLD:-}
-      TEAMS_ALLOWED_HOSTS: ${TEAMS_ALLOWED_HOSTS:-webhook.office.com,logic.azure.com,api.powerplatform.com,environment.api.powerplatform.com}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_FROM: ${SMTP_FROM:-}
-      SMTP_USERNAME: ${SMTP_USERNAME:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
-      SMTP_TLS: ${SMTP_TLS:-starttls}
 
   web:
     build:

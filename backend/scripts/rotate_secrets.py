@@ -6,7 +6,7 @@ CAPACITY_SECRETS_KEY. To rotate the key:
 1. set the new key as CAPACITY_SECRETS_KEY and the previous one as
    CAPACITY_SECRETS_KEY_OLD on the API and the worker, and restart them;
 2. run this script once with the same two variables and a database DSN that can
-   read every tenant's rows (the superuser / admin DSN used for scripts.init_db):
+   read every tenant's rows (a superuser / admin DSN, with dbname set to the application database):
 
        CAPACITY_SECRETS_KEY=... CAPACITY_SECRETS_KEY_OLD=... \\
          python -m scripts.rotate_secrets --admin-dsn "host=... user=postgres dbname=capacity"

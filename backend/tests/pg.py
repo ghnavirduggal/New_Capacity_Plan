@@ -79,9 +79,10 @@ def drop_created_databases() -> list[str]:
     return dropped
 
 
-def create_database(admin_dsn: str, tenants: dict[str, str]) -> dict[str, str]:
+def create_database(admin_dsn: str, tenants: dict[str, str], before: str = "999") -> dict[str, str]:
     """Create a fresh migrated database; returns superuser and app DSNs. It is dropped when the
-    test session ends (tests/conftest.py)."""
+    test session ends (tests/conftest.py). `before` stops at an earlier schema: only migrations
+    whose number is below it are applied (a migration test applies the rest itself)."""
     import psycopg
     import psycopg.sql
 
@@ -100,7 +101,7 @@ def create_database(admin_dsn: str, tenants: dict[str, str]) -> dict[str, str]:
     with psycopg.connect(su_dsn, autocommit=True) as c:
         c.execute("SET ROLE capacity_owner")
         for path in sorted(MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql")):
-            if not path.name.startswith("000_"):
+            if "001" <= path.name[:3] < before:
                 c.execute(path.read_text())
         c.execute("RESET ROLE")
         for key, label in tenants.items():
