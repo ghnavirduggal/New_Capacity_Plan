@@ -445,3 +445,28 @@ def test_captive_run_never_mentions_agency():
     res = solve([p], levers=Levers(agency=False, agency_offered=False, lending=False))
     assert res["unmet"], "W0-W2 stay short before the first class"
     assert all("agency" not in b for g in res["unmet"] for b in g["binding"])
+
+
+@pytest.mark.parametrize("penalty", [None, 1_000_000.0])
+def test_starts_blocked_by_an_existing_class_say_so(penalty):
+    # A class already starts in W1 and starts must be 8 weeks apart, so none of W0-W4 can start:
+    # the reason was "hiring limits", or "hiring costs more than the unmet penalty" (B03-1).
+    p = plan(1, [0, 0, 0, 0, 0, 5], options=[option(k, k + 1, per_hire=300) for k in range(5)],
+             min_gap_weeks=8, max_size=1000, existing_starts=[W[1]])
+    res = solve([p], unmet_penalty=penalty)
+    (u,) = res["unmet"]
+    assert "minimum weeks between class starts" in str(u)
+    assert "hiring limits" not in str(u) and "hiring costs more" not in str(u)
+
+
+def test_a_free_start_that_is_too_dear_still_says_so():
+    # W0 is within 2 weeks of the class in W1, W3 is free but costs 300 against a penalty of 10.
+    p = plan(1, [0, 0, 0, 0, 1, 1], options=[option(0, 2, per_hire=300), option(3, 4, per_hire=300)],
+             min_gap_weeks=2, max_size=1000, existing_starts=[W[1]])
+    (u,) = solve([p], unmet_penalty=10.0)["unmet"]
+    assert "hiring costs more than the unmet penalty" in str(u)
+    assert "minimum weeks" not in str(u)
+
+
+def test_loan_cost_is_reported_when_there_is_nothing_to_solve():
+    assert solve([], loan_cost=5)["summary"]["loan_cost_per_fte_week"] == 5

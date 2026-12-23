@@ -392,3 +392,13 @@ def test_suggested_band_rates():
     rows = suggest_band_rates([{"from_months": 0, "to_months": 3}, {"from_months": 3, "to_months": None}], leavers, active, 52)
     assert rows[0]["suggested_weekly_pct"] == pytest.approx(4 / 52 / 12 * 100, abs=0.001)
     assert rows[1]["suggested_weekly_pct"] is None
+
+
+def test_band_basis_ignores_case_when_saved():
+    # 150% a year is allowed; "Annual" was held to the weekly limit of 100% (B03-9).
+    def errs(basis, rate=150):
+        return validate_supply_settings({"tenure_attrition_bands": [
+            {"from_months": 0, "to_months": None, "rate_pct": rate, "basis": basis}]})
+    assert errs("annual") == errs("Annual") == errs(" ANNUAL ") == []
+    assert errs("Weekly", 50) == []
+    assert errs("Weekly") and errs(None) and errs("yearly", 50)

@@ -4002,7 +4002,7 @@ def _scheduled_agents(ctx: Ctx, day: dt.date, ids: list[str], ivl_min: int) -> d
 def _shift_minutes(row: dict) -> tuple[int, int] | None:
     """(start, end) minutes from the shift date's midnight; end > 24h for overnight shifts."""
     entry = str(pick(row, "entry", "shift") or "").strip()
-    if "-" not in entry:
+    if "-" not in entry or to_hhmm(entry) is None:     # "1:00-5:00 PM" does not say which half 1:00 is
         return None
     a, b = entry.split("-", 1)
     a, b = to_hhmm(a), to_hhmm(b)

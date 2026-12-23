@@ -419,7 +419,7 @@ def _erlang_b(traffic: float, n: int) -> float:
     t = _B_LISTS.get(traffic)
     if t is None or len(t) <= n:
         t = tuple(_erlang_b_list(traffic, max(n + 4, (len(t) * 3) // 2 if t else 0), list(t) if t else None))
-        if len(_B_LISTS) > 8192:
+        if len(_B_LISTS) > 1024:        # about 80 MB when full at 2,000 agents
             _B_LISTS.clear()
         _B_LISTS[traffic] = t
     return t[n]

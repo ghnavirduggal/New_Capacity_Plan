@@ -416,6 +416,15 @@ def test_schedule_counts_overnight_and_partial_shifts():
     assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1
 
 
+@pytest.mark.parametrize("entry,span", [
+    ("09:00-17:00", (540, 1020)), ("22:00-06:00", (1320, 1800)),
+    ("9:00 AM-5:00 PM", (540, 1020)), ("10:00 PM - 6:00 AM", (1320, 1800)),     # were read as 20 hours, and 10:00 to 06:00
+    ("1:00-5:00 PM", None),                 # 1 AM or 1 PM is not said: not counted, never a 16-hour shift
+])
+def test_shift_times_in_12_hour_form(entry, span):
+    assert engine._shift_minutes({"entry": entry}) == span
+
+
 def test_actual_hc_in_progress_period_is_average_so_far(monkeypatch):
     """Decision R-7: Actual Agent HC / BvA Actual FTE for the week or month in progress average
     over the days elapsed so far, not over the whole period."""

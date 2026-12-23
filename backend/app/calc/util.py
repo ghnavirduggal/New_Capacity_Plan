@@ -150,7 +150,7 @@ def parse_user_number(value: Any, locale: str | None = None, percent_unit: bool 
     raw = str(value).strip()
     pct = raw.endswith("%")
     t = re.sub(r"[\s\u00a0\u202f']", "", raw[:-1] if pct else raw)
-    point, comma = _point_number(t), (_comma_number(t) if _NUM_BODY.match(t or "x") else None)
+    point, comma = _point_number(t), _comma_number(t)
     if locale == "comma":
         f = comma
     elif locale == "point":
@@ -178,7 +178,14 @@ def frac(value: Any, default: float) -> float:
     return min(max(f, 0.0), 0.99)
 
 
+# A clock time at the start or after a date, with an optional AM/PM.
+_CLOCK = re.compile(r"(?:^|[ T])(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:\s*([ap])\.?m\b)?", re.I)
+_HALF_DAY = re.compile(r"\d\s*[ap]\.?m\b", re.I)
+
+
 def to_hhmm(value: Any) -> str | None:
+    """A time of day as HH:MM, 24-hour ("1:30 PM" is 13:30); None when it is no time or could be
+    read two ways. A range gives its start ("08:00-08:30" is 08:00)."""
     if value is None or value == "":
         return None
     if isinstance(value, dt.time):
@@ -186,20 +193,21 @@ def to_hhmm(value: Any) -> str | None:
     if isinstance(value, dt.datetime):
         return value.strftime("%H:%M")
     s = str(value).strip()
-    m = re.match(r"^(\d{1,2}):(\d{2})", s)
+    m = _CLOCK.search(s)
     if m:
-        h, mi = int(m.group(1)), int(m.group(2))
-        if 0 <= h <= 23 and 0 <= mi <= 59:
-            return f"{h:02d}:{mi:02d}"
-        return None
-    m = re.search(r"[ T](\d{1,2}):(\d{2})", s)
-    if m:
-        return f"{int(m.group(1)):02d}:{int(m.group(2)):02d}"
-    f = to_float(s)
-    if f is not None and 0 <= f < 1:  # Excel fraction of a day
-        mins = int(round(f * 1440))
-        return f"{mins // 60:02d}:{mins % 60:02d}"
-    return None
+        h, mi, half = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
+        if not half and 1 <= h <= 12 and _HALF_DAY.search(s):
+            return None                   # "1:00-1:30 PM": the first time could be either half
+        if half == "p" and h < 12:
+            h += 12
+        elif half == "a" and h >= 12:
+            h = 0 if h == 12 else 24
+    else:
+        f = to_float(s)
+        if f is None or not 0 <= f < 1:   # Excel fraction of a day
+            return None
+        h, mi = divmod(int(round(f * 1440)), 60)
+    return f"{h:02d}:{mi:02d}" if h <= 23 and mi <= 59 else None
 
 
 def hhmm_minutes(s: str) -> int:
@@ -240,19 +248,14 @@ def daterange(start: dt.date, end: dt.date) -> list[dt.date]:
 
 
 
-def _norm_key(name: str) -> str:
-    """Column name without case, spaces or punctuation: the one header rule (scope.header_key,
-    cached there: rosters repeat the same few column names thousands of times, review RC-3)."""
-    return header_key(name)
-
-
 def pick(row: dict, *names: str) -> Any:
-    """Case/spacing-insensitive column lookup."""
+    """Column lookup without case, spaces or punctuation: the one header rule (scope.header_key,
+    cached there: rosters repeat the same few column names thousands of times, review RC-3)."""
     if not row:
         return None
-    norm = {_norm_key(str(k)): k for k in row}
+    norm = {header_key(str(k)): k for k in row}
     for n in names:
-        k = norm.get(_norm_key(n))
+        k = norm.get(header_key(n))
         if k is not None and row[k] not in (None, ""):
             return row[k]
     return None
@@ -296,11 +299,9 @@ def detect_grain(dates: Iterable[dt.date], has_interval: bool) -> str:
     ds = sorted(set(dates))
     if len(ds) <= 1:
         return "day" if not ds or ds[0].weekday() != 0 else "week"
-    if all(d.day == 1 for d in ds) and all((b.year * 12 + b.month) - (a.year * 12 + a.month) >= 1 for a, b in zip(ds, ds[1:])):
-        gaps = [(b - a).days for a, b in zip(ds, ds[1:])]
-        if min(gaps) >= 28:
-            return "month"
-    if all(d.weekday() == 0 for d in ds) and min((b - a).days for a, b in zip(ds, ds[1:])) >= 7:
+    if all(d.day == 1 for d in ds):
+        return "month"
+    if all(d.weekday() == 0 for d in ds):
         return "week"
     return "day"
 
@@ -393,10 +394,10 @@ def localize_dates(rows: list[dict], default_order: str = "dmy", headers: bool =
             if isinstance(v, str) and v.strip():
                 cols.setdefault(k, []).append(v)
     date_cols = [k for k, vs in cols.items()
-                 if all(len(v.strip()) <= 12 and _NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
+                 if all(_NUMERIC_DATE.fullmatch(v.strip()) for v in vs)]
     values = [v for k in date_cols for v in cols[k]]
     head = sorted({k for r in rows if isinstance(r, dict) for k in r
-                   if isinstance(k, str) and len(k.strip()) <= 12 and _NUMERIC_DATE.fullmatch(k.strip())}) if headers else []
+                   if isinstance(k, str) and _NUMERIC_DATE.fullmatch(k.strip())}) if headers else []
     values += head
     if not values:
         return {"order": None, "conflict": None, "assumed": False}
@@ -410,17 +411,9 @@ def localize_dates(rows: list[dict], default_order: str = "dmy", headers: bool =
             continue
         for k in date_cols:
             v = r.get(k)
-            m = _NUMERIC_DATE.fullmatch(v.strip()) if isinstance(v, str) else None
-            if not m:
-                continue
-            a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
-            day, month = (a, b) if order == "dmy" else (b, a)
-            # Two-digit years as strptime reads them: 69-99 are 1969-1999, 00-68 are 2000-2068.
-            year = y if y >= 100 else (1900 + y if y >= 69 else 2000 + y)
-            try:
-                r[k] = dt.date(year, month, day).isoformat()
-            except ValueError:
-                pass                      # left as written: the date check names it
+            iso = _iso_in(v, order) if isinstance(v, str) else None
+            if iso:                       # else left as written: the date check names it
+                r[k] = iso
     if head:
         renamed = {k: _iso_in(k, order) for k in head}
         # Two columns that are the same day ("04/01/2030" and "4/1/2030", or one next to its
@@ -451,6 +444,7 @@ def _iso_in(text: str, order: str) -> str | None:
         return None
     a, b, y = int(m.group(1)), int(m.group(3)), int(m.group(4))
     day, month = (a, b) if order == "dmy" else (b, a)
+    # Two-digit years as strptime reads them: 69-99 are 1969-1999, 00-68 are 2000-2068.
     year = y if y >= 100 else (1900 + y if y >= 69 else 2000 + y)
     try:
         return dt.date(year, month, day).isoformat()

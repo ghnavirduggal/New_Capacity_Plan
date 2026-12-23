@@ -82,12 +82,6 @@ def role_class(role: Any, mapping: dict[str, str] | None = None) -> str:
     return _default_class(w)
 
 
-def classifier(mapping: Any) -> Callable[[Any], str]:
-    """role_class bound to one tenant mapping (cleaned once)."""
-    m = clean_mapping(mapping)
-    return lambda role: role_class(role, m)
-
-
 def mapping_date(plan_start: Any, today: Any) -> Any:
     """The date a plan reads its Role mapping at: the later of today and its first day."""
     return max(today, plan_start) if plan_start else today

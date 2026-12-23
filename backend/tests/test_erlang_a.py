@@ -267,3 +267,13 @@ def test_asa_can_be_skipped_without_changing_anything_else():
     assert (lite.service_level, lite.prob_abandon, lite.occupancy) == (full.service_level, full.prob_abandon, full.occupancy)
     r = required_agents_a(1200, 300, 3600, 0.8, 20, 120, with_asa=False)
     assert math.isnan(r.asa_seconds) and r.agents == required_agents_a(1200, 300, 3600, 0.8, 20, 120).agents
+
+
+def test_erlang_b_tables_are_capped():
+    # One table per traffic, kept for the life of the process: at most about 1,000 (B03-15).
+    from app import erlang
+    erlang._B_LISTS.clear()
+    for k in range(1500):
+        erlang._erlang_b(1 + k / 1000, 3)
+    assert len(erlang._B_LISTS) <= 1025
+    assert erlang._erlang_b(2.0, 2) == pytest.approx(0.4)      # B(2 erlangs, 2) = 2 / (1 + 2 + 2)

@@ -153,19 +153,17 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     gets what is left of it (at most ``time_limit``) and returns the best plan found."""
     t0 = time.perf_counter()
     loan_cost = max(float(loan_cost or 0.0), 0.0)
-    cols: list[tuple] = []        # (kind, key) per variable
     cost: list[float] = []
     lb: list[float] = []
     ub: list[float] = []
     integ: list[int] = []
 
-    def var(kind: str, key: tuple, c: float, lo: float, hi: float, integer: bool = False) -> int:
-        cols.append((kind, key))
+    def var(c: float, lo: float, hi: float, integer: bool = False) -> int:
         cost.append(c)
         lb.append(lo)
         ub.append(hi)
         integ.append(1 if integer else 0)
-        return len(cols) - 1
+        return len(cost) - 1
 
     by_id = {p.plan_id: p for p in plans}
     gap_weeks = {p.plan_id: [w for w in p.weeks if p.gap.get(w, 0.0) > TOL] for p in plans}
@@ -190,7 +188,7 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     g_of: dict[tuple[int, str], int] = {}
     u_of: dict[tuple[int, str], int] = {}
     l_of: dict[tuple[int, int, str], int] = {}
-    loans_in: dict[tuple[int, str], list[tuple[int, int]]] = {}    # (receiver, week) -> [(donor, var)]
+    loans_in: dict[tuple[int, str], list[int]] = {}    # (receiver, week) -> [var]
     loans_out: dict[tuple[int, str], list[int]] = {}               # (donor, week) -> [var]
 
     for p in plans:
@@ -215,14 +213,14 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
                     big = p.min_size
                 if p.max_size and p.min_gap_weeks > 0:
                     big = min(big, p.max_size)
-                x_of[(p.plan_id, o.week)] = var("x", (p.plan_id, o.week), o.cost, 0, big, True)
-                n_of[(p.plan_id, o.week)] = var("n", (p.plan_id, o.week), EPS_CLASS, 0, nmax, True)
+                x_of[(p.plan_id, o.week)] = var(o.cost, 0, big, True)
+                n_of[(p.plan_id, o.week)] = var(EPS_CLASS, 0, nmax, True)
         for w in gap_weeks[p.plan_id]:
             if levers.overtime and (p.ot_cost_fte.get(w) is not None) and p.ot_cap_fte.get(w, 0.0) > TOL:
-                o_of[(p.plan_id, w)] = var("o", (p.plan_id, w), p.ot_cost_fte[w] or 0.0, 0, p.ot_cap_fte[w])
+                o_of[(p.plan_id, w)] = var(p.ot_cost_fte[w] or 0.0, 0, p.ot_cap_fte[w])
             if levers.agency and p.agency_cost_fte.get(w) is not None:
-                g_of[(p.plan_id, w)] = var("g", (p.plan_id, w), p.agency_cost_fte[w] or 0.0, 0, np.inf)
-            u_of[(p.plan_id, w)] = var("u", (p.plan_id, w), penalty, 0, np.inf)
+                g_of[(p.plan_id, w)] = var(p.agency_cost_fte[w] or 0.0, 0, np.inf)
+            u_of[(p.plan_id, w)] = var(penalty, 0, np.inf)
     if levers.lending:
         by_group: dict[str, list[PlanModel]] = {}
         for d in plans:
@@ -240,12 +238,12 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
                     donors = sorted(donors, key=lambda d: (-d.spare[w] * d.max_lend, d.plan_id))[:MAX_DONORS]
                 for d in donors:
                     hi = min(d.spare[w] * d.max_lend, q.gap[w] / q.efficiency + 1.0)
-                    j = var("l", (d.plan_id, q.plan_id, w), loan_cost + EPS_LOAN, 0, hi)
+                    j = var(loan_cost + EPS_LOAN, 0, hi)
                     l_of[(d.plan_id, q.plan_id, w)] = j
-                    loans_in.setdefault((q.plan_id, w), []).append((d.plan_id, j))
+                    loans_in.setdefault((q.plan_id, w), []).append(j)
                     loans_out.setdefault((d.plan_id, w), []).append(j)
-    if len(cols) > MAX_VARIABLES:
-        raise TooLarge(f"The model has {len(cols):,} decisions (limit {MAX_VARIABLES:,}): narrow the filters.")
+    if len(cost) > MAX_VARIABLES:
+        raise TooLarge(f"The model has {len(cost):,} decisions (limit {MAX_VARIABLES:,}): narrow the filters.")
 
     rows: list[int] = []
     cidx: list[int] = []
@@ -276,7 +274,7 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
             for key, src in (((p.plan_id, w), o_of), ((p.plan_id, w), g_of), ((p.plan_id, w), u_of)):
                 if key in src:
                     ent.append((src[key], 1.0))
-            for _d, j in loans_in.get((p.plan_id, w), ()):
+            for j in loans_in.get((p.plan_id, w), ()):
                 ent.append((j, p.efficiency))
             row(ent, p.gap[w], np.inf, ("cover", p.plan_id, w))
     # Lending caps per donor and week.
@@ -299,9 +297,8 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
         if not opts:
             continue
         wd = {w: dt.date.fromisoformat(w) for w in opts}
-        ex = [dt.date.fromisoformat(e) for e in p.existing_starts]
         for w in opts:
-            if any(abs((wd[w] - e).days) < p.min_gap_weeks * 7 for e in ex):
+            if _near_existing(p, w):
                 ub[n_of[(p.plan_id, w)]] = 0
                 ub[x_of[(p.plan_id, w)]] = 0
         for w in opts:
@@ -327,13 +324,13 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
                 room = max(pool.max_classes - pool.existing_classes.get(t, 0), 0)
                 row([(k, 1.0) for _, k in js], -np.inf, room, ("classes", key, t))
 
-    nvar = len(cols)
+    nvar = len(cost)
     if nvar == 0:
-        return _empty(plans, levers, penalty, unmet_penalty, time.perf_counter() - t0)
+        return _empty(plans, levers, penalty, unmet_penalty, loan_cost, time.perf_counter() - t0)
     c = np.array(cost, dtype=float)
     integ_a = np.array(integ)
-    a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr() if rlo else None
-    constraints = [LinearConstraint(a, np.array(rlo), np.array(rhi))] if a is not None else []
+    a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr()
+    constraints = [LinearConstraint(a, np.array(rlo), np.array(rhi))]
     build_s = time.perf_counter() - t0
     left = time_limit if deadline is None else min(time_limit, deadline - time.perf_counter())
     budget = max(left, MIN_SOLVE_S)
@@ -363,19 +360,20 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
               "time_s": round(elapsed, 3), "build_s": round(build_s, 3), "time_limit_s": time_limit,
               "solve_budget_s": round(budget, 2), "variables": nvar, "constraints": len(rlo),
               "integer_variables": int(integ_a.sum()), "message": str(res.message), "note": note}
-    act = a.dot(xv) if a is not None else np.zeros(0)
-    return _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
+    act = a.dot(xv)
+    return _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
                    loans_in, loans_out, penalty, unmet_penalty, solver, loan_cost)
 
 
-def _empty(plans: list[PlanModel], levers: Levers, penalty: float, unmet_penalty: float | None, elapsed: float) -> dict:
+def _empty(plans: list[PlanModel], levers: Levers, penalty: float, unmet_penalty: float | None, loan_cost: float,
+           elapsed: float) -> dict:
     solver = {"status": "optimal", "optimal": True, "mip_gap": 0.0, "time_s": round(elapsed, 3), "variables": 0,
               "constraints": 0, "integer_variables": 0, "message": "nothing to solve"}
-    return _report(plans, {}, levers, [], np.zeros(0), [], np.zeros(0), [], {}, {}, {}, {}, {}, {}, {}, {}, penalty,
-                   unmet_penalty, solver, 0.0)
+    return _report(plans, {}, levers, np.zeros(0), [], np.zeros(0), [], {}, {}, {}, {}, {}, {}, {}, {}, penalty,
+                   unmet_penalty, solver, loan_cost)
 
 
-def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of, loans_in, loans_out,
+def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of, loans_in, loans_out,
             penalty, unmet_penalty, solver, loan_cost) -> dict:
     by_id = {p.plan_id: p for p in plans}
     val = lambda j: float(xv[j]) if j is not None else 0.0  # noqa: E731
@@ -397,7 +395,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
     hiring_parts = {"one_off": 0.0, "trainee_pay": 0.0, "production_pay": 0.0}
     out_plans = []
     unmet_groups = []
-    raw_gap_fw = raw_unmet_fw = 0.0
+    gap_fw = unmet_fw = 0.0
     loans_pairs: dict[tuple[int, int], dict] = {}
     for (d_id, q_id, w), j in l_of.items():
         v = val(j)
@@ -437,7 +435,7 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
                             "production_pay_per_starter": round(o.production_pay, 2)})
         weeks_out = []
         unmet_weeks: list[tuple[str, float, list[str]]] = []
-        raw_unmet = [0.0]
+        raw_unmet = 0.0
         gap_total = 0.0
         for w in p.weeks:
             gap = p.gap.get(w, 0.0)
@@ -452,10 +450,10 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
             h = added.get(w, 0.0)
             ot = val(o_of.get((pid, w)))
             ag = val(g_of.get((pid, w)))
-            lent_in = sum(val(j) for _d, j in loans_in.get((pid, w), ()))
+            lent_in = sum(val(j) for j in loans_in.get((pid, w), ()))
             borrowed = lent_in * p.efficiency
             unmet = max(gap - h - ot - ag - borrowed, 0.0)
-            raw_unmet[0] += unmet if unmet > 1e-6 else 0.0   # ignore solver round-off
+            raw_unmet += unmet if unmet > 1e-6 else 0.0   # ignore solver round-off
             # Attribute coverage in order: hires, loans, overtime, agency (each capped by what's left).
             left = gap
             for kind, amt in (("hiring", h), ("lending", borrowed), ("overtime", ot), ("agency", ag)):
@@ -490,8 +488,8 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
         unmet_groups.extend(groups)
         # Unrounded totals for the summary (review RB6-12: the unmet cost used per-plan
         # FTE-weeks rounded to 0.01, off by up to tens of the currency).
-        raw_gap_fw += gap_total
-        raw_unmet_fw += raw_unmet[0]
+        gap_fw += gap_total
+        unmet_fw += raw_unmet
         out_plans.append({"plan_id": pid, "plan_name": p.name, "gap_fte_weeks": round(gap_total, 2),
                           "unmet_fte_weeks": round(sum(x for _, x, _ in unmet_weeks), 2),
                           "cost": {k: round(v, 2) for k, v in pc.items()},
@@ -508,7 +506,6 @@ def _report(plans, pools, levers, cols, xv, rtag, act, rhi, x_of, n_of, o_of, g_
         m["effective_fte_weeks"] = round(m["effective_fte_weeks"], 2)
         m["peak_fte"] = round(m["peak_fte"], 2)
         loans.append(m)
-    gap_fw, unmet_fw = raw_gap_fw, raw_unmet_fw
     total = sum(totals.values())
     return {"status": "ok", "solver": solver,
             "summary": {"total_cost": round(total, 2), "cost_by_lever": {k: round(v, 2) for k, v in totals.items()},
@@ -571,6 +568,8 @@ def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, l
                 if p.max_size and float(xv[j]) >= p.max_size * max(float(xv[n_of[(pid, o.week)]]), 1) - 1e-6 and \
                         p.min_gap_weeks:
                     reasons.append("maximum class size")
+            if all(_near_existing(p, o.week) for o in helpful):
+                reasons = ["minimum weeks between class starts"]
             if reasons:
                 seen: list[str] = []
                 for r_ in reasons:
@@ -609,6 +608,12 @@ def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, l
         elif all(tight_lend.get((d.plan_id, w)) or d.spare.get(w, 0.0) * d.max_lend <= TOL for d in donors):
             why.append("Max Lend % of compatible teams used")
     return why
+
+
+def _near_existing(p: PlanModel, week: str) -> bool:
+    """Whether a class starting in ``week`` is closer than the minimum gap to one already planned."""
+    d = dt.date.fromisoformat(week)
+    return any(abs((d - dt.date.fromisoformat(e)).days) < p.min_gap_weeks * 7 for e in p.existing_starts)
 
 
 def _window_keys(p: PlanModel, week: str) -> list[str]:

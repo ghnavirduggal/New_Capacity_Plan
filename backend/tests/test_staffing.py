@@ -194,3 +194,30 @@ def test_mixed_offsets_422():
     PlanRequest(intervals=[aware2, aware], settings=PlanSettings())          # all with an offset: fine
     with pytest.raises(ForecastParseError, match="UTC offset"):
         parse_forecast_csv("start,calls,aht_seconds\n2030-01-07T09:00:00,10,300\n2030-01-07T09:30:00+01:00,10,300\n")
+
+
+@pytest.mark.parametrize(
+    "content,msg",
+    [
+        ("calls,date,time\n10,2026-01-05\n", "Line 2: the date or time is blank"),       # short row
+        ("calls,start\n10\n", "Line 2"),
+        ("start,calls\n,,5\n", "no data"),                                                # blank cells, one extra
+        ("start,calls\n2026-01-05 08:30," + "1" * 140_000 + "\n", "Line 2: could not read the CSV"),
+        ("start," + "x" * 140_000 + "\n", "Line 1: could not read the CSV"),
+        # A blank time was read as midnight (B03-V1).
+        ("date,time,calls\n2026-01-05,,10\n2026-01-05,08:30,12\n", "Line 2: the date or time is blank"),
+        ("date,time,calls\n2026-01-05,08:00,10\n,08:30,12\n", "Line 3: the date or time is blank"),
+        # Blank lines count in the line number (B03-V2).
+        ("start,calls\n2026-01-05 08:30,10\n\n2026-01-05 09:00,x\n", "Line 4"),
+    ],
+)
+def test_malformed_csv_is_refused_with_its_line(content, msg):
+    with pytest.raises(ForecastParseError) as e:              # the route answers 422; others were a 500 (B03-16)
+        parse_forecast_csv(content)
+    assert msg in str(e.value)
+
+
+def test_csv_with_cr_line_ends_and_extra_cells_is_read():
+    assert [r.calls for r in parse_forecast_csv("start,calls\r2026-01-05 08:30,10\r2026-01-05 09:00,11\r")] == [10, 11]
+    assert [r.calls for r in parse_forecast_csv("start,calls\r\n2026-01-05 08:30,10,5\r\n")] == [10]
+    assert parse_forecast_csv("start,calls\n2026-01-05,10\n")[0].start == datetime(2026, 1, 5)   # a date-only start

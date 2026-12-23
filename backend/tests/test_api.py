@@ -170,6 +170,8 @@ def test_upload_rules():
     assert c.post("/api/staffing/upload", files={"file": ("f.exe", b"MZ", "application/octet-stream")}).status_code == 415
     assert c.post("/api/staffing/upload", files={"file": ("f.csv", b"a" * 1000, "text/csv")}).status_code == 413
     assert c.post("/api/staffing/upload", files={"file": ("f.csv", b"\xff\xfe\x00", "text/csv")}).status_code == 422
+    short = c.post("/api/staffing/upload", files={"file": ("f.csv", b"calls,date,time\n10,2026-01-05\n", "text/csv")})
+    assert short.status_code == 422 and "Line 2" in short.text        # was a 500 (B03-16)
 
 
 def test_cors_allowlist(dev):

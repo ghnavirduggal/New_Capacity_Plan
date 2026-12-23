@@ -136,15 +136,16 @@ def validate_bands(value: Any) -> list[str]:
         if not isinstance(b, dict):
             errs.append(f"tenure band {n}: must be an object")
             continue
+        basis = str(b.get("basis") or "weekly").strip().lower()
         fm, tm, rate = to_float(b.get("from_months")), to_float(b.get("to_months")), to_float(b.get("rate_pct"))
         if fm is None or fm < 0:
             errs.append(f"tenure band {n}: 'from' months must be 0 or more")
             continue
         if b.get("to_months") not in (None, "") and (tm is None or tm <= fm):
             errs.append(f"tenure band {n}: 'to' months must be greater than 'from' months")
-        if b.get("rate_pct") not in (None, "") and (rate is None or rate < 0 or rate > 100 * (52 if str(b.get("basis") or "").startswith("a") else 1)):
+        if b.get("rate_pct") not in (None, "") and (rate is None or rate < 0 or rate > 100 * (52 if basis.startswith("a") else 1)):
             errs.append(f"tenure band {n}: rate must be between 0 and 100% per week (or 5200% a year)")
-        if str(b.get("basis") or "weekly").lower() not in ("weekly", "annual"):
+        if basis not in ("weekly", "annual"):
             errs.append(f"tenure band {n}: basis must be 'weekly' or 'annual'")
         if prev_to is None:
             errs.append(f"tenure band {n}: comes after an open-ended band")
@@ -562,7 +563,6 @@ def solve_hiring(
                 c -= dt.timedelta(weeks=1)
                 continue
             k_frac = max(keep(c, c + dt.timedelta(weeks=lead), w), 1e-9)
-            placed_here = False
             while remaining > 0.01:
                 need = math.ceil(remaining / k_frac - 1e-9)
                 room, why = capacity(c)
@@ -593,8 +593,6 @@ def solve_hiring(
                 prod = c + dt.timedelta(weeks=lead)
                 if top is not None:
                     top["grads_needed"] += size
-                    if notes:
-                        top["notes"].extend(notes)
                 else:
                     if c < ideal:
                         notes.append(f"brought forward {(ideal - c).days // 7} week(s) from {ideal.isoformat()}")
@@ -616,12 +614,9 @@ def solve_hiring(
                     if paid is not None and wj >= prod:
                         added_paid[j] += size * paid(c, prod, wj)
                 remaining = shortfall[i] - added[i]
-                placed_here = True
                 if limits.min_gap_weeks and limits.max_size is not None and top["grads_needed"] >= limits.max_size:
                     break
             c -= dt.timedelta(weeks=1)
-            if not placed_here and c < earliest:
-                break
         if remaining > 0.01:
             reason[i] = last_why or ("recruiting lead time" if earliest > soonest else "training and nesting lead time")
     residual = [max(shortfall[i] - added[i], 0.0) for i in range(len(wk))]
