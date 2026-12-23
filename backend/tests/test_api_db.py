@@ -519,7 +519,7 @@ def test_viewers_read_own_business_areas_without_personal_details(client):
     assert [x["Business Area"] for x in r["wide"]] == ["PiiBA"] and r["pii_hidden"] is True
     assert r["wide"][0]["BRID"] == "" and r["wide"][0]["Name"] == "" and r["wide"][0]["Team Manager"] == ""
     assert r["wide"][0][MON] == "09:00-17:00"            # the schedule itself is still there
-    assert {x["Business Area"] for x in r["long"]} == {"PiiBA"} and all(x["BRID"] == "" for x in r["long"])
+    assert "long" not in r and r["total"] == 1           # the long form is never sent (RA11-9)
     r = client.get("/api/forecast/roster", headers=PII_PLANNER).json()
     by = {x["Business Area"]: x for x in r["wide"]}
     assert set(by) == {"PiiBA", "OtherBA"}
@@ -801,3 +801,13 @@ def test_plan_form_is_validated_with_clear_messages(client, body, msg):
             "is_current": False, "location": "UK", "site": "Leeds"}
     r = client.post("/api/planning/plan", headers=ALICE, json={**base, **body})
     assert r.status_code == 422 and msg in r.text, r.text
+
+
+def test_plan_get_reports_can_edit_per_role(client):
+    """RC11-3: the plan page offered every edit to viewers and recruiters; Save then failed 403."""
+    pid = new_plan(client, ALICE, name="rc11-3 can edit").json()["id"]
+    recruiter = as_("rita", ["capacity.recruiter@Retail"])
+    other_planner = as_("otto", ["capacity.planner@Mortgages", "capacity.viewer@Retail"])
+    get = lambda h: client.get(f"/api/planning/plan?plan_id={pid}", headers=h).json()["plan"]["can_edit"]  # noqa: E731
+    assert get(ALICE) is True and get(DAVE) is True
+    assert get(BOB) is False and get(recruiter) is False and get(other_planner) is False

@@ -13,6 +13,7 @@ from __future__ import annotations
 import bisect
 import copy
 import datetime as dt
+from collections import defaultdict
 import io
 import json
 import logging
@@ -26,18 +27,19 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
-from .. import notify
+from .. import dq, notify
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
 from ..calc.periods import forward_start, shortfall_stats
+from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
-from ..calc.util import AmbiguousNumber, canon_channel, monday, parse_user_number, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
@@ -110,7 +112,9 @@ def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None
               location: str | None = None, site: str | None = None, status: str | None = None,
               db: Db = Depends(get_db, scope="function")) -> dict:
     if plan_id:
-        return {"plan": get_plan(db, plan_id)}
+        # Can this caller change the plan? The RLS rule itself, so the page never offers edits
+        # the save refuses (RC11-3: viewers and recruiters got a fully editable plan).
+        return {"plan": {**get_plan(db, plan_id), "can_edit": _can_write_plan(db, int(plan_id))}}
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
 
 
@@ -884,13 +888,26 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             _check_table_version(db, pid, name, payload.get("base_version"))
         if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
+        if name in ("emp", "nh_classes"):
+            # An uploaded roster's dates in one order for the whole file, as every other upload
+            # (RB11-10: "03/04/2030" was 3 April but "03/14/2030" 14 March in the same file).
+            dates = localize_dates(rows, dq.date_order(db))
+            if dates["conflict"]:
+                raise HTTPException(422, "Dates in this roster are written both day-first and month-first: "
+                                         "write them as yyyy-mm-dd.")
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
         if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
             _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
         if name in ("emp", "nh_classes"):
             _log_rows(db, pid, name, before, rows)
-        return {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
+        out = {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
+        if name == "emp":
+            keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                                       (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+            mapping = role_rules.clean_mapping(make_settings_resolver(db, keys)(dt.date.today()).get("role_mapping"))
+            out["warnings"] = roster_warnings(rows, mapping)
+        return out
     elif base in GRID_KEYS or base == "upper":
         # Calculated snapshots (other grains, calculation-only grids) are written by
         # /detail/compute only; a posted snapshot is never stored (RC-5).
@@ -898,6 +915,34 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     else:
         raise HTTPException(422, "Unknown table")
     return {"status": "saved", "rows": len(rows)}
+
+
+def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> list[str]:
+    """What the plan reads differently from what the roster may mean (RB11-3 / RB11-4): FT/PT
+    values it does not recognise (counted as full-time) and roles it counts as team leaders
+    or support (not production supply)."""
+    unknown: dict[str, int] = {}
+    classed: dict[tuple[str, str], int] = {}
+    for r in rows:
+        if not isinstance(r, dict):
+            continue
+        if to_float(pick(r, "ftpt_hours", "weekly_hours", "hours")) is None:
+            vals = [pick(r, k) for k in ("ftpt_status", "ft_pt", "emp_type")]
+            given = [str(v).strip() for v in vals if str(v or "").strip()]
+            if given and all(role_rules.ftpt_class(v) is None for v in given):
+                unknown[given[0][:40]] = unknown.get(given[0][:40], 0) + 1
+        role = str(pick(r, "role", "position", "job_role") or "").strip()
+        c = role_rules.role_class(role, mapping)
+        if c in (role_rules.TEAM_LEADER, role_rules.SUPPORT):
+            classed[(role[:40], c)] = classed.get((role[:40], c), 0) + 1
+    out = []
+    if unknown:
+        vals = ", ".join(f'"{k}" ({n})' for k, n in sorted(unknown.items())[:5])
+        out.append(f"FT/PT status not recognised, counted as full-time: {vals}. Use FT or PT, or fill the weekly hours.")
+    if classed:
+        vals = ", ".join(f'"{k}" ({role_rules.ROLE_CLASS_LABELS[c]}, {n})' for (k, c), n in sorted(classed.items())[:8])
+        out.append(f"Not counted as production supply: {vals}. Settings › Role mapping changes how a role is read.")
+    return out
 
 
 TABLE_NOUNS = {"emp": "roster", "bulk_files": "bulk upload list", "notes": "notes", "nh_classes": "new hire classes"}
@@ -975,8 +1020,8 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
 
 
 # Bumped when the engine's results change for the same inputs, so every stored snapshot is
-# recalculated on its next read (RC9-11).
-ENGINE_VERSION = "2026-12-r9"
+# recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
+ENGINE_VERSION = "2026-12-r11f"
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make
@@ -1793,6 +1838,26 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
                     k *= 1 - attr_by_week[wj.isoformat()]
             return k * share(start, week) + nest(start, week)
 
+    def in_production(start: dt.date, week: dt.date) -> float:
+        """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
+        production day, with no SDA ramp-up loss (people are paid in full while ramping)."""
+        prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
+        return sum(1 for i in range(7) if week + dt.timedelta(days=i) >= prod_s) / 7.0
+
+    if attr_source == "tenure":
+        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
+            curve = model.survival(start)
+            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * in_production(start, week)
+    else:
+        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
+            """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
+            (nesting weeks are paid as trainee weeks) and no SDA share."""
+            k = throughput(start)
+            for wj in wk_dates:
+                if prod < wj <= week:
+                    k *= 1 - attr_by_week[wj.isoformat()]
+            return k * in_production(start, week)
+
     # Weeks after the production week before a graduate counts in full (mid-week start,
     # SDA ramp-up): the solver starts classes that much earlier when it can.
     ramp_weeks = 0
@@ -1845,7 +1910,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     return {"today": today, "today_w": today_w, "tw": tw, "nw": nw, "buffer": buffer, "res": res, "req": req,
             "sup": sup, "ot_hours": ot_hours, "weeks": weeks, "lead": lead, "attr_source": attr_source,
-            "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs,
+            "attr_by_week": attr_by_week, "model": model, "limits": limits, "keep": keep, "coefs": coefs, "paid": paid,
             "throughput": throughput, "ramp_weeks": ramp_weeks, "existing": existing, "wk_dates": wk_dates,
             "settings_now": s_now,
             # Hours one FTE can work each week (paid hours less closed holidays): overtime and
@@ -1870,7 +1935,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) if str(w)[:10] >= first_open else 0.0
                  for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
-                       counts_nesting=True)
+                       counts_nesting=True, paid=hc["paid"])
     classes, residual, too_soon = out["classes"], out["residual"], out["too_soon"]
     for c in classes:
         # Class size = starters; this many are expected to reach production.
@@ -1903,7 +1968,8 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     if not h["weeks"]:
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
     today = engine.TODAY()
-    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
+    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "added_paid": h["out"].get("added_paid"),
+              "residual": h["residual"],
               "classes": h["classes"], "too_soon": h["too_soon"]}
     out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
                     h["tw"], h["nw"], h["ot_hours"], avail_hours=h.get("avail"))
@@ -2210,8 +2276,15 @@ def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
             "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
 
-def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None) -> list[dict]:
-    """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing)."""
+def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None,
+              weight_levels: bool = True) -> list[dict]:
+    """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing).
+
+    At month (and longer) grain a plan's FTE is its average over the days IT covers, so the
+    rows' FTE fields are weighted by those days over the days any listed plan covers (RB11-6):
+    summing the rows of a period gives the combined level (Σ FTE × days / days covered), not
+    a full month for a plan that covers four days of it. ``weight_levels=False`` keeps each
+    plan's own level (rebalancing moves FTE between plans)."""
     out = []
     for p in plans:
         try:
@@ -2236,8 +2309,47 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
                         "productive_fte": prod.get(period), "volume": vol, "aht": aht,
+                        "covered": (res["meta"].get("period_days") or {}).get(period),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
+    if weight_levels and grain not in ("week", "day", "interval"):
+        _weight_levels(out)
     return out
+
+
+_LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
+
+
+def _weight_levels(rows: list[dict]) -> None:
+    """In place: each row's FTE fields × the days its plan covers / the days any plan covers
+    in that period (a period with any row of unknown coverage is left as it is)."""
+    by: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        by[r["date"]].append(r)
+    for _period, rs in by.items():
+        if not all(r.get("covered") for r in rs):
+            # A period with a row of unknown coverage is left whole: weighting only some rows
+            # would mix weighted and unweighted levels (review on #126), as combine_plan_results does.
+            continue
+        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
+        union = _union_days(spans)
+        for r, (a, b) in zip(rs, spans):
+            w = ((b - a).days + 1) / union if union else 1.0
+            r["level_weight"] = round(w, 6)
+            for f in _LEVEL_FIELDS:
+                if isinstance(r.get(f), (int, float)):
+                    r[f] = r[f] * w
+
+
+def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
+    union, last = 0, None
+    for a, b in sorted(spans):
+        if last is None or a > last:
+            union += (b - a).days + 1
+            last = b
+        elif b > last:
+            union += (b - last).days
+            last = b
+    return union
 
 
 # How a metric combines across plans in a business-area roll-up.
@@ -2328,6 +2440,30 @@ def _people_rates(results: list[dict], out: dict[str, list[dict]]) -> None:
         set_row("ratio", "Variance", {p: actual_r[p] - planned_r[p] for p in actual_r if p in planned_r})
 
 
+# Rows that are counts over the period (summed whatever the days each plan covers); every other
+# summed row is a level (FTE, HC, seats, gaps), combined over the days covered (RB11-6).
+FLOW_METRICS = frozenset({
+    "Forecast", "Actual Volume", "Tactical Forecast", "Overtime Hours (#)", "Productive Demand Hours (#)",
+    "Total Demand Hours (#)", "In-Office Shrink Hours (#)", "OOO Shrink Hours (#)", "Actual Attrition HC (#)",
+    "Planned Attrition HC (#)", "Actual New Hire HC (#)", "Planned New Hire HC (#)", "Training Start (#)",
+    "Training End (#)", "Nesting Start (#)", "Nesting End (#)", "Projected Handling Capacity (#)",
+})
+
+
+def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period: str) -> float:
+    """Σ level × days covered / days any plan covers, for one period."""
+    spans = []
+    for i, _v in vals:
+        c = covered[i].get(period)
+        if c:
+            spans.append((dt.date.fromisoformat(c[0]), dt.date.fromisoformat(c[1])))
+    if len(spans) != len(vals) or not spans:
+        return sum(v for _, v in vals)
+    num = sum(v * ((b - a).days + 1) for (_, v), (a, b) in zip(vals, spans))
+    union = _union_days(spans)
+    return num / union if union else sum(v for _, v in vals)
+
+
 def combine_plan_results(results: list[dict]) -> dict:
     """Combine computed plans: sum counts, volume-weight AHT, contact-weight service
     measures, FTE-weight other rates."""
@@ -2338,6 +2474,9 @@ def combine_plan_results(results: list[dict]) -> dict:
     for res in results:
         req = _series(res["upper"], REQ_METRICS)
         weights.append(req)
+    # The days each plan covers per period (engine meta), when every plan reports them.
+    covered = [(res.get("meta") or {}).get("period_days") for res in results]
+    covered = covered if covered and all(isinstance(c, dict) for c in covered) else None
     tables = sorted({t for res in results for t in res["tables"]})
     out: dict[str, list[dict]] = {}
     for table in ["upper", *tables]:
@@ -2352,13 +2491,20 @@ def combine_plan_results(results: list[dict]) -> dict:
         all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
         for m in order:
             kind = _combine_kind(table, m)
+            flow = m in FLOW_METRICS
             if m == "Training" and all_billable_hours:
                 kind = "sum"   # hours, not a % (RB6-9)
+                flow = True    # hours in the period add up; not a level (review on #126)
             periods = sorted({k for lk in lookup for k, v in (lk.get(m) or {}).items() if k != "metric" and isinstance(v, (int, float))})
             row: dict[str, Any] = {"metric": m}
             for p in periods:
                 vals = [(i, lk[m].get(p)) for i, lk in enumerate(lookup) if m in lk and isinstance(lk[m].get(p), (int, float))]
-                if kind == "sum":
+                if kind == "sum" and not flow and covered:
+                    # A level across plans: each plan's average weighted by the days it covers,
+                    # over the days any plan covers (RB11-6, decision). Plans covering the same
+                    # days add up as before.
+                    row[p] = round(level_over_union(vals, covered, p), 2)
+                elif kind == "sum":
                     row[p] = round(sum(v for _, v in vals), 2)
                 elif kind == "aht":
                     vol_m = AHT_VOLUME[m]
@@ -2643,7 +2789,8 @@ def rebalancing(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     # so they must not add to the shortfall, the hiring saved or the moves (as Monte Carlo,
     # close-the-gap and the optimiser).
     start = forward_start(grain, requested=to_date(payload.get("start_date")))
-    rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")))
+    # Each plan's own month level (RB11-6): rebalancing moves FTE between individual plans.
+    rows = portfolio(db, plans, grain, start, to_date(payload.get("end_date")), weight_levels=False)
     # The cost optimiser's lending rule (RB5-2): same channel and site, or a named
     # cross-skill group; "cross_site" in the policy lets same-channel teams at other sites lend.
     cross_site = bool((policy or {}).get("cross_site"))

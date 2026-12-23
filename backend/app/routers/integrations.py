@@ -25,7 +25,7 @@ from ..api_route import GuardedRoute, hold_large_body, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, text
-from ..security import check_identity_rate
+from ..security import FixedWindowLimiter, check_identity_rate
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -515,8 +515,12 @@ DQ_KIND_FOR = {"volume_forecast": "ts_{ch}_forecast", "volume_actual": "ts_{ch}_
 def _dry_run(db: Db, kind: str, scope: dict, rows: list[dict]) -> list[dict]:
     dkind = DQ_KIND_FOR[kind].format(ch=ingest.CH_KIND.get(scope.get("channel", ""), "voice"))
     spec = dq.spec_for(dkind)
-    cfg = dq.thresholds(db, ingest.target_key(kind, scope))
-    issues = dq.check_raw(spec, rows, cfg)
+    key = ingest.target_key(kind, scope)
+    cfg = dq.thresholds(db, key)
+    # Numbers and dates read exactly as the upload will read them (RB11-10: the preview passed
+    # files the save refused, and read dates value by value).
+    extra = dq.prepare(db, spec, key, rows)
+    issues = dq.check_raw(spec, rows, cfg) + extra
     if not any(i["severity"] == "error" for i in issues) and spec.dates:
         try:
             normalised = _normalise_for_check(kind, scope, rows)
@@ -641,7 +645,36 @@ def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db 
 
 @router.post("/api/notifications/test")
 def test_message(request: Request, db: Db = Depends(get_db, scope="function")) -> dict:
+    # At most one test a minute per user (RA11-11: one viewer could queue 1,200 a minute and hold
+    # up every tenant's deliveries): this process refuses a second one, and the outbox keeps at
+    # most one row per user, channel and minute whichever process takes the request.
+    # Only channels that can deliver, and each one that cannot is named (RC11-12: "it arrives
+    # within a minute" was promised when no e-mail server was set up and no webhook saved).
+    prefs = _prefs_out(db, request.app.state.settings)
+    skipped = []
+    if not prefs["email_configured"]:
+        skipped.append({"channel": "email", "reason": "No e-mail server is set up for this installation (SMTP_HOST / SMTP_FROM)."})
+    elif not prefs["email"]:
+        skipped.append({"channel": "email", "reason": "Your account has no e-mail address."})
+    if not prefs["teams_webhook_set"]:
+        skipped.append({"channel": "teams", "reason": "No Teams webhook is saved."})
+    if len(skipped) == 2:
+        return {"queued": 0, "skipped": skipped}
+    # Counted only when a message can be queued (review on #124: a refused test used the minute).
+    if not _test_limit(request).hit(str(db.user_id)):
+        raise HTTPException(429, "A test message was already sent in the last minute. Wait a minute and try again.",
+                            headers={"Retry-After": "60"})
+    minute = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M")
     n = notify.enqueue(db, "test", "*", "capacity.viewer", [db.user_id], "", "CAP-CONNECT test message",
                        "This is a test message. If you can read it, your notification settings work.",
-                       f"{request.app.state.settings.app_base_url}/settings#settings-notifications", None)
-    return {"queued": n}
+                       f"{request.app.state.settings.app_base_url}/settings#settings-notifications",
+                       f"test:{minute}")
+    return {"queued": n, "skipped": skipped}
+
+
+def _test_limit(request: Request) -> FixedWindowLimiter:
+    state = request.app.state
+    lim = getattr(state, "notification_test_limiter", None)
+    if lim is None:
+        lim = state.notification_test_limiter = FixedWindowLimiter(state.settings.notification_tests_per_minute)
+    return lim

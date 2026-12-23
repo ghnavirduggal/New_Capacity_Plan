@@ -28,6 +28,17 @@ def test_json_body_is_not_read_before_sign_in(token):
     assert code == 401 and pulled == 0
 
 
+
+@pytest.fixture(autouse=True)
+def _one_limiter_window(monkeypatch):
+    """The limits count fixed one-minute windows: a test whose requests straddle a minute boundary
+    saw the count reset (CI on #125: the second of two requests got 200, not 429). The limiter's
+    clock is pinned mid-minute; nothing else in app.security reads the wall clock."""
+    import time as _time
+    from types import SimpleNamespace
+    from app import security
+    monkeypatch.setattr(security, "time", SimpleNamespace(time=lambda: 1_800_000_030.0, perf_counter=_time.perf_counter))
+
 def test_routes_without_sign_in_stay_open():
     c = _secured()
     assert c.get("/api/health").status_code == 200

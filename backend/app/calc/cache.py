@@ -61,9 +61,7 @@ _lock = threading.Lock()
 _store: OrderedDict[str, tuple[dict, int]] = OrderedDict()  # key -> (result, approx bytes)
 _bytes = 0
 _inflight: dict[str, threading.Event] = {}
-_slots = threading.BoundedSemaphore(CONCURRENCY)
 _active: Counter[str] = Counter()   # caller -> calculations running or waiting
-_waiting = 0                        # requests waiting for a slot
 stats = {"hits": 0, "misses": 0, "uncached": 0, "shared": 0, "busy": 0, "too_many": 0}
 
 
@@ -132,32 +130,84 @@ def _release_connection() -> None:
     db.release_request_connections()
 
 
-def _acquire_slot() -> None:
-    global _waiting
-    if _slots.acquire(blocking=False):
-        return
-    with _lock:
-        if _waiting >= QUEUE:
-            stats["busy"] += 1
-            raise Busy()   # the queue is full: say so now rather than hold a thread
-        _waiting += 1
-    try:
-        ok = _slots.acquire(timeout=WAIT_SECONDS)
-    finally:
-        with _lock:
-            _waiting -= 1
-    if not ok:
-        stats["busy"] += 1
-        raise Busy()
+class _FairSlots:
+    """``CONCURRENCY`` calculation slots handed out fairly (review RA11-2: one viewer holding
+    both slots made every other tenant wait behind it). A freed slot goes to the waiter whose
+    tenant, then caller, has the fewest calculations running, then whose tenant was served
+    least recently (round robin), then by arrival."""
+
+    def __init__(self, n: int):
+        self.free = n
+        self.cond = threading.Condition()
+        self.waiters: list[tuple[int, str, str]] = []   # (arrival, tenant, caller)
+        self.running_t: Counter[str] = Counter()
+        self.running_c: Counter[str] = Counter()
+        self.seq = 0
+        self.served = 0
+        self.last_served: dict[str, int] = {}
+
+    def _next(self) -> tuple[int, str, str] | None:
+        if not self.waiters:
+            return None
+        return min(self.waiters, key=lambda w: (self.running_t[w[1]], self.running_c[w[2]],
+                                                self.last_served.get(w[1], 0), w[0]))
+
+    def acquire(self, who: str, timeout: float, queue_limit: int) -> bool:
+        tenant = who.split("|", 1)[0]
+        with self.cond:
+            if self.free > 0 and not self.waiters:
+                self._take(tenant, who)
+                return True
+            if len(self.waiters) >= queue_limit:
+                raise Busy()   # the queue is full: say so now rather than hold a thread
+            self.seq += 1
+            me = (self.seq, tenant, who)
+            self.waiters.append(me)
+            try:
+                ok = self.cond.wait_for(lambda: self.free > 0 and self._next() == me, timeout=timeout)
+            finally:
+                self.waiters.remove(me)
+                self.cond.notify_all()
+            if ok:
+                self._take(tenant, who)
+            return ok
+
+    def _take(self, tenant: str, who: str) -> None:
+        self.free -= 1
+        self.served += 1
+        self.last_served[tenant] = self.served
+        self.running_t[tenant] += 1
+        self.running_c[who] += 1
+
+    def release(self, who: str) -> None:
+        tenant = who.split("|", 1)[0]
+        with self.cond:
+            self.free += 1
+            for c, k in ((self.running_t, tenant), (self.running_c, who)):
+                c[k] -= 1
+                if c[k] <= 0:
+                    del c[k]
+            self.cond.notify_all()
+
+
+_fair = _FairSlots(CONCURRENCY)
 
 
 def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:
     _release_connection()
-    _acquire_slot()
+    who = _caller() or "|worker"
+    try:
+        ok = _fair.acquire(who, WAIT_SECONDS, QUEUE)
+    except Busy:
+        stats["busy"] += 1
+        raise
+    if not ok:
+        stats["busy"] += 1
+        raise Busy()
     try:
         return engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
     finally:
-        _slots.release()
+        _fair.release(who)
 
 
 def settings_fingerprint(keys: list[str], versions: dict) -> str:

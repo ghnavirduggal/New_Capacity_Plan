@@ -1,0 +1,5 @@
+{
+  "ft": ["FT", "F/T", "Full Time", "Full-time", "full_time", "Permanent Full Time", "FT 37.5h"],
+  "pt": ["PT", "P/T", "Part Time", "Part-time", "part_time", "Permanent Part Time", "Flexi PT", "PT 30h"],
+  "unknown": ["", "Permanent", "Probation", "Temporary", "Contractor", "0.5", "Full/Part"]
+}
