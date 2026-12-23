@@ -617,7 +617,7 @@ def apply(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"),
             classes = classes if isinstance(classes, list) else []
             before = copy.deepcopy(classes)
             for c in it["classes"]:
-                ref = _next_class_ref(classes, pid)
+                ref = _next_class_ref(db, classes, pid)
                 classes.append(auto_dates({
                     "class_reference": ref, "source_system_id": "ba-optimiser", "emp_type": "full-time",
                     "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent", "grads_needed": c["starters"],

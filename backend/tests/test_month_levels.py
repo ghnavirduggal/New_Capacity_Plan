@@ -44,6 +44,21 @@ def test_month_level_is_averaged_over_the_days_covered():
     assert _upper(both, "FTE Required (#)")["2030-02-01"] == pytest.approx(20)                         # same days: a sum
 
 
+def test_mixed_plan_types_average_the_total_over_the_days_covered_too():
+    """The total requirement of plans that name it differently was still a plain sum (21.76)."""
+    fte = _plan(A0)
+    vol = compute(PlanInputs(plan={**_plan_record(B0), "plan_type": "Volume Based"},
+                             settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "shrinkage_pct": 0.0, "hours_per_fte": 8},
+                             timeseries={"bo_forecast": [{"date": iso(B0 + dt.timedelta(weeks=i)), "volume": 4000, "sut_sec": 360}
+                                                         for i in range(5)]}), grain="month")
+    jan = "2030-01-01"
+    a, b = _upper(fte, "FTE Required (#)")[jan], _upper(vol, "FTE Required @ Forecast Volume")[jan]
+    assert a > 0 and b > 0
+    both = combine_plan_results([fte, vol])
+    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((a * 25 + b * 4) / 25, abs=0.02)
+    assert _upper(both, "FTE Over/Under (#)")[jan] == pytest.approx(-(a * 25 + b * 4) / 25, abs=0.02)   # no supply
+
+
 def test_week_grain_is_still_a_plain_sum():
     a = compute(PlanInputs(plan={**_plan_record(A0)}, settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
                            demand_rows=[{"week": iso(A0 + dt.timedelta(weeks=i)), "productive_fte": 10} for i in range(8)]))

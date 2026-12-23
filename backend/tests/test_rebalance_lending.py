@@ -47,3 +47,24 @@ def test_a_shared_cross_skill_group_lends_across_channels():
     named = {1: "Blended pool", 2: "blended pool"}
     wf = workforce_preview(ROWS, {}, groups=_groups(named=named))
     assert ("Voice London", "BO Manila") in {(m["from"], m["to"]) for m in wf["rebalancing"]}
+
+
+def test_totals_average_over_the_same_periods_as_the_shortfall():
+    """A 10-week plan at 10/10 and a 1-week plan at 10/0: Required / Supply were 20 / 10 (each
+    plan's own weeks) next to a shortfall of 1.0 (all ten weeks)."""
+    def row(pid, week, supply):
+        return {"plan_id": pid, "plan_name": f"P{pid}", "ba": "R", "sba": "S", "ch": "Voice", "site": "",
+                "date": f"w{week}", "required_fte": 10.0, "supply_fte": supply}
+
+    wf = workforce_preview([row(1, i, 10.0) for i in range(10)] + [row(2, 0, 0.0)], {})
+    org = wf["org_hiring"]
+    assert (org["required_fte"], org["supply_fte"], org["estimated_shortfall_fte"]) == (11.0, 10.0, 1.0)
+    assert [b["required_fte"] for b in wf["scope_balance"]] == [10.0, 10.0]   # per team: its own weeks
+
+
+def test_cross_skill_efficiency_of_zero_is_kept():
+    def eff(**policy):
+        return workforce_preview([], policy)["org_hiring"]["cross_skill_efficiency_pct"]
+
+    assert eff(cross_skill_efficiency_pct=0) == 0.0
+    assert [eff(), eff(cross_skill_efficiency_pct=None), eff(cross_skill_efficiency_pct="x")] == [85.0] * 3

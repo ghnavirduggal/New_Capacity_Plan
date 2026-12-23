@@ -193,6 +193,9 @@ users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification
 * **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
   (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
   notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
+  A change that reads one of these lists and writes it back whole locks the plan row first
+  (`planning._lock_plan`, as the optimiser's Apply does) and reads after it, so two people saving at the same
+  moment both keep their change. Lock order: the plan row, then its table rows.
   One exception, read-only and aggregated (migration 015): `app.site_training_load` (SECURITY DEFINER, owner-only
   SELECT policy on `nh_classes` rows) returns trainees and classes in training per site and week over every
   business area of the caller's tenant, for planners only, so the optimiser does not over-book a site's trainers;

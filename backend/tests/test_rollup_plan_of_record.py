@@ -4,6 +4,8 @@ adds into roll-ups or the Ops dashboard (the site trainer load: tests/test_optim
 
 from __future__ import annotations
 
+import pytest
+
 from tests.test_api_db import ALICE, MON, client, new_plan, upper  # noqa: F401
 
 
@@ -93,3 +95,16 @@ def test_history_plan_view_takes_the_place_of_the_new_plan_of_record(client):
     ids = [p["id"] for p in hist["plans"]]
     assert old in ids and new_id not in ids and hist["replaces_plan"]["id"] == new_id
     assert len(ids) == len(_view(client, new_id)["plans"])   # one plan per scope either way
+
+
+@pytest.mark.parametrize("status", ["active", "all", "typo", True])
+def test_rollup_refuses_a_status_that_would_add_alternatives(client, status):
+    """Any status_filter but "current" added the Save-As alternatives into the totals."""
+    r = client.post("/api/planning/rollup", headers=ALICE, json={"business_area": "Retail", "status_filter": status})
+    assert r.status_code == 422 and "status_filter" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("status", ["current", "history", None])
+def test_rollup_accepts_current_and_history(client, status):
+    r = client.post("/api/planning/rollup", headers=ALICE, json={"business_area": "Retail", "status_filter": status})
+    assert r.status_code == 200, r.text
