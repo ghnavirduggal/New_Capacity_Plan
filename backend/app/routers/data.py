@@ -564,7 +564,7 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
         acc = access_for(db)
         db.release()
         visible, hidden = visible_rows(stored, acc, HEADCOUNT_BA_FIELDS)
-    return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
+    return {"status": "ok", "rows": visible[:rows], "total": len(visible), "pii_hidden": hidden}
 
 
 @router.post("/api/forecast/headcount")

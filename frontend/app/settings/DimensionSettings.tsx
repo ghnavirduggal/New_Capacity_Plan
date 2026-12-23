@@ -16,6 +16,8 @@ type Dim = { key: string; label: string; values: string[] };
 export default function DimensionSettings() {
   const { notify } = useToast();
   const [rows, setRows] = useState<Array<Dim & { valuesText: string }>>([]);
+  // Saving replaces the whole list, so it waits for a successful load (null: loading, false: failed; B13-17).
+  const [loaded, setLoaded] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [tags, setTags] = useState<Array<{ scope_key: string; dims: Record<string, string> }>>([]);
   const [tagsOrig, setTagsOrig] = useState<string[]>([]);
@@ -55,8 +57,11 @@ export default function DimensionSettings() {
   };
   useEffect(() => {
     apiGet<{ dimensions?: Dim[] }>("/api/planning/dimensions")
-      .then((r) => setRows((r.dimensions ?? []).filter((d) => d.key !== "segment").map((d) => ({ ...d, valuesText: (d.values ?? []).join(", ") }))))
-      .catch(() => setRows([]));
+      .then((r) => {
+        setRows((r.dimensions ?? []).filter((d) => d.key !== "segment").map((d) => ({ ...d, valuesText: (d.values ?? []).join(", ") })));
+        setLoaded(true);
+      })
+      .catch(() => setLoaded(false));
   }, []);
   const update = (i: number, patch: Partial<Dim & { valuesText: string }>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const save = async () => {
@@ -100,13 +105,15 @@ export default function DimensionSettings() {
                 <td><button type="button" className="btn btn-light" aria-label={`Remove dimension ${r.label || i + 1}`} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>Remove</button></td>
               </tr>
             ))}
-            {!rows.length ? <tr><td colSpan={3} className="forecast-muted">No dimensions yet.</td></tr> : null}
+            {!rows.length ? <tr><td colSpan={3} className="forecast-muted">
+              {loaded ? "No dimensions yet." : loaded === null ? "Loading…" : "Could not load the dimensions. Reload the page before changing them."}
+            </td></tr> : null}
           </tbody>
         </table>
       </div>
       <div className="hub-actions" style={{ marginTop: 10 }}>
-        <button type="button" className="btn btn-light" onClick={() => setRows((rs) => [...rs, { key: "", label: "", values: [], valuesText: "" }])}>Add dimension</button>
-        <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>Save dimensions</button>
+        <button type="button" className="btn btn-light" disabled={!loaded} onClick={() => setRows((rs) => [...rs, { key: "", label: "", values: [], valuesText: "" }])}>Add dimension</button>
+        <button type="button" className="btn btn-primary" disabled={busy || !loaded} onClick={() => void save()}>Save dimensions</button>
       </div>
       </fieldset>
       {rows.some((r) => r.key) ? (

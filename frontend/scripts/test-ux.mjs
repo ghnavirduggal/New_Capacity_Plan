@@ -948,3 +948,80 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   assert.match(src, /onClick=\{\(\) => void handleApplyScenario\(scenario\)\}\s*disabled=\{scenarioBusy \|\| isHistory\}/);
   assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory\}/);
 });
+
+test("B13-28: typing in a field cancels its reset; other edits do not", async () => {
+  const { settingsSaveBody, stillReset } = await import("../lib/settings-payload.ts");
+  const loaded = { shrinkage_pct: 0.3, tl_agent_ratio: 12, nesting_weeks: 2, nesting_productivity_pct: [50, 75] };
+  const typed = { ...loaded, shrinkage_pct: 0.35 };
+  assert.deepEqual(stillReset(["shrinkage_pct"], typed, loaded), []);
+  assert.deepEqual(settingsSaveBody(typed, loaded, stillReset(["shrinkage_pct"], typed, loaded)), { shrinkage_pct: 0.35 });
+  // Reset after an edit, then another field is changed: the reset stays.
+  const reset = ["shrinkage_pct"];
+  assert.equal(stillReset(reset, { ...typed, tl_agent_ratio: 10 }, typed), reset);
+  // A group member reset and not itself edited still goes as null.
+  const weeks = { ...loaded, nesting_weeks: 3 };
+  const left = stillReset(["nesting_productivity_pct"], weeks, loaded);
+  assert.deepEqual(settingsSaveBody(weeks, loaded, left), { nesting_weeks: 3, nesting_productivity_pct: null });
+  const src = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  assert.match(src, /setResetKeys\(\(prev\) => stillReset\(prev, payload, before\)\)/);
+});
+
+test("B13-V2: a scope carries only the fields of its own type", async () => {
+  const { settingsScope } = await import("../lib/settings-payload.ts");
+  const picked = { location: "UK", businessArea: "Retail", subBusinessArea: " Cards ", channel: "Voice", site: "" };
+  const none = { location: null, business_area: null, sub_business_area: null, channel: null, site: null };
+  assert.deepEqual(settingsScope("global", picked), { scope_type: "global", ...none });
+  assert.deepEqual(settingsScope("location", picked), { scope_type: "location", ...none, location: "UK" });
+  assert.deepEqual(settingsScope("hier", picked),
+    { scope_type: "hier", ...none, business_area: "Retail", sub_business_area: "Cards", channel: "Voice" });
+});
+
+test("B13-31: percentages show without floating-point noise", async () => {
+  const { toPctInput } = await import("../lib/settings-payload.ts");
+  assert.deepEqual([0.55, 0.57, 85, 1, "x"].map((v) => toPctInput(v, 60)), [55, 57, 85, 100, 60]);
+});
+
+test("B13-1/B13-2: a cost version shows its agency figures, and never a guessed currency", async () => {
+  const { costSummary } = await import("../lib/money.ts");
+  assert.equal(costSummary({ agency_available: false }, "ba"), "no agency staff");
+  assert.equal(costSummary({ agency_available: true, agency_lead_weeks: 4 }, "ba"), "agency lead 4 wk · uses agency staff");
+  assert.doesNotMatch(costSummary({ annual_cost_per_fte: 300000, agency_cost_per_hour: 20 }, "ba_site"), /£/);
+  assert.match(costSummary({ annual_cost_per_fte: 300000 }, "global"), /£300,000/);
+  assert.match(costSummary({ annual_cost_per_fte: 300000, currency: "INR" }, "site"), /₹3,00,000/);
+  assert.equal(costSummary({}, "global"), "(empty)");
+});
+
+test("B13-19/B13-20: a feed's half-typed credentials and unreadable mapping lines are never ignored", async () => {
+  const { feedCredentials, parseMapping } = await import("../lib/feed-form.ts");
+  const blank = { auth_type: "header", token: "", username: "", password: "", header: "", value: "" };
+  assert.equal(feedCredentials(blank), null);                                       // the saved pair is kept
+  assert.deepEqual(feedCredentials({ ...blank, header: "Authorization" }), { header: "Authorization", value: "" });
+  assert.deepEqual(feedCredentials({ ...blank, value: "s" }), { header: "", value: "s" });
+  assert.deepEqual(feedCredentials({ ...blank, auth_type: "bearer", token: "t" }), { token: "t" });
+  assert.equal(feedCredentials({ ...blank, auth_type: "none", token: "t" }), null);
+  assert.deepEqual(parseMapping("Week Start = week\n\nBad line: x\nA = b=c\n= y"),
+    { mapping: { "Week Start": "week", A: "b=c" }, errors: ["line 3", "line 5"] });
+  const src = readFileSync(join(FRONT, "app/settings/FeedsSettings.tsx"), "utf8");
+  assert.match(src, /header: f\.auth_type === "header" && f\.credentials_set \? "" : EMPTY\.header/);
+  assert.match(src, /await navigator\.clipboard\.writeText\(shownSecret\); notify\("success", "Copied\."\)/);   // B13-18
+});
+
+test("Settings panels drop a late reply and refuse a save before the scope on screen has loaded (B13-3/7/14/17/25/30)", () => {
+  const read = (f) => readFileSync(join(FRONT, "app/settings", f), "utf8");
+  const page = read("settings-client.tsx");
+  const load = page.slice(page.indexOf("const loadSettings = async"), page.indexOf("const loadCriticalTeamOptions = async"));
+  assert.match(load, /const run = \+\+settingsRun\.current;/);
+  assert.equal((load.match(/if \(run !== settingsRun\.current\) return;/g) ?? []).length, 2, "after the reply and in the catch");
+  assert.match(load, /if \(run === settingsRun\.current\) setLoading\(false\);/);
+  const save = page.slice(page.indexOf("const saveSettings = async"), page.indexOf("const scopeNote"));
+  assert.ok(save.indexOf('settingsLoad !== "ready"') >= 0 && save.indexOf('settingsLoad !== "ready"') < save.indexOf("apiPost("));
+  assert.match(save, /await loadSettings\(\);/);                                    // B13-V3: the overlay stays for the reload
+  const up = read("DataUploads.tsx");
+  assert.match(up, /if \(active\) setCurrent\(next\)/);
+  assert.match(up, /item === "holidays" && scopeReady/);                            // B13-8
+  assert.match(up, /const blocked = !scopeReady \|\| readOnly;/);
+  assert.match(read("CostSettings.tsx"), /disabled=\{!canEdit \|\| busy \|\| loading\}/);
+  assert.match(read("DeflectionSettings.tsx"), /if \(active\) setPoints\(r\.points/);
+  assert.match(read("SupplyModelSettings.tsx"), /if \(run !== suggestRun\.current\) return;/);
+  assert.match(read("DimensionSettings.tsx"), /disabled=\{busy \|\| !loaded\}/);
+});

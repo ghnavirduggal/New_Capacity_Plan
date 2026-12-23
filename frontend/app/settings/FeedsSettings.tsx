@@ -4,8 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import ConfirmDialog from "../_components/ConfirmDialog";
 import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
+import LoadingOrRetry from "./LoadingOrRetry";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
+import { feedCredentials, parseMapping } from "../../lib/feed-form";
 import { keyBusinessAreas } from "../../lib/key-scope";
 
 /**
@@ -64,17 +66,10 @@ function toDraft(f: Feed): Draft {
   return { ...EMPTY, id: f.id, name: f.name, url: f.url, format: f.format, kind: f.kind, ba: f.scope.business_area ?? "", sba: f.scope.sub_business_area ?? "",
     channel: f.scope.channel || "Voice", site: f.scope.site ?? "", mode: f.options.mode ?? "replace",
     mappingText: Object.entries(f.mapping || {}).map(([k, v]) => `${k} = ${v}`).join("\n"), auth_type: f.auth_type,
+    // The API does not return the saved header's name: blank, not a default that would replace it (B13-19).
+    header: f.auth_type === "header" && f.credentials_set ? "" : EMPTY.header,
     schedType: f.schedule_cron ? "cron" : "hours", every_hours: String(f.every_hours ?? 24), schedule_cron: f.schedule_cron ?? "0 6 * * 1-5",
     enabled: f.enabled, credentials_set: f.credentials_set, savedUrl: f.url };
-}
-
-function parseMapping(text: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  text.split("\n").forEach((line) => {
-    const [k, ...rest] = line.split("=");
-    if (k?.trim() && rest.join("=").trim()) out[k.trim()] = rest.join("=").trim();
-  });
-  return out;
 }
 
 export default function FeedsSettings() {
@@ -89,10 +84,12 @@ export default function FeedsSettings() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [runs, setRuns] = useState<{ title: string; rows: Run[] } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   // RA-2: a saved feed whose address moves to another server loses its stored secrets.
   const originChanged = Boolean(draft?.id) && originOf(draft?.url) !== originOf(draft?.savedUrl);
 
   const load = useCallback(async () => {
+    setFailed(false);
     try {
       const [c, k, f] = await Promise.all([
         apiGet<Catalogue>("/api/integrations/catalogue"),
@@ -101,6 +98,7 @@ export default function FeedsSettings() {
       ]);
       setCat(c); setKeys(k.keys); setFeeds(f.feeds);
     } catch (e: any) {
+      setFailed(true);
       notify("error", e?.message || "Could not load feeds.");
     }
   }, [notify]);
@@ -109,7 +107,7 @@ export default function FeedsSettings() {
   if (me && !isTenantAdmin) {
     return <p className="forecast-muted settings-readonly-note" role="note">Only a system administrator can manage API keys and data feeds.</p>;
   }
-  if (!cat) return <p className="forecast-muted">Loading…</p>;
+  if (!cat) return <LoadingOrRetry failed={failed} onRetry={() => void load()} />;
   const kindLabel = (k: string) => cat.kinds.find((x) => x.key === k)?.label ?? k;
 
   const createKey = async () => {
@@ -136,22 +134,29 @@ export default function FeedsSettings() {
       catch (e: any) { notify("error", e?.message || "Could not revoke the key."); }
     }
   });
+  const copySecret = async () => {
+    // The key is shown once: "Copied." only when it was (no clipboard on a plain-http address, B13-18).
+    try { await navigator.clipboard.writeText(shownSecret); notify("success", "Copied."); }
+    catch { notify("error", "Could not copy: select the key and copy it."); }
+  };
   const showRuns = async (title: string, q: string) => {
     try { setRuns({ title, rows: (await apiGet<{ runs: Run[] }>(`/api/integrations/runs?${q}`)).runs }); }
     catch (e: any) { notify("error", e?.message || "Could not load the history."); }
   };
   const saveFeed = async () => {
     if (!draft) return;
+    const { mapping, errors } = parseMapping(draft.mappingText);
+    if (errors.length) {
+      notify("error", `Not saved: Column mapping ${errors.slice(0, 3).join(", ")} cannot be read. Write "source column = field".`);
+      return;
+    }
     setBusy(true);
     try {
-      const creds = draft.auth_type === "bearer" ? { token: draft.token } : draft.auth_type === "basic" ? { username: draft.username, password: draft.password }
-        : draft.auth_type === "header" ? { header: draft.header, value: draft.value } : null;
-      const hasNewCreds = creds && Object.values(creds).some((v) => v && v !== draft.header);
       await apiPost("/api/integrations/feeds", {
         id: draft.id, name: draft.name, url: draft.url, format: draft.format, kind: draft.kind,
         scope: { business_area: draft.ba, sub_business_area: draft.sba, channel: draft.channel, site: draft.site },
-        options: { mode: draft.mode }, mapping: parseMapping(draft.mappingText), auth_type: draft.auth_type,
-        credentials: hasNewCreds ? creds : null,
+        options: { mode: draft.mode }, mapping, auth_type: draft.auth_type,
+        credentials: feedCredentials(draft),
         every_hours: draft.schedType === "hours" ? Number(draft.every_hours) : null,
         schedule_cron: draft.schedType === "cron" ? draft.schedule_cron : null, enabled: draft.enabled
       });
@@ -295,7 +300,7 @@ export default function FeedsSettings() {
             <input className="input" readOnly value={shownSecret} aria-label="New API key" onFocus={(e) => e.currentTarget.select()} />
           </div>
           <div className="ws-modal-footer">
-            <button type="button" className="btn btn-light" onClick={() => { void navigator.clipboard?.writeText(shownSecret); notify("success", "Copied."); }}>Copy</button>
+            <button type="button" className="btn btn-light" onClick={() => void copySecret()}>Copy</button>
             <button type="button" className="btn btn-primary" onClick={() => setShownSecret("")}>I have stored it</button>
           </div>
         </Modal>
@@ -397,9 +402,9 @@ export default function FeedsSettings() {
               ) : null}
               {draft.auth_type === "header" ? (
                 <>
-                  <label><span className="label">Header name</span>
+                  <label><span className="label">Header name {draft.credentials_set && !originChanged ? "(saved; type both to replace)" : ""}</span>
                     <input className="input" value={draft.header} onChange={(e) => setDraft({ ...draft, header: e.target.value })} /></label>
-                  <label><span className="label">Header value {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
+                  <label><span className="label">Header value {draft.credentials_set && !originChanged ? "(saved; type both to replace)" : ""}</span>
                     <input className="input" type="password" autoComplete="off" value={draft.value} onChange={(e) => setDraft({ ...draft, value: e.target.value })} /></label>
                 </>
               ) : null}

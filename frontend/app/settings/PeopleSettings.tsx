@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Modal from "../_components/Modal";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
+import LoadingOrRetry from "./LoadingOrRetry";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
 
@@ -32,13 +33,16 @@ export default function PeopleSettings() {
   const [filter, setFilter] = useState("");
   const [confirm, setConfirm] = useState<Person | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
+    setFailed(false);
     try {
       const r = await apiGet<{ users: Person[]; idle_days: number }>("/api/admin/users");
       setPeople(r.users);
       setIdleDays(r.idle_days);
     } catch (e: any) {
+      setFailed(true);
       notify("error", e?.message || "Could not load people.");
     }
   }, [notify]);
@@ -47,7 +51,7 @@ export default function PeopleSettings() {
   if (me && !isTenantAdmin) {
     return <p className="forecast-muted settings-readonly-note" role="note">Only a system administrator can manage people&apos;s access.</p>;
   }
-  if (!people) return <p className="forecast-muted">Loading…</p>;
+  if (!people) return <LoadingOrRetry failed={failed} onRetry={() => void load()} />;
 
   const setActive = async (p: Person, active: boolean) => {
     setBusy(true);
@@ -116,20 +120,9 @@ export default function PeopleSettings() {
       </div>
 
       {confirm ? (
-        <Modal onClose={() => setConfirm(null)} className="ws-modal ws-modal-sm" role="alertdialog" labelledBy="deactivate-title">
-          <div className="ws-modal-header"><h3 id="deactivate-title">Deactivate {confirm.name}?</h3></div>
-          <div className="ws-modal-body">
-            <p>
-              They lose access at once: their roles, notification settings (including a personal Teams webhook) and any messages waiting
-              to be sent are removed, and sign-in is refused until a system administrator reactivates them. Their past changes, plans
-              and audit history are kept.
-            </p>
-          </div>
-          <div className="ws-modal-footer">
-            <button type="button" className="btn btn-light" onClick={() => setConfirm(null)} autoFocus data-autofocus>Cancel</button>
-            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void setActive(confirm, false)}>Deactivate</button>
-          </div>
-        </Modal>
+        <ConfirmDialog title={`Deactivate ${confirm.name}?`}
+          body="They lose access at once: their roles, notification settings (including a personal Teams webhook) and any messages waiting to be sent are removed, and sign-in is refused until a system administrator reactivates them. Their past changes, plans and audit history are kept."
+          confirmLabel="Deactivate" busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => void setActive(confirm, false)} />
       ) : null}
     </div>
   );
