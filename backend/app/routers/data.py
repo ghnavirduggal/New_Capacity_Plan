@@ -698,11 +698,25 @@ def get_new_hires(db: Db = Depends(get_db, scope="function")) -> dict:
     return {"rows": rows}
 
 
+def _class_nesting(db: Db):
+    """Settings nesting weeks for an organisation-wide class without its own: its business
+    area's Settings at its training start (promised on #134)."""
+    resolvers: dict[str, Any] = {}
+
+    def nesting_for(row: dict) -> float | None:
+        ba = str(row.get("business_area") or "").strip()
+        if ba not in resolvers:
+            resolvers[ba] = make_settings_resolver(db, settings_scope_keys("", ba, "", "", "") if ba else ["global"])
+        start = to_date(row.get("training_start"))
+        return class_phase_defaults(resolvers[ba](start))[1] if start else None
+    return nesting_for
+
+
 @router.post("/api/forecast/new-hire")
 def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
-    rows = domain.normalize_new_hire(raw)
+    rows = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db))
     _refuse_empty_replace(db, "new_hire", "global", rows, payload)
     quality = gate.finish(rows) if gate else None
     ds_put(db, "new_hire", "global", rows)
@@ -714,7 +728,7 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
 def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
-    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None)
+    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None, nesting_for=_class_nesting(db))
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)

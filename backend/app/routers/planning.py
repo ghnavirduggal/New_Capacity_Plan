@@ -2093,13 +2093,26 @@ def get_classes(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dic
     return {"rows": rows if isinstance(rows, list) else [], "class_types": CLASS_TYPES, "class_levels": CLASS_LEVELS}
 
 
+def _plan_class_nesting(db: Db, plan: dict):
+    """The plan's Settings nesting weeks at a class's training start, for a class without its
+    own (promised on #134: a blank value was saved as 0 weeks of nesting)."""
+    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    resolve = make_settings_resolver(db, keys)
+
+    def nesting_for(row: dict) -> float | None:
+        start = to_date(row.get("training_start"))
+        return class_phase_defaults(resolve(start))[1] if start else None
+    return nesting_for
+
+
 @router.post("/api/planning/plan/new-hire/classes")
 def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
     from ..domain import normalize_new_hire
 
-    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000))
+    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan))
     before = load_table(db, pid, "nh_classes")
     save_table(db, pid, "nh_classes", rows)
     if (load_table(db, pid, "nh_classes") or []) != (before or []):
@@ -2111,7 +2124,7 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
 @router.post("/api/planning/plan/new-hire/class")
 def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
     data = payload.get("data") or {}
     if not isinstance(data, dict):
         raise HTTPException(422, "data must be an object")
@@ -2121,7 +2134,8 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
 
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
-    row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}])[0]
+    row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}],
+                             nesting_for=_plan_class_nesting(db, plan))[0]
     row["created_by"], row["created_by_id"] = _actor_name(db), db.user_id
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     classes.append(row)

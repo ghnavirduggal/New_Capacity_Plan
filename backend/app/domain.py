@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 from collections import defaultdict
 from itertools import islice
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
@@ -653,6 +653,10 @@ NH_FIELDS = [
 ]
 
 
+def _truthy(v: Any) -> bool:
+    return v is True or str(v).strip().lower() in ("1", "true", "yes")
+
+
 def class_dates(row: dict, nesting_default: float = 0.0):
     """(training start, training end, nesting start, nesting end, production start) of a
     new-hire class: the ONE rule used by the plan engine, the hiring solver's Apply and
@@ -662,7 +666,9 @@ def class_dates(row: dict, nesting_default: float = 0.0):
     its start day (training end = the day before the start). A stored training end equal
     to the start with 0 weeks (the old rule) reads the same way. Without nesting weeks on
     the class, ``nesting_default`` (the Settings value) applies; nesting end is None when
-    there is no nesting."""
+    there is no nesting. A class marked ``nesting_from_settings`` (its nesting and production
+    dates were worked out from Settings, not typed) has them worked out again, so a later
+    change to Settings › Nesting weeks reaches it."""
     tr_s = to_date(row.get("training_start"))
     if tr_s is None:
         return None
@@ -675,13 +681,16 @@ def class_dates(row: dict, nesting_default: float = 0.0):
         tr_e = typed_end or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1))
     ne_s = to_date(row.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
     ne_weeks = ne_w if ne_w is not None else (nesting_default or 0.0)
-    ne_e = to_date(row.get("nesting_end")) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
-    prod_s = to_date(row.get("production_start")) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
+    auto = ne_w is None and _truthy(row.get("nesting_from_settings"))
+    ne_e = (None if auto else to_date(row.get("nesting_end"))) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
+    prod_s = (None if auto else to_date(row.get("production_start"))) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
     return tr_s, tr_e, ne_s, ne_e, prod_s
 
 
-def auto_dates(row: dict) -> dict:
-    cd = class_dates(row)
+def auto_dates(row: dict, nesting_default: float | None = None) -> dict:
+    """The class's dates filled in. A class with no nesting weeks of its own takes
+    ``nesting_default`` (the Settings value for its scope; promised on #134)."""
+    cd = class_dates(row, nesting_default or 0.0)
     if not cd:
         return row
     tr_s, tr_e, ne_s, ne_e, prod = cd
@@ -695,7 +704,11 @@ def auto_dates(row: dict) -> dict:
     return row
 
 
-def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[dict]:
+def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
+                       nesting_for: Callable[[dict], float | None] | None = None) -> list[dict]:
+    """Uploaded or typed classes, cleaned. ``nesting_for(row)`` gives the Settings nesting
+    weeks for a class that names none (its business area or plan, at its training start): a
+    blank nesting value is kept blank, never read as 0, so the class follows Settings."""
     out = []
     for i, row in enumerate(rows):
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
@@ -709,6 +722,9 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
             rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{i + 1:03d}"
         for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
             raw = rec[k]
+            if k == "nesting_weeks" and str(raw).strip() == "":
+                rec[k] = ""                   # blank (spaces too): Settings decides, not 0
+                continue
             v = 0.0 if str(raw).strip() == "" else to_float(raw)
             if v is None or v < 0:
                 raise HTTPException(422, f"{k.replace('_', ' ').capitalize()} must be a number of 0 or more "
@@ -719,7 +735,14 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None) -> list[
             rec[k] = d.isoformat() if d else ""
         rec["status"] = str(rec["status"] or "tentative").lower()
         rec["emp_type"] = str(rec["emp_type"] or "full-time").lower()
-        out.append(auto_dates(rec))
+        nest_default = None
+        if nesting_for and rec["nesting_weeks"] == "":
+            nest_default = nesting_for(rec)
+            # Dates worked out from Settings (none typed, or saved before with the marker) are
+            # worked out again whenever the class is read, so a Settings change reaches them.
+            if _truthy(row.get("nesting_from_settings")) or not (rec["nesting_end"] or rec["production_start"]):
+                rec["nesting_from_settings"] = True
+        out.append(auto_dates(rec, nest_default))
     return out
 
 
