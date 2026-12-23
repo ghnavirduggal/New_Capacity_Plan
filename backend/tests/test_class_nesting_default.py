@@ -30,3 +30,30 @@ def test_uploaded_class_reads_its_business_areas_settings(client):  # noqa: F811
     assert r.status_code == 200, r.text
     got = next(x for x in client.get("/api/forecast/new-hire", headers=DAVE).json()["rows"] if x["class_reference"] == "NB-1")
     assert got["production_start"] == (START + dt.timedelta(weeks=6)).isoformat()
+
+
+def test_spaces_count_as_blank():
+    (a,) = normalize_new_hire([{"class_reference": "S", "training_start": START.isoformat(), "training_weeks": 4,
+                                "nesting_weeks": "  "}], nesting_for=lambda r: 3)
+    assert a["nesting_weeks"] == "" and a["production_start"] == (START + dt.timedelta(weeks=7)).isoformat()
+
+
+def test_a_later_settings_change_reaches_a_saved_class():
+    from app.domain import class_dates
+
+    (saved,) = normalize_new_hire([{"class_reference": "L", "training_start": START.isoformat(), "training_weeks": 4}],
+                                  nesting_for=lambda r: 3)
+    assert saved["nesting_from_settings"] is True
+    # Settings now says 1 week: the engine (which passes the current value) follows it ...
+    assert class_dates(saved, 1.0)[4] == START + dt.timedelta(weeks=5)
+    # ... and so does a re-save of the stored row, which keeps the marker.
+    (again,) = normalize_new_hire([saved], nesting_for=lambda r: 1)
+    assert again["nesting_from_settings"] is True
+    assert again["production_start"] == (START + dt.timedelta(weeks=5)).isoformat()
+
+
+def test_typed_dates_are_kept():
+    typed = (START + dt.timedelta(weeks=9)).isoformat()
+    (row,) = normalize_new_hire([{"class_reference": "T", "training_start": START.isoformat(), "training_weeks": 4,
+                                  "production_start": typed}], nesting_for=lambda r: 3)
+    assert "nesting_from_settings" not in row and row["production_start"] == typed
