@@ -43,3 +43,8 @@ finding (the IDs are in brackets).
 
 `backend/tests/test_specs.py` checks that every spec has the required sections and a valid
 status.
+
+The pull-request template lists the four "needs a spec" cases as a checklist, and the
+`spec-check` workflow fails a pull request whose description has no Spec section that links a
+spec or says why none is needed (review RE12-4a). 0002 and 0003 were written after the fact for
+#131 and #122, the two features whose missing specs led to round-12 follow-ups.

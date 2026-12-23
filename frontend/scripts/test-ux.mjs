@@ -796,3 +796,17 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /if \(!isTenantAdmin\) return;/);
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
+
+test("RE12-1: every TypeScript file is type-checked and every test script runs", () => {
+  const ts = JSON.parse(readFileSync(join(FRONT, "tsconfig.json"), "utf8"));
+  assert.ok(ts.include.includes("proxy.ts"), "proxy.ts (the middleware that sets the CSP and gates /api) is type-checked");
+  const pkg = JSON.parse(readFileSync(join(FRONT, "package.json"), "utf8"));
+  const run = pkg.scripts.test;
+  const runner = readFileSync(join(FRONT, "scripts/run-tz-tests.mjs"), "utf8");
+  // Browser checks run by their own CI job are not unit tests.
+  const browser = new Set(["a11y.mjs", "chart-hover.mjs", "run-tz-tests.mjs"]);
+  for (const f of readdirSync(join(FRONT, "scripts")).filter((f) => f.endsWith(".mjs") && !browser.has(f))) {
+    assert.ok(run.includes(`scripts/${f}`) || runner.includes(f), `${f} is not run by npm test`);
+  }
+  assert.match(runner, /Asia\/Kolkata/);                 // a zone east of UTC
+});

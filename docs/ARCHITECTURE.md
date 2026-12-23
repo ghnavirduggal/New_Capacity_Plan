@@ -54,7 +54,7 @@ flowchart LR
 | Auth (browser) | `oidc-client-ts`, Authorization Code + PKCE, tokens in memory |
 | API | Python 3.13, FastAPI, Pydantic, PyJWT, psycopg 3 (pooled) |
 | Calculation engine | Pure Python (`backend/app/calc/engine.py`), unit-tested; the business-area cost optimiser solves a mixed-integer programme with HiGHS (`scipy.optimize.milp`, offline, hash-locked) |
-| Database | PostgreSQL 15+ with forced Row-Level Security |
+| Database | PostgreSQL 16 with forced Row-Level Security |
 
 The browser only talks to the Next.js origin; `/api/*` is forwarded by a server-side proxy route (which reads `BACKEND_URL` at runtime) to the API on
 the private network, so no CORS is needed and the API is never exposed directly.
@@ -471,7 +471,7 @@ shifts net out; hierarchy roll-up series `fte_saved_by_deflection`), exports, th
 is already net). The personal what-if key `deflection_delta` (−100…100 percentage points) moves every initiative's target and
 can be saved in scenarios.
 
-### 6.4 Baselines, drift, change history and the PDF pack
+### 6.6 Baselines, drift, change history and the PDF pack
 
 **Baselines** (`app.plan_baselines`, migration 008) freeze a plan of record (never a personal
 what-if): `outputs` (upper and lower grids at week and month), `inputs` (the calculation input
@@ -512,7 +512,7 @@ Rows mentioning the personal what-if are never shown.
 server from the same RLS-scoped data; all data text is XML-escaped before ReportLab markup; no
 employee personal details (ids, roster names, contact details); colleague names of the owner, approver
 and note authors are shown, never an e-mail address; exporting writes an activity line but is not an edit.
-### 6.4 Feeds, data quality and notifications (migration 010)
+### 6.7 Feeds, data quality and notifications (migration 010)
 
 ```mermaid
 flowchart LR
@@ -605,7 +605,9 @@ API (`backend`):
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
 `SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
-`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL` only.
+`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL`, and the feed and
+notification settings above for the features it runs (it decrypts feed credentials and sends messages). In a pilot
+(`docker-compose.pilot.yml`) both services get these, with `APP_BASE_URL` set to `https://$CAP_HOST`.
 
 Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.

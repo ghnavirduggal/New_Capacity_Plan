@@ -35,3 +35,16 @@ def test_spec_has_sections_and_status(path):
 def test_spec_numbers_are_unique():
     nums = [p.name[:4] for p in _specs()]
     assert len(nums) == len(set(nums))
+
+
+def test_pr_template_and_spec_check_name_the_spec_cases():
+    """RE12-4a (decision): a checklist of the cases that need a spec, and a light CI check that a
+    PR says which spec it follows or why none is needed."""
+    root = Path(__file__).resolve().parents[2]
+    tpl = (root / ".github" / "pull_request_template.md").read_text()
+    for case in ("A page, endpoint, upload or export", "A calculation", "A setting, alert or permission",
+                 "combines numbers across plans or scopes"):
+        assert case in tpl, case
+    wf = (root / ".github" / "workflows" / "spec-check.yml").read_text()
+    assert "github.event.pull_request.body" in wf and "BODY:" in wf      # passed as data, never interpolated in the script
+    assert "docs/specs/" in wf and "dependabot[bot]" in wf
