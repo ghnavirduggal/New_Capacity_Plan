@@ -33,7 +33,7 @@ samples/    Example files
 ## Run locally
 
 Requires Python 3.12+, Node 24 LTS (the web image and CI use it; 22.6+ still runs the web unit tests,
-which use `--experimental-strip-types`) and PostgreSQL 15+. Sign-in is disabled **for local development
+which use `--experimental-strip-types`) and PostgreSQL 16. Sign-in is disabled **for local development
 only**: the API refuses to start that way unless `APP_ENV=development`.
 
 **1. Database** (one-off, with an admin connection):

@@ -260,3 +260,34 @@ def test_dev_roles_run_the_dev_identity_as_another_role(monkeypatch):
          OIDC_AUDIENCE="api", TENANT_KEY="t", DEV_ROLES="capacity.admin")
     with pytest.raises(RuntimeError, match="DEV_ROLES"):
         load_settings()
+
+
+def _pilot_services():
+    text = (ROOT / "docker-compose.pilot.yml").read_text()
+    return yaml.safe_load(text.replace("!override", "").replace("!reset", ""))["services"]
+
+
+def test_pilot_links_use_cap_host():
+    """RE12-2 (decision): links in e-mails and Teams cards were relative in a pilot, because no
+    compose service passed APP_BASE_URL; the pilot derives it from CAP_HOST."""
+    pilot = _pilot_services()
+    for svc in ("api", "worker"):
+        assert pilot[svc]["environment"]["APP_BASE_URL"].startswith("https://${CAP_HOST"), svc
+
+
+def test_pilot_passes_every_feed_and_notification_variable():
+    """RE12-2: .env only fills in ${...}; a variable the feature settings read must be named in
+    the api and worker service blocks, or setting it in .env does nothing."""
+    import ast
+    src = (ROOT / "backend" / "app" / "config.py").read_text()
+    fn = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.FunctionDef) and n.name == "integration_settings")
+    names = {c.args[0].value for c in ast.walk(fn) if isinstance(c, ast.Call) and getattr(c.func, "attr", "") == "get"
+             and c.args and isinstance(c.args[0], ast.Constant) and isinstance(c.args[0].value, str)}
+    names |= {"TEAMS_ALLOWED_HOSTS"}
+    # Tuning knobs with safe defaults may stay unset in a pilot.
+    optional = {"FEEDS_MAX_BYTES", "FEEDS_TIMEOUT_SECONDS", "FEEDS_TOTAL_SECONDS", "FEEDS_WORKERS", "NOTIFY_ALERTS_EVERY_MINUTES", "NOTIFY_MAX_IDLE_DAYS", "WORKER_POLL_SECONDS",
+                "SMTP_TIMEOUT"}
+    pilot = _pilot_services()
+    for svc in ("api", "worker"):
+        missing = sorted(n for n in names - optional if n not in pilot[svc]["environment"])
+        assert not missing, (svc, missing)

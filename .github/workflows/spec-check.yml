@@ -1,0 +1,28 @@
+# The PR names its spec, or says why none is needed (review RE12-4a, decision 19). Light: it
+# reads the PR description only, and is not a required check.
+name: spec-check
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  spec:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: The description has a Spec section that links a spec or says why none is needed
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          body = re.sub(r"<!--.*?-->", "", os.environ.get("BODY") or "", flags=re.S)
+          m = re.search(r"^##\s*Spec\s*$(.*?)(?=^##\s|\Z)", body, re.M | re.S)
+          text = re.sub(r"^\s*- \[[ xX]\].*$", "", m.group(1), flags=re.M).strip() if m else ""
+          if not m or len(text) < 10:
+              sys.exit("The PR description needs a '## Spec' section: link docs/specs/NNNN-....md, or say why no spec is needed.")
+          if "docs/specs/" not in text and not re.search(r"\bno (feature )?spec\b|\bnot needed\b|\bspec not needed\b", text, re.I):
+              sys.exit("The Spec section neither links docs/specs/... nor says why no spec is needed ('No spec: ...').")
+          print("Spec section:", text[:200])
+          PY
