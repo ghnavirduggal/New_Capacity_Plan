@@ -257,7 +257,8 @@ def send_teams(settings, url: str, subject: str, body: str, link: str) -> None:
     try:
         status, _ = http_request(url, settings, method="POST", headers={"Content-Type": "application/json"},
                                  body=json.dumps(teams_payload(subject, body, link)).encode(),
-                                 allowed_hosts=settings.teams_allowed_hosts, max_bytes=64 * 1024)
+                                 allowed_hosts=settings.teams_allowed_hosts, max_bytes=64 * 1024,
+                                 total_seconds=min(20.0, getattr(settings, "feeds_total_seconds", 20.0)))
     except FetchError as exc:
         raise DeliveryError(f"Teams: {exc}") from None
     if status >= 300:

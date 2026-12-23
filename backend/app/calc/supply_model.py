@@ -24,6 +24,15 @@ from typing import Any, Callable
 
 from .util import monday, to_date, to_float
 
+
+def class_phase_defaults(settings: dict) -> tuple[int, int]:
+    """Training and nesting weeks a class gets when the planner gives none: 4 training weeks
+    and Settings › Nesting (OJT) weeks, 0 included (review RB12-8: a saved 0 was read as
+    "not set" and became 2). Shared by the hiring solver, close-the-gap, the optimiser and the
+    tenure suggestion, so they agree with the engine's class dates."""
+    nw = to_float(settings.get("nesting_weeks"), 0.0)
+    return 4, int(min(max(nw if nw is not None else 0.0, 0.0), 52.0))
+
 WEEKS_PER_MONTH = 52.0 / 12.0  # 3 months = 13 weeks, 6 = 26, 12 = 52
 
 DEFAULT_TENURE_BANDS = [

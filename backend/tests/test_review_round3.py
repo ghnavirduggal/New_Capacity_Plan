@@ -23,6 +23,7 @@ from app.main import create_app
 from tests.fakes import FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, MON, new_plan
+from tests.feed_helpers import run_now
 
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
 
@@ -215,14 +216,14 @@ def test_feed_secrets_do_not_follow_a_host_change(env, monkeypatch):
     # (c) same origin (host case and default port ignored), new path, placeholders -> kept
     r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://WFM.example.com:443/v2/export.csv?sv=…&sig=…"})
     assert r.status_code == 200, r.text
-    assert c.post("/api/integrations/feeds/run", headers=DAVE, json={"id": fid}).status_code == 200
+    run_now(c, DAVE, fid)
     assert captured and sig in captured[-1][0] and token in captured[-1][1]
     # (d) host change with everything re-entered -> only the new values are sent
     captured.clear()
     r = c.post("/api/integrations/feeds", headers=DAVE, json={**redacted, "url": "https://wfm2.example.com/x.csv?sv=1&sig=NEW",
                                                                "credentials": {"token": "NEWTOKEN"}})
     assert r.status_code == 200, r.text
-    assert c.post("/api/integrations/feeds/run", headers=DAVE, json={"id": fid}).status_code == 200
+    run_now(c, DAVE, fid)
     sent = " ".join(u + h for u, h in captured)
     assert "wfm2.example.com" in sent and "NEWTOKEN" in sent and sig not in sent and token not in sent
 

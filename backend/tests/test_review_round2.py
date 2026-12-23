@@ -25,6 +25,7 @@ from app.worker import run_once
 from tests.fakes import FakeHTTP, FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, as_
+from tests.feed_helpers import run_now
 
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
 SAS = os.urandom(12).hex()                               # stands in for a pre-signed URL signature
@@ -96,7 +97,7 @@ def test_dq_results_hide_employee_ids_and_follow_business_areas(env):
             {"brid": "E1001", "first_name": "Alice", "business area": "Mortgages", "manager": "Bob"}]
     alert_prefs(env, MORT_VIEWER)
     r = env.c.post("/api/forecast/headcount", headers=TADMIN, json={"rows": rows})
-    assert r.status_code == 422 and "row 3 repeats row 1" in r.text
+    assert r.status_code == 422 and "row 4 repeats row 2" in r.text
     assert "e1001" not in r.text.lower()                      # not even to the uploader's 422
     stored = su(env, "SELECT issues, business_areas FROM app.dq_results WHERE kind = 'headcount'")
     assert stored[0]["business_areas"] == ["Mortgages"] and "e1001" not in json.dumps(stored[0]["issues"]).lower()
@@ -167,13 +168,13 @@ def test_feed_query_string_is_encrypted_and_survives_edits(env):
     # The admin edits another parameter of the redacted URL: the token is kept.
     r2 = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**_feed(f["url"].replace("x=…", "x=2")), "id": f["id"]})
     assert r2.status_code == 200, r2.text
-    run = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).json()
+    run = run_now(env.c, TADMIN, f["id"])
     assert run["status"] == "ok", run
     assert env.web.requests[-1]["path"] == f"/export.csv?sig={SAS}&x=2"
     # Saving without touching the URL keeps it too.
     r3 = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**_feed(r2.json()["feed"]["url"]), "id": f["id"]})
     assert r3.status_code == 200
-    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).json()["status"] == "ok"
+    assert run_now(env.c, TADMIN, f["id"])["status"] == "ok"
     # A placeholder with nothing stored behind it is refused (new feed, or a new parameter name).
     assert env.c.post("/api/integrations/feeds", headers=TADMIN, json=_feed(f"{env.web.base}/a.csv?sig=…")).status_code == 422
     bad = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**_feed(f["url"] + "&token=…"), "id": f["id"]})
