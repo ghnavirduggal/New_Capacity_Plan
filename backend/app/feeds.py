@@ -1,6 +1,7 @@
 """Pull feeds and push loads: identities, safe HTTPS fetching and the run lifecycle.
 
-A feed run (scheduled by the worker, or "Run now" by a tenant admin):
+A feed run (scheduled, or "Run now" by a tenant admin; both run in the worker, never in an
+API request, review RA12-2):
 
     1. as the feed identity: read its configuration, open a run record
     2. fetch the file over HTTPS (credentials decrypted in memory only)
@@ -21,6 +22,8 @@ import json
 import logging
 import socket
 import ssl
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -161,24 +164,61 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         raise FetchError(f"The server redirected (HTTP {code}); use the final URL instead.")
 
 
+def _total_seconds(settings, total: float | None) -> float:
+    return float(total if total is not None else getattr(settings, "feeds_total_seconds", 120.0))
+
+
+def _too_slow(total: float) -> FetchError:
+    return FetchError(f"The server was too slow: no complete answer within {total:g} seconds.")
+
+
+def _read_all(resp, limit: int, deadline: float, total: float) -> bytes:
+    """Read a response body chunk by chunk, stopping at the size limit or the deadline (a
+    server that sends one byte at a time used to hold a fetch for ever, RA12-2)."""
+    parts: list[bytes] = []
+    size = 0
+    while True:
+        if time.monotonic() >= deadline:
+            raise _too_slow(total)
+        chunk = resp.read1(64 * 1024)
+        if not chunk:
+            if time.monotonic() >= deadline:      # the watchdog cut the connection
+                raise _too_slow(total)
+            if getattr(resp, "length", None):      # fewer bytes than Content-Length announced
+                raise FetchError("The server closed the connection before sending the whole file.")
+            return b"".join(parts)
+        parts.append(chunk)
+        size += len(chunk)
+        if size > limit:
+            return b"".join(parts)
+
+
 def http_request(url: str, settings, *, method: str = "GET", headers: dict | None = None, body: bytes | None = None,
-                 allowed_hosts: list[str] | None = None, max_bytes: int | None = None) -> tuple[int, bytes]:
+                 allowed_hosts: list[str] | None = None, max_bytes: int | None = None,
+                 total_seconds: float | None = None) -> tuple[int, bytes]:
+    """Every outbound call (feed pulls, Teams webhooks). ``total_seconds`` bounds the whole
+    call, connecting and reading included (default FEEDS_TOTAL_SECONDS); each single read
+    still waits at most FEEDS_TIMEOUT_SECONDS."""
     u, ips = resolve_checked(url, settings, allowed_hosts)
     limit = max_bytes or settings.feeds_max_bytes
+    total = _total_seconds(settings, total_seconds)
+    deadline = time.monotonic() + total
     hdrs = {"User-Agent": "cap-connect-feeds/1", **(headers or {})}
     try:
         if _proxy_for(u):
             opener = urllib.request.build_opener(_NoRedirect)
             req = urllib.request.Request(url, data=body, method=method, headers=hdrs)
-            with opener.open(req, timeout=settings.feeds_timeout) as resp:  # nosec B310 - scheme and host checked above
-                data, status = resp.read(limit + 1), resp.status
+            with opener.open(req, timeout=min(settings.feeds_timeout, total)) as resp:  # nosec B310 - scheme and host checked above
+                data, status = _read_all(resp, limit, deadline, total), resp.status
         else:
-            status, data = _pinned(u, ips, settings.feeds_timeout, method, hdrs, body, limit)
+            status, data = _pinned(u, ips, settings.feeds_timeout, method, hdrs, body, limit, deadline, total)
     except urllib.error.HTTPError as exc:
         raise FetchError(f"The server answered HTTP {exc.code}.") from None
     except FetchError:
         raise
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+        if time.monotonic() >= deadline:
+            raise _too_slow(total) from None
         reason = getattr(exc, "reason", exc)
         raise FetchError(f"Could not connect: {type(reason).__name__}.") from None
     if len(data) > limit:
@@ -186,13 +226,30 @@ def http_request(url: str, settings, *, method: str = "GET", headers: dict | Non
     return status, data
 
 
+def _abort(conn: http.client.HTTPConnection) -> None:
+    """Deadline reached: cut the connection, so a read waiting on it ends at once (also while
+    the server is still sending its headers)."""
+    sock = conn.sock
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
 def _pinned(u: urllib.parse.SplitResult, ips: list[str], timeout: float, method: str, headers: dict, body: bytes | None,
-            limit: int) -> tuple[int, bytes]:
+            limit: int, deadline: float, total: float) -> tuple[int, bytes]:
     cls = _PinnedHTTPSConnection if u.scheme == "https" else _PinnedHTTPConnection
     path = urllib.parse.urlunsplit(("", "", u.path or "/", u.query, ""))
     last: Exception | None = None
     for ip in ips[:4]:
-        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), ip, timeout=timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _too_slow(total)
+        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), ip, timeout=min(timeout, remaining))
+        watchdog = threading.Timer(remaining, _abort, (conn,))
+        watchdog.daemon = True
+        watchdog.start()
         try:
             conn.request(method, path, body=body, headers=headers)
             resp = conn.getresponse()
@@ -200,10 +257,13 @@ def _pinned(u: urllib.parse.SplitResult, ips: list[str], timeout: float, method:
                 raise FetchError(f"The server redirected (HTTP {resp.status}); use the final URL instead.")
             if resp.status >= 400:
                 raise FetchError(f"The server answered HTTP {resp.status}.")
-            return resp.status, resp.read(limit + 1)
-        except (ConnectionError, TimeoutError, socket.timeout) as exc:
+            return resp.status, _read_all(resp, limit, deadline, total)
+        except (ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException, OSError) as exc:
+            if time.monotonic() >= deadline:
+                raise _too_slow(total) from None
             last = exc  # try the next validated address
         finally:
+            watchdog.cancel()
             conn.close()
     raise last or OSError("no address")
 
@@ -320,21 +380,43 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
                     notify_feed_failure(db, feed["name"], status, (errs[0]["message"] if errs else status), run_id, settings.app_base_url)
             except Exception as exc:  # noqa: BLE001 - notifications never break the run record
                 log.warning("feed failure notification not queued: %s", type(exc).__name__)
-    return {"run_id": run_id, "status": status, "rows_in": summary.get("rows_in", len(rows)),
+    return {"feed_id": feed_id, "run_id": run_id, "status": status, "rows_in": summary.get("rows_in", len(rows)),
             "rows_loaded": summary.get("rows_loaded", 0), "errors": errs, "warnings": warns}
 
 
-def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:
+def claim_feeds(pool, limit: int = 10) -> list[dict]:
+    """Feeds to run now: due on their schedule or asked for with "Run now". At most one per
+    tenant, oldest first across tenants, and none for a tenant with a pull still running
+    (app.worker_claim_feeds, migration 022), so one tenant's feeds cannot hold up another's."""
     with pool.connection() as conn:
-        due = conn.execute("SELECT * FROM app.worker_claim_feeds(%s, %s)", (limit, 3600)).fetchall()
+        return conn.execute("SELECT * FROM app.worker_claim_feeds(%s, %s)", (limit, 3600)).fetchall()
+
+
+def run_claimed(pool, settings, f: dict) -> dict | None:
+    try:
+        return run_feed(pool, settings, f["feed_id"], f["tenant_key"], f["name"], f["kind"],
+                        f["scope"] if isinstance(f["scope"], dict) else {}, f.get("trigger") or "schedule")
+    except Exception as exc:  # noqa: BLE001 - one bad feed must not stop the others
+        log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
+        return None
+
+
+def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:
+    """Run every feed claimed now, one after another (tests, ``worker --once``). The worker's
+    loop runs them on their own threads instead (worker.FeedRunner)."""
     out = []
-    for f in due:
-        try:
-            out.append(run_feed(pool, settings, f["feed_id"], f["tenant_key"], f["name"], f["kind"],
-                                f["scope"] if isinstance(f["scope"], dict) else {}, "schedule"))
-        except Exception as exc:  # noqa: BLE001
-            log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
+    for f in claim_feeds(pool, limit):
+        res = run_claimed(pool, settings, f)
+        if res is not None:
+            out.append(res)
     return out
+
+
+def request_run(db: Db, feed_id: int) -> bool:
+    """"Run now": ask the worker to run the feed at its next pass (RA12-2: the fetch used to run
+    inside the API request, so a slow server held a request thread and a database connection
+    until a restart)."""
+    return bool(db.run("UPDATE app.data_feeds SET run_requested_at = now() WHERE id = %s", (feed_id,)))
 
 
 def push(pool, principal: Principal, key_id: str, kind: str, scope: dict, rows: list[dict], options: dict) -> dict:

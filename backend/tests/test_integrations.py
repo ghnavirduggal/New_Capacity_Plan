@@ -7,6 +7,8 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import threading
+import time
 import os
 from types import SimpleNamespace
 
@@ -23,6 +25,7 @@ from app.worker import run_once
 from tests.fakes import FakeHTTP, FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, as_
+from tests.feed_helpers import run_now
 
 FEED_TOKEN = os.urandom(8).hex()
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
@@ -211,15 +214,14 @@ def test_pull_feed_run_now_with_encrypted_credentials(env):
     stored = su(env, "SELECT credentials_enc FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["credentials_enc"]
     assert stored.startswith("v1:") and FEED_TOKEN not in stored
     assert FEED_TOKEN not in str(su(env, "SELECT new_data FROM app.audit_log WHERE table_name = 'data_feeds'"))
-    run = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
-    assert run.status_code == 200, run.text
-    assert run.json()["status"] == "ok" and run.json()["rows_loaded"] == 4
+    run = run_now(env.c, TADMIN, f["id"])
+    assert run["status"] == "ok" and run["rows_loaded"] == 4
     assert env.web.requests[-1]["headers"]["Authorization"] == f"Bearer {FEED_TOKEN}"
     rows = env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Pulled", "channel": "Voice"}).json()["rows"]
     assert [x["total_fte"] for x in rows] == [20, 21, 22, 23]
     # Saving again without credentials keeps them; the redacted URL keeps the real one.
     again = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**feed_body(f["url"]), "id": f["id"], "credentials": None})
-    assert again.status_code == 200 and env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).json()["status"] == "ok"
+    assert again.status_code == 200 and run_now(env.c, TADMIN, f["id"])["status"] == "ok"
     hist = env.c.get("/api/integrations/runs", headers=TADMIN, params={"feed_id": f["id"]}).json()["runs"]
     assert [h["trigger"] for h in hist] == ["manual", "manual"]
     assert env.c.post("/api/integrations/feeds/run", headers=RETAIL_ADMIN, json={"id": f["id"]}).status_code == 403
@@ -541,3 +543,70 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         assert len(d) == 1 and d[0]["id"] not in {r["id"] for r in held}, (held, d)
         first.rollback()
         second.rollback()
+
+
+# ---------------------------------------------------------------------------- RA12-2: feeds run in the worker, fairly
+def test_run_now_queues_and_never_fetches_in_the_request(env, monkeypatch):
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/q.csv", name="Queued")).json()["feed"]
+
+    def boom(*_a, **_k):
+        raise AssertionError("fetched inside the API request")
+
+    monkeypatch.setattr(feeds, "http_request", boom)
+    r = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
+    assert r.status_code == 200 and r.json()["status"] == "queued" and "run history" in r.json()["message"]
+    assert su(env, "SELECT run_requested_at IS NOT NULL AS asked FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["asked"]
+    assert env.c.post("/api/integrations/feeds/run", headers=RETAIL_ADMIN, json={"id": f["id"]}).status_code == 403
+    assert env.c.post("/api/integrations/feeds/run", headers=OTHER_TENANT, json={"id": f["id"]}).status_code == 404
+    # The worker picks it up as a manual run, although the feed is disabled.
+    claimed = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+    assert [x["trigger"] for x in claimed] == ["manual"]
+    assert su(env, "SELECT run_requested_at FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["run_requested_at"] is None
+
+
+def test_claim_gives_one_feed_per_tenant_and_waits_for_a_running_pull(env):
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    mine = [env.c.post("/api/integrations/feeds", headers=TADMIN,
+                       json=feed_body(env.web.base + f"/a{i}.csv", name=f"A{i}", enabled=True)).json()["feed"]["id"]
+            for i in range(3)]
+    theirs = env.c.post("/api/integrations/feeds", headers=OTHER_TENANT,
+                        json=feed_body(env.web.base + "/b.csv", name="B", enabled=True))
+    assert theirs.status_code == 200, theirs.text
+    su(env, "UPDATE app.data_feeds SET next_run_at = now() - interval '1 minute' WHERE id = ANY(%s)",
+       (mine + [theirs.json()["feed"]["id"]],))
+    first = feeds.claim_feeds(env.pool, 10)
+    assert sorted(x["tenant_key"] for x in first) == ["org-a", "org-b"]       # not three of org-a's first
+    a = next(x["feed_id"] for x in first if x["tenant_key"] == "org-a")
+    # org-a's pull is running (claimed, lease active): its other due feeds wait.
+    su(env, "UPDATE app.data_feeds SET last_status = 'running' WHERE id = %s", (a,))
+    assert feeds.claim_feeds(env.pool, 10) == []
+    su(env, "UPDATE app.data_feeds SET last_status = 'ok' WHERE id = %s", (a,))
+    nxt = feeds.claim_feeds(env.pool, 10)
+    assert [x["tenant_key"] for x in nxt] == ["org-a"] and nxt[0]["feed_id"] in mine and nxt[0]["feed_id"] != a
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, last_status = NULL WHERE id = ANY(%s)", (mine,))
+
+
+def test_worker_delivery_does_not_wait_for_a_slow_feed(env, monkeypatch):
+    from app.worker import FeedRunner
+
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/slow.csv", name="Slow")).json()["feed"]
+    release = threading.Event()
+
+    def slow(*_a, **_k):
+        release.wait(10)
+        raise feeds.FetchError("stop")
+
+    monkeypatch.setattr(feeds, "http_request", slow)
+    delivered = []
+    monkeypatch.setattr(notify, "deliver_pending", lambda *_a, **_k: delivered.append(1) or {"sent": 0})
+    runner = FeedRunner(env.pool, env.settings)
+    try:
+        assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+        t0 = time.monotonic()
+        res = run_once(env.pool, env.settings, alerts=False, runner=runner)
+        assert res["feeds"] == 1 and delivered == [1] and time.monotonic() - t0 < 5
+    finally:
+        release.set()
+        runner.wait()
+        runner.close()
