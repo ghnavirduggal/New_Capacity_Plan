@@ -423,15 +423,6 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     if out_of_range:
         issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}"
                              " (Settings › Data quality › Reject dates more than N years ahead / back).", out_of_range))
-    if spec.personal and spec.ba_fields:
-        # A row naming no business area could be anyone's: only tenant admins see its personal
-        # details, and no plan uses it (RA11-4 decision).
-        untagged = [f"row {n}" for n, r in enumerate(rows, start=2)
-                    if str(_col(r, spec.ba_fields)[1] or "").strip().lower() in ("", "all", "*")]
-        if untagged:
-            issues.append(_issue("business_area", "warning",
-                                 f"{len(untagged)} row(s) name no business area ({untagged[0]}): only tenant admins "
-                                 "see their personal details, and no plan uses them.", untagged[:50]))
     return issues
 
 
@@ -605,6 +596,23 @@ def source_of(db: Db) -> str:
     return getattr(db, "source", "upload") or "upload"
 
 
+def business_area_issues(spec: Spec, scope_key: str, rows: list[dict]) -> list[dict]:
+    """Every row of an organisation-wide file names its business area (decision after round 11:
+    a blank, "All" or "*" business area is refused, with the rows listed). A file uploaded for
+    one business area takes it from the upload, so its rows need not repeat it."""
+    if not spec.ba_fields or (scope_key not in ("global", "") and not scope_key.startswith("location|")):
+        return []
+    missing = [f"row {n}" for n, r in enumerate(rows, start=2)
+               if isinstance(r, dict) and any(not _blank(v) for v in r.values())
+               and str(_col(r, spec.ba_fields)[1] or "").strip().lower() in ("", "all", "*")]
+    if not missing:
+        return []
+    shown = ", ".join(missing[:5]) + (f" and {len(missing) - 5} more" if len(missing) > 5 else "")
+    return [_issue("business_area", "error",
+                   f"{len(missing)} row(s) name no business area ({shown}). Every row needs its business area "
+                   "(\"All\" is not accepted): fill it in and upload again.", missing)]
+
+
 def row_business_areas(spec: Spec, scope_key: str, rows: list[dict]) -> list[str] | None:
     """Business areas a result of a tenant-wide file is about (None = everyone who
     can read the dataset). Business-area keyed results follow their key (RLS).
@@ -659,7 +667,7 @@ class Gate:
         # at all: its phone numbers and dotted dates are text. Other personal files never have
         # their values quoted (RA10-3).
         extra = prepare(db, self.spec, scope_key, raw)
-        self.issues = check_raw(self.spec, raw, self.cfg, today) + extra
+        self.issues = check_raw(self.spec, raw, self.cfg, today) + extra + business_area_issues(self.spec, scope_key, raw)
         self.bas = row_business_areas(self.spec, scope_key, raw)
         _tag_details(self.spec, scope_key, raw, self.issues)
         if status_of(self.issues) == "blocked":

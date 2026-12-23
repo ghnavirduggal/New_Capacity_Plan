@@ -61,9 +61,20 @@ def test_roster_get_sends_a_page_of_the_wide_form_only(client):  # noqa: F811
 
 
 def test_untagged_personal_rows_are_for_tenant_admins_only(client):  # noqa: F811
+    """Since the business-area rule (after round 11) such a row is refused at upload, so it is
+    never stored; the read-side rule (tenant admins only) still covers rows stored before."""
     wide = [{"BRID": "U1", "Name": "Una Doe", "Business Area": "", MON: "09:00-17:00"}]
-    res = client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide}).json()
-    assert any(i["check"] == "business_area" and i["severity"] == "warning" for i in res["data_quality"]["issues"])
+    r = client.post("/api/forecast/roster", headers=DAVE, json={"wide": wide})
+    assert r.status_code == 422, r.text[:300]
+    assert "Una" not in r.text                                        # the refusal names rows, not people
+
+
+def test_untagged_rows_stored_before_the_rule_stay_hidden(client, monkeypatch):  # noqa: F811
+    """Review on #131: the read-side rule (tenant admins only) for rows stored before uploads
+    refused them."""
+    from app.routers import data
+    stored = [{"BRID": "U1", "Name": "Una Doe", "Business Area": "", MON: "09:00-17:00"}]
+    monkeypatch.setattr(data, "ds_get", lambda db, kind, scope="global": stored if kind == "roster_wide" else [])
     for who in (PII_PLANNER, ADMIN_OF_PII):                       # planners, and admins of one area
         row = client.get("/api/forecast/roster", headers=who).json()["wide"][0]
         assert row["Name"] == "" and "Una" not in json.dumps(row)
