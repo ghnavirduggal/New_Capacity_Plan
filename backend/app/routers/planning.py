@@ -1226,7 +1226,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
     once for both this and the calculation; it used to load them twice per plan)."""
     from ..calc.engine import shrinkage_rows_for
     from ..calc.loader import settings_scope_keys
-    from ..calc.util import plan_channels
+    from ..calc.util import days_in_month, month_start, plan_channels
 
     keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
@@ -1240,6 +1240,14 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         dates = sorted(str(r.get(f)) for r in rows for f in fields if r.get(f))
         return {"rows": len(rows), "from": dates[0] if dates else None, "to": dates[-1] if dates else None}
 
+    def last_day(r: dict) -> dt.date | None:
+        """The last day a demand row covers, by its own grain."""
+        d = to_date(r.get("date"))
+        if d and r.get("_grain") == "month":
+            return month_start(d) + dt.timedelta(days=days_in_month(d) - 1)
+        return d + dt.timedelta(days=6) if d and r.get("_grain") == "week" else d
+
+    covered = max(filter(None, map(last_day, inp.demand_rows)), default=None)
     shr = shrinkage_rows_for(plan, plan_channels(plan.get("channel")), inp.shrinkage_weekly)
     return {
         "plan": {k: plan.get(k) for k in ("id", "plan_name", "plan_type", "business_area", "sub_business_area", "channel", "location", "site",
@@ -1247,6 +1255,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         "sources": {
             "settings": {"page": "Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
             "fte_demand": {"page": "Settings › Data uploads (FTE demand)", **span(inp.demand_rows, "date"),
+                           "covered_to": covered.isoformat() if covered else None,
                            # Each channel's upload has its own grain (RB8-6): list them all.
                            "grain": ", ".join(sorted({f"{r.get('channel') or 'all'}: {r.get('_grain')}"
                                                       for r in inp.demand_rows if r.get("_grain")})) or None},

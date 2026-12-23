@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from app import domain
 from app.routers import data
-from tests.test_api_db import BOB, ERIN, client  # noqa: F401
+from tests.test_api_db import BOB, DAVE, ERIN, client  # noqa: F401
 
 
 def _wide(people: int, days: int) -> list[dict]:
@@ -91,3 +91,9 @@ def test_roster_save_caps_the_wide_form_even_with_a_long_form(client, monkeypatc
     monkeypatch.setattr(data, "MAX_ROSTER_LONG_ROWS", 20)
     long = [{"BRID": "P0", "date": "2027-01-01", "entry": "Shift"}]
     assert client.post("/api/forecast/roster", headers=ERIN, json={"wide": _wide(5, 5), "long": long}).status_code == 413
+
+
+def test_roster_long_form_is_never_stored_as_sent(client):  # noqa: F811
+    """With no schedule rows a long form sent by the caller was stored without any check."""
+    r = client.post("/api/forecast/roster", headers=DAVE, json={"wide": [], "long": [{"BRID": "Q", "date": "garbage"}], "allow_empty": True})
+    assert r.status_code == 200 and r.json()["counts"] == {"wide": 0, "long": 0}, r.text

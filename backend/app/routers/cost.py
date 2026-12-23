@@ -23,6 +23,7 @@ from ..api_route import GuardedRoute
 from ..calc.cost import validate_settings, scope_key_for
 from ..calc.util import monday, to_date
 from ..db import Db, get_db, jsonb
+from ..scope import scope_norm
 from ..security import _ROLE_RANK, ROLE_PLANNER, require_role
 from ..store import clean, text
 
@@ -67,8 +68,16 @@ def _describe(key: str) -> dict:
     return {"scope_type": "ba", "ba": key, "site": ""}
 
 
+def _stored_key(db: Db, key: str) -> str:
+    """The key this scope is stored under, whatever the letter case and spaces (app.scope), so a
+    scope keeps one row: the exact key, else the newest match, else ``key`` as typed. Read under
+    the caller's RLS, so check write rights on the key returned here."""
+    keys = [r["scope_key"] for r in db.all("SELECT scope_key FROM app.cost_settings ORDER BY updated_at DESC, scope_key")]
+    return key if key in keys else next((k for k in keys if scope_norm(k) == scope_norm(key)), key)
+
+
 def _versions(db: Db, key: str) -> list[dict]:
-    row = db.one("SELECT versions FROM app.cost_settings WHERE lower(scope_key) = lower(%s)", (key,))
+    row = db.one("SELECT versions FROM app.cost_settings WHERE scope_key = %s", (key,))
     rows = row["versions"] if row else []
     return rows if isinstance(rows, list) else []
 
@@ -76,6 +85,13 @@ def _versions(db: Db, key: str) -> list[dict]:
 def _can_write(db: Db, key: str) -> bool:
     row = db.one("SELECT app.can_write_costs(%s) AS ok", (key,))
     return bool(row and row["ok"])
+
+
+def _require_writer(db: Db, key: str, stype: str, ba: str) -> None:
+    if not _can_write(db, key):
+        raise HTTPException(403, "Only a system administrator can change organisation-wide or site cost settings."
+                            if stype in ("global", "site")
+                            else f"You need planner rights in business area '{ba}' to change its cost settings.")
 
 
 def _require_cost_reader(db: Db, key: str) -> None:
@@ -101,6 +117,7 @@ def get_cost_settings(scope_type: str = "global", ba: str | None = None, site: s
                       db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, *_rest = _scope({"scope_type": scope_type, "ba": ba or "", "site": site or ""})
     _require_cost_reader(db, key)
+    key = _stored_key(db, key)
     return {"scope_key": key, **_describe(key), "versions": _versions(db, key), "can_edit": _can_write(db, key)}
 
 
@@ -111,15 +128,12 @@ def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope
     settings, errors = validate_settings(payload.get("settings"), tenant_wide=stype == "global")
     if errors:
         raise HTTPException(422, "; ".join(errors)[:600])
-    if not _can_write(db, key):
-        raise HTTPException(403, "Only a system administrator can change organisation-wide or site cost settings."
-                            if tenant_wide else f"You need planner rights in business area '{ba}' to change its cost settings.")
+    key = _stored_key(db, key)
+    _require_writer(db, key, stype, ba)
     raw_eff = payload.get("effective_date")
     eff = to_date(raw_eff) if raw_eff else monday(dt.date.today())
     if eff is None:
         raise HTTPException(422, "effective_date must be a date (YYYY-MM-DD)")
-    existing = db.one("SELECT scope_key FROM app.cost_settings WHERE lower(scope_key) = lower(%s)", (key,))
-    key = existing["scope_key"] if existing else key   # one row per scope, whatever the letter case
     stored = _versions(db, key)
     if any(str(v.get("effective_date")) == eff.isoformat() for v in stored) and payload.get("replace") is not True:
         # Replacing a version re-prices every plan from its date: only when asked for (RD12-5:
@@ -144,15 +158,16 @@ def delete_cost_version(payload: dict = Body(...), db: Db = Depends(get_db, scop
     eff = to_date(payload.get("effective_date"))
     if eff is None:
         raise HTTPException(422, "effective_date is required")
-    if not _can_write(db, key):
-        raise HTTPException(403, "Only a system administrator can change organisation-wide or site cost settings."
-                            if stype in ("global", "site") else f"You need planner rights in business area '{ba}'.")
+    key = _stored_key(db, key)
+    _require_writer(db, key, stype, ba)
     before = _versions(db, key)
     versions = [v for v in before if str(v.get("effective_date")) != eff.isoformat()]
     if len(versions) == len(before):
         raise HTTPException(404, "No cost settings with that effective date")
     if versions:
-        db.run("UPDATE app.cost_settings SET versions = %s WHERE lower(scope_key) = lower(%s)", (jsonb(clean(versions)), key))
+        db.run("UPDATE app.cost_settings SET versions = %s WHERE scope_key = %s", (jsonb(clean(versions)), key))
     else:
-        db.run("DELETE FROM app.cost_settings WHERE lower(scope_key) = lower(%s)", (key,))
+        db.run("DELETE FROM app.cost_settings WHERE scope_key = %s", (key,))
+    db.activity("deleted cost settings version", "settings",
+                payload={"scope": "global" if stype in ("global", "site") else key, "effective_date": eff.isoformat()})
     return {"status": "deleted", "scope_key": key, "versions": versions}

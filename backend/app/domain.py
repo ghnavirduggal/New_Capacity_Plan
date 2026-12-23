@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
-from .scope import BA_FIELDS, ba_of, canonical_columns, name_key
+from .scope import BA_FIELDS, ba_of, canonical_columns, name_key, numbered_rows
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -502,17 +502,23 @@ def shrinkage_template(kind: str, business_area: str = "Retail") -> list[dict]:
 # Attrition
 # ---------------------------------------------------------------------------
 
+def leaver_week(row: dict, scope_ba: str = "") -> tuple[str, str] | None:
+    """The (week, program) a leaver is counted in, or None without a readable leaving date."""
+    term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
+    if term is None:
+        return None
+    return monday(term).isoformat(), str(ba_of(row, BA_FIELDS["attrition_raw"])[0] or scope_ba or "All").strip() or "All"
+
+
 def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | None) -> list[dict]:
     """Leavers (one row per leaver) -> weekly leavers FTE and annualised %."""
     leavers: dict[tuple, float] = defaultdict(float)
     scope_ba = str((scope or {}).get("business_area") or "").strip()
     for row in rows:
-        term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
-        if term is None:
+        key = leaver_week(row, scope_ba)
+        if key is None:
             continue
-        program = str(ba_of(row, BA_FIELDS["attrition_raw"])[0] or scope_ba or "All").strip() or "All"
-        fte = to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
-        leavers[(monday(term).isoformat(), program)] += fte
+        leavers[key] += to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
     # Denominator: average active FTE per week from the schedule roster (people
     # with any non-leave entry), else unknown.
     active: dict[str, set] = defaultdict(set)
@@ -756,24 +762,22 @@ def current_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float
     return out
 
 
-def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
+def normalize_new_hire(rows: list[dict],
                        nesting_for: Callable[[dict], float | None] | None = None,
                        stored: list | None = None) -> list[dict]:
     """Uploaded or typed classes, cleaned. ``nesting_for(row)`` gives the Settings nesting
-    weeks for a class that names none (its business area or plan, at its training start): a
-    blank nesting value is kept blank, never read as 0, so the class follows Settings."""
+    weeks for a class that names none (at its training start): a blank nesting value is kept
+    blank, never read as 0, so the class follows Settings. Fully blank rows are skipped."""
     before = _stored_by_ref(stored)
     out = []
-    for i, row in enumerate(rows):
+    for n, row in numbered_rows(rows):
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
         rec = {k: ("" if v is None else v) for k, v in rec.items()}
         # The business area under any column the upload rule reads ("Program" included; review
         # RA12-8: the rule accepted "Program" but the class was stored with a blank one).
         rec["business_area"] = ba_of(row, BA_FIELDS["new_hire"])[0]
-        if not rec["business_area"] and default_ba:
-            rec["business_area"] = default_ba
         if not rec["class_reference"]:
-            rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{i + 1:03d}"
+            rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{n - 1:03d}"
         for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
             raw = rec[k]
             if k == "nesting_weeks" and str(raw).strip() == "":

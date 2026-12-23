@@ -50,7 +50,7 @@ def thresholds_for(db: Db, plan: dict | None, cache: dict | None = None) -> dict
     if cache is not None and ck in cache:
         return cache[ck]
     s = make_settings_resolver(db, keys)(dt.date.today())
-    out = {k: float(to_float(s.get(k), v) or v) for k, v in DEFAULTS.items()}
+    out = {k: float(to_float(s.get(k), v)) for k, v in DEFAULTS.items()}
     if cache is not None:
         cache[ck] = out
     return out
@@ -85,7 +85,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         flow = dataflow_for(db, p, inp)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
         if p["plan_type"] == "FTE Demand Based":
-            dem_to = to_date(dem.get("to")) if dem.get("to") else None
+            dem_to = to_date(dem.get("covered_to"))
             if not dem.get("rows"):
                 alerts.append(_alert("stale_demand", "red", p, f"{p['plan_name']}: no FTE demand uploaded", "none"))
             elif dem_to and dem_to < today + dt.timedelta(weeks=4):
@@ -115,8 +115,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         # Projected supply against Budgeted FTE, as the alert says (review RB6-8): the
         # "FTE Over/Under vs Budgeted" row of a Volume plan compares the budget REQUIREMENT
         # (budget volume x AHT), so supply equal to the budget used to show as 75% above.
-        supply = _row(res["upper"], "Projected Supply HC")
-        pcts = [((supply[w] - budget[w]) / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in supply]
+        pcts = [((sup[w] - budget[w]) / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in sup]
         if pcts:
             pct, wk = max(pcts, key=lambda x: abs(x[0]))
             if abs(pct) > t["alert_budget_variance_pct"]:
@@ -230,8 +229,9 @@ def snooze(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     if not aid or ":" not in aid:
         raise HTTPException(422, "id is required")
     try:
-        days = int(payload.get("days") or 7)
-    except (TypeError, ValueError):
+        raw = payload.get("days")
+        days = int(7 if raw is None else raw)
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "days must be a whole number") from None
     if not 1 <= days <= 90:
         raise HTTPException(422, "days must be between 1 and 90")

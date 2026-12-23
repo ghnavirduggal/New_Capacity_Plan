@@ -60,6 +60,14 @@ def approval(c, pid):
     return c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=PLANNER).json()["status"]
 
 
+def approve_if_draft(c, pid):
+    """Earlier tests edit the plan, which sends it back to Draft."""
+    if approval(c, pid) == "draft":
+        assert c.post("/api/planning/plan/approval", headers=PLANNER, json={"plan_id": pid, "action": "submit"}).status_code == 200
+        r = c.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": pid, "action": "approve", "note": "ok"})
+        assert r.status_code == 200, r.text
+
+
 def test_approval_takes_an_immutable_baseline(client, plan):  # noqa: F811
     res = baselines(client, plan)
     assert [b["kind"] for b in res["baselines"]] == ["approval"]
@@ -275,6 +283,7 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     import app.pdf_pack as pp
 
     captured = {}
+    approve_if_draft(client, plan)       # the pack names an approver only while the plan is approved
     real = pp.build_pack
     monkeypatch.setattr(pp, "build_pack", lambda pack: (captured.update(pack), real(pack))[1])
     # Notes are appended with the server-stamped author (RA6-2); a client-sent e-mail is ignored.
@@ -285,6 +294,42 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     assert "@" not in str({k: captured[k] for k in ("approval", "notes", "scope", "generated_by")})
     assert captured["notes"][-1]["note"] == "check week 2"
     assert captured["notes"][-1]["user"] not in ("Unverified author", "someone@example.test")
+
+
+def test_history_keeps_a_baseline_named_what_if_and_lists_holidays(client, plan):  # noqa: F811
+    r = client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "Q1 what-if case"})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/forecast/holidays", headers=PLANNER, json={
+        "scope": {**SCOPE, "scope_type": "hier"}, "rows": [{"date": WEEKS[0], "name": "Founders day"}]})
+    assert r.status_code == 200, r.text
+
+    def seen(kind):
+        h = client.get("/api/planning/plan/history", headers=VIEWER, params={"plan_id": plan, "type": kind})
+        return [e["summary"] for e in h.json()["entries"]]
+    assert "took baseline 'Q1 what-if case'" in seen("baseline")
+    assert "updated holidays" in seen("data")
+
+
+def test_pdf_names_an_approver_only_while_approved(client, plan, monkeypatch):  # noqa: F811
+    """A plan edited after its approval printed "Draft - approved by ..."."""
+    from app import pdf_pack
+    captured: dict = {}
+    monkeypatch.setattr(pdf_pack, "build_pack", lambda pack: captured.update(pack) or b"%PDF-1.4")
+
+    def printed():
+        assert client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan}).status_code == 200
+        return captured["approval"]
+    approve_if_draft(client, plan)
+    assert approval(client, plan) == "approved" and printed()["by"]
+    assert client.post("/api/planning/plan/table", headers=PLANNER,
+                       json={"plan_id": plan, "name": "emp", "rows": roster(17, "Z")}).status_code == 200
+    assert printed() == {"status": "draft", "by": None, "at": None, "note": None}
+
+
+def test_infinite_baseline_ids_are_a_422(client, plan):  # noqa: F811
+    for url, body, who in (("baselines/delete", '{"id": 1e999}', ADMIN), ("drift", '{"plan_id": %d, "baseline_id": 1e999}' % plan, VIEWER)):
+        r = client.post(f"/api/planning/plan/{url}", headers={**who, "content-type": "application/json"}, content=body)
+        assert r.status_code == 422, (url, r.text)
 
 
 def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811

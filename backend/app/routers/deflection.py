@@ -115,6 +115,10 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
             check_dataset_write(db, dfl.KIND, other_key)
             _store(db, other_key, [r for r in other_rows if r.get("id") != init["id"]])
         break
+    if before is None and sent_version not in (None, ""):
+        # Storing it would bring a deleted initiative back into every matching plan.
+        raise HTTPException(409, "This initiative was deleted or moved by someone else since you opened it. "
+                                 "Reload the list; to keep it, add it again as a new initiative.")
     kept = [r for r in rows if r.get("id") != init["id"]]
     if len(kept) >= dfl.MAX_INITIATIVES_PER_BA:
         raise HTTPException(422, f"At most {dfl.MAX_INITIATIVES_PER_BA} initiatives per business area.")
@@ -192,17 +196,17 @@ def plan_deflection(plan_id: int, db: Db = Depends(get_db, scope="function")) ->
     inputs = load_inputs(db, plan, with_cost=show_cost)
     today = engine.TODAY()
     this_week, horizon = monday(today), monday(today) + dt.timedelta(weeks=52)
-    applies = [i for i in inputs.deflection if i.get("channel") in plan_channels(plan.get("channel"))
-               or i.get("shift_channel") in plan_channels(plan.get("channel"))]
+    channels = plan_channels(plan.get("channel"))
+    applies = [i for i in inputs.deflection if i.get("channel") in channels or i.get("shift_channel") in channels]
     out: dict[str, Any] = {"active": bool(applies), "cost_visible": show_cost, "from": this_week.isoformat(),
                            "to": (horizon - dt.timedelta(days=1)).isoformat(), "initiatives": []}
     for i in applies:
         out["initiatives"].append({
             "id": i.get("id"), "name": i.get("name"), "channel": i.get("channel"), "target_pct": i.get("target_pct"),
             "start_date": i.get("start_date"), "end_date": i.get("end_date"),
-            "role": "deflects" if i.get("channel") in plan_channels(plan.get("channel")) else "shifts in",
+            "role": "deflects" if i.get("channel") in channels else "shifts in",
             "shift_channel": i.get("shift_channel"), "shift_pct": i.get("shift_pct"),
-            "rate_today_pct": round(dfl.rate_on(i, max(today, this_week)) * 100, 2)})
+            "rate_today_pct": round(dfl.rate_on(i, today) * 100, 2)})
     if not applies:
         return out
     res = compute(inputs, "week")

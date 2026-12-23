@@ -24,6 +24,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import baselines as bl
 from ..api_route import GuardedRoute
+from ..calc import deflection as dfl
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, settings_scope_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
@@ -34,7 +35,7 @@ from ..domain import current_classes
 from ..history import TYPE_LABELS, render, scope_matches
 from ..access import tenant_visible_columns
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
-from ..store import clean, get_plan, list_plans, load_table, person, text, user_names
+from ..store import clean, get_plan, load_table, person, plans_of_record, text, user_names
 from .planning import _approval, _can_write_plan, _pid, combine_plan_results
 
 router = APIRouter(route_class=GuardedRoute)
@@ -43,7 +44,8 @@ admin = require_role(ROLE_ADMIN)
 log = logging.getLogger("capacity.governance")
 
 GRAINS = ("week", "month")
-DATA_ENTITY_TYPES = ("settings", "timeseries", "budget", "headcount", "roster", "newhire", "shrinkage", "attrition", "demand")
+DATA_ENTITY_TYPES = ("settings", "timeseries", "budget", "headcount", "roster", "newhire", "shrinkage", "attrition", "demand",
+                     "deflection")
 
 
 # ---------------------------------------------------------------------------
@@ -53,6 +55,7 @@ DATA_ENTITY_TYPES = ("settings", "timeseries", "budget", "headcount", "roster", 
 def take_baseline(db: Db, plan: dict, name: str, kind: str, note: str = "") -> dict:
     """Freeze the plan of record (no what-if) at week and month grain, with its inputs."""
     pid = int(plan["id"])
+    name = text(name, 120)
     inputs = load_inputs(db, plan)
     week = compute(inputs, "week")
     month = compute(inputs, "month")
@@ -65,12 +68,12 @@ def take_baseline(db: Db, plan: dict, name: str, kind: str, note: str = "") -> d
     row = db.one(
         "INSERT INTO app.plan_baselines (plan_id, name, kind, note, outputs, inputs, summary)"
         " VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id, created_at",
-        (pid, text(name, 120), kind, text(note, 500), jsonb(clean(outputs)), jsonb(clean(bl.freeze_inputs(inputs))),
+        (pid, name, kind, text(note, 500), jsonb(clean(outputs)), jsonb(clean(bl.freeze_inputs(inputs))),
          jsonb(clean(summary))),
     )
-    db.activity(f"took {'approval ' if kind == 'approval' else ''}baseline '{text(name, 120)}'", "baseline", pid,
-                {"name": text(name, 120), "kind": kind, "baseline_id": row["id"]})
-    return {"id": row["id"], "name": text(name, 120), "kind": kind, "created_at": clean(row["created_at"])}
+    db.activity(f"took {'approval ' if kind == 'approval' else ''}baseline '{name}'", "baseline", pid,
+                {"name": name, "kind": kind, "baseline_id": row["id"]})
+    return {"id": row["id"], "name": name, "kind": kind, "created_at": clean(row["created_at"])}
 
 
 def _baseline_out(r: dict, names: dict[str, str]) -> dict:
@@ -119,7 +122,7 @@ def create_baseline(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 def delete_baseline(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(admin)) -> dict:
     try:
         bid = int(payload.get("id") or payload.get("baseline_id"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "id is required") from None
     row = db.one("SELECT id, plan_id, name, kind FROM app.plan_baselines WHERE id=%s", (bid,))
     if not row:
@@ -136,7 +139,7 @@ def delete_baseline(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 def _load_baseline(db: Db, bid: Any, pid: int | None = None) -> dict:
     try:
         bid = int(bid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "baseline_id must be an integer") from None
     row = db.one("SELECT id, plan_id, name, kind, note, outputs, inputs, summary, created_by, created_at"
                  " FROM app.plan_baselines WHERE id=%s", (bid,))
@@ -235,8 +238,15 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
             payload = r["payload"] if isinstance(r["payload"], dict) else {}
             if not scope_matches(payload.get("scope"), plan, keys, r["entity_type"]):
                 continue
-        if "what-if" in str(r["action"]):
-            continue   # personal view (decision R-18); older rows may still record it
+            if r["entity_type"] == "deflection":
+                # Its scope is the whole business area; it feeds only the sub-area / site it names.
+                views = [v for v in (payload.get("before"), payload.get("after")) if isinstance(v, dict)]
+                if views and not any(dfl.applies_to(v, plan) for v in views):
+                    continue
+        if "what-if" in str(r["action"]) and r["entity_type"] not in ("baseline", "deflection"):
+            # Personal view (decision R-18); older rows may still record it. A baseline or an
+            # initiative is shared, and only its own name can hold these words.
+            continue
         e = render(r, pii, visible_cols)
         users[r["actor_key"]] = r["actor"]
         if e["type"] == "data" and not include_data and not (types and "data" in types):
@@ -273,9 +283,6 @@ def plan_history(plan_id: int, type: str | None = None, user: str | None = None,
 # ---------------------------------------------------------------------------
 # PDF leadership pack
 # ---------------------------------------------------------------------------
-
-REQ_METRICS = bl.REQ_METRICS
-
 
 def _kpis(week_upper: list[dict], today: dt.date, short: dict[str, float] | None = None) -> dict:
     """``short``: per-week shortfall of several plans (periods.portfolio_shortfall) for a
@@ -407,7 +414,10 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
         week, month = compute(inputs, "week"), compute(inputs, "month")
     appr = _approval(db, pid)
     today = dt.date.today()
-    approved = next((h for h in reversed(appr.get("history") or []) if h.get("action") == "approve"), None)
+    # Only while the plan is approved: after an edit it is a Draft nobody has approved.
+    approved = next((h for h in reversed(appr.get("history") or []) if h.get("action") == "approve"), None) \
+        if appr.get("status") == "approved" else None
+    req, sup = bl.req_supply(week["upper"])
     pack = {
         "title": plan["plan_name"],
         "kind": "plan",
@@ -422,8 +432,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
                      "by": _colleague((approved or {}).get("actor")) if (approved or {}).get("actor") else None,
                      "at": (approved or {}).get("ts"), "note": (approved or {}).get("note")},
         "kpis": _kpis(week["upper"], today),
-        "chart": {"periods": sorted(bl.req_supply(week["upper"])[0]), "required": bl.req_supply(week["upper"])[0],
-                  "supply": bl.req_supply(week["upper"])[1]},
+        "chart": {"periods": sorted(req), "required": req, "supply": sup},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, [plan]),
         "risks": _risks(week["upper"], today),
@@ -446,7 +455,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     ba = text(payload.get("business_area") or payload.get("ba"))
     if not ba:
         raise HTTPException(422, "business_area is required")
-    plans = [p for p in list_plans(db, ba=ba, status="current")]
+    plans = plans_of_record(db, ba=ba)
     if not plans:
         raise HTTPException(404, "No current plans in this business area")
     weeks, months = [], []

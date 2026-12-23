@@ -129,3 +129,22 @@ def test_plan_type_choices_are_faceted(client, hub_plans):  # noqa: F811
                                     "FTE Demand Based"}
     r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "No such area"})
     assert r.json()["plan_types"] == []
+
+
+def test_demand_runs_out_on_the_last_day_it_covers(client):  # noqa: F811
+    # The start of the last row is not the end of the demand: a month runs to its last day, a week to Sunday.
+    today = dt.date.today()
+    month = today.replace(day=1)
+    monday = today - dt.timedelta(days=today.weekday())
+    month_end = (month + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    for ba, row, last in (("RunsOutM", {"month": month.isoformat()}, month_end),
+                          ("RunsOutW", {"week": monday.isoformat()}, monday + dt.timedelta(days=6)),
+                          ("RunsOutD", {"date": today.isoformat()}, today)):
+        plan(client, ba, "Cards", "Back Office", "Leeds")
+        demand(client, ba, "Cards", "Back Office", "Leeds", [{**row, "total_fte": 5}])
+        if last >= today + dt.timedelta(weeks=4):
+            continue                  # early in a month its last day is over 4 weeks away
+        d = hub(client, "freshness", ba=ba)
+        texts = [a["text"] for a in d["alerts"] if a["kind"] == "stale_demand"]
+        assert len(texts) == 1 and texts[0].endswith(f"runs out on {last.isoformat()}"), (ba, texts)
+        assert [p["status"] for p in d["plans"]] == ["stale"]

@@ -213,7 +213,7 @@ def freshness_tab(db: Db, f: dict) -> dict:
     for p in plans:
         flow = plan_dataflow(p["id"], db)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
-        dem_to = to_date(dem.get("to")) if dem.get("to") else None
+        dem_to = to_date(dem.get("covered_to"))
         shr_to = to_date(shr.get("to")) if shr.get("to") else None
         needs_demand = p["plan_type"] == "FTE Demand Based"
         row = {"plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"], "plan_type": p["plan_type"],

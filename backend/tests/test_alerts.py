@@ -54,6 +54,24 @@ def test_budget_variance_alert(client, alert_plans):  # noqa: F811
     assert "20% above budget" in bv[0]["text"]
 
 
+def test_a_zero_threshold_is_used_not_the_default(client):  # noqa: F811
+    pid = plan(client, "AlertBA", "Zero", "Back Office", "Leeds")
+    demand(client, "AlertBA", "Zero", "Back Office", "Leeds", [{"week": w, "total_fte": 14} for w in WEEKS])
+    agents(client, pid, 12)
+    try:
+        for limit, expected in ((3, []), (0, [2.0])):
+            settings(client, "Zero", {"alert_shortfall_fte": limit})
+            assert [a["value"] for a in alerts(client)["alerts"] if a["kind"] == "shortfall" and a["plan_id"] == pid] == expected
+    finally:
+        settings(client, "Zero", {"alert_shortfall_fte": 1000})
+
+
+@pytest.mark.parametrize("days", ["0", "1e999", "91", '"x"', '""'])
+def test_snooze_days_out_of_range_are_refused(client, days):  # noqa: F811
+    r = client.post("/api/alerts/snooze", headers={**BOSS, "content-type": "application/json"}, content='{"id": "a:1", "days": %s}' % days)
+    assert r.status_code == 422, r.text
+
+
 def test_snooze_is_per_person_and_resurfaces_when_numbers_change(client, alert_plans):  # noqa: F811
     a = next(x for x in alerts(client)["alerts"] if x["kind"] == "shortfall")
     assert client.post("/api/alerts/snooze", headers=BOSS, json={"id": a["id"], "sig": a["sig"], "days": 7}).status_code == 200

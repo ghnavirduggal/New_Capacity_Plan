@@ -331,3 +331,34 @@ def test_cost_save_on_an_existing_date_needs_replace(client):  # noqa: F811
     r = client.post("/api/cost/settings", headers=TENANT_ADMIN, json={**again, "replace": True})
     assert r.status_code == 200
     assert r.json()["versions"][0]["settings"]["annual_cost_per_fte"] == 40000
+
+
+def _ba_cost(c, headers, ba, cost, eff="2020-01-06"):
+    return c.post("/api/cost/settings", headers=headers, json={
+        "scope": {"scope_type": "ba", "ba": ba}, "effective_date": eff, "settings": {"annual_cost_per_fte": cost}})
+
+
+def test_one_cost_row_per_scope_whatever_the_case_and_spaces(client):  # noqa: F811
+    """A second spelling used to make a second row, and either could price the plans."""
+    assert _ba_cost(client, TENANT_ADMIN, "Spaced  Bank", 30000).json()["scope_key"] == "Spaced  Bank"
+    r = _ba_cost(client, TENANT_ADMIN, "spaced BANK", 60000, "2020-01-13")
+    assert r.status_code == 200 and r.json()["scope_key"] == "Spaced  Bank" and len(r.json()["versions"]) == 2
+    rows = [s["scope_key"] for s in client.get("/api/cost/scopes", headers=TENANT_ADMIN).json()["scopes"]]
+    assert [k for k in rows if "aced" in k.lower()] == ["Spaced  Bank"]
+    got = client.get("/api/cost/settings", headers=TENANT_ADMIN, params={"scope_type": "ba", "ba": "Spaced Bank"}).json()
+    assert [v["effective_date"] for v in got["versions"]] == ["2020-01-06", "2020-01-13"]
+    # Deleting finds the same row, and another business area's planner still cannot.
+    gone = {"scope": {"scope_type": "ba", "ba": "SPACED Bank"}, "effective_date": "2020-01-06"}
+    assert client.post("/api/cost/settings/delete", headers=PLANNER, json=gone).status_code == 403
+    r = client.post("/api/cost/settings/delete", headers=TENANT_ADMIN, json=gone)
+    assert r.status_code == 200 and [v["effective_date"] for v in r.json()["versions"]] == ["2020-01-13"]
+
+
+def test_deleting_a_cost_version_is_recorded_without_figures(client, cost_plan):  # noqa: F811
+    assert _ba_cost(client, PLANNER, "CostBA", 41234, "2019-01-07").status_code == 200
+    r = client.post("/api/cost/settings/delete", headers=PLANNER, json={
+        "scope": {"scope_type": "ba", "ba": "CostBA"}, "effective_date": "2019-01-07"})
+    assert r.status_code == 200, r.text
+    h = client.get("/api/planning/plan/history", headers=VIEWER, params={"plan_id": cost_plan, "type": "data"})
+    e = next(x for x in h.json()["entries"] if x["summary"] == "deleted cost settings version")
+    assert e["details"] == ["Scope: CostBA", "Effective from 2019-01-07"] and "41234" not in h.text
