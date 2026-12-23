@@ -5878,6 +5878,7 @@ tr.row-input td.cell-locked { cursor: not-allowed; }
 .uploads-warn { color: #b45309; }
 .uploads-warn a { color: inherit; text-decoration: underline; font-weight: 700; }
 html[data-theme="dark"] .uploads-warn { color: #fbbf24; }
+.uploads-warn--block { margin: 0 0 12px; }
 .uploads-options { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 8px; }
 .uploads-options .hub-filter { min-width: 170px; }
 .uploads-steps { margin: 6px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }

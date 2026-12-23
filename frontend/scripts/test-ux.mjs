@@ -796,3 +796,22 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /if \(!isTenantAdmin\) return;/);
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
+
+test("RC12-4/RC12-9: raw previews say when a file cannot be saved; the missing-area list sits above the grid", async () => {
+  const shr = readFileSync(join(FRONT, "app/shrinkage/shrinkage-client.tsx"), "utf8");
+  const { blockingText } = await import("../app/shrinkage/shrinkage-client.tsx").catch(() => ({ blockingText: null }));
+  if (blockingText) {
+    assert.equal(blockingText({ status: "ok", issues: [] }), "");
+    assert.equal(blockingText({ status: "blocked", issues: [{ severity: "error", message: "2 row(s) name no business area (row 3, row 6)." },
+      { severity: "warning", message: "x" }] }), "2 row(s) name no business area (row 3, row 6).");
+  }
+  assert.match(shr, /blockingText\(res\.data_quality\)/);
+  assert.equal((shr.match(/if \(state\.blocked\) \{/g) ?? []).length, 2, "both save paths stop on a blocked preview");
+  assert.match(shr, /setAttrRawRows\(problem \? \[\] : sourceRows\)/);
+  const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
+  const warn = up.indexOf('className="uploads-warn uploads-warn--block"');
+  const grid = up.indexOf('<div className="uploads">');
+  assert.ok(warn >= 0 && grid >= 0 && warn < grid, "the warning is rendered before the grid, not inside it");
+  assert.match(up, /key=\{`\$\{d\.kind\}\|\$\{d\.scope_key \?\? ""\}`\}/);
+  assert.match(up, /MISSING_BA_FIX\[d\.kind\]/);
+});

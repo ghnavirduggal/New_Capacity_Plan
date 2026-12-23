@@ -41,7 +41,7 @@ from ..calc.supply_model import (
 from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..security import ROLE_PLANNER, Principal, require_role
-from ..scope import name_key, same_name
+from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, same_name
 from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
 
 router = APIRouter(route_class=GuardedRoute)
@@ -342,11 +342,11 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     if from_org_file:
         raw = ds_get(db, "attrition_raw", "global")  # guard: scope-filtered
     # Tenant-wide leaver files: only rows of business areas the caller can read, and of this BA.
-    raw, _ = visible_rows(raw, access(db.principal), ("Business Area", "business area", "business_area", "journey"), mask=False)
+    raw, _ = visible_rows(raw, access(db.principal), BA_FIELDS["attrition_raw"], mask=False)
     for row in raw:
         # Data uploaded for a business area is used only for that business area (RB7-1): rows of
         # the organisation-wide file that name another business area, or none, are skipped.
-        if ba and from_org_file and not same_name(pick(row, "business area", "journey"), ba):
+        if ba and from_org_file and not same_name(ba_of(row, BA_FIELDS["attrition_raw"])[0], ba):
             continue
         end = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
         hire = to_date(pick(row, "hire date", "hire_date", "date of joining", "doj", "joining date", "start date"))
@@ -523,7 +523,7 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
 @router.post("/api/forecast/headcount")
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     # One spelling for the columns read by name (RA11-4: "Business area" made every row untagged).
-    rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_BA_FIELDS[:3])
+    rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_HEADERS)
     _refuse_empty_replace(db, "headcount", "global", rows, payload)
     if rows:
         dq.start(db, "headcount", "global", rows).finish(rows)
@@ -538,11 +538,13 @@ def headcount_template(rows: int = Query(5, ge=1, le=50), _db: Db = Depends(get_
     return {"rows": domain.headcount_template(rows)}
 
 
-HEADCOUNT_BA_FIELDS = ("Journey", "Level 3", "Business Area", "business_area")
+HEADCOUNT_BA_FIELDS = BA_FIELDS["headcount"]
+# How the hierarchy columns are spelled when stored (any spelling is read the same way).
+HEADCOUNT_HEADERS = ("Journey", "Level 3", "Business Area")
 
 
 def _hierarchy(db: Db) -> list[dict]:
-    rows, _ = visible_rows(ds_get(db, "hierarchy", "global"), access(db.principal), ("ba",), mask=False)
+    rows, _ = visible_rows(ds_get(db, "hierarchy", "global"), access(db.principal), BA_FIELDS["hierarchy"], mask=False)
     # Plans the caller can see also contribute their scopes.
     for p in db.all("SELECT business_area, sub_business_area, channel, location, site FROM app.plans WHERE deleted_at IS NULL"):
         for ch in [c.strip() for c in (p["channel"] or "").split(",") if c.strip()] or [""]:
@@ -591,7 +593,7 @@ def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str
 # Schedule roster
 # ---------------------------------------------------------------------------
 
-ROSTER_BA_FIELDS = ("Business Area", "business_area")
+ROSTER_BA_FIELDS = BA_FIELDS["roster_wide"]
 
 
 @router.get("/api/forecast/roster")
@@ -658,7 +660,7 @@ def roster_template(start: str = Query(...), end: str = Query(...), sample: bool
 
 @router.get("/api/forecast/new-hire")
 def get_new_hires(db: Db = Depends(get_db, scope="function")) -> dict:
-    rows, _ = visible_rows(ds_get(db, "new_hire", "global"), access(db.principal), ("business_area",), mask=False)
+    rows, _ = visible_rows(ds_get(db, "new_hire", "global"), access(db.principal), BA_FIELDS["new_hire"], mask=False)
     return {"rows": rows}
 
 
@@ -696,14 +698,16 @@ def new_hire_template(_db: Db = Depends(get_db, scope="function")) -> dict:
 
 @router.get("/api/forecast/shrinkage")
 def get_shrinkage(db: Db = Depends(get_db, scope="function")) -> dict:
-    rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), ("program",), mask=False)
+    rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)
     return {"rows": rows}
 
 
 @router.post("/api/forecast/shrinkage")
 def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 50000)
-    gate = dq.start(db, "shrinkage_weekly", "global", raw) if raw else None
+    # The Weekly table sends every row back: older rows naming no business area pass unchanged
+    # (RC12-4); new or edited ones need theirs.
+    gate = dq.start(db, "shrinkage_weekly", "global", raw, kept=ds_get(db, "shrinkage_weekly", "global")) if raw else None
     rows = domain.normalize_shrink_weekly(raw)
     _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
     quality = gate.finish(rows) if gate else None
@@ -713,8 +717,15 @@ def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
 
 
 @router.get("/api/forecast/shrinkage/template")
-def shrinkage_template(kind: str = "voice", _db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"rows": domain.shrinkage_template(kind.strip().lower())}
+def shrinkage_template(kind: str = "voice", db: Db = Depends(get_db, scope="function")) -> dict:
+    # The template names the caller's first business area (decision after round 12; RC12-4:
+    # a blank one failed the business-area rule on upload), else a fixed example.
+    return {"rows": domain.shrinkage_template(kind.strip().lower(), _example_business_area(db))}
+
+
+def _example_business_area(db: Db) -> str:
+    names = sorted({r.partition("@")[2].strip() for r in db.principal.roles if "@" in r} - {"", "*"}, key=str.casefold)
+    return names[0] if names else "Retail"
 
 
 @router.post("/api/forecast/shrinkage/raw")
@@ -722,7 +733,12 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     kind = str(payload.get("kind") or "voice").strip().lower()
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     # Dates read in the file's one order before the weekly rows are derived (RB11-10).
-    result = domain.shrinkage_from_raw(kind, _localized(as_rows(payload.get("rows")), db))
+    raw_rows = _localized(as_rows(payload.get("rows")), db)
+    # The business-area rule on the file as uploaded, in the preview too (RC12-4).
+    ba_check = dq.raw_business_area_check("shrinkage_raw", "global", raw_rows)
+    if ba_check and payload.get("save"):
+        raise dq.DQBlocked(ba_check)
+    result = domain.shrinkage_from_raw(kind, raw_rows)
     existing = ds_get(db, "shrinkage_weekly", "global")
     if mode == "append":
         combined = domain.merge_shrink_weekly(existing, result["weekly"])
@@ -745,8 +761,8 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
     # The merged view includes stored rows of every business area: return only the
     # ones the caller may read (RA-8), as GET /api/forecast/shrinkage does.
-    combined = visible_rows(combined, access(db.principal), ("program",), mask=False)[0]
-    return {**result, "combined": combined, "data_quality": db.dq_last}
+    combined = visible_rows(combined, access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)[0]
+    return {**result, "combined": combined, "data_quality": ba_check or db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -759,15 +775,19 @@ def _attr_scope(payload_scope: Any) -> tuple[str, dict | None]:
         sba = text(payload_scope.get("sub_business_area") or payload_scope.get("sba"))
         ch, site = text(payload_scope.get("channel")), text(payload_scope.get("site"))
         if any((ba, sba, ch, site)):
+            if not ba:
+                # A sub-area, channel or site with no business area made a key no rule treated
+                # as organisation-wide or as any area's (review RA12-5; decision: refuse).
+                raise HTTPException(422, "Attrition for a sub business area, channel or site needs its business area too.")
             return scope_key(ba, sba, ch, site), {"business_area": ba, "sub_business_area": sba, "channel": ch, "site": site}
     return "global", None
 
 
 def _attrition_rows(db: Db, key: str) -> list[dict]:
     rows = ds_get(db, "attrition_weekly", key)
-    if key != "global":
+    if not is_org_wide_key(key):
         return rows  # business-area keyed: RLS already decided
-    return visible_rows(rows, access(db.principal), ("program",), mask=False)[0]
+    return visible_rows(rows, access(db.principal), BA_FIELDS["attrition_weekly"], mask=False)[0]
 
 
 @router.get("/api/forecast/attrition")
@@ -807,6 +827,11 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         raise HTTPException(403, f"You have no access to business area '{scope['business_area']}'.")
     # Dates read in the file's one order before leavers are booked into weeks (RB11-10).
     raw = _localized(as_rows(payload.get("rows")), db)
+    # An organisation-wide leaver file names each row's business area, checked on the file as
+    # uploaded, in the preview too (RC12-4).
+    ba_check = dq.raw_business_area_check("attrition_raw", key, raw)
+    if ba_check and payload.get("save"):
+        raise dq.DQBlocked(ba_check)
     # Active headcount comes from the tenant-wide roster: only rows of business
     # areas the caller may read count (RA-8).
     roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
@@ -823,7 +848,7 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         ds_put(db, "attrition_weekly", key, combined)
         db.activity("uploaded attrition", "attrition", payload={"rows": len(raw), "scope": key})
     return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
-            "data_quality": db.dq_last}
+            "data_quality": ba_check or db.dq_last}
 
 
 # ---------------------------------------------------------------------------

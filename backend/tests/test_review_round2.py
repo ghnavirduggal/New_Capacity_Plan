@@ -96,7 +96,7 @@ def test_dq_results_hide_employee_ids_and_follow_business_areas(env):
             {"brid": "E1001", "first_name": "Alice", "business area": "Mortgages", "manager": "Bob"}]
     alert_prefs(env, MORT_VIEWER)
     r = env.c.post("/api/forecast/headcount", headers=TADMIN, json={"rows": rows})
-    assert r.status_code == 422 and "row 3 repeats row 1" in r.text
+    assert r.status_code == 422 and "row 4 repeats row 2" in r.text
     assert "e1001" not in r.text.lower()                      # not even to the uploader's 422
     stored = su(env, "SELECT issues, business_areas FROM app.dq_results WHERE kind = 'headcount'")
     assert stored[0]["business_areas"] == ["Mortgages"] and "e1001" not in json.dumps(stored[0]["issues"]).lower()

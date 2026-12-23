@@ -18,7 +18,18 @@ type RawState = {
   dailyRows: Array<Record<string, any>>;
   weeklyRows: Array<Record<string, any>>;
   message: string;
+  /** The file breaks a blocking rule (every row needs its business area): it cannot be saved (RC12-4). */
+  blocked?: boolean;
 };
+
+type DqResult = { status?: string; issues?: Array<{ severity?: string; message: string }> };
+
+/** The blocking problems of a preview, as one sentence, or "" (RC12-4: the preview used to say
+ * only "Loaded 7 rows." and the save was then refused). */
+export function blockingText(dq?: DqResult | null): string {
+  if (dq?.status !== "blocked") return "";
+  return (dq.issues ?? []).filter((i) => (i.severity ?? "error") === "error").map((i) => i.message).join(" ");
+}
 
 type AttritionScopeState = {
   businessArea: string;
@@ -401,11 +412,9 @@ export default function ShrinkageClient() {
         }));
         return;
       }
-      const res = await apiPost<{ raw?: any[]; daily?: any[]; weekly?: any[]; combined?: any[] }>("/api/forecast/shrinkage/raw", {
-        kind,
-        rows: sourceRows,
-        save: false
-      });
+      const res = await apiPost<{ raw?: any[]; daily?: any[]; weekly?: any[]; combined?: any[]; data_quality?: DqResult }>(
+        "/api/forecast/shrinkage/raw", { kind, rows: sourceRows, save: false });
+      const problem = blockingText(res.data_quality);
       setRawStates((prev) => ({
         ...prev,
         [kind]: {
@@ -413,7 +422,8 @@ export default function ShrinkageClient() {
           rawRows: res.raw ?? [],
           dailyRows: res.daily ?? [],
           weeklyRows: res.weekly ?? [],
-          message: `Loaded ${sourceRows.length} rows.`
+          blocked: Boolean(problem),
+          message: problem ? `Loaded ${sourceRows.length} rows, but this file cannot be saved: ${problem}` : `Loaded ${sourceRows.length} rows.`
         }
       }));
     } catch (error: any) {
@@ -427,6 +437,10 @@ export default function ShrinkageClient() {
     const state = rawStates[kind];
     if (!state?.sourceRows.length) {
       setRawStates((prev) => ({ ...prev, [kind]: { ...prev[kind], message: "No raw rows to save." } }));
+      return;
+    }
+    if (state.blocked) {
+      notify("warning", state.message);
       return;
     }
     setLoading(true);
@@ -489,14 +503,16 @@ export default function ShrinkageClient() {
         setAttrMessage("Upload produced no rows.");
         return;
       }
-      const res = await apiPost<{ weekly?: any[] }>("/api/forecast/attrition/raw", {
+      const res = await apiPost<{ weekly?: any[]; data_quality?: DqResult }>("/api/forecast/attrition/raw", {
         rows: sourceRows,
         save: false,
         scope: attrScopePayload,
       });
-      setAttrRows(res.weekly ?? []);
-      setAttrRawRows(sourceRows);
-      setAttrMessage(`Loaded ${sourceRows.length} rows.`);
+      const problem = blockingText(res.data_quality);
+      setAttrRows(problem ? [] : res.weekly ?? []);
+      // A file that cannot be saved is not kept for Save (RC12-4); the message says why.
+      setAttrRawRows(problem ? [] : sourceRows);
+      setAttrMessage(problem ? `Loaded ${sourceRows.length} rows, but this file cannot be saved: ${problem}` : `Loaded ${sourceRows.length} rows.`);
     } catch (error: any) {
       notify("error", error?.message || "Could not process attrition upload.");
     } finally {
@@ -540,6 +556,10 @@ export default function ShrinkageClient() {
     const state = rawStates[kind];
     if (!state?.sourceRows.length) {
       setRawStates((prev) => ({ ...prev, [kind]: { ...prev[kind], message: "No raw rows to save." } }));
+      return;
+    }
+    if (state.blocked) {
+      notify("warning", state.message);
       return;
     }
     setSaveRawKind(kind);

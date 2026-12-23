@@ -322,3 +322,31 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
         if not prepared:
             bad.append(fn.name)
     assert not bad, bad
+
+
+def test_one_business_area_rule():
+    """RA12-1/RA12-5: two header rules and two "organisation-wide key" tests disagreed. Headers are
+    compared with scope.header_key, a row's business area is read with scope.ba_of over
+    scope.BA_FIELDS, and org-wide keys are tested with scope.is_org_wide_key."""
+    import ast
+    import re
+    from pathlib import Path
+
+    app = Path(__file__).resolve().parents[1] / "app"
+    bad = []
+    for path in sorted(app.rglob("*.py")):
+        if path.name == "scope.py" or "__pycache__" in path.parts:
+            continue
+        src = path.read_text()
+        rel = path.relative_to(app).as_posix()
+        if re.search(r'startswith\("location\|"\)', src):
+            bad.append(f"{rel}: tests a location key itself (use is_org_wide_key)")
+        if re.search(r're\.(sub|compile)\(r"\[\^a-z0-9\]', src) or re.search(r're\.sub\(r"\[\\s_\]\+"', src):
+            bad.append(f"{rel}: its own header normaliser (use header_key)")
+        for node in ast.walk(ast.parse(src)):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "visible_rows":
+                if len(node.args) >= 3 and isinstance(node.args[2], ast.Tuple):
+                    bad.append(f"{rel}:{node.lineno}: visible_rows with its own field list (use BA_FIELDS[kind])")
+            if isinstance(node, ast.keyword) and node.arg == "ba_fields" and isinstance(node.value, ast.Tuple):
+                bad.append(f"{rel}:{node.lineno}: ba_fields spelled out (use BA_FIELDS[kind])")
+    assert not bad, bad
