@@ -51,7 +51,7 @@ class FeedRunner:
 
     def __init__(self, pool, settings: Settings):
         self.pool, self.settings = pool, settings
-        self.size = max(int(getattr(settings, "feeds_workers", 2) or 2), 1)
+        self.size = max(settings.feeds_workers, 1)
         self._ex = ThreadPoolExecutor(max_workers=self.size, thread_name_prefix="feed")
         self._running: dict[Future, dict] = {}       # run -> its claim
         self._lock = threading.Lock()
@@ -77,7 +77,7 @@ class FeedRunner:
     def close(self, wait_seconds: float = 5.0) -> None:
         """Stop within a container's stop grace period (review on #133). Runs not started are
         cancelled and their claims handed back. Runs still going after ``wait_seconds`` keep
-        their claim (no second run starts while they finish); if the process is killed, the
+        their claim (no second run starts while they finish, see ``join``); if the process is killed, the
         lease expires and the feed is due again, with any "Run now" still recorded."""
         from . import feeds
 
@@ -94,12 +94,16 @@ class FeedRunner:
             except Exception:  # noqa: BLE001 - still running past the wait, or run_claimed logged it
                 pass
 
+    def join(self) -> None:
+        """Wait for the runs still going (each bounded by FEEDS_TOTAL_SECONDS)."""
+        self._ex.shutdown(wait=True)
+
 
 def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner | None = None) -> dict:
     from . import feeds, notify
 
     out: dict = {}
-    feed_job = (lambda: runner.start_due()) if runner else (lambda: len(feeds.run_due_feeds(pool, settings)))
+    feed_job = runner.start_due if runner else (lambda: len(feeds.run_due_feeds(pool, settings)))
     for name, job in (("feeds", feed_job),
                       ("alerts", lambda: notify.scan_alerts(pool, settings) if alerts else 0),
                       ("digests", lambda: notify.run_digests(pool, settings)),
@@ -136,7 +140,8 @@ def main() -> None:
                 time.sleep(1)
     finally:
         if runner:
-            runner.close()      # running pulls end within FEEDS_TOTAL_SECONDS
+            runner.close()
+            runner.join()       # Python waits for these threads anyway; they still need the pool
         pool.close()
 
 

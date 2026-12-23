@@ -195,7 +195,7 @@ def sql_name(column: str) -> str:
     """SQL expression comparing a name column the same way (compare with name_key(value))."""
     if not re.fullmatch(r"[a-z_][a-z0-9_.]*", column):
         raise ValueError("column must be a plain identifier")
-    return f"lower(regexp_replace(btrim({column}), '\\s+', ' ', 'g'))"
+    return f"replace(lower(regexp_replace(btrim({column}), '\\s+', ' ', 'g')), 'ß', 'ss')"
 
 
 #: Values that name no particular business area, sub business area, channel or site.

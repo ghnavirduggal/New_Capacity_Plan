@@ -29,6 +29,7 @@ from .security import (
     SecurityHeadersMiddleware,
     TokenVerifier,
     require_role,
+    security_headers,
 )
 
 log = logging.getLogger("capacity")
@@ -140,7 +141,9 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     async def _unhandled(request: Request, exc: Exception):
         # Never leak stack traces or internals to clients.
         log.exception("unhandled error rid=%s", _rid(request))
-        return JSONResponse({"detail": "Internal server error"}, status_code=500)
+        # Answered outside the middleware, so the headers it adds are set here.
+        return JSONResponse({"detail": "Internal server error"}, status_code=500,
+                            headers={**security_headers(not settings.is_dev), "X-Request-ID": _rid(request)})
 
     @app.exception_handler(PydanticValidationError)
     async def _invalid_inside(request: Request, exc: PydanticValidationError):

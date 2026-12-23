@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..api_route import GuardedRoute
-from ..scope import name_key
+from ..scope import name_key, scope_norm
 from ..calc import deflection as dfl
 from ..calc import engine
 from ..calc.cache import cached_compute as compute
@@ -28,7 +28,7 @@ from ..calc.loader import load_inputs
 from ..calc.util import monday, plan_channels, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_PLANNER, require_role
-from ..store import check_dataset_write, ds_put, get_plan, norm_key, text
+from ..store import check_dataset_write, ds_put, get_plan, text
 from .cost import can_see_costs
 
 router = APIRouter(route_class=GuardedRoute)
@@ -40,7 +40,7 @@ def _rows_by_ba(db: Db) -> dict[str, tuple[str, list[dict]]]:
     out: dict[str, tuple[str, list[dict]]] = {}
     for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s ORDER BY scope_key", (dfl.KIND,)):
         rows = row["rows"] if isinstance(row["rows"], list) else []
-        out[norm_key(row["scope_key"])] = (row["scope_key"], [r for r in rows if isinstance(r, dict)])
+        out[scope_norm(row["scope_key"])] = (row["scope_key"], [r for r in rows if isinstance(r, dict)])
     return out
 
 
@@ -70,7 +70,7 @@ def _can_write(db: Db, ba: str) -> bool:
 @router.get("/api/deflection/initiatives")
 def list_initiatives(business_area: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     by_ba = _rows_by_ba(db)
-    want = norm_key(business_area) if business_area else None
+    want = scope_norm(business_area) if business_area else None
     items: list[dict] = []
     bas: list[dict] = []
     for nk, (key, rows) in sorted(by_ba.items()):
@@ -99,7 +99,7 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     sent_version = raw.get("version") if isinstance(raw, dict) else None
     _lock(db)
     by_ba = _rows_by_ba(db)
-    nk = norm_key(init["business_area"])
+    nk = scope_norm(init["business_area"])
     key, rows = by_ba.get(nk, (init["business_area"], []))
     check_dataset_write(db, dfl.KIND, key)
     init["business_area"] = key

@@ -7,8 +7,8 @@ import datetime as dt
 from typing import Any
 
 from ..db import Db
-from ..store import ds_get, load_table, norm_key
-from ..scope import location_of, row_in_scope, rows_by_scope, stored_by_scope
+from ..store import ds_get, load_table
+from ..scope import location_of, row_in_scope, rows_by_scope, scope_norm, stored_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
@@ -127,9 +127,9 @@ def attrition_rows_for(db: Db, plan: dict) -> list[dict]:
     for ch in plan_channels(plan.get("channel")):
         for variant in channel_label_variants(ch):
             if site:
-                keys.append(norm_key(f"{ba}|{sba}|{variant}|{site}"))
-            keys.append(norm_key(f"{ba}|{sba}|{variant}"))
-    keys += [norm_key(f"{ba}|{sba}"), norm_key(ba)]
+                keys.append(scope_norm(f"{ba}|{sba}|{variant}|{site}"))
+            keys.append(scope_norm(f"{ba}|{sba}|{variant}"))
+    keys += [scope_norm(f"{ba}|{sba}"), scope_norm(ba)]
     for rows in rows_by_scope(db, "attrition_weekly", list(dict.fromkeys(k for k in keys if k.strip("|")))):
         if rows:
             return rows
@@ -178,10 +178,10 @@ def cost_config_for(db: Db, plan: dict) -> CostConfig:
     """Cost settings for a plan. Read under RLS (migration 007): someone without planner
     rights in the plan's business area reads no rows, so their plan has no costs."""
     keys = cost_scope_keys(plan)
-    wanted = {norm_key(k): k for k in keys}
+    wanted = {scope_norm(k): k for k in keys}
     versions: dict[str, list[dict]] = {}
     for row in db.all("SELECT scope_key, versions FROM app.cost_settings"):
-        k = wanted.get(norm_key(row["scope_key"]))
+        k = wanted.get(scope_norm(row["scope_key"]))
         if k and isinstance(row["versions"], list):
             versions[k] = row["versions"]
     return CostConfig(make_resolver(versions, keys), fp=settings_fingerprint(keys, versions))

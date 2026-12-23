@@ -84,7 +84,7 @@ def _pid(payload: dict) -> int:
     pid = payload.get("plan_id") or payload.get("id")
     try:
         return int(pid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "plan_id is required") from None
 
 

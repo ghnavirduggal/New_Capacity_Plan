@@ -222,6 +222,26 @@ def test_pdf_text_is_escaped():
     assert "<img src='/nonexistent'/> x" in pdf_text(data)
 
 
+def test_pdf_shows_names_as_typed():
+    """Footer, document title and plain table cells do not read markup: they showed "R&amp;D"."""
+    pytest.importorskip("reportlab")
+    from app.pdf_pack import build_pack, plain
+    from tests.pdftext import pdf_text
+
+    data = build_pack({"title": "R&D <Team>", "kind": "rollup", "scope": [("Business area", "R&D")], "generated": "2030-01-01",
+                       "generated_by": "A", "kpis": {"short_from": "2026-12-21"}, "chart": {}, "monthly": [], "risks": [],
+                       "plans": [{"plan": "R&D", "approval": "submitted", "avg_over_under": -1.0, "weeks_short": 3}],
+                       "hiring": [{"plan": "P", "class": "Q&A", "training_start": "2027-01-01", "production_start": "2027-02-01",
+                                   "planned": 5, "joined": None, "status": "R&D status"}]})
+    out = pdf_text(data)
+    assert "R&D status" in out and "R&D <Team>" in out and "Q&A" in out and "&amp;" not in out and "&lt;" not in out
+    assert b"R&amp;D" not in data                                      # the document title
+    # The start week is in the note: in the narrow column header it was drawn over the next header.
+    assert "Weeks short" in out.split("\n") and "Weeks short: from 2026-12-21." in out.replace("\n", " ")
+    assert "these plans' saved values" in out and "this plan's" not in out
+    assert plain("Škoda € œ") == "Škoda € œ" and plain("Ω") == "?"
+
+
 def test_baselines_rls_in_the_database(client, plan):  # noqa: F811
     """PostgreSQL itself refuses updates, approval-baseline deletes and cross-business-area reads."""
     pool = client.app.state.pool

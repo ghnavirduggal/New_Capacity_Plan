@@ -14,6 +14,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Callable
+from urllib.parse import quote
 
 import anyio
 import jwt
@@ -83,19 +84,25 @@ class TokenVerifier:
     def verify(self, token: str) -> Principal:
         if self._jwks is None:
             raise jwt.InvalidTokenError("No JWKS configured")
-        signing_key = self._jwks.get_signing_key_from_jwt(token)
-        claims = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=_ALGORITHMS,  # never allow "none" or HS* with a public key
-            issuer=self.settings.oidc_issuer,
-            audience=self.settings.oidc_audience,
-            options={
-                "require": ["exp", "iat", "sub", "iss", "aud"],
-                "verify_aud": True,   # always (RA-5): tokens for other applications are refused
-            },
-            leeway=30,
-        )
+        try:
+            signing_key = self._jwks.get_signing_key_from_jwt(token)
+            claims = jwt.decode(
+                token,
+                signing_key.key,
+                algorithms=_ALGORITHMS,  # never allow "none" or HS* with a public key
+                issuer=self.settings.oidc_issuer,
+                audience=self.settings.oidc_audience,
+                options={
+                    "require": ["exp", "iat", "sub", "iss", "aud"],
+                    "verify_aud": True,   # always (RA-5): tokens for other applications are refused
+                },
+                leeway=30,
+            )
+        except jwt.PyJWTError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - whatever stops a check, the token is refused
+            log.warning("token check failed: %s", type(exc).__name__)
+            raise jwt.InvalidTokenError("The token could not be checked") from exc
         raw_roles = claims.get(self.settings.roles_claim, [])
         if isinstance(raw_roles, str):
             raw_roles = raw_roles.split()
@@ -161,7 +168,7 @@ def require_role(role: str) -> Callable[..., Principal]:
             # before the body was read (RA8-1); only requests it did not see count here.
             check_identity_rate(request, user_key(principal))
         if not principal.has_at_least(role):
-            audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, request.url.path, role)
+            audit.warning("forbidden sub=%s path=%s need=%s", principal.subject, log_path(request.scope), role)
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Insufficient permissions")
         request.state.principal = principal
         return principal
@@ -185,6 +192,11 @@ _SECURITY_HEADERS = {
 }
 
 
+def security_headers(hsts: bool) -> dict[str, str]:
+    """Headers for every response; main._unhandled uses them too (it answers outside the middleware)."""
+    return {**_SECURITY_HEADERS, **({"Strict-Transport-Security": "max-age=63072000; includeSubDomains"} if hsts else {})}
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, hsts: bool):
         super().__init__(app)
@@ -192,13 +204,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next) -> Response:
         response = await call_next(request)
-        for k, v in _SECURITY_HEADERS.items():
+        for k, v in security_headers(self.hsts).items():
             # Let the interactive docs (dev only) load their own assets.
-            if k == "Content-Security-Policy" and request.url.path in ("/docs", "/redoc"):
+            if k == "Content-Security-Policy" and request.url.path == "/docs":
                 continue
             response.headers.setdefault(k, v)
-        if self.hsts:
-            response.headers["Strict-Transport-Security"] = "max-age=63072000; includeSubDomains"
         return response
 
 
@@ -344,6 +354,11 @@ class FixedWindowLimiter:
         return count <= self.per_minute
 
 
+def log_path(scope) -> str:
+    """The request path for a log line, percent-encoded: a decoded line break or space could forge one."""
+    return quote(scope.get("path", ""), safe="/:@", errors="replace")
+
+
 def too_many_requests() -> HTTPException:
     return HTTPException(429, "Too many requests", headers={"Retry-After": "60"})
 
@@ -358,7 +373,7 @@ def check_identity_rate(request: Request, key: str) -> None:
     (or the X-Forwarded-For header) does not raise an authenticated caller's budget."""
     limiter: FixedWindowLimiter | None = getattr(request.app.state, "identity_limiter", None)
     if limiter is not None and not limiter.hit(key):
-        audit.warning("rate limited identity=%s path=%s", key[:120], request.url.path)
+        audit.warning("rate limited identity=%s path=%s", key[:120], log_path(request.scope))
         raise too_many_requests()
 
 
@@ -433,6 +448,10 @@ class AuthGateMiddleware:
         if path in self.EXEMPT:
             await self.app(scope, receive, send)
             return
+
+        def too_many(detail: str = "Too many requests", retry: str = "60"):
+            return self._reply(scope, receive, send, 429, detail, {"Retry-After": retry})
+
         client = (scope.get("client") or ("unknown", 0))[0]
         limited = self.per_minute > 0
         gated = (not self.settings.auth_disabled and path.startswith("/api/")
@@ -445,7 +464,7 @@ class AuthGateMiddleware:
             return
         if not gated:
             if limited and not self.address.hit(client):
-                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+                await too_many()
                 return
             await self.app(scope, receive, send)
             return
@@ -454,40 +473,35 @@ class AuthGateMiddleware:
         scheme, _, token = headers.get(b"authorization", b"").decode("latin-1").partition(" ")
         principal = None
         if scheme.lower() == "bearer" and token.strip():
-            verifier = getattr(scope.get("app"), "state", None) and scope["app"].state.verifier
             try:
-                principal = await anyio.to_thread.run_sync(verifier.verify, token.strip())
+                principal = await anyio.to_thread.run_sync(scope["app"].state.verifier.verify, token.strip())
             except jwt.PyJWTError as exc:
                 log.info("token rejected: %s", type(exc).__name__)
-        if principal is None:
+        if principal is None or not principal.roles:
+            # Not signed in, or signed in to the organisation but not given this application:
+            # the per-address limit, never the signed-in buckets (RA8-1).
             if limited and not self.address.hit(client):
-                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
-                return
-            missing = not token.strip()
-            await self._reply(scope, receive, send, 401, "Authentication required" if missing else "Invalid or expired token",
-                              {"WWW-Authenticate": "Bearer" if missing else 'Bearer error="invalid_token"'})
+                await too_many()
+            elif principal is not None:
+                await self._reply(scope, receive, send, 403, "Your account has no access to this application")
+            else:
+                missing = not token.strip()
+                await self._reply(scope, receive, send, 401, "Authentication required" if missing else "Invalid or expired token",
+                                  {"WWW-Authenticate": "Bearer" if missing else 'Bearer error="invalid_token"'})
             return
-        if not principal.roles:
-            # Signed in to the organisation but not given this application: limited like
-            # unsigned traffic, never the signed-in buckets (RA8-1).
-            if limited and not self.address.hit(client):
-                await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
-                return
-            await self._reply(scope, receive, send, 403, "Your account has no access to this application")
-            return
-        identity = getattr(getattr(scope.get("app"), "state", None), "identity_limiter", None)
-        if identity is not None and not identity.hit(user_key(principal)):
-            audit.warning("rate limited identity=%s path=%s", user_key(principal)[:120], path)
-            await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+        key = user_key(principal)
+        identity = getattr(scope["app"].state, "identity_limiter", None)
+        if identity is not None and not identity.hit(key):
+            audit.warning("rate limited identity=%s path=%s", key[:120], log_path(scope))
+            await too_many()
             return
         if limited and self.ceiling > 0 and not self.backstop.hit(f"{principal.tenant_key}|{client}"):
-            await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
+            await too_many()
             return
-        tenant, user = str(principal.tenant_key or ""), f"{principal.tenant_key}|{user_key(principal)}"
+        tenant, user = str(principal.tenant_key or ""), f"{principal.tenant_key}|{key}"
         if not self.inflight.enter(tenant, user):
-            audit.warning("in-flight limit identity=%s path=%s", user_key(principal)[:120], path)
-            await self._reply(scope, receive, send, 429, "Too many requests in progress; try again shortly",
-                              {"Retry-After": "2"})
+            audit.warning("in-flight limit identity=%s path=%s", key[:120], log_path(scope))
+            await too_many("Too many requests in progress; try again shortly", "2")
             return
         state = scope.setdefault("state", {})
         state["verified_principal"] = principal
@@ -506,17 +520,21 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         rid = incoming if incoming and len(incoming) <= 64 and incoming.replace("-", "").isalnum() else uuid.uuid4().hex
         request.state.request_id = rid
         started = time.perf_counter()
-        response = await call_next(request)
-        principal = getattr(request.state, "principal", None)
-        audit.info(
-            "rid=%s method=%s path=%s status=%s sub=%s ms=%.1f",
-            rid,
-            request.method,
-            request.url.path,
-            response.status_code,
-            principal.subject if principal else "-",
-            (time.perf_counter() - started) * 1000,
-        )
+        code = 500                       # an unhandled error is answered outside this middleware (main._unhandled)
+        try:
+            response = await call_next(request)
+            code = response.status_code
+        finally:
+            principal = getattr(request.state, "principal", None)
+            audit.info(
+                "rid=%s method=%s path=%s status=%s sub=%s ms=%.1f",
+                rid,
+                request.method,
+                log_path(request.scope),
+                code,
+                principal.subject if principal else "-",
+                (time.perf_counter() - started) * 1000,
+            )
         response.headers["X-Request-ID"] = rid
         return response
 

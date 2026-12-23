@@ -834,3 +834,12 @@ def test_holiday_upload_with_unreadable_rows_saves_nothing(client):
     assert r.status_code == 422 and "row 2" in r.text and "row 3" in r.text, r.text
     got = client.get("/api/forecast/holidays?scope_type=location&location=RC12Land", headers=DAVE).json()["rows"]
     assert [g["date"] for g in got] == ["2030-12-25"]
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/planning/plan/pdf", '{"plan_id": 1e400}'), ("/api/planning/plan/save-as", '{"plan_id": Infinity}'),
+    ("/api/planning/plan/table", '{"plan_id": 1e400, "name": "emp", "rows": []}'),
+    ("/api/planning/plan/baselines", '{"plan_id": 1e400}'), ("/api/hiring/actuals", '{"rows": [{"plan_id": 1e400}]}')])
+def test_an_infinite_plan_id_is_refused(client, path, body):
+    r = client.post(path, headers={**DAVE, "Content-Type": "application/json"}, content=body)
+    assert r.status_code == 422, r.text                    # was a 500 (B09-14, B06-2)

@@ -11,6 +11,7 @@ from typing import Any, Iterable
 from fastapi import HTTPException
 
 from .db import Db, jsonb
+from .scope import name_key, name_set, scope_norm, sql_name
 
 # ---------------------------------------------------------------------------
 # JSON hygiene
@@ -62,8 +63,8 @@ def as_rows(rows: Any, limit: int = MAX_ROWS) -> list[dict]:
 
 # Control characters are never stored (review RA5-4: a carriage return in a plan name broke
 # e-mail delivery). Free text keeps tabs and line breaks; names and scope fields are one line.
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
-_CONTROL_ALL = re.compile(r"[\x00-\x1f\x7f]+")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
+_CONTROL_ALL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff]+")
 
 
 def text(value: Any, max_len: int = 200) -> str:
@@ -110,13 +111,6 @@ def scope_key(ba: Any = "", sba: Any = "", channel: Any = "", site: Any = "") ->
     return key or "global"
 
 
-def norm_key(key: str) -> str:
-    # Kept for existing callers: the one scope-matching rule lives in app.scope.
-    from .scope import scope_norm
-
-    return scope_norm(key)
-
-
 # ---------------------------------------------------------------------------
 # Datasets
 # ---------------------------------------------------------------------------
@@ -136,8 +130,6 @@ def stored_scope_key(db: Db, kind: str, scope: str) -> str:
     "Retail|Cards|Voice": reads and writes both use the spelling already stored, instead of
     a save under another spelling creating a second, parallel scope that plans never read.
     A scope with nothing stored yet keeps the caller's spelling (outer spaces trimmed)."""
-    from .scope import name_key, scope_norm
-
     scope = scope[:600]
     if db.one("SELECT 1 AS x FROM app.datasets WHERE kind=%s AND scope_key=%s", (_kind(kind), scope)):
         return scope
@@ -287,7 +279,7 @@ def plans_out(db: Db, rows: list[dict]) -> list[dict]:
 def get_plan(db: Db, plan_id: Any) -> dict:
     try:
         pid = int(plan_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "plan_id must be an integer") from None
     # PLAN_COLUMNS is a module constant; the id is a bound parameter.
     row = db.one(f"SELECT {PLAN_COLUMNS} FROM app.plans WHERE id=%s AND deleted_at IS NULL", (pid,))  # nosec B608
@@ -309,15 +301,14 @@ def list_plans(
 ) -> list[dict]:
     where = ["deleted_at IS NULL"]
     params: list[Any] = []
-    from .scope import name_key, sql_name
-
     for col, val in (("business_area", ba), ("sub_business_area", sba), ("location", location), ("site", site)):
         if val:
             where.append(f"{sql_name(col)} = %s")
             params.append(name_key(text(val)))
     if channel:
-        where.append("lower(channel) LIKE lower(%s)")
-        params.append(f"%{text(channel)}%")
+        # Every channel asked for is one of the plan's, names compared whole.
+        where.append(f"regexp_split_to_array({sql_name('channel')}, ' ?, ?') @> %s::text[]")
+        params.append(sorted(name_set(text(channel).split(","))))
     status_l = (status or "").strip().lower()
     if status_l == "current":
         # The plan of record per scope only: shared outputs (roll-ups, dashboards, alerts,
@@ -350,13 +341,17 @@ def load_table(db: Db, plan_id: int, name: str) -> Any:
     return row["rows"] if row else []
 
 
-def save_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
+def _table_name(name: str) -> str:
     if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
         raise HTTPException(422, "invalid table name")
+    return name
+
+
+def save_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
     db.run(
         "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
         " ON CONFLICT (plan_id, name) DO UPDATE SET rows = EXCLUDED.rows",
-        (int(plan_id), name, jsonb(clean(rows))),
+        (int(plan_id), _table_name(name), jsonb(clean(rows))),
     )
 
 
@@ -364,13 +359,11 @@ def save_snapshot_table(db: Db, plan_id: int, name: str, rows: Any) -> None:
     """A calculated snapshot (what Plan Detail last showed): written only when it differs
     from the stored one. Opening a plan used to rewrite every snapshot table, and the
     audit trigger logged each write, on every view (performance pass)."""
-    if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
-        raise HTTPException(422, "invalid table name")
     db.run(
         "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
         " ON CONFLICT (plan_id, name) DO UPDATE SET rows = EXCLUDED.rows"
         " WHERE app.plan_tables.rows IS DISTINCT FROM EXCLUDED.rows",
-        (int(plan_id), name, jsonb(clean(rows))),
+        (int(plan_id), _table_name(name), jsonb(clean(rows))),
     )
 
 
@@ -393,16 +386,10 @@ def table_version(db: Db, plan_id: int, name: str, lock: bool = False) -> tuple[
 def append_table_row(db: Db, plan_id: int, name: str, row: dict) -> None:
     """Add one row to a list table in a single statement, so concurrent appends never
     overwrite each other (notes, bulk-upload log)."""
-    if not re.match(r"^[a-z][a-z0-9_:-]{0,80}$", name or ""):
-        raise HTTPException(422, "invalid table name")
     db.run(
         "INSERT INTO app.plan_tables (plan_id, name, rows) VALUES (%s, %s, %s)"
         " ON CONFLICT (plan_id, name) DO UPDATE SET rows ="
         " CASE WHEN jsonb_typeof(app.plan_tables.rows) = 'array' THEN app.plan_tables.rows ELSE '[]'::jsonb END"
         " || EXCLUDED.rows",
-        (int(plan_id), name, jsonb([clean(row)])),
+        (int(plan_id), _table_name(name), jsonb([clean(row)])),
     )
-
-
-def delete_tables(db: Db, plan_id: int, prefix: str) -> None:
-    db.run("DELETE FROM app.plan_tables WHERE plan_id=%s AND name LIKE %s", (int(plan_id), prefix.replace("%", "") + "%"))

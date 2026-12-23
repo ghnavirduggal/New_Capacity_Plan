@@ -41,12 +41,16 @@ _REPL = {"→": "->", "›": ">", "—": "-", "–": "-", "‘": "'", "’": "'"
          "”": '"', "…": "...", " ": " "}
 
 
-def safe(v: Any) -> str:
-    """Plain text -> escaped, Latin-1 drawable text for a Paragraph."""
+def plain(v: Any) -> str:
+    """Text Helvetica can draw, for places that do not read markup (footer, title, plain cells)."""
     s = "" if v is None else str(v)
     s = "".join(_REPL.get(ch, ch) for ch in s)
-    s = s.encode("latin-1", "replace").decode("latin-1")
-    return escape(s)
+    return s.encode("cp1252", "replace").decode("cp1252")
+
+
+def safe(v: Any) -> str:
+    """Plain text -> escaped, drawable text for a Paragraph."""
+    return escape(plain(v))
 
 
 def num(v: Any, digits: int = 1, sign: bool = False) -> str:
@@ -149,7 +153,7 @@ def build_pack(pack: dict) -> bytes:
     """Render the leadership pack described by ``pack`` (see routers/governance.py)."""
     st = _styles()
     buf = io.BytesIO()
-    title = safe(pack.get("title"))
+    title = plain(pack.get("title"))
     generated = f"Generated {safe(pack.get('generated'))} by {safe(pack.get('generated_by'))}"
 
     def footer(canvas, doc):
@@ -166,7 +170,7 @@ def build_pack(pack: dict) -> bytes:
     story: list[Any] = []
 
     # ---- cover ------------------------------------------------------------
-    story.append(Paragraph(title, st["title"]))
+    story.append(Paragraph(escape(title), st["title"]))
     story.append(Paragraph("Capacity leadership pack" + (" - business area roll-up" if pack.get("kind") == "rollup" else ""),
                            st["subtitle"]))
     scope = [[Paragraph(f"<b>{safe(k)}</b>", st["cell"]), Paragraph(safe(v) or "-", st["cell"])] for k, v in pack.get("scope") or []]
@@ -185,7 +189,8 @@ def build_pack(pack: dict) -> bytes:
         story.append(Spacer(1, 6))
         story.append(Paragraph(line, st["base"]))
     story.append(Spacer(1, 4))
-    story.append(Paragraph(generated + ". Figures are this plan's saved values (personal what-ifs are never included).", st["small"]))
+    whose = "these plans'" if pack.get("kind") == "rollup" else "this plan's"
+    story.append(Paragraph(f"{generated}. Figures are {whose} saved values (personal what-ifs are never included).", st["small"]))
 
     # ---- KPIs ---------------------------------------------------------------
     k = pack.get("kpis") or {}
@@ -231,13 +236,14 @@ def build_pack(pack: dict) -> bytes:
         story.append(Paragraph("Plans in this roll-up", st["h2"]))
         raw = [[p["plan"], p["approval"], p["avg_over_under"], p["weeks_short"], p.get("drift_req"), p.get("drift_sup")]
                for p in pack["plans"]]
-        rows = [["Plan", "Approval", "Avg over/under", f"Weeks short ({since})" if since else "Weeks short",
+        rows = [["Plan", "Approval", "Avg over/under", "Weeks short",
                  "Req. vs approved", "Supply vs approved"]] + [
-            [Paragraph(safe(r[0]), st["cell"]), safe(r[1]), num(r[2], sign=True), str(r[3]), num(r[4], sign=True),
+            [Paragraph(safe(r[0]), st["cell"]), plain(r[1]), num(r[2], sign=True), str(r[3]), num(r[4], sign=True),
              num(r[5], sign=True)] for r in raw]
         story.append(_table(rows, [50 * mm, 20 * mm, 25 * mm, 20 * mm, 32 * mm, 33 * mm], {2, 3, 4, 5}, colour_col=2, raw=raw))
         story.append(Paragraph("Requirement/supply vs approved: average weekly change since each plan's last approval "
-                               "baseline ('-' when the plan has never been approved).", st["small"]))
+                               "baseline ('-' when the plan has never been approved)."
+                               + (f" Weeks short: {since}." if since else ""), st["small"]))
 
     # ---- hiring ----------------------------------------------------------------
     hiring = pack.get("hiring") or []
@@ -248,8 +254,8 @@ def build_pack(pack: dict) -> bytes:
         rows = [head]
         for h in hiring[:60]:
             rows.append(([Paragraph(safe(h["plan"]), st["cell"])] if show_plan else []) + [
-                Paragraph(safe(h["class"]), st["cell"]), safe(h["training_start"]), safe(h["production_start"]),
-                num(h["planned"], 0), "-" if h.get("joined") is None else str(h["joined"]), safe(h["status"])])
+                Paragraph(safe(h["class"]), st["cell"]), plain(h["training_start"]), plain(h["production_start"]),
+                num(h["planned"], 0), "-" if h.get("joined") is None else str(h["joined"]), plain(h["status"])])
         widths = ([40 * mm] if show_plan else []) + [32 * mm, 26 * mm, 28 * mm, 18 * mm, 16 * mm, 20 * mm]
         story.append(_table(rows, widths, {len(head) - 3, len(head) - 2}))
         total = sum(float(h["planned"] or 0) for h in hiring)
@@ -295,7 +301,7 @@ def build_pack(pack: dict) -> bytes:
     if pack.get("kind") == "plan":
         story.append(Paragraph("Notes", st["h2"]))
         if notes:
-            rows = [["Date", "By", "Note"]] + [[safe(n["when"]), Paragraph(safe(n["user"]), st["cell"]),
+            rows = [["Date", "By", "Note"]] + [[plain(n["when"]), Paragraph(safe(n["user"]), st["cell"]),
                                                 Paragraph(safe(n["note"]), st["cell"])] for n in notes]
             story.append(_table(rows, [22 * mm, 35 * mm, w - 57 * mm]))
         else:
