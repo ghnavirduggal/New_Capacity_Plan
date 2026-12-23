@@ -467,20 +467,22 @@ def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
 
 
 @router.post("/api/integrations/feeds/run")
-def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    """Run a feed now (tenant admin). The run uses the feed's own identity, exactly
-    like a scheduled run, and is recorded in its history."""
+def run_feed_now(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    """Run a feed now (tenant admin). The worker runs it at its next pass, with the feed's own
+    identity exactly like a scheduled run, and records it in its history. The fetch never runs
+    inside this request (RA12-2: a slow server held a request thread and a database connection
+    for ever)."""
     _require_tenant_admin(db)
     try:
         fid = int(payload.get("id"))
     except (TypeError, ValueError):
         raise HTTPException(422, "id must be a feed id") from None
-    f = db.one("SELECT id, name, kind, scope FROM app.data_feeds WHERE id = %s", (fid,))
-    if not f:
+    f = db.one("SELECT id, name FROM app.data_feeds WHERE id = %s", (fid,))
+    if not f or not feeds.request_run(db, fid):
         raise HTTPException(404, "Feed not found")
-    tenant_key = db.one("SELECT tenant_key FROM app.tenants WHERE id = app.current_tenant_id()")["tenant_key"]
-    return feeds.run_feed(request.app.state.pool, request.app.state.settings, f["id"], tenant_key, f["name"], f["kind"],
-                          f["scope"] if isinstance(f["scope"], dict) else {}, "manual")
+    db.activity("asked to run data feed", "integration", payload={"feed": fid, "scope": "admin"})
+    return {"status": "queued", "feed_id": fid,
+            "message": f"{f['name']}: queued. It runs within a minute; the result appears in its run history."}
 
 
 @router.post("/api/integrations/feeds/preview")

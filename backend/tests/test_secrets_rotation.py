@@ -15,6 +15,7 @@ from psycopg.rows import dict_row
 from app.crypto import SecretsUnavailable, Vault, key_id
 from app.feeds import CRED_PURPOSE
 from scripts import rotate_secrets
+from tests.feed_helpers import run_now
 from tests.test_integrations import (  # noqa: F401 - module fixture (own database, fake servers)
     FEED_TOKEN,
     MORT_ADMIN,
@@ -77,8 +78,8 @@ def test_rotate_script_moves_every_secret_to_the_new_key(env, rotated):
     # The old key retired: the feed still runs with the right credentials.
     app.state.settings = dataclasses.replace(rotated, secrets_key_old=None)
     try:
-        run = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
-        assert run.status_code == 200 and run.json()["status"] == "ok", run.text
+        run = run_now(env.c, TADMIN, f["id"])
+        assert run["status"] == "ok", run
         assert env.web.requests[-1]["headers"]["Authorization"] == f"Bearer {FEED_TOKEN}"
         assert "sig=s3cr3t" in env.web.requests[-1]["path"]
     finally:
