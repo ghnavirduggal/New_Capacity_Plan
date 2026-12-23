@@ -52,8 +52,10 @@ function fmtWeek(iso?: string) {
 export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
   // Filled from the first answer: 4 training weeks and the plan's Settings nesting weeks
   // (0 included; RB12-8: the dialog always sent 2).
-  const [tw, setTw] = useState(4);
-  const [nw, setNw] = useState(0);
+  // null until the first answer: a rerun then omits them, so the server uses the plan's own
+  // defaults (review on #134: an early rerun sent nesting 0).
+  const [tw, setTw] = useState<number | null>(null);
+  const [nw, setNw] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<GapResult | null>(null);
@@ -117,11 +119,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
           <div className="hub-actions" style={{ marginBottom: 10, alignItems: "flex-end" }}>
             <label>
               <span className="label">Training weeks</span>
-              <input className="input" type="number" min={0} max={52} value={tw} onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <label>
               <span className="label">Nesting weeks</span>
-              <input className="input" type="number" min={0} max={52} value={nw} onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
               {busy ? "Comparing…" : "Compare"}
