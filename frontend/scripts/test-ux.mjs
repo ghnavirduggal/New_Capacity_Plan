@@ -808,8 +808,9 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   assert.match(cell, /readOnly=\{readOnly\}/);
   for (const h of ["const handleRosterCellChange = ", "const saveRoster = ", "const handleRosterUndo = ", "const handleRosterUpload = ",
                    "const applyRosterAction = ", "const handleConfirmNhClasses = "]) {
-    const body = src.slice(src.indexOf(h), src.indexOf(h) + 220);
-    assert.match(body, /editLocked/, h);
+    const at = src.indexOf(h);
+    assert.ok(at >= 0, `${h} not found`);
+    assert.match(src.slice(at, at + 220), /editLocked/, h);
   }
   // Readers see drift; History does not; taking a baseline needs write rights.
   assert.match(gov, /if \(!selected \|\| isHistory\) \{ setDrift\(null\)/);
@@ -817,6 +818,7 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   // Exports and views stay outside the disabled toolbars.
   for (const label of ["Workstatus Dataset", "Download Template", "Training Details", "Download Dataset"]) {
     const at = src.indexOf(`>\n                ${label}`) >= 0 ? src.indexOf(`>\n                ${label}`) : src.indexOf(`${label}\n`);
+    assert.ok(at >= 0, `${label} button not found`);     // review on #135: -1 made the check vacuous
     const before = src.slice(0, at);
     assert.ok(before.lastIndexOf("</fieldset>") > before.lastIndexOf("<fieldset"), `${label} is outside a disabled fieldset`);
   }
