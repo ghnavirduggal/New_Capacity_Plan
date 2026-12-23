@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
@@ -81,6 +82,7 @@ export default function FeedsSettings() {
   const [cat, setCat] = useState<Catalogue | null>(null);
   const [keys, setKeys] = useState<ApiKey[]>([]);
   const [feeds, setFeeds] = useState<Feed[]>([]);
+  const [ask, setAsk] = useState<{ title: string; body: string; label: string; run: () => Promise<void> } | null>(null);
   const [newKey, setNewKey] = useState<{ name: string; kinds: string[]; bas: string; expires: string }>({ name: "", kinds: [], bas: "", expires: "365" });
   const [shownSecret, setShownSecret] = useState<string>("");
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -125,11 +127,14 @@ export default function FeedsSettings() {
       setBusy(false);
     }
   };
-  const revoke = async (k: ApiKey) => {
-    if (!window.confirm(`Revoke the key "${k.name}"? Systems using it stop working at once.`)) return;
-    try { await apiPost("/api/integrations/keys/revoke", { id: k.id }); await load(); notify("success", "Key revoked."); }
-    catch (e: any) { notify("error", e?.message || "Could not revoke the key."); }
-  };
+  // A confirmation that opens on Cancel, never the browser's confirm (Enter = OK there), RC11-9.
+  const revoke = async (k: ApiKey) => setAsk({
+    title: "Revoke API key?", body: `Revoke the key "${k.name}"? Systems using it stop working at once.`, label: "Revoke",
+    run: async () => {
+      try { await apiPost("/api/integrations/keys/revoke", { id: k.id }); await load(); notify("success", "Key revoked."); }
+      catch (e: any) { notify("error", e?.message || "Could not revoke the key."); }
+    }
+  });
   const showRuns = async (title: string, q: string) => {
     try { setRuns({ title, rows: (await apiGet<{ runs: Run[] }>(`/api/integrations/runs?${q}`)).runs }); }
     catch (e: any) { notify("error", e?.message || "Could not load the history."); }
@@ -172,15 +177,21 @@ export default function FeedsSettings() {
       setBusy(false);
     }
   };
-  const removeFeed = async (f: Feed) => {
-    if (!window.confirm(`Delete the feed "${f.name}" and its run history?`)) return;
-    try { await apiPost("/api/integrations/feeds/delete", { id: f.id }); await load(); }
-    catch (e: any) { notify("error", e?.message || "Could not delete the feed."); }
-  };
+  const removeFeed = async (f: Feed) => setAsk({
+    title: "Delete feed?", body: `Delete the feed "${f.name}" and its run history?`, label: "Delete",
+    run: async () => {
+      try { await apiPost("/api/integrations/feeds/delete", { id: f.id }); await load(); }
+      catch (e: any) { notify("error", e?.message || "Could not delete the feed."); }
+    }
+  });
   const dk = draft ? cat.kinds.find((k) => k.key === draft.kind) : null;
 
   return (
     <div className="feeds">
+      {ask ? (
+        <ConfirmDialog title={ask.title} body={ask.body} confirmLabel={ask.label}
+          onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />
+      ) : null}
       {!cat.secrets_configured ? (
         <p className="uploads-warn" role="note">
           Stored credentials and Teams webhooks need <code>CAPACITY_SECRETS_KEY</code> on the API and worker (see README). Feeds without

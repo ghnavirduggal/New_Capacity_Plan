@@ -816,7 +816,7 @@ export default function ShrinkageClient() {
             <button type="button" className="btn btn-light" onClick={() => confirmSaveRaw("append")}>
               Append to Existing
             </button>
-            <button type="button" className="btn btn-light" onClick={() => setSaveRawModalOpen(false)}>
+            <button type="button" className="btn btn-light" onClick={() => setSaveRawModalOpen(false)} data-autofocus>
               Cancel
             </button>
           </div>
@@ -847,7 +847,7 @@ export default function ShrinkageClient() {
             <button type="button" className="btn btn-light" onClick={() => confirmSaveAttrition("append")}>
               Append to Existing
             </button>
-            <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)}>
+            <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)} data-autofocus>
               Cancel
             </button>
           </div>

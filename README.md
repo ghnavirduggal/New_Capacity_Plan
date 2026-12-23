@@ -76,6 +76,11 @@ cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -H 127.0.0.1 -p
 Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
 same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
 
+**Seeing the app as a viewer or recruiter locally.** Add `DEV_ROLES` to the same command
+(development only, with `AUTH_DISABLED=true`; refused anywhere else), e.g.
+`DEV_ROLES=capacity.viewer@Retail` or `DEV_ROLES=capacity.recruiter@Retail,capacity.viewer@Cards`.
+The dev identity then has exactly those roles, so plans outside them are read-only and New plan is off.
+
 **Upgrading.** After pulling a new version, re-run the database step (without `--app-password`, so the
 `capacity_app` password is left as it is) before starting the API: `init_db` applies any new migrations
 and skips the ones already applied, so it is safe to run on every upgrade.

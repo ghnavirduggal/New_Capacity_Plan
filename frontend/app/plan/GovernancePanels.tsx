@@ -398,7 +398,7 @@ export function BaselinesDriftPanel({ planId, isLocked }: { planId: number; isLo
             <div className="ws-modal-body"><p>Delete the manual baseline <strong>{confirmDelete.name}</strong>? Approval baselines are always kept.</p></div>
             <div className="ws-modal-footer">
               <button type="button" className="btn btn-danger" onClick={() => void remove(confirmDelete)}>Delete</button>
-              <button type="button" className="btn btn-light" onClick={() => setConfirmDelete(null)} autoFocus>Cancel</button>
+              <button type="button" className="btn btn-light" onClick={() => setConfirmDelete(null)} autoFocus data-autofocus>Cancel</button>
             </div>
         </Modal>
       ) : null}

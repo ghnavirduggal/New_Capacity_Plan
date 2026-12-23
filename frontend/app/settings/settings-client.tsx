@@ -1839,6 +1839,7 @@ export default function SettingsClient({
             <button
               type="button"
               className="btn btn-light"
+              data-autofocus
               onClick={() => {
                 setSaveUploadModalOpen(false);
                 setSaveUploadPending(null);

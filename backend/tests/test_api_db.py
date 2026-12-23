@@ -801,3 +801,13 @@ def test_plan_form_is_validated_with_clear_messages(client, body, msg):
             "is_current": False, "location": "UK", "site": "Leeds"}
     r = client.post("/api/planning/plan", headers=ALICE, json={**base, **body})
     assert r.status_code == 422 and msg in r.text, r.text
+
+
+def test_plan_get_reports_can_edit_per_role(client):
+    """RC11-3: the plan page offered every edit to viewers and recruiters; Save then failed 403."""
+    pid = new_plan(client, ALICE, name="rc11-3 can edit").json()["id"]
+    recruiter = as_("rita", ["capacity.recruiter@Retail"])
+    other_planner = as_("otto", ["capacity.planner@Mortgages", "capacity.viewer@Retail"])
+    get = lambda h: client.get(f"/api/planning/plan?plan_id={pid}", headers=h).json()["plan"]["can_edit"]  # noqa: E731
+    assert get(ALICE) is True and get(DAVE) is True
+    assert get(BOB) is False and get(recruiter) is False and get(other_planner) is False

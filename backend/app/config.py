@@ -30,6 +30,9 @@ def _list(name: str, default: str = "") -> list[str]:
 class Settings:
     env: str = "production"
     auth_disabled: bool = False
+    # Development only, with AUTH_DISABLED: the dev identity's roles (RC11-3 decision), e.g.
+    # "capacity.viewer@Retail" to see the app as a viewer. Empty = tenant admin.
+    dev_roles: tuple[str, ...] = ()
     # Local development only (AUTH_DISABLED): which dev identity the API acts as, so a
     # second API process can play a second admin and approve the first one's plan.
     dev_user: str = "local-dev"
@@ -112,10 +115,14 @@ def load_settings() -> Settings:
         )
 
     dev_user = re.sub(r"[^a-z0-9-]", "", (os.environ.get("DEV_USER") or "").strip().lower())[:40] or "local-dev"
+    dev_roles = tuple(r.strip() for r in (os.environ.get("DEV_ROLES") or "").split(",") if r.strip())
+    if dev_roles and not auth_disabled:
+        raise RuntimeError("DEV_ROLES is only permitted with APP_ENV=development AUTH_DISABLED=true")
     return Settings(
         env=env,
         auth_disabled=auth_disabled,
         dev_user=dev_user if auth_disabled else "local-dev",
+        dev_roles=dev_roles,
         oidc_issuer=issuer,
         oidc_audience=audience,
         oidc_jwks_url=os.environ.get("OIDC_JWKS_URL")

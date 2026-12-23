@@ -131,7 +131,8 @@ def require_role(role: str) -> Callable[..., Principal]:
             who = settings.dev_user or "local-dev"
             principal = Principal(
                 subject=who,
-                roles=frozenset({ROLE_ADMIN}),
+                # DEV_ROLES (development only) runs the app as another role (RC11-3).
+                roles=frozenset(settings.dev_roles) if settings.dev_roles else frozenset({ROLE_ADMIN}),
                 issuer="local-dev",
                 name="Local Developer" if who == "local-dev" else f"Local Developer ({who})",
                 email="dev@localhost",

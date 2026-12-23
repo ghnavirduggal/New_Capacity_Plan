@@ -248,3 +248,15 @@ def test_ci_validates_front_door_configs():
         assert (ROOT / "deploy" / "nginx" / site / "cap.conf.template").exists()
     for f in ("Caddyfile", "Caddyfile.pilot"):
         assert (ROOT / "deploy" / f).exists()
+
+
+def test_dev_roles_run_the_dev_identity_as_another_role(monkeypatch):
+    """RC11-3 decision: DEV_ROLES lets a developer (and the CI browser job) see the app as a
+    viewer; it is refused anywhere sign-in is enforced."""
+    _env(monkeypatch, APP_ENV="development", AUTH_DISABLED="true", TENANT_KEY="t",
+         DEV_ROLES="capacity.viewer@Retail, capacity.recruiter@Retail")
+    assert load_settings().dev_roles == ("capacity.viewer@Retail", "capacity.recruiter@Retail")
+    _env(monkeypatch, APP_ENV="production", AUTH_DISABLED="false", OIDC_ISSUER="https://idp.example.test/",
+         OIDC_AUDIENCE="api", TENANT_KEY="t", DEV_ROLES="capacity.admin")
+    with pytest.raises(RuntimeError, match="DEV_ROLES"):
+        load_settings()
