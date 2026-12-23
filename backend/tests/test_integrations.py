@@ -660,3 +660,21 @@ def test_only_the_claims_own_token_releases_it(env):
     assert state() == {"last_status": "running", "asked": True}
     feeds.release_claim(env.pool, claim)
     assert state() == {"last_status": None, "asked": True}       # due again, still asked for
+
+
+def test_a_run_that_fails_before_it_starts_hands_its_claim_back(env, monkeypatch):
+    """Review on #133: a run that raised before closing its run record was finished, so the feed
+    stayed 'running' for the whole lease and its Run now was lost. It is released instead."""
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Fails")).json()["feed"]
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+
+    def boom(*a, **kw):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(feeds, "run_feed", boom)
+    assert feeds.run_claimed(env.pool, env.settings, claim) is None
+    state = su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked, claim_token FROM app.data_feeds "
+                    "WHERE id = %s", (f["id"],))[0]
+    assert state == {"last_status": None, "asked": True, "claim_token": None}

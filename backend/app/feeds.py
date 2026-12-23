@@ -314,8 +314,12 @@ def _pinned(u: urllib.parse.SplitResult, ips: list[str], timeout: float, method:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise _too_slow(total)
-        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), ip, timeout=min(timeout, remaining))
-        watchdog = threading.Timer(remaining, _abort, (conn,))
+        # Tracked like the proxy path (review on #133): a watchdog that fires while the socket or
+        # the TLS handshake is still being set up cuts the connection as soon as it exists.
+        tracked = _Tracked()
+        conn = tracked._track(cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), ip,
+                                  timeout=min(timeout, remaining)))
+        watchdog = threading.Timer(remaining, tracked.abort)
         watchdog.daemon = True
         watchdog.start()
         try:
@@ -467,13 +471,17 @@ def claim_feeds(pool, limit: int = 10) -> list[dict]:
 
 def run_claimed(pool, settings, f: dict) -> dict | None:
     try:
-        return run_feed(pool, settings, f["feed_id"], f["tenant_key"], f["name"], f["kind"],
-                        f["scope"] if isinstance(f["scope"], dict) else {}, f.get("trigger") or "schedule")
+        res = run_feed(pool, settings, f["feed_id"], f["tenant_key"], f["name"], f["kind"],
+                       f["scope"] if isinstance(f["scope"], dict) else {}, f.get("trigger") or "schedule")
     except Exception as exc:  # noqa: BLE001 - one bad feed must not stop the others
+        # Failed before its run record was closed: hand the claim back (due again, a "Run now"
+        # still recorded) instead of finishing it (review on #133: the feed stayed "running" for
+        # the lease and its Run now was lost).
         log.warning("feed %s could not run: %s", f["feed_id"], type(exc).__name__)
+        release_claim(pool, f)
         return None
-    finally:
-        finish_claim(pool, f)
+    finish_claim(pool, f)
+    return res
 
 
 def _claim_call(pool, fn: str, f: dict) -> None:

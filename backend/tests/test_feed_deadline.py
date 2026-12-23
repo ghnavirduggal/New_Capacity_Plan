@@ -144,3 +144,17 @@ def test_fetch_through_a_proxy_stops_at_the_overall_deadline(monkeypatch, header
     finally:
         srv.close()
         target.close()
+
+
+def test_pinned_fetch_cut_when_the_deadline_fires_while_connecting(monkeypatch):
+    """Review on #133: the pinned path's watchdog did nothing if it fired before the socket
+    existed, so a server then dripping headers held the fetch. The connection is tracked like the
+    proxy path's: it refuses to connect after the deadline and is cut if it fires mid-connect."""
+    t = feeds._Tracked()
+    conn = t._track(__import__("http.client").client.HTTPConnection("127.0.0.1", 9, timeout=1))
+    t.abort()                                    # the deadline fires before connect() runs
+    with pytest.raises(feeds.FetchError):
+        conn.connect()
+    src = Path(feeds.__file__).read_text()
+    body = src[src.index("def _pinned("):src.index("def auth_headers(")]
+    assert "_Tracked()" in body and "tracked.abort" in body
