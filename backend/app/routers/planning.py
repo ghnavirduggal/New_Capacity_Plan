@@ -922,7 +922,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         if name == "emp":
             keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                        (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-            mapping = role_rules.clean_mapping(make_settings_resolver(db, keys)(dt.date.today()).get("role_mapping"))
+            mapping = role_rules.mapping_at(make_settings_resolver(db, keys), to_date(plan.get("start_week")), dt.date.today())
             out["warnings"] = roster_warnings(rows, mapping)
         return out
     elif base in GRID_KEYS or base == "upper":
@@ -940,6 +940,7 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
     or support (not production supply)."""
     unknown: dict[str, int] = {}
     classed: dict[tuple[str, str], int] = {}
+    agents: dict[str, int] = {}
     for r in rows:
         if not isinstance(r, dict):
             continue
@@ -952,6 +953,8 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
         c = role_rules.role_class(role, mapping)
         if c in (role_rules.TEAM_LEADER, role_rules.SUPPORT):
             classed[(role[:40], c)] = classed.get((role[:40], c), 0) + 1
+        elif c == role_rules.AGENT and role:
+            agents[role[:40]] = agents.get(role[:40], 0) + 1
     out = []
     if unknown:
         vals = ", ".join(f'"{k}" ({n})' for k, n in sorted(unknown.items())[:5])
@@ -959,6 +962,12 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
     if classed:
         vals = ", ".join(f'"{k}" ({role_rules.ROLE_CLASS_LABELS[c]}, {n})' for (k, c), n in sorted(classed.items())[:8])
         out.append(f"Not counted as production supply: {vals}. Settings › Role mapping changes how a role is read.")
+    if len(agents) > 1:
+        # Both directions of the reading (RB12-4: "Workforce Planner" or "Team Leaders" became
+        # production supply and nothing said so).
+        top = sorted(agents.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        vals = ", ".join(f'"{k}" ({n})' for k, n in top)
+        out.append(f"Counted as agents (production supply): {vals}. Settings › Role mapping changes how a role is read.")
     return out
 
 
