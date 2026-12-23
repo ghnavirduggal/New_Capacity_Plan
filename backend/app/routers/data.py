@@ -617,7 +617,9 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     # the long form is built from them (RB11-10: a US schedule's 01/02..01/12 landed on the 1st
     # of February to December).
     gate = dq.start(db, "roster_wide", "global", wide) if wide else None
-    if not long:
+    if wide:
+        # Always from the checked schedule: a long form sent by the browser skipped the date-order
+        # check, and the two stored copies could disagree (review on #123).
         long = domain.roster_wide_to_long(wide)
     if gate:
         gate.finish(wide)
