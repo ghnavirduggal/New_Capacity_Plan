@@ -442,6 +442,8 @@ type HiringUnclosed = { constraint: string; weeks: string[]; peak_gap_fte: numbe
 type HiringPlan = {
   status: string;
   reason?: string;
+  training_weeks?: number;
+  nesting_weeks?: number;
   weeks?: string[];
   shortfall_before?: number[];
   residual_after?: number[];
@@ -1111,7 +1113,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [hiringPlan, setHiringPlan] = useState<HiringPlan | null>(null);
   const [hiringBusy, setHiringBusy] = useState(false);
   // Blank attrition = use the plan's planned attrition (the rate the plan's supply already uses).
-  const [hiringParams, setHiringParams] = useState({ trainingWeeks: 4, nestingWeeks: 2, bufferPct: 0, attritionPct: "" });
+  // Nesting null = the plan's Settings nesting weeks (0 included, RB12-8), filled in from the answer.
+  const [hiringParams, setHiringParams] = useState<{ trainingWeeks: number; nestingWeeks: number | null; bufferPct: number; attritionPct: string }>(
+    { trainingWeeks: 4, nestingWeeks: null, bufferPct: 0, attritionPct: "" });
   const [riskBand, setRiskBand] = useState<RiskBand | null>(null);
   const [riskBusy, setRiskBusy] = useState(false);
   const [riskCv, setRiskCv] = useState("");
@@ -2683,12 +2687,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         plan_id: planId,
         params: {
           training_weeks: Number(hiringParams.trainingWeeks) || 0,
-          nesting_weeks: Number(hiringParams.nestingWeeks) || 0,
+          ...(hiringParams.nestingWeeks === null ? {} : { nesting_weeks: Number(hiringParams.nestingWeeks) || 0 }),
           buffer_pct: Number(hiringParams.bufferPct) || 0,
           attrition_weekly_pct: hiringParams.attritionPct === "" ? null : Number(hiringParams.attritionPct) || 0
         }
       });
       setHiringPlan(res);
+      if (typeof res?.nesting_weeks === "number") setHiringParams((p) => ({ ...p, nestingWeeks: res.nesting_weeks ?? p.nestingWeeks }));
       if (res?.status !== "ok") {
         notify("warning", res?.reason || "No hiring recommendation available for this plan.");
       } else if (!res.classes?.length) {
@@ -2717,7 +2722,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         plan_id: planId,
         classes: hiringPlan.classes,
         training_weeks: Number(hiringParams.trainingWeeks) || 0,
-        nesting_weeks: Number(hiringParams.nestingWeeks) || 0
+        ...(hiringParams.nestingWeeks === null ? {} : { nesting_weeks: Number(hiringParams.nestingWeeks) || 0 })
       });
       await refreshAll();
       setMessage(`Applied ${hiringPlan.classes.length} recommended new-hire classes.`);
@@ -4624,8 +4629,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       className="input"
                       type="number"
                       min={0}
-                      value={hiringParams.nestingWeeks}
-                      onChange={(e) => setHiringParams((p) => ({ ...p, nestingWeeks: Number(e.target.value) }))}
+                      value={hiringParams.nestingWeeks ?? ""}
+                      placeholder="Settings"
+                      onChange={(e) => setHiringParams((p) => ({ ...p, nestingWeeks: e.target.value === "" ? null : Number(e.target.value) }))}
                     />
                   </label>
                   <label>

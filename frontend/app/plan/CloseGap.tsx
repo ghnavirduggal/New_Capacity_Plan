@@ -50,20 +50,26 @@ function fmtWeek(iso?: string) {
 }
 
 export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
+  // Filled from the first answer: 4 training weeks and the plan's Settings nesting weeks
+  // (0 included; RB12-8: the dialog always sent 2).
   const [tw, setTw] = useState(4);
-  const [nw, setNw] = useState(2);
+  const [nw, setNw] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<GapResult | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
 
-  const run = async (training = tw, nesting = nw) => {
+  const run = async (training: number | null = tw, nesting: number | null = nw) => {
     setBusy(true);
     setError(null);
     try {
-      setRes(await apiPost<GapResult>("/api/planning/plan/close-gap", {
-        plan_id: planId, params: { training_weeks: training, nesting_weeks: nesting }
-      }));
+      const params: Record<string, number> = {};
+      if (training !== null) params.training_weeks = training;
+      if (nesting !== null) params.nesting_weeks = nesting;
+      const r = await apiPost<GapResult>("/api/planning/plan/close-gap", { plan_id: planId, params });
+      setRes(r);
+      if (typeof r?.training_weeks === "number") setTw(r.training_weeks);
+      if (typeof r?.nesting_weeks === "number") setNw(r.nesting_weeks);
     } catch (e: any) {
       setError(e?.message || "Could not compare the options.");
     } finally {
@@ -72,7 +78,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
   };
   useEffect(() => {
     closeRef.current?.focus();
-    void run(4, 2);
+    void run(null, null);     // the plan's own defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId]);
 
