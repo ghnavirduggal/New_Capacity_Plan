@@ -25,6 +25,7 @@ from ..api_route import GuardedRoute, hold_large_body, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, ds_get, ds_scope_keys, text
+from ..scope import is_org_wide_key
 from ..security import FixedWindowLimiter, check_identity_rate
 
 router = APIRouter(route_class=GuardedRoute)
@@ -570,12 +571,12 @@ def missing_business_area(db: Db = Depends(get_db, scope="function")) -> dict:
     out = []
     for kind, label in BA_DATASETS:
         # Every organisation-wide copy: the global one and each location's (review on #131).
-        keys = sorted(k for k in ds_scope_keys(db, kind) if k == "global" or k.startswith("location|"))
+        keys = sorted(k for k in ds_scope_keys(db, kind) if is_org_wide_key(k))
         for key in keys:
             rows = ds_get(db, kind, key)
             issues = dq.business_area_issues(dq.spec_for(kind), key, rows if isinstance(rows, list) else [])
             if issues:
-                where = "" if key == "global" else f" ({key.split('|', 1)[1]})"
+                where = "" if key.strip().lower() == "global" else f" ({key.split('|', 1)[-1] or key})"
                 out.append({"kind": kind, "label": label + where, "scope_key": key, "count": issues[0]["count"],
                             "rows": issues[0]["details"][:50]})
     return {"datasets": out}

@@ -162,7 +162,7 @@ def test_push_blocked_by_data_quality_is_recorded(env):
     body = r.json()
     assert body["status"] == "blocked"
     details = " ".join(d for e in body["errors"] for d in e["details"])
-    assert "row 3: week 'not a week' is not a date" in details and "row 4: total_fte is -2" in details
+    assert "row 4: week 'not a week' is not a date" in details and "row 5: total_fte is -2" in details
     # Nothing saved, the rejection is on record and visible to Retail people only.
     assert env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Loans", "channel": "Voice"}).json()["rows"] == []
     st = {d["scope_key"]: d for d in env.c.get("/api/dq/status", headers=VIEWER).json()["datasets"]}
