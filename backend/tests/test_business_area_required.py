@@ -159,3 +159,15 @@ def test_weekly_table_save_keeps_older_rows_unchanged(client, monkeypatch):  # n
     assert r.status_code == 200, r.text[:300]
     r = client.post("/api/forecast/shrinkage", headers=DAVE, json={"rows": [{**legacy, "ooo_hours": 3}, new]})
     assert r.status_code == 422 and "name no business area" in r.text           # an edited row needs one
+
+
+def test_dq_result_of_a_two_area_row_follows_the_read_rule():
+    """Review on #136: a stored row naming two areas tagged its data-quality result with the first
+    area only, while the read filter keeps such a row for readers of every area."""
+    from app import dq
+
+    spec = dq.SPECS["headcount"]
+    one = [{"Business Area": "Retail", "Journey": "Retail"}]
+    two = one + [{"Business Area": "Retail", "Journey": "Gold"}]
+    assert dq.row_business_areas(spec, "global", one) == ["Retail"]
+    assert dq.row_business_areas(spec, "global", two) == []

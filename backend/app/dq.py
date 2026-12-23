@@ -662,7 +662,12 @@ def row_business_areas(spec: Spec, scope_key: str, rows: list[dict]) -> list[str
         for r in rows:
             if not isinstance(r, dict):
                 continue
-            b = ba_of(r, spec.ba_fields)[0].strip()
+            b, conflict = ba_of(r, spec.ba_fields)
+            if conflict:
+                # A row naming two areas is for readers of every area (as row_ba), so the result is
+                # not tagged to one of them: tenant administrators only (review on #136).
+                return []
+            b = b.strip()
             if b and name_key(b) not in NOT_A_BUSINESS_AREA:
                 found.setdefault(b.lower(), b[:200])
             if len(found) >= 50:
