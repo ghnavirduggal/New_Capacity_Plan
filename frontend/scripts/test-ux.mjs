@@ -794,4 +794,5 @@ test("Every row needs a business area: help says so; admins see older rows witho
   const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
   assert.match(up, /\/api\/dq\/missing-business-area/);
   assert.match(up, /if \(!isTenantAdmin\) return;/);
+  assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });

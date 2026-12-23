@@ -69,6 +69,18 @@ def test_untagged_personal_rows_are_for_tenant_admins_only(client):  # noqa: F81
     assert "Una" not in r.text                                        # the refusal names rows, not people
 
 
+def test_untagged_rows_stored_before_the_rule_stay_hidden(client, monkeypatch):  # noqa: F811
+    """Review on #131: the read-side rule (tenant admins only) for rows stored before uploads
+    refused them."""
+    from app.routers import data
+    stored = [{"BRID": "U1", "Name": "Una Doe", "Business Area": "", MON: "09:00-17:00"}]
+    monkeypatch.setattr(data, "ds_get", lambda db, kind, scope="global": stored if kind == "roster_wide" else [])
+    for who in (PII_PLANNER, ADMIN_OF_PII):                       # planners, and admins of one area
+        row = client.get("/api/forecast/roster", headers=who).json()["wide"][0]
+        assert row["Name"] == "" and "Una" not in json.dumps(row)
+    assert client.get("/api/forecast/roster", headers=DAVE).json()["wide"][0]["Name"] == "Una Doe"
+
+
 # ---------------------------------------------------------------------------- RA11-5 / RA11-2
 
 def test_in_flight_limits_per_user_and_tenant():

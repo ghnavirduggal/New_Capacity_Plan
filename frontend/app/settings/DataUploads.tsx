@@ -82,12 +82,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   const canWrite = orgWide ? isTenantAdmin : canPlanIn(scope.businessArea);
   // Rows saved before every row had to name its business area (tenant admins): fix or replace them.
   const [missingBa, setMissingBa] = useState<Array<{ kind: string; label: string; count: number; rows: string[] }>>([]);
-  useEffect(() => {
+  const loadMissingBa = useCallback(async () => {
     if (!isTenantAdmin) return;
-    apiGet<{ datasets: typeof missingBa }>("/api/dq/missing-business-area")
-      .then((r) => setMissingBa(r.datasets ?? []))
-      .catch(() => setMissingBa([]));
+    try { setMissingBa((await apiGet<{ datasets: typeof missingBa }>("/api/dq/missing-business-area")).datasets ?? []); }
+    catch { setMissingBa([]); }
   }, [isTenantAdmin]);
+  useEffect(() => { void loadMissingBa(); }, [loadMissingBa]);
   const readOnly = Boolean(me) && !canWrite && !(meta.needsHier && !hierReady);
   const blocked = (meta.needsHier && !hierReady) || readOnly;
   const scopeKey = [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter((x, i) => i < 3 || x).join("|");
@@ -217,6 +217,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         setDq({ title: "Saved. Data-quality result of this load", result: res.data_quality });
       }
       void loadDqStatus();
+      void loadMissingBa();
       notify(res?.data_quality?.status === "warning" ? "warning" : "success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${rows.length} rows).`);
       setRows([]); setPreview([]); setFileName("");
       await loadCurrent();

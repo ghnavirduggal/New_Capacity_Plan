@@ -28,9 +28,14 @@ def test_a_file_for_one_business_area_takes_it_from_the_upload(client):  # noqa:
 
 def test_admin_report_lists_rows_stored_without_a_business_area(client, monkeypatch):  # noqa: F811
     from app.routers import integrations
-    stored = {("roster_wide", "global"): [{"BRID": "A1", "Business Area": "Retail"}, {"BRID": "A2", "Name": "Ann", "Business Area": ""}]}
+    stored = {("roster_wide", "global"): [{"BRID": "A1", "Business Area": "Retail"}, {"BRID": "A2", "Name": "Ann", "Business Area": ""}],
+              ("attrition_weekly", "location|UK"): [{"week": MON, "program": "All", "attrition_pct": 1}],
+              ("attrition_weekly", "Retail"): [{"week": MON, "attrition_pct": 1}]}                 # scoped: fine
     monkeypatch.setattr(integrations, "ds_get", lambda db, kind, scope="global": stored.get((kind, scope), []))
+    monkeypatch.setattr(integrations, "ds_scope_keys", lambda db, kind: [k for (kd, k) in stored if kd == kind])
     r = client.get("/api/dq/missing-business-area", headers=DAVE)
-    assert r.status_code == 200 and r.json()["datasets"] == [{"kind": "roster_wide", "label": "Shift schedule", "count": 1, "rows": ["row 3"]}]
+    assert r.status_code == 200 and r.json()["datasets"] == [
+        {"kind": "roster_wide", "label": "Shift schedule", "scope_key": "global", "count": 1, "rows": ["row 3"]},
+        {"kind": "attrition_weekly", "label": "Attrition (UK)", "scope_key": "location|UK", "count": 1, "rows": ["row 2"]}]
     assert "Ann" not in r.text
     assert client.get("/api/dq/missing-business-area", headers=ALICE).status_code == 403
