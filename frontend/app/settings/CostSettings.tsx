@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
@@ -78,6 +78,7 @@ export default function CostSettings() {
   const [form, setForm] = useState<Form>(EMPTY);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(false);
+  const scopeRun = useRef(0);           // moves on when the scope changes, also while saving
   // Removing a version asks first, opening on Cancel (RC11-9: it was one click).
   const [askRemove, setAskRemove] = useState<string | null>(null);
   const [askReplace, setAskReplace] = useState<string | null>(null);
@@ -107,6 +108,7 @@ export default function CostSettings() {
     () => ({ scope_type: scopeType, ba: needsBa ? ba.trim() : "", site: needsSite ? site.trim() : "" }),
     [ba, needsBa, needsSite, scopeType, site]);
   useEffect(() => {
+    scopeRun.current += 1;
     setVersions([]);
     if (!canSeeAny || !scopeReady) { setCanEdit(false); setLoading(false); return; }
     let active = true;
@@ -151,26 +153,28 @@ export default function CostSettings() {
       const fx = form.fx.filter((r) => r.code.trim() && r.rate.trim());
       if (fx.length) settings.fx_rates = Object.fromEntries(fx.map((r) => [r.code.trim().toUpperCase(), Number(r.rate)]));
     }
+    const run = scopeRun.current;
     setBusy(true);
     try {
       const r = await apiPost<{ versions: Version[] }>("/api/cost/settings", { scope: payloadScope, effective_date: eff, settings, replace });
-      setVersions(r.versions ?? []);
+      if (run === scopeRun.current) setVersions(r.versions ?? []);
       loadScopes();
       notify("success", `Cost settings saved (effective ${eff}).`);
     } catch (e: any) {
       // Someone saved a version on this date since the page loaded: ask, as for a known one
-      // (review on #141).
-      if (e?.status === 409 && !replace) { setAskReplace(eff); return; }
+      // (review on #141). Not once another scope is chosen: "Replace" would save to that one.
+      if (run === scopeRun.current && e?.status === 409 && !replace) { setAskReplace(eff); return; }
       notify("error", e?.message || "Could not save cost settings.");
     } finally {
       setBusy(false);
     }
   };
   const removeVersion = async (date: string) => {
+    const run = scopeRun.current;
     setBusy(true);
     try {
       const r = await apiPost<{ versions: Version[] }>("/api/cost/settings/delete", { scope: payloadScope, effective_date: date });
-      setVersions(r.versions ?? []);
+      if (run === scopeRun.current) setVersions(r.versions ?? []);
       loadScopes();
       notify("success", `Removed the version effective ${date}.`);
     } catch (e: any) {

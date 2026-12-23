@@ -868,7 +868,7 @@ test("RD12-5: Settings › Cost opens each scope on this week and asks before re
 
 test("RD12-5 (review on #141): a 409 from the server opens the replace question", () => {
   const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
-  assert.match(src, /if \(e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
+  assert.match(src, /if \(run === scopeRun\.current && e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
 });
 
 test("RA12-6: a tab keeps at most 3 requests in progress and retries only a short busy refusal", async () => {
@@ -1024,4 +1024,11 @@ test("Settings panels drop a late reply and refuse a save before the scope on sc
   assert.match(read("DeflectionSettings.tsx"), /if \(active\) setPoints\(r\.points/);
   assert.match(read("SupplyModelSettings.tsx"), /if \(run !== suggestRun\.current\) return;/);
   assert.match(read("DimensionSettings.tsx"), /disabled=\{busy \|\| !loaded\}/);
+});
+
+test("Settings › Cost: a save's reply never shows under a scope chosen meanwhile (B13-3)", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.match(src, /useEffect\(\(\) => \{\s*scopeRun\.current \+= 1;/);
+  assert.equal((src.match(/const run = scopeRun\.current;/g) ?? []).length, 2, "save and remove");
+  assert.equal((src.match(/if \(run === scopeRun\.current\) setVersions\(r\.versions/g) ?? []).length, 2);
 });
