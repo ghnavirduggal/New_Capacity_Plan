@@ -298,12 +298,8 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
     if on("volume") and on("aht"):
         ts = now.timeseries
     elif on("volume"):
-        ts = {k: mix_volume_aht(now.timeseries.get(k) or [], base.timeseries.get(k) or [])
-              for k in set(now.timeseries) | set(base.timeseries) if now.timeseries.get(k)}
-    elif on("aht"):  # not reached with the fixed order, kept for completeness
-        ts = {k: mix_volume_aht(base.timeseries.get(k) or [], now.timeseries.get(k) or [])
-              for k in set(now.timeseries) | set(base.timeseries) if base.timeseries.get(k)}
-    else:
+        ts = {k: mix_volume_aht(v, base.timeseries.get(k) or []) for k, v in now.timeseries.items() if v}
+    else:                               # DRIVERS switches volume before AHT, so never AHT alone
         ts = base.timeseries
     return dataclasses.replace(
         base,
@@ -451,9 +447,7 @@ def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _row_avg(rows: list[dict], metric: str) -> float | None:
-    s = series(rows, (metric,))
-    vals = [v for v in s.values() if v is not None]
-    return round(sum(vals) / len(vals), 2) if vals else None
+    return _avg(list(series(rows, (metric,)).values()))
 
 
 def _row_sum(rows: list[dict], metric: str) -> float | None:

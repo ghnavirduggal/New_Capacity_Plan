@@ -19,7 +19,7 @@ import datetime as dt
 from typing import Any
 
 from .scope import row_in_scope, scope_norm
-from .access import column_value_visible, is_safe_roster_field
+from .access import column_value_visible, is_visible_column
 from .calc.util import canon_channel, pick, plan_channels
 
 MAX_DETAILS = 200
@@ -187,7 +187,7 @@ def render(row: dict, can_see_pii: bool, visible_columns: frozenset[str] = froze
             fields = []
             for f in it.get("fields") or []:
                 hide = typ == "roster" and not can_see_pii and (
-                    not is_safe_roster_field(f.get("field"), visible_columns)
+                    not is_visible_column(f.get("field"), visible_columns)
                     # An address-like value in an admin-added column is hidden too (RA12-7).
                     or not all(column_value_visible(f.get("field"), f.get(k), visible_columns) for k in ("old", "new")))
                 old, new = ("(hidden)", "(hidden)") if hide else (_fmt(f.get("old")), _fmt(f.get("new")))

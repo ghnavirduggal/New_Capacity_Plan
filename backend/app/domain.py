@@ -107,7 +107,7 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
 
 def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
     """Rows of one upload for the same date and interval added together: the autumn clock change
-    lists the repeated hour twice (RB11-2, decision). Volume is summed, AHT/SUT volume-weighted;
+    lists the repeated hour twice (RB11-2, decision). Volume is summed, AHT volume-weighted;
     the data-quality gate has already refused any other repeated row."""
     out: list[dict] = []
     at: dict[tuple[str, str], int] = {}
@@ -119,24 +119,22 @@ def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
             out.append(dict(r))
             continue
         a = out[at[k]]
-        for vol_key, t_key in (("volume", "aht_sec"), ("items", "sut_sec")):
-            if vol_key in r or vol_key in a:
-                va, vb = to_float(a.get(vol_key), 0.0) or 0.0, to_float(r.get(vol_key), 0.0) or 0.0
-                ta, tb = to_float(a.get(t_key)), to_float(r.get(t_key))
-                if ta is not None or tb is not None:
-                    # Weighted over the copies that carry a handling time only (review on #123).
-                    wa, wb = (va if ta is not None else 0.0), (vb if tb is not None else 0.0)
-                    w = wa + wb
-                    have = [x for x in (ta, tb) if x is not None]
-                    # No volume to weight by: the plain mean of the handling times given (review on #123).
-                    a[t_key] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else sum(have) / len(have)
-                if vol_key == "volume":
-                    # The connect rate, weighted by volume like the AHT.
-                    ca, cb = to_float(a.get("connect_rate")), to_float(r.get("connect_rate"))
-                    if ca is not None or cb is not None:
-                        wa, wb = (va if ca is not None else 0.0), (vb if cb is not None else 0.0)
-                        a["connect_rate"] = ((ca or 0.0) * wa + (cb or 0.0) * wb) / (wa + wb) if wa + wb else (ca if ca is not None else cb)
-                a[vol_key] = va + vb
+        if "volume" in r or "volume" in a:       # back-office rows never carry an interval
+            va, vb = to_float(a.get("volume"), 0.0) or 0.0, to_float(r.get("volume"), 0.0) or 0.0
+            ta, tb = to_float(a.get("aht_sec")), to_float(r.get("aht_sec"))
+            if ta is not None or tb is not None:
+                # Weighted over the copies that carry a handling time only (review on #123).
+                wa, wb = (va if ta is not None else 0.0), (vb if tb is not None else 0.0)
+                w = wa + wb
+                have = [x for x in (ta, tb) if x is not None]
+                # No volume to weight by: the plain mean of the handling times given (review on #123).
+                a["aht_sec"] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else sum(have) / len(have)
+            # The connect rate, weighted by volume like the AHT.
+            ca, cb = to_float(a.get("connect_rate")), to_float(r.get("connect_rate"))
+            if ca is not None or cb is not None:
+                wa, wb = (va if ca is not None else 0.0), (vb if cb is not None else 0.0)
+                a["connect_rate"] = ((ca or 0.0) * wa + (cb or 0.0) * wb) / (wa + wb) if wa + wb else (ca if ca is not None else cb)
+            a["volume"] = va + vb
         # Every other amount of the repeated hour is added too, as the warning says (review on #123).
         for f in SUMMED_REPEAT_FIELDS:
             fa, fb = to_float(a.get(f)), to_float(r.get(f))
@@ -340,8 +338,6 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
     raw: list[dict] = []
     daily: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     voice = kind not in {"bo", "back office", "backoffice"} or is_voice_like(rows)
-    if not voice and rows and is_voice_like(rows):
-        voice = True
     for row in rows:
         d = to_date(pick(row, "date"))
         if d is None:

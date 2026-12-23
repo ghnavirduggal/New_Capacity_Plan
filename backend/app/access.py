@@ -42,11 +42,8 @@ PII_EXACT = {
     "employeeid", "empid", "staffid", "agentid", "teammanager", "teamleader", "teamlead", "linemanager",
     "manager", "managername", "avp", "phone", "mobile",
 }
-PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supervisor", "lead", "reportsto", "tlname",
-             "phone", "mobile", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal", "emergency",
-             "contactno", "contactnumber", "nextofkin")
-# PII_PARTS longer than a word, refused wherever they appear (the short ones, "brid",
-# "manager", "mgr", "lead", are matched as whole words: review RA6-4).
+# Parts refused wherever they appear in a header (shorter ones, "brid", "manager", "mgr",
+# "lead", are matched as whole words: review RA6-4).
 PII_PARTS_LONG = ("email", "fullname", "managerbrid", "managername", "linemanager", "supervisor", "reportsto", "tlname",
                   "teamlead", "teamleader", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal",
                   "emergency", "contactno", "contactnumber", "nextofkin", "phoneno", "phonenumber", "mobileno")
@@ -97,10 +94,6 @@ def is_visible_column(key: Any, extra: frozenset[str] | set[str] = frozenset()) 
     # The roster's real header is judged (review RA7-1), by the same rule as at save time:
     # "Lin E M Gr" saved as an extra column must not show the roster's "Line Mgr".
     return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and admin_column_allowed(key)))
-
-
-def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
-    return is_visible_column(key, extra)
 
 
 def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
@@ -195,7 +188,7 @@ def _words(key: Any) -> list[str]:
 # The same header squashed to letters and digits (review RA7-1): one-word HR-system
 # exports ("EMPLID", "PERNR", "BADGEID", "NINUMBER") and re-spaced headers ("Lin E M Gr",
 # "Bad Ge Id") are refused by the form the read path matches on, not only by their words.
-ID_TAILS = ("id", "no", "nr", "num", "number", "ref")          # not "code": "Shift Code"
+ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
 ID_HEADS = PERSON_WORDS | ACCOUNT_WORDS | {"e", "ee", "empl", "ni", "nat", "pers", "hris", "ps", "sap", "lan", "nt",
                                            "racf", "soe", "ww", "workday", "oracle", "kronos", "nice", "verint"}
 HR_SYSTEM_KEYS = {"pernr", "emplid", "eeid", "ninumber", "wwid", "soeid", "racfid", "lanid", "ntid", "ntlogin", "adid",
@@ -331,9 +324,8 @@ GUARDED_PREV_OK = {   # guarded word -> words allowed right BEFORE it
 GUARDED_WORDS = frozenset(GUARDED_NEXT_OK) | frozenset(GUARDED_PREV_OK)
 
 
-ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
-HOME_PLACES = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town", "postcode"})
-HOME_PLACES_ANY = HOME_PLACES | {"building"}
+HOME_PLACES_ANY = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town",
+                             "postcode", "building"})
 # Never a word a PERSON can own (deliberately left out: "business", "contract" and "service",
 # RA10-1: "Business Number", "Contract Number"; "escalation" and "routing", RA11-3: "Escalation
 # Number" is a person's phone, "Routing Number" a bank account). tests/test_viewer_column_words.py
