@@ -862,6 +862,10 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     plan = get_plan(db, pid)
     if plan["status"] == "history":
         raise HTTPException(409, "Plan is locked (history).")
+    # Write rights before the stale-copy check (RC12-2): a reader of another area's plan was told
+    # "changed by someone else" because RLS hides the row the version check locks.
+    if not _can_write_plan(db, pid):
+        raise HTTPException(403, "You can read this plan but not change it.")
     name = str(payload.get("name") or "")[:90]
     base = name.split("_")[0]
     grain = str(payload.get("grain") or "week").lower()
@@ -2183,8 +2187,8 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
         acts = [a for a in acts if a not in ("approve", "reject")]
     elif "withdraw" in acts and not is_admin_for_ba:
         acts = [a for a in acts if a != "withdraw"]  # only the submitter (or an admin) can withdraw
-    if not _can_write_plan(db, int(plan["id"])):
-        acts = []
+    if not _can_write_plan(db, int(plan["id"])) or plan.get("status") == "history":
+        acts = []        # a History plan is frozen: nothing to submit or approve (RC12-11)
     return acts
 
 

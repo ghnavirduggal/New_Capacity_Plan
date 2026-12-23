@@ -4040,6 +4040,11 @@ fieldset {
   padding: 0;
 }
 
+/* The edit buttons of a toolbar that also has exports (RC12-11a): laid out with the others. */
+.plan-fieldset--inline {
+  display: contents;
+}
+
 .plan-toolbar {
   display: flex;
   flex-wrap: wrap;

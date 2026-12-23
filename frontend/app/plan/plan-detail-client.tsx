@@ -1278,7 +1278,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // The server's own write check (RC11-3): a viewer or recruiter, or a planner of another area,
   // sees the plan read-only instead of edits that Save then refuses.
   const canWrite = (planMeta as (PlanRecord & { can_edit?: boolean }) | null)?.can_edit !== false;
-  const isLocked = isHistory || !canWrite;
+  // Two questions, two flags (RC12-2/3): editLocked = "may this user change the plan?" (gates
+  // edits only); isHistory = "is it a frozen History plan?" (also gates what-ifs, approvals and
+  // drift, which the server refuses there). Exports and analysis are never gated.
+  const editLocked = isHistory || !canWrite;
   const lockedReason = isHistory ? "Plan is locked (history)."
     : `You can view this plan. Changes need a planner in ${planMeta?.business_area || "its business area"}.`;
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
@@ -1347,7 +1350,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, whatIf.lockCriticalTeams]);
   const canEdit = EDITABLE_TABLES.has(activeConfig.key) && (grain === "week" || grain === "month" || grain === "day")
-    && !isRollup && !isLocked && viewLevel === "plan";
+    && !isRollup && !editLocked && viewLevel === "plan";
   const editableColumns = useMemo(() => {
     const cols = new Set<string>();
     filteredRows.forEach((row) => {
@@ -2566,8 +2569,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, [loadScenarios]);
 
   const handleSaveScenario = async () => {
-    if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", lockedReason);
+    if (!planId || isRollup || editLocked) {
+      if (editLocked) notify("warning", lockedReason);
       return;
     }
     const name = scenarioName.trim();
@@ -2707,8 +2710,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleApplyHiring = async () => {
-    if (!planId || isRollup || isLocked) {
-      if (isLocked) notify("warning", lockedReason);
+    if (!planId || isRollup || editLocked) {
+      if (editLocked) notify("warning", lockedReason);
       return;
     }
     if (!hiringPlan?.classes?.length) {
@@ -3001,7 +3004,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const handleExtendPlan = async () => {
     if (!planId) return;
-    if (isLocked) {
+    if (editLocked) {
       setExtendMessage(lockedReason);
       return;
     }
@@ -3150,7 +3153,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const saveRoster = async (rowsOverride?: Array<Record<string, any>>) => {
-    if (!planId) return;
+    if (!planId || editLocked) return;
     setLoading(true);
     rosterSavingRef.current = true;
     const rowsToSave = rowsOverride ?? tables.emp ?? [];
@@ -3185,7 +3188,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setMessage(["Roster saved.", ...(saved?.warnings ?? [])].join(" "));
       void computePlanTables();
     } catch (error: any) {
-      if (error?.status === 409) await resolveRosterConflict(error.message);
+      // Only a stale copy asks to reload; a History plan's 409 is a plain message (RC12-2).
+      if (error?.status === 409 && !/locked \(history\)/i.test(String(error?.message))) await resolveRosterConflict(error.message);
       else notify("error", error?.message || "Could not save roster.");
     } finally {
       rosterSavingRef.current = false;
@@ -3194,6 +3198,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterUndo = () => {
+    if (editLocked) return;
     const prevRows = rosterUndoRef.current.pop();
     setRosterUndoCount(rosterUndoRef.current.length);
     if (!prevRows) return;
@@ -3209,7 +3214,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterUpload = async (file: File) => {
-    if (!file) return;
+    if (!file || editLocked) return;
     setLoading(true);
     try {
       const rawRows = await parseFile(file);
@@ -3362,7 +3367,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleConfirmNhClasses = async () => {
-    if (!planId || !nhDetailsSelection.size) return;
+    if (!planId || editLocked || !nhDetailsSelection.size) return;
     setLoading(true);
     try {
       const class_refs = Array.from(nhDetailsSelection);
@@ -3384,7 +3389,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const latestRosterRef = useRef<Array<Record<string, any>> | null>(null);
   const handleRosterCellChange = (rowIdx: number, colId: string, value: any) => {
-    if (!(tables.emp ?? [])[rowIdx]) return;
+    if (editLocked || !(tables.emp ?? [])[rowIdx]) return;
     if (!rosterSaveTimeoutRef.current) pushRosterUndo();
     markLocalEdit("emp");
     // From the latest state, so two cells handing over values in a row both count (RC5-6).
@@ -3414,7 +3419,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, []);
 
   const applyRosterAction = () => {
-    if (!rosterSelected.size) return;
+    if (editLocked || !rosterSelected.size) return;
     const rows = [...(tables.emp ?? [])];
     rosterSelected.forEach((idx) => {
       if (!rows[idx]) return;
@@ -3536,7 +3541,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
         {rosterTab === "roster" ? (
           <>
-            <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
+            <fieldset className="plan-toolbar plan-fieldset" disabled={editLocked} title={editLocked ? lockedReason : undefined}>
               <button type="button" className="btn btn-primary" onClick={() => setRosterModalOpen(true)}>
                 Add Employee
               </button>
@@ -3605,6 +3610,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 Undo{rosterUndoCount ? ` (${rosterUndoCount})` : ""}
               </button>
+            </fieldset>
+            {/* Exports stay available to readers (RC12-11a). */}
+            <div className="plan-toolbar">
               <div className="plan-toolbar-spacer" />
               <span className="plan-toolbar-meta">
                 Total: {String(rosterRows.length).padStart(2, "0")} Records
@@ -3616,7 +3624,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 Workstatus Dataset
               </button>
-            </fieldset>
+            </div>
             {pager}
             <div className="table-wrap">
               {!rosterRows.length ? (
@@ -3672,6 +3680,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                               value={row?.[col.id]}
                               label={`${col.label} for ${row?.brid || `employee ${idx + 1}`}`}
                               onCommit={commitRosterCell}
+                              readOnly={editLocked}
                             />
                           </td>
                         ))}
@@ -3686,7 +3695,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </>
         ) : (
           <>
-            <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
+            <fieldset className="plan-toolbar plan-fieldset" disabled={editLocked} title={editLocked ? lockedReason : undefined}>
               <label className="upload-box">
                 <Icon name="upload" size={14} /> Upload CSV/Excel
                 <input
@@ -3699,6 +3708,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   }}
                 />
               </label>
+            </fieldset>
+            <div className="plan-toolbar">
               <button
                 type="button"
                 className="btn btn-light"
@@ -3708,7 +3719,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               >
                 Download Template
               </button>
-            </fieldset>
+            </div>
             <DataTable data={bulkRows} emptyLabel="No bulk uploads yet." />
           </>
         )}
@@ -3723,10 +3734,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
     return (
       <div className="plan-nh">
-        <fieldset className="plan-toolbar plan-fieldset" disabled={isLocked} title={isLocked ? lockedReason : undefined}>
-          <button type="button" className="btn btn-primary" onClick={() => setNhModalOpen(true)}>
-            Add New
-          </button>
+        <div className="plan-toolbar">
+          <fieldset className="plan-fieldset plan-fieldset--inline" disabled={editLocked} title={editLocked ? lockedReason : undefined}>
+            <button type="button" className="btn btn-primary" onClick={() => setNhModalOpen(true)}>
+              Add New
+            </button>
+          </fieldset>
+          {/* Viewing the training details and downloading stay available to readers (RC12-11a). */}
           <button type="button" className="btn btn-light" onClick={() => setNhDetailsOpen(true)}>
             Training Details
           </button>
@@ -3734,7 +3748,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             Download Dataset
           </button>
           {nhMessage ? <span className="plan-message">{nhMessage}</span> : null}
-        </fieldset>
+        </div>
         <div className="plan-nh-grid">
           <div className="plan-nh-card">
             <h4>Recent New Hire Classes</h4>
@@ -3763,12 +3777,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         <div className="plan-notes-input">
           <textarea
             className="textarea"
-            placeholder="Write a note and click Save"
+            placeholder={editLocked ? lockedReason : "Write a note and click Save"}
             value={noteText}
+            readOnly={editLocked}
+            aria-readonly={editLocked}
             onChange={(event) => setNoteText(event.target.value)}
           />
-          <button type="button" className="btn btn-primary" onClick={handleSaveNote} disabled={isLocked}
-            title={isLocked ? lockedReason : undefined}>
+          <button type="button" className="btn btn-primary" onClick={handleSaveNote} disabled={editLocked}
+            title={editLocked ? lockedReason : undefined}>
             Save Note
           </button>
         </div>
@@ -3856,7 +3872,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </div>
           </div>
           <div className="plan-header-actions">
-            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || isLocked || viewLevel !== "plan"}
+            <button type="button" className="btn btn-light save" onClick={() => void saveAll()} disabled={isRollup || editLocked || viewLevel !== "plan"}
               aria-label={pendingCount ? `Save ${pendingCount} unsaved change${pendingCount === 1 ? "" : "s"}` : "Save"}>
               <Icon name="save" size={16} title="Save" />
             </button>
@@ -3971,7 +3987,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
         ) : null}
 
-        {isLocked ? (
+        {editLocked ? (
           <div className="plan-message plan-message--info" role="note">
             {isHistory ? "Plan is locked (history). Editing and extensions are disabled." : lockedReason}
           </div>
@@ -4140,7 +4156,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div>
           ) : activeConfig.key === "drift" && planId && !isRollup ? (
-            <BaselinesDriftPanel planId={planId} isLocked={isLocked} />
+            <BaselinesDriftPanel planId={planId} isHistory={isHistory} canWrite={canWrite} />
           ) : activeConfig.key === "history" && planId && !isRollup ? (
             <HistoryPanel planId={planId} />
           ) : isRollup ? (
@@ -4302,8 +4318,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 type="button"
                 className="btn btn-light"
                 onClick={() => setExtendOpen(true)}
-                disabled={isLocked}
-                title={isLocked ? lockedReason : "Extend plan"}
+                disabled={editLocked}
+                title={editLocked ? lockedReason : "Extend plan"}
               >
                 <Icon name="plus" size={16} /><span>Extend</span>
               </button>
@@ -4458,10 +4474,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 >
                   Preview Rebalance
                 </button>
-                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf}>
+                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf} disabled={isHistory}
+                  title={isHistory ? lockedReason : undefined}>
                   Apply What-If
                 </button>
-                <button type="button" className="btn btn-light" onClick={handleClearWhatIf}>
+                <button type="button" className="btn btn-light" onClick={handleClearWhatIf} disabled={isHistory}
+                  title={isHistory ? lockedReason : undefined}>
                   Clear
                 </button>
               </div>
@@ -4480,13 +4498,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     placeholder="Scenario name (e.g. Peak season, Downside)"
                     value={scenarioName}
                     onChange={(event) => setScenarioName(event.target.value)}
-                    disabled={scenarioBusy || isLocked}
+                    disabled={scenarioBusy || editLocked}
                   />
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={handleSaveScenario}
-                    disabled={scenarioBusy || isLocked}
+                    disabled={scenarioBusy || editLocked}
                   >
                     Save current dials
                   </button>
@@ -4506,7 +4524,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             type="button"
                             className="btn btn-light btn-sm"
                             onClick={() => void handleApplyScenario(scenario)}
-                            disabled={scenarioBusy || isLocked}
+                            disabled={scenarioBusy || isHistory}
+                            title={isHistory ? lockedReason : undefined}
                           >
                             Apply
                           </button>
@@ -4514,7 +4533,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                             type="button"
                             className="btn btn-light btn-sm"
                             onClick={() => setAskDeleteScenario(scenario)}
-                            disabled={scenarioBusy || isLocked}
+                            disabled={scenarioBusy || editLocked}
                           >
                             Delete
                           </button>
@@ -4662,7 +4681,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     Recommend hiring plan
                   </button>
                   {hiringPlan?.classes?.length ? (
-                    <button type="button" className="btn btn-light" onClick={handleApplyHiring} disabled={hiringBusy || isLocked}>
+                    <button type="button" className="btn btn-light" onClick={handleApplyHiring} disabled={hiringBusy || editLocked}>
                       Apply as classes
                     </button>
                   ) : null}
@@ -4872,13 +4891,13 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     placeholder="e.g. Tenured, Spanish, Premier"
                     value={segmentInput}
                     onChange={(e) => setSegmentInput(e.target.value)}
-                    disabled={segmentBusy || isLocked}
+                    disabled={segmentBusy || editLocked}
                   />
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={handleSaveSegment}
-                    disabled={segmentBusy || isLocked}
+                    disabled={segmentBusy || editLocked}
                   >
                     {segmentBusy ? "Saving…" : "Save"}
                   </button>
@@ -4902,7 +4921,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           className="input"
                           value={dimValues[dim.key] || ""}
                           onChange={(e) => setDimValues((prev) => ({ ...prev, [dim.key]: e.target.value }))}
-                          disabled={dimBusy || isLocked}
+                          disabled={dimBusy || editLocked}
                         >
                           <option value="">—</option>
                           {dim.values.map((v) => (
@@ -4917,7 +4936,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           type="text"
                           value={dimValues[dim.key] || ""}
                           onChange={(e) => setDimValues((prev) => ({ ...prev, [dim.key]: e.target.value }))}
-                          disabled={dimBusy || isLocked}
+                          disabled={dimBusy || editLocked}
                         />
                       )}
                     </label>
@@ -4928,7 +4947,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     type="button"
                     className="btn btn-primary"
                     onClick={handleSaveDimensions}
-                    disabled={dimBusy || isLocked}
+                    disabled={dimBusy || editLocked}
                   >
                     {dimBusy ? "Saving…" : "Save dimensions"}
                   </button>
@@ -5841,7 +5860,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   )}
                 </div>
                 <div className="ws-modal-footer">
-                  <button type="button" className="btn btn-primary" onClick={handleConfirmNhClasses} disabled={!nhDetailsSelection.size}>
+                  <button type="button" className="btn btn-primary" onClick={handleConfirmNhClasses} disabled={editLocked || !nhDetailsSelection.size}
+                    title={editLocked ? lockedReason : undefined}>
                     Confirm Selected
                   </button>
                   <button type="button" className="btn btn-light" onClick={() => setNhDetailsOpen(false)}>
