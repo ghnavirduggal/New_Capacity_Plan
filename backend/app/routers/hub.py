@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..api_route import GuardedRoute
-from ..scope import name_key, name_set
+from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
@@ -228,7 +228,7 @@ def freshness_tab(db: Db, f: dict) -> dict:
     from ..dq import latest_status
 
     want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
-    quality = [d for d in latest_status(db) if not want or d["scope_key"] == "global" or d["scope_key"].startswith("location|")
+    quality = [d for d in latest_status(db) if not want or is_org_wide_key(d["scope_key"])
                or name_key(d["scope_key"].split("|", 1)[0]) in want]
     return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None), "data_quality": quality}
 

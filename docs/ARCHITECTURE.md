@@ -605,7 +605,7 @@ API (`backend`):
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
 `SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
-`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL` only.
+`FEEDS_TIMEOUT_SECONDS`, `FEEDS_TOTAL_SECONDS`, `FEEDS_WORKERS` (see README). Feed pulls, scheduled or "Run now", run only in the worker, on their own threads, at most one per tenant (`app.worker_claim_feeds`, migration 022), each bounded by `FEEDS_TOTAL_SECONDS`; no API request waits on another server. The worker (`python -m app.worker`) needs `DATABASE_URL` only.
 
 Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
 `NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.

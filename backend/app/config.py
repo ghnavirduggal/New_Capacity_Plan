@@ -78,7 +78,9 @@ class Settings:
     feeds_allow_http: bool = False            # FEEDS_ALLOW_HTTP: plain http:// pulls (local testing only)
     feeds_allow_private: bool = False         # FEEDS_ALLOW_PRIVATE_HOSTS: pulls/webhooks to private IPs (local testing only)
     feeds_max_bytes: int = 20 * 1024 * 1024
-    feeds_timeout: float = 30.0
+    feeds_timeout: float = 30.0               # FEEDS_TIMEOUT_SECONDS: longest wait for any one read
+    feeds_total_seconds: float = 120.0        # FEEDS_TOTAL_SECONDS: longest a whole fetch may take (RA12-2)
+    feeds_workers: int = 2                    # FEEDS_WORKERS: pulls the worker runs at once (one per tenant)
     worker_poll_seconds: int = 30
     notify_alerts_every_minutes: int = 360
     notify_max_idle_days: int = 30            # NOTIFY_MAX_IDLE_DAYS: no messages to people not signed in for this long
@@ -197,6 +199,8 @@ def integration_settings(env: str) -> dict:
         feeds_allow_private=allow_private,
         feeds_max_bytes=int(os.environ.get("FEEDS_MAX_BYTES", 20 * 1024 * 1024)),
         feeds_timeout=float(os.environ.get("FEEDS_TIMEOUT_SECONDS", 30)),
+        feeds_total_seconds=min(max(float(os.environ.get("FEEDS_TOTAL_SECONDS", 120)), 5.0), 3600.0),
+        feeds_workers=min(max(int(os.environ.get("FEEDS_WORKERS", 2)), 1), 16),
         worker_poll_seconds=int(os.environ.get("WORKER_POLL_SECONDS", 30)),
         notify_alerts_every_minutes=int(os.environ.get("NOTIFY_ALERTS_EVERY_MINUTES", 360)),
         notify_max_idle_days=min(max(int(os.environ.get("NOTIFY_MAX_IDLE_DAYS", 30)), 1), 3650),

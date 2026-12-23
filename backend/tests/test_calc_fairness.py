@@ -121,8 +121,13 @@ def test_one_user_flooding_computes_does_not_stall_others(env, monkeypatch):
         codes = sorted(f.result().status_code for f in flood)
     assert other.status_code == 200 and waited < 1.0, (other.status_code, waited)
     assert codes.count(429) >= 8 and set(codes) <= {200, 429}, codes
-    r429 = next(f.result() for f in flood if f.result().status_code == 429)
-    assert r429.headers.get("Retry-After") == "5" and "already have calculations" in r429.text
+    # Ten requests from one user meet two limits: the per-user in-flight cap (8 at once,
+    # Retry-After 2) and the calculation slots (Retry-After 5). Which refusal comes first
+    # depends on timing, so look for the calculation one among the 429s.
+    refused = [f.result() for f in flood if f.result().status_code == 429]
+    calc = [r for r in refused if "already have calculations" in r.text]
+    assert calc and all(r.headers.get("Retry-After") == "5" for r in calc)
+    assert all(r.headers.get("Retry-After") in ("2", "5") for r in refused)
 
 
 def _waiting(slots, who, results, timeout=3):
@@ -214,3 +219,4 @@ def test_heavy_read_counts_a_full_queue_as_busy(monkeypatch):
         with cache.heavy_read():
             pass
     assert cache.stats["busy"] == before + 1
+

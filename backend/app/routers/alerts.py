@@ -26,7 +26,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from psycopg.types.json import Jsonb
 
 from ..api_route import GuardedRoute
-from ..scope import name_key, name_set
+from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.util import monday, to_date, to_float
@@ -163,7 +163,7 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
     for d in latest_status(db):
         if d["status"] == "ok":
             continue
-        org = d["scope_key"] == "global" or d["scope_key"].startswith("location|")
+        org = is_org_wide_key(d["scope_key"])
         ba = "" if org else d["scope_key"].split("|", 1)[0]
         if want and ba and name_key(ba) not in want:
             continue

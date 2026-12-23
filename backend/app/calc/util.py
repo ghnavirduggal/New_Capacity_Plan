@@ -11,6 +11,8 @@ import math
 import re
 from typing import Any, Iterable
 
+from ..scope import header_key
+
 DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d-%m-%Y", "%Y/%m/%d", "%d-%b-%Y", "%d %b %Y", "%b %Y", "%Y-%m")
 
 
@@ -223,14 +225,12 @@ def daterange(start: dt.date, end: dt.date) -> list[dt.date]:
     return [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
 
 
-_NON_ALNUM = re.compile(r"[^a-z0-9]")
 
 
-@functools.lru_cache(maxsize=8192)
 def _norm_key(name: str) -> str:
-    """Column name without case, spaces or punctuation (cached: rosters repeat the same few
-    column names thousands of times, review RC-3)."""
-    return _NON_ALNUM.sub("", name.lower())
+    """Column name without case, spaces or punctuation: the one header rule (scope.header_key,
+    cached there: rosters repeat the same few column names thousands of times, review RC-3)."""
+    return header_key(name)
 
 
 def pick(row: dict, *names: str) -> Any:

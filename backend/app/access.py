@@ -27,7 +27,7 @@ import re
 from typing import Any, Iterable
 
 from .security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, ROLE_VIEWER, Principal
-from .scope import canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
+from .scope import ba_of, canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
 
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
@@ -141,7 +141,7 @@ def tenant_visible_columns(db: Any) -> frozenset[str]:
 
 
 def _norm(key: Any) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(key or "").lower())
+    return header_key(key)       # the one header rule (scope.header_key)
 
 
 # Identifiers and special-category data can never be made visible to viewers (review
@@ -404,21 +404,16 @@ def mask_row(row: dict, extra: frozenset[str] | set[str] = frozenset()) -> dict:
 
 
 def row_ba(row: dict, ba_fields: Iterable[str]) -> Any:
-    """The business area a row names: the first of ``ba_fields`` (any spelling, see
-    header_key) with a value. The ONE rule for tenant-wide files (review RA11-4: an exact
-    "Business Area" match made a "Business area" file untagged for every reader)."""
-    # The first non-blank value per spelling (review on #121: a blank "Business Area" next to
-    # a filled "business_area" made the row untagged, readable by every area).
-    by: dict = {}
-    for k, v in row.items():
-        key = header_key(k)
-        if not str(by.get(key) or "").strip():
-            by[key] = v
-    for f in ba_fields:
-        v = by.get(header_key(f))
-        if str(v or "").strip():
-            return v
-    return ""
+    """The business area a row names: scope.ba_of, the ONE reading shared with the upload rule
+    and the normalisers (review RA12-1: a second header rule here read "BusinessArea" as
+    untagged). A row naming two different business areas is for readers of every area only."""
+    ba, conflict = ba_of(row, ba_fields)
+    return _CONFLICT if conflict else ba
+
+
+# A row naming two different business areas (refused at upload since round 12; may exist in
+# older files): no single area may read it, so only readers of every business area do.
+_CONFLICT = "\x00two business areas"
 
 
 def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], mask: bool = True) -> tuple[list[dict], bool]:

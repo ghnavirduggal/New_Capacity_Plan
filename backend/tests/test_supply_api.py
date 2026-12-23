@@ -140,7 +140,8 @@ def test_tenure_suggestions(client, supply_plan):  # noqa: F811
     assert r.status_code == 200, r.text
     out = r.json()
     assert out["leavers"] == 2 and out["active"] == 8
-    assert out["left_before_production"] == 1 and out["still_in_training_or_nesting"] == 1 and out["pre_production_weeks"] == 6
+    # Pre-production = 4 training weeks + Settings nesting (0 here; RB12-8: a 0 became 2).
+    assert out["left_before_production"] == 1 and out["still_in_training_or_nesting"] == 1 and out["pre_production_weeks"] == 4
     first = out["bands"][0]
     assert first["leavers"] == 1 and first["active"] == 8 and first["suggested_weekly_pct"] > 0
     # Another business area's planner sees none of this roster (RLS).
