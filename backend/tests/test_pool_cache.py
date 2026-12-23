@@ -67,13 +67,13 @@ def test_cache_is_sized_in_bytes_and_evicts_oldest(fresh_cache, monkeypatch):
 
 def test_no_free_calculation_slot_raises_busy(fresh_cache, monkeypatch):
     monkeypatch.setattr(engine, "compute", lambda inputs, **k: {})
-    slots = threading.BoundedSemaphore(1)
-    slots.acquire()
-    monkeypatch.setattr(cache, "_slots", slots)
+    slots = cache._FairSlots(1)
+    slots._take("held", "held|x")                      # the only slot is taken
+    monkeypatch.setattr(cache, "_fair", slots)
     monkeypatch.setattr(cache, "WAIT_SECONDS", 0.05)
     with pytest.raises(cache.Busy):
         cache.cached_compute("A")
-    slots.release()
+    slots.release("held|x")
     assert cache.cached_compute("A") == {}
 
 
@@ -148,13 +148,13 @@ def test_tenant_wide_burst_does_not_starve_the_pool(env, monkeypatch):
 
 def test_busy_calculations_answer_503_with_retry_after(env, monkeypatch):
     cache.clear()
-    slots = threading.BoundedSemaphore(1)
-    slots.acquire()
-    monkeypatch.setattr(cache, "_slots", slots)
+    slots = cache._FairSlots(1)
+    slots._take("held", "held|x")                      # the only slot is taken
+    monkeypatch.setattr(cache, "_fair", slots)
     monkeypatch.setattr(cache, "WAIT_SECONDS", 0.05)
     r = env.c.post("/api/planning/plan/detail/compute", headers=PLANNER, json={"plan_id": env.pid, "grain": "month"})
     assert r.status_code == 503 and r.headers.get("Retry-After") == "5", r.text
-    slots.release()
+    slots.release("held|x")
     assert env.c.get("/api/planning/plan", headers=PLANNER).status_code == 200   # pool not leaked
 
 

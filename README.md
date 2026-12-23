@@ -215,6 +215,7 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 | `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute that are not signed in (no or invalid token, a token with no role in this application, a failed API key; with sign-in disabled, all requests). Signed-in users meet their own limit first, before the body is read, so everyone behind one load balancer or NAT address is not limited together. Rate limit at the gateway too |
 | `RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE` | API | 10 × `RATE_LIMIT_PER_MINUTE` | ceiling on signed-in requests per organisation and client address, counted only after each user's own limit admitted them (one user flooding cannot use it up). 0 = off |
 | `RATE_LIMIT_PER_USER_PER_MINUTE` | API | 600 | requests per signed-in user / API key per minute, whatever address they use |
+| `INFLIGHT_PER_USER`, `INFLIGHT_PER_TENANT` | API | 8, 24 | requests one signed-in user, and one tenant, may have in progress at once (429 beyond, checked before the request takes a thread or connection); 0 = off |
 | `TRUSTED_PROXY_HOPS` | web | 1 | reverse proxies in front of the web server that append to `X-Forwarded-For` (see "Client address") |
 | `FORWARDED_ALLOW_IPS` | API (uvicorn) | 127.0.0.1 | address(es) of the web tier, the only source whose `X-Forwarded-For` is trusted |
 

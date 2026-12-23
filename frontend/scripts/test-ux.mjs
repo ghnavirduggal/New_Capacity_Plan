@@ -719,3 +719,19 @@ test("review on #125: baselines follow write rights; what-if stays personal; a r
   assert.match(src, /if \(!settled\) \{ settled = true; resolve\(yes\); \}/);
   assert.match(src, /useEffect\(\(\) => \(\) => conflictAskRef\.current\?\.answer\(false\), \[\]\)/);
 });
+
+test("FT/PT status is read by whole words, as the engine reads it (RB11-4)", async () => {
+  const { ftptClass } = await import("../lib/roster-rules.ts");
+  const fx = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/ftpt_cases.json"), "utf8"));
+  for (const v of fx.ft) assert.equal(ftptClass(v), "ft", v);
+  for (const v of fx.pt) assert.equal(ftptClass(v), "pt", v);
+  for (const v of fx.unknown) assert.equal(ftptClass(v), null, v);
+});
+
+test("Role mapping text round-trips and names lines it cannot read (RB11-3)", async () => {
+  const { parseRoleMapping, formatRoleMapping } = await import("../lib/roster-rules.ts");
+  const { mapping, errors } = parseRoleMapping("Case Manager = agent\nTeam Coach = Team Leader\n\nQA Lead = support\nbad line");
+  assert.deepEqual(mapping, { "Case Manager": "agent", "Team Coach": "team_leader", "QA Lead": "support" });
+  assert.deepEqual(errors, ["line 5"]);
+  assert.deepEqual(parseRoleMapping(formatRoleMapping(mapping)).mapping, mapping);
+});

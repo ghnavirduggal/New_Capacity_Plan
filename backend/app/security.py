@@ -362,6 +362,33 @@ def check_identity_rate(request: Request, key: str) -> None:
         raise too_many_requests()
 
 
+class InFlight:
+    """Requests in progress per user and per tenant (review RA11-5). Used on the event loop
+    only, before the request is handed to a worker thread, so no lock is needed."""
+
+    def __init__(self, per_user: int, per_tenant: int):
+        self.per_user, self.per_tenant = per_user, per_tenant
+        self.users: dict[str, int] = {}
+        self.tenants: dict[str, int] = {}
+
+    def enter(self, tenant: str, user: str) -> bool:
+        if self.per_user > 0 and self.users.get(user, 0) >= self.per_user:
+            return False
+        if self.per_tenant > 0 and self.tenants.get(tenant, 0) >= self.per_tenant:
+            return False
+        self.users[user] = self.users.get(user, 0) + 1
+        self.tenants[tenant] = self.tenants.get(tenant, 0) + 1
+        return True
+
+    def leave(self, tenant: str, user: str) -> None:
+        for d, k in ((self.users, user), (self.tenants, tenant)):
+            n = d.get(k, 0) - 1
+            if n > 0:
+                d[k] = n
+            else:
+                d.pop(k, None)
+
+
 class AuthGateMiddleware:
     """Signs the caller in before anything reads the request body (pure ASGI).
 
@@ -392,6 +419,7 @@ class AuthGateMiddleware:
         ceiling = settings.rate_limit_signed_in_per_address_per_minute
         self.ceiling = self.per_minute * self.SIGNED_IN_BACKSTOP if ceiling is None else ceiling
         self.backstop = FixedWindowLimiter(self.ceiling)
+        self.inflight = InFlight(settings.inflight_per_user, settings.inflight_per_tenant)
 
     @staticmethod
     async def _reply(scope, receive, send, code: int, detail: str, headers: dict[str, str] | None = None) -> None:
@@ -455,10 +483,19 @@ class AuthGateMiddleware:
         if limited and self.ceiling > 0 and not self.backstop.hit(f"{principal.tenant_key}|{client}"):
             await self._reply(scope, receive, send, 429, "Too many requests", {"Retry-After": "60"})
             return
+        tenant, user = str(principal.tenant_key or ""), f"{principal.tenant_key}|{user_key(principal)}"
+        if not self.inflight.enter(tenant, user):
+            audit.warning("in-flight limit identity=%s path=%s", user_key(principal)[:120], path)
+            await self._reply(scope, receive, send, 429, "Too many requests in progress; try again shortly",
+                              {"Retry-After": "2"})
+            return
         state = scope.setdefault("state", {})
         state["verified_principal"] = principal
         state["rate_checked"] = True
-        await self.app(scope, receive, send)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            self.inflight.leave(tenant, user)
 
 
 class RequestContextMiddleware(BaseHTTPMiddleware):

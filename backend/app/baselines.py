@@ -64,6 +64,7 @@ import datetime as dt
 from typing import Any, Callable
 
 from .access import mask_row
+from .calc import roles as role_rules
 from .calc.cache import cached_compute as compute, settings_fingerprint
 from .calc.engine import PlanInputs, shrinkage_rows_for
 from .calc.loader import resolver_from_versions
@@ -467,7 +468,11 @@ def summarize(inputs: PlanInputs, result: dict) -> dict:
     req, sup = req_supply(upper)
     weeks = sorted(req)
     roster = [r for r in inputs.roster if isinstance(r, dict)]
-    agents = sum(1 for r in roster if str(pick(r, "role", "position", "job_role") or "agent").strip().lower() == "agent")
+    # Agents and SMEs by the shared role rule (RB11-3: only a role spelled exactly "agent" counted).
+    start = to_date(inputs.plan.get("start_week")) or dt.date.today()
+    classify = role_rules.classifier((inputs.settings_for(start) or {}).get("role_mapping"))
+    agents = sum(1 for r in roster
+                 if classify(pick(r, "role", "position", "job_role")) in (role_rules.AGENT, role_rules.SME))
     plan = inputs.plan
     versions = {}
     for k, vs in (inputs.settings_versions or {}).items():

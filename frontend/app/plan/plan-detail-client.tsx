@@ -21,6 +21,7 @@ import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
 import { firstBusySlot, slotKeys } from "../../lib/interval-scroll";
 import { applyPaste, cleanNumberIn, misplacedPercent, parsePaste } from "../../lib/bulk-edit";
+import { ftptClass } from "../../lib/roster-rules";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -179,6 +180,9 @@ type PlanComputeResponse = {
     upper?: Array<Record<string, any>>;
   };
 };
+
+/** Engine warnings about typed leavers above the headcount start with this (RC11-5). */
+const LEAVER_WARNING = "Planned Attrition HC (#)";
 
 const TABLES: PlanTableConfig[] = [
   { key: "fw", label: "Forecast & Workload", editable: true },
@@ -629,6 +633,9 @@ function toDate(value?: string) {
     const dt = new Date(`${raw.slice(0, 10)}T00:00:00`);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
+  // An all-number date (03/04/2030) is not guessed here: JavaScript reads it month-first while
+  // the server reads a whole file in one order and saves yyyy-mm-dd (RB11-10).
+  if (/^\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}$/.test(raw)) return null;
   const dt = new Date(raw);
   if (Number.isNaN(dt.getTime())) return null;
   return dt;
@@ -1969,6 +1976,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const skipped: string[] = [];
       // A week shared by two months is a working-day-weighted mix: the other month can move too (RB6-5).
       const alsoChanged: string[] = [];
+      const rosterWarnings: string[] = [];
       for (const body of bodies) {
         const res = await apiPost<{ skipped?: { metric: string; period: string }[]; also_changed?: { metric: string; month: string }[] }>(
           "/api/planning/plan/table", body);
@@ -1980,13 +1988,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const roster = tables.emp ?? [];
       if (JSON.stringify(roster) !== syncedRosterRef.current) {
         try {
-          const res = await apiPost<{ version?: string }>("/api/planning/plan/table", {
+          const res = await apiPost<{ version?: string; warnings?: string[] }>("/api/planning/plan/table", {
             plan_id: planId,
             name: "emp",
             rows: roster,
             base_version: tableVersionRef.current.emp ?? ""
           });
           noteSync("emp", roster, res?.version);
+          (res?.warnings ?? []).forEach((w) => rosterWarnings.push(w));
         } catch (error: any) {
           if (error?.status !== 409) throw error;
           // Grid values above were saved; only the roster was refused.
@@ -2008,6 +2017,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (skipped.length) {
         notify("warning", `Not saved (not a working day; rates are set for working days only): ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`);
       }
+      rosterWarnings.forEach((w) => notify("warning", w));
       if (bodies.length) void computePlanTables({ force: true, wait: true });
       return true;
     } catch (error: any) {
@@ -3132,7 +3142,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterSavingRef.current = true;
     const rowsToSave = rowsOverride ?? tables.emp ?? [];
     try {
-      const saved = await apiPost<{ version?: string }>("/api/planning/plan/table", {
+      const saved = await apiPost<{ version?: string; warnings?: string[] }>("/api/planning/plan/table", {
         plan_id: planId,
         name: "emp",
         rows: rowsToSave,
@@ -3158,7 +3168,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       markLocalEdit("emp");
       setTables((prev) => ({ ...prev, emp: savedRows }));
       lastRosterSaveAtRef.current = Date.now();
-      setMessage("Roster saved.");
+      // How the plan reads roles and FT/PT that may not match what the roster means (RB11-3/4).
+      setMessage(["Roster saved.", ...(saved?.warnings ?? [])].join(" "));
       void computePlanTables();
     } catch (error: any) {
       if (error?.status === 409) await resolveRosterConflict(error.message);
@@ -3402,7 +3413,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         // Hours follow the status (the plan counts FTE from hours): use the plan's
         // standard full-time / part-time weekly hours.
         const meta = planMeta as (PlanRecord & { ft_weekly_hours?: number; pt_weekly_hours?: number }) | null;
-        const std = /part/i.test(String(row.ftpt_status)) ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
+        const std = ftptClass(row.ftpt_status) === "pt" ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
         if (std) row.ftpt_hours = String(std);
       } else if (rosterAction === "loa") {
         row.work_status = "LOA";
@@ -4064,9 +4075,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 attrition are shown at the bottom.
               </p>
             ) : null}
-            {activeConfig.key === "shr" && supplyMeta.warnings.length ? (
+            {activeConfig.key === "shr" && supplyMeta.warnings.some((w) => !w.startsWith(LEAVER_WARNING)) ? (
               <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
-                {supplyMeta.warnings.map((w) => <li key={w}>{w}</li>)}
+                {supplyMeta.warnings.filter((w) => !w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            ) : null}
+            {activeConfig.key === "attr" && supplyMeta.warnings.some((w) => w.startsWith(LEAVER_WARNING)) ? (
+              // Leavers typed above the headcount are kept as typed and applied up to it (RC11-5).
+              <ul className="plan-hiring-warn" role="note" aria-label="Leaver warnings">
+                {supplyMeta.warnings.filter((w) => w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
               </ul>
             ) : null}
           </div>
