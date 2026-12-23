@@ -742,8 +742,7 @@ test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)"
   assert.ok(/onClick=\{onCancel\} data-autofocus/.test(confirm));
   // Replace / Delete / Remove / Make current dialogs mark their Cancel.
   for (const [file, label] of [["app/plan/plan-detail-client.tsx", "Delete plan"], ["app/plan/GovernancePanels.tsx", "Delete"],
-    ["app/planning/planning-client.tsx", "Make this plan current"], ["app/shrinkage/shrinkage-client.tsx", "Replace Existing"],
-    ["app/settings/settings-client.tsx", "Replace Existing"]]) {
+    ["app/planning/planning-client.tsx", "Make this plan current"], ["app/shrinkage/shrinkage-client.tsx", "Replace Existing"]]) {
     const src = readFileSync(join(FRONT, file), "utf8");
     assert.ok(src.includes(label) && /data-autofocus/.test(src), `${file}: ${label} dialog opens on Cancel`);
   }

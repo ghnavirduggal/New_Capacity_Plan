@@ -7,46 +7,16 @@ import DimensionSettings from "./DimensionSettings";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import NotificationPrefs from "./NotificationPrefs";
 
-import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
 import { settingsSaveBody } from "../../lib/settings-payload";
-import Modal from "../_components/Modal";
-import DataTable from "../_components/DataTable";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { localMondayIso } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
-import { parseExcelFile } from "../../lib/excel";
 import { formatRoleMapping, parseRoleMapping } from "../../lib/roster-rules";
-
-type UploadState = {
-  rows: Record<string, any>[];
-  message: string;
-};
-
-type UploadKey =
-  | "voiceForecast"
-  | "voiceActual"
-  | "voiceTactical"
-  | "boForecast"
-  | "boActual"
-  | "boTactical"
-  | "chatForecast"
-  | "chatActual"
-  | "chatTactical"
-  | "obForecast"
-  | "obActual"
-  | "obTactical";
-
-type PendingUpload = {
-  key: UploadKey;
-  kind: string;
-  rows: Record<string, any>[];
-  scopeKey: string;
-};
 
 type ScopeMode = "global" | "location" | "hier";
 
@@ -75,7 +45,6 @@ type QueueModel = "erlang_c" | "erlang_a";
 
 type SettingsState = {
   intervalMinutes: number;
-  hoursPerFte: number;
   shrinkagePct: number;
   targetSlPct: number;
   slSeconds: number;
@@ -138,21 +107,6 @@ type SettingsState = {
   roleMapping: string;
 };
 
-const EMPTY_UPLOADS: Record<UploadKey, UploadState> = {
-  voiceForecast: { rows: [], message: "" },
-  voiceActual: { rows: [], message: "" },
-  voiceTactical: { rows: [], message: "" },
-  boForecast: { rows: [], message: "" },
-  boActual: { rows: [], message: "" },
-  boTactical: { rows: [], message: "" },
-  chatForecast: { rows: [], message: "" },
-  chatActual: { rows: [], message: "" },
-  chatTactical: { rows: [], message: "" },
-  obForecast: { rows: [], message: "" },
-  obActual: { rows: [], message: "" },
-  obTactical: { rows: [], message: "" }
-};
-
 const DEFAULT_SCOPE: ScopeState = {
   location: "",
   businessArea: "",
@@ -167,7 +121,6 @@ const pct2 = (v: number) => Math.round(Number(v) * 100) / 100;
 
 const DEFAULT_SETTINGS: SettingsState = {
   intervalMinutes: 30,
-  hoursPerFte: 8,
   shrinkagePct: 30,
   targetSlPct: 80,
   slSeconds: 20,
@@ -228,20 +181,6 @@ const DEFAULT_SETTINGS: SettingsState = {
   roleMapping: ""
 };
 
-const FORECAST_TABS = [
-  { key: "voice", label: "Voice" },
-  { key: "bo", label: "Back Office" },
-  { key: "chat", label: "Chat" },
-  { key: "ob", label: "Outbound" }
-] as const;
-
-const TACTICAL_TABS = [
-  { key: "voice", label: "Voice" },
-  { key: "bo", label: "Back Office" },
-  { key: "chat", label: "Chat" },
-  { key: "ob", label: "Outbound" }
-] as const;
-
 function toNumberList(value: any): number[] {
   if (value === null || value === undefined) return [];
   if (Array.isArray(value)) {
@@ -296,29 +235,6 @@ function ensureLength(values: number[], length: number, fallback: number) {
   return next.slice(0, length);
 }
 
-// Header cells are neutralised and quoted like values (review RA6-5): one shared helper.
-const toCsv = sharedToCsv;
-
-function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
-  const csv = toCsv(rows, columnsOverride);
-  if (!csv) return;
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-type SettingsClientProps = {
-  initialScopeMode?: ScopeMode;
-  initialScope?: Partial<ScopeState>;
-  lockScope?: boolean;
-  embedded?: boolean;
-  onChanged?: () => void;
-};
-
 const CHANNELS_FOR_PARAMS = ["Voice", "Back Office", "Chat", "Outbound"];
 function canonicalChannel(ch: string) {
   const c = ch.toLowerCase();
@@ -364,19 +280,13 @@ const FIELD_SETTING: Record<string, string> = {
 };
 const SOURCE_LABEL: Record<string, string> = { global: "from Global", location: "from the location", team: "from the team" };
 
-export default function SettingsClient({
-  initialScopeMode,
-  initialScope,
-  lockScope,
-  embedded,
-  onChanged
-}: SettingsClientProps) {
+export default function SettingsClient() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
-  const [scopeMode, setScopeMode] = useState<ScopeMode>(initialScopeMode ?? "global");
+  const [scopeMode, setScopeMode] = useState<ScopeMode>("global");
   const { me, isTenantAdmin, canPlanIn } = useMe();
   const [paramChannelPick, setParamChannelPick] = useState<string>("Voice");
-  const [scope, setScope] = useState<ScopeState>({ ...DEFAULT_SCOPE, ...(initialScope || {}) });
+  const [scope, setScope] = useState<ScopeState>(DEFAULT_SCOPE);
   const [options, setOptions] = useState<HeadcountOptions>({
     businessAreas: [],
     subBusinessAreas: [],
@@ -384,60 +294,25 @@ export default function SettingsClient({
     sites: [],
     channels: ["Voice", "Back Office", "Outbound", "Blended", "Chat", "MessageUs"]
   });
-  const [uploads, setUploads] = useState(EMPTY_UPLOADS);
-  const [saveUploadModalOpen, setSaveUploadModalOpen] = useState(false);
-  const [saveUploadPending, setSaveUploadPending] = useState<PendingUpload | null>(null);
-  const [activeTab, setActiveTab] = useState<(typeof FORECAST_TABS)[number]["key"]>("voice");
-  const [activeTacticalTab, setActiveTacticalTab] = useState<(typeof TACTICAL_TABS)[number]["key"]>("voice");
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
   const [supply, setSupply] = useState<SupplyValues>({});
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [settingsMessage, setSettingsMessage] = useState("");
   const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
-  const [holidaysRows, setHolidaysRows] = useState<Record<string, any>[]>([]);
-  const [holidaysMessage, setHolidaysMessage] = useState("");
-  const [headcountRows, setHeadcountRows] = useState<Record<string, any>[]>([]);
-  const [headcountMessage, setHeadcountMessage] = useState("");
-  const scopeLocked = Boolean(lockScope);
 
   // People & access and Feeds & API keys moved to the Admin page: old links still arrive.
   useEffect(() => {
-    if (embedded || typeof window === "undefined") return;
     const moved: Record<string, string> = {
       "#settings-people": "#admin-people", "#settings-feeds-section": "#admin-feeds",
       "#settings-feeds": "#settings-feeds", "#settings-keys": "#settings-keys"
     };
     const to = moved[window.location.hash];
     if (to) window.location.replace(`/admin${to}`);
-  }, [embedded]);
-
-  useEffect(() => {
-    if (!scopeLocked) return;
-    if (initialScopeMode) {
-      setScopeMode(initialScopeMode);
-    }
-  }, [initialScopeMode, scopeLocked]);
-
-  useEffect(() => {
-    if (!scopeLocked || !initialScope) return;
-    setScope((prev) => ({ ...prev, ...initialScope }));
-  }, [initialScope, scopeLocked]);
+  }, []);
 
   // Global and location settings are organisation-wide (tenant admins only); hierarchy
   // settings need planner rights in that business area.
   const canSaveScope = scopeMode === "hier" ? canPlanIn(scope.businessArea) : isTenantAdmin;
-
-  const scopeKey = useMemo(() => {
-    if (scopeMode === "location") {
-      return `location|${scope.location.trim()}`.trim();
-    }
-    if (scopeMode === "hier") {
-      return `${scope.businessArea.trim()}|${scope.subBusinessArea.trim()}|${scope.channel.trim()}|${
-        scope.site.trim()
-      }`;
-    }
-    return "global";
-  }, [scopeMode, scope]);
 
   const scopePayload = useMemo(() => {
     return {
@@ -450,15 +325,6 @@ export default function SettingsClient({
     };
   }, [scopeMode, scope]);
 
-  const notifySettingsUpdated = () => {
-    onChanged?.();
-    if (typeof window === "undefined") return;
-    const event = new CustomEvent("settingsUpdated", {
-      detail: { scope: scopePayload }
-    });
-    window.dispatchEvent(event);
-  };
-
   useEffect(() => {
     setSettings((prev) => {
       return {
@@ -470,10 +336,6 @@ export default function SettingsClient({
       };
     });
   }, [settings.nestingWeeks, settings.sdaWeeks]);
-
-  useEffect(() => {
-    void loadHeadcountOptions();
-  }, []);
 
   useEffect(() => {
     void loadHeadcountOptions({
@@ -491,100 +353,16 @@ export default function SettingsClient({
       return;
     }
     void loadSettings();
-    void loadHolidays();
     void loadCriticalTeamOptions();
   }, [scopeMode, scope.location, scope.businessArea, scope.subBusinessArea, scope.channel, scope.site]);
 
   useEffect(() => {
     setScope((prev) => {
       if (!options.channels.length) return prev;
-      if (scopeLocked && prev.channel.trim()) return prev;
       if (options.channels.includes(prev.channel)) return prev;
       return { ...prev, channel: options.channels[0] };
     });
-  }, [options.channels, scopeLocked]);
-
-  const updateUpload = (key: UploadKey, patch: Partial<UploadState>) => {
-    setUploads((prev) => ({
-      ...prev,
-      [key]: { ...prev[key], ...patch }
-    }));
-  };
-
-  const handleFile = async (key: UploadKey, file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      updateUpload(key, {
-        rows,
-        message: rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected."
-      });
-    } catch (error) {
-      updateUpload(key, { rows: [], message: "Could not parse file." });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const persistTimeseries = async (
-    key: UploadKey,
-    kind: string,
-    rows: Record<string, any>[],
-    mode: "append" | "replace",
-    scopeKeyOverride?: string,
-    useLoader: boolean = true
-  ) => {
-    if (!rows.length) {
-      updateUpload(key, { message: "No rows to save." });
-      return;
-    }
-    if (!scopeKeyOverride && !validateScope()) return;
-    const targetScope = (scopeKeyOverride ?? scopeKey).trim() || "global";
-    if (useLoader) setLoading(true);
-    try {
-      await apiPost("/api/uploads/timeseries", {
-        kind,
-        scope_key: targetScope,
-        mode,
-        rows
-      });
-      updateUpload(key, {
-        message: `Saved ${rows.length} rows for ${targetScope} (${mode}).`
-      });
-      notify("success", "Upload saved.");
-      notifySettingsUpdated();
-    } catch (error: any) {
-      updateUpload(key, { message: "Save failed." });
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      if (useLoader) setLoading(false);
-    }
-  };
-
-  const saveTimeseries = async (key: UploadKey, kind: string) => {
-    const rows = uploads[key].rows;
-    if (!rows.length) {
-      updateUpload(key, { message: "No rows to save." });
-      return;
-    }
-    if (!validateScope()) return;
-    setSaveUploadPending({ key, kind, rows, scopeKey });
-    setSaveUploadModalOpen(true);
-  };
-
-  const handleSaveUploadChoice = async (mode: "append" | "replace") => {
-    const pending = saveUploadPending;
-    if (!pending) {
-      setSaveUploadModalOpen(false);
-      return;
-    }
-    setSaveUploadModalOpen(false);
-    setSaveUploadPending(null);
-    await persistTimeseries(pending.key, pending.kind, pending.rows, mode, pending.scopeKey, true);
-  };
-
-  const saveUploadScopeLabel = saveUploadPending?.scopeKey?.trim() || "global";
+  }, [options.channels]);
 
   const validateScope = () => {
     if (scopeMode === "location" && !scope.location.trim()) {
@@ -688,7 +466,6 @@ export default function SettingsClient({
 
     setSettings({
       intervalMinutes: Number(data.interval_minutes ?? DEFAULT_SETTINGS.intervalMinutes),
-      hoursPerFte: Number(data.hours_per_fte ?? DEFAULT_SETTINGS.hoursPerFte),
       shrinkagePct: pct2((data.shrinkage_pct ?? DEFAULT_SETTINGS.shrinkagePct / 100) * 100),
       targetSlPct: pct2((data.target_sl ?? DEFAULT_SETTINGS.targetSlPct / 100) * 100),
       slSeconds: Number(data.sl_seconds ?? DEFAULT_SETTINGS.slSeconds),
@@ -894,112 +671,9 @@ export default function SettingsClient({
       });
       setSettingsMessage("Settings saved.");
       notify("success", "Settings saved.");
-      notifySettingsUpdated();
       void loadSettings();   // refresh what this scope sets itself (RC6-1)
     } catch (error: any) {
       setSettingsMessage("Save failed.");
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadHolidays = async () => {
-    setLoading(true);
-    try {
-      const query = new URLSearchParams();
-      query.set("scope_type", scopeMode);
-      if (scopeMode === "location" && scope.location.trim()) {
-        query.set("location", scope.location.trim());
-      }
-      if (scopeMode === "hier") {
-        if (scope.businessArea.trim()) query.set("ba", scope.businessArea.trim());
-        if (scope.subBusinessArea.trim()) query.set("sba", scope.subBusinessArea.trim());
-        if (scope.channel.trim()) query.set("channel", scope.channel.trim());
-        if (scope.site.trim()) query.set("site", scope.site.trim());
-      }
-      const res = await apiGet<{ rows?: Record<string, any>[] }>(`/api/forecast/holidays?${query.toString()}`);
-      setHolidaysRows(res.rows ?? []);
-      setHolidaysMessage(res.rows?.length ? "Saved holidays loaded." : "");
-    } catch {
-      setHolidaysRows([]);
-      setHolidaysMessage("");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleHolidayUpload = async (file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      setHolidaysRows(rows);
-      setHolidaysMessage(rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected.");
-    } catch {
-      setHolidaysRows([]);
-      setHolidaysMessage("Could not parse file.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveHolidays = async () => {
-    if (!validateScope()) return;
-    setLoading(true);
-    try {
-      const res = await apiPost<{ rows?: Record<string, any>[] }>("/api/forecast/holidays", {
-        scope: scopePayload,
-        rows: holidaysRows
-      });
-      setHolidaysRows(res.rows ?? []);
-      setHolidaysMessage("Holidays saved.");
-      notify("success", "Holidays saved.");
-      notifySettingsUpdated();
-    } catch (error: any) {
-      setHolidaysMessage("Save failed.");
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleHeadcountUpload = async (file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      setHeadcountRows(rows);
-      setHeadcountMessage(rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected.");
-    } catch (error: any) {
-      setHeadcountRows([]);
-      const detail = error?.message ? ` (${error.message})` : "";
-      setHeadcountMessage(`Could not parse file${detail}.`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveHeadcount = async () => {
-    setLoading(true);
-    try {
-      const res = await apiPost<{ rows?: Record<string, any>[] }>("/api/forecast/headcount", {
-        scope: scopePayload,
-        rows: headcountRows
-      });
-      // Keep the full uploaded list: the response only carries a 50-row
-      // preview, and saving that again would truncate the headcount file.
-      void res;
-      setHeadcountMessage(`Headcount saved (${headcountRows.length} rows).`);
-      notify("success", "Headcount updated.");
-      notifySettingsUpdated();
-      void loadHeadcountOptions({
-        ba: scope.businessArea,
-        sba: scope.subBusinessArea,
-        location: scope.location
-      });
-    } catch (error: any) {
-      setHeadcountMessage("Save failed.");
       notify("error", error?.message || "Save failed.");
     } finally {
       setLoading(false);
@@ -1030,10 +704,6 @@ export default function SettingsClient({
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, settings.lockCriticalTeams]);
-
-  const headerNote = scopeLocked
-    ? "Uploads are saved to the plan scope below."
-    : "Uploads are saved to the selected scope. Choose scope before uploading.";
 
   // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
   const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
@@ -1150,17 +820,15 @@ export default function SettingsClient({
   };
 
   return (
-    <div className={embedded ? "settings-embedded" : "settings-layout"}>
-      {!embedded ? (
+    <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">
           {SETTINGS_NAV.map(([id, label]) => (
             <a key={id} href={`#${id}`} className="settings-nav-link">{label}</a>
           ))}
         </nav>
-      ) : null}
       <div className="settings-main">
       <section id="settings-scope" className="section gauravi settings-block">
-        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Scope and effective date"}</h2>
+        <h2>Scope and effective date</h2>
         <div className="grid grid-2">
           <label className="label">
             <input
@@ -1168,7 +836,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "global"}
               onChange={() => setScopeMode("global")}
-              disabled={scopeLocked}
             />{" "}
             Global
           </label>
@@ -1178,7 +845,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "location"}
               onChange={() => setScopeMode("location")}
-              disabled={scopeLocked}
             />{" "}
             Location (Country)
           </label>
@@ -1188,7 +854,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "hier"}
               onChange={() => setScopeMode("hier")}
-              disabled={scopeLocked}
             />{" "}
             Business Area ▶️ Sub Business Area ▶️ Channel ▶️ Site
           </label>
@@ -1202,7 +867,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.location}
                 onChange={(event) => setScope({ ...scope, location: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Select Country (from headcount)</option>
                 {options.locations.map((loc) => (
@@ -1231,7 +895,6 @@ export default function SettingsClient({
                     site: ""
                   })
                 }
-                disabled={scopeLocked}
               >
                 <option value="">Business Area</option>
                 {options.businessAreas.map((ba) => (
@@ -1247,7 +910,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.subBusinessArea}
                 onChange={(event) => setScope({ ...scope, subBusinessArea: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Sub Business Area</option>
                 {options.subBusinessAreas.map((sba) => (
@@ -1263,7 +925,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.channel}
                 onChange={(event) => setScope({ ...scope, channel: event.target.value })}
-                disabled={scopeLocked}
               >
                 {options.channels.map((channel) => (
                   <option key={channel} value={channel}>
@@ -1278,7 +939,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.site}
                 onChange={(event) => setScope({ ...scope, site: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Site</option>
                 {options.sites.map((site) => (
@@ -1773,19 +1433,15 @@ export default function SettingsClient({
         </div>
       </section>
 
-      {!embedded ? (
-        <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
-          <h2 id="settings-cost-title">Cost</h2>
-          <CostSettings />
-        </section>
-      ) : null}
+      <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
+        <h2 id="settings-cost-title">Cost</h2>
+        <CostSettings />
+      </section>
 
-      {!embedded ? (
-        <section id="settings-deflection" className="section gauravi settings-block" aria-labelledby="settings-deflection-title">
-          <h2 id="settings-deflection-title">Automation &amp; deflection</h2>
-          <DeflectionSettings />
-        </section>
-      ) : null}
+      <section id="settings-deflection" className="section gauravi settings-block" aria-labelledby="settings-deflection-title">
+        <h2 id="settings-deflection-title">Automation &amp; deflection</h2>
+        <DeflectionSettings />
+      </section>
 
       <section id="settings-uploads" className="section gauravi settings-block">
         <h2>Data uploads</h2>
@@ -1797,156 +1453,12 @@ export default function SettingsClient({
         <DimensionSettings />
       </section>
 
-      {!embedded ? (<>
       <section id="settings-notifications" className="section gauravi settings-block">
         <h2>My notifications</h2>
         <NotificationPrefs />
       </section>
-      </>) : null}
 
-      {saveUploadModalOpen ? (
-        <Modal onClose={() => { setSaveUploadModalOpen(false); setSaveUploadPending(null); }} className="ws-modal ws-modal-sm">
-          <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
-            <h3>Save Upload</h3>
-            <button
-              type="button"
-              className="btn btn-light closeOptions"
-              aria-label="Close"
-              onClick={() => {
-                setSaveUploadModalOpen(false);
-                setSaveUploadPending(null);
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16">
-                <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-              </svg>
-            </button>
-          </div>
-          <div className="ws-modal-body">
-            <p style={{ margin: 0 }}>
-              Save upload for scope <strong>{saveUploadScopeLabel}</strong>: replace existing rows for matching
-              date/interval, or append this upload on top?
-            </p>
-          </div>
-          <div className="ws-modal-footer">
-            <button type="button" className="btn btn-primary" onClick={() => void handleSaveUploadChoice("replace")}>
-              Replace Existing
-            </button>
-            <button type="button" className="btn btn-light" onClick={() => void handleSaveUploadChoice("append")}>
-              Append to Existing
-            </button>
-            <button
-              type="button"
-              className="btn btn-light"
-              data-autofocus
-              onClick={() => {
-                setSaveUploadModalOpen(false);
-                setSaveUploadPending(null);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </Modal>
-      ) : null}
       </div>
     </div>
   );
-}
-
-function UploadCard({
-  title,
-  state,
-  onFile,
-  onSave,
-  onTemplate
-}: {
-  title: string;
-  state: UploadState;
-  onFile: (file?: File | null) => void;
-  onSave: () => void;
-  onTemplate: () => void;
-}) {
-  return (
-    <div className="section" style={{ marginTop: 16 }}>
-      <h2>{title}</h2>
-      <div className="upload-box">
-        <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; onFile(event.target.files?.[0]); file.value = ""; }} />
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn btn-primary" onClick={onSave}>
-            Save
-          </button>
-          <button type="button" className="btn btn-outline" onClick={onTemplate}>
-            Download Template
-          </button>
-        </div>
-      </div>
-      {state.message ? <div className="forecast-muted" style={{ marginTop: 8 }}>{state.message}</div> : null}
-      <DataTable data={state.rows} maxRows={10} />
-    </div>
-  );
-}
-
-async function parseFile(file: File): Promise<Record<string, any>[]> {
-  const ext = file.name.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls") {
-    return parseExcelFile(file);
-  }
-  const text = await file.text();
-  return parseCsv(text);
-}
-
-function parseCsv(text: string): Record<string, any>[] {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") || "";
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  const delimiter = tabCount > commaCount ? "\t" : ",";
-
-  const rows: string[][] = [];
-  let current = "";
-  let row: string[] = [];
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === "\"") {
-      if (inQuotes && text[i + 1] === "\"") {
-        current += "\"";
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      row.push(current);
-      current = "";
-    } else if ((char === "\n" || char === "\r") && !inQuotes) {
-      if (char === "\r" && text[i + 1] === "\n") {
-        i += 1;
-      }
-      row.push(current);
-      if (row.some((cell) => cell.trim() !== "")) {
-        rows.push(row);
-      }
-      row = [];
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  if (current.length || row.length) {
-    row.push(current);
-    if (row.some((cell) => cell.trim() !== "")) {
-      rows.push(row);
-    }
-  }
-
-  if (!rows.length) return [];
-  const headers = rows[0].map((h) => h.trim());
-  return rows.slice(1).map((values) => {
-    const rowObj: Record<string, any> = {};
-    headers.forEach((header, idx) => {
-      rowObj[header] = (values[idx] ?? "").trim();
-    });
-    return rowObj;
-  });
 }
