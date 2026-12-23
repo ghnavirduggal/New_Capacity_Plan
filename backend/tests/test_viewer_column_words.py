@@ -124,7 +124,7 @@ def test_entity_heads_have_no_person_heads():
 
 # RA12-7 (decision): an address or contact in a column a tenant admin made visible is hidden
 # by its value, whatever the header ("Remote City", "Worker Location" passed the word rule).
-@_pytest.mark.parametrize("value", ["12 Baker Street", "Flat 2, 14 Mill Road", "SW1A 1AA", "M1 4BT", "90210",
+@_pytest.mark.parametrize("value", ["12 Baker Street", "Flat 2, 14 Mill Road", "SW1A 1AA", "M1 4BT", "CA 90210", "90210-1234", "212-555-0187",
                                     "jo.bloggs@example.com", "+44 7700 900123", "07700 900123", "(212) 555-0187 x12"])
 def test_viewer_column_value_masks_contact(value):
     from app.access import HIDDEN, mask_row
@@ -134,7 +134,7 @@ def test_viewer_column_value_masks_contact(value):
 
 
 @_pytest.mark.parametrize("value", ["Leeds", "Glasgow site", "Floor 3", "Team 40", "Desk 14", "North West", "2030-01-07",
-                                    "09:00-17:00", "B12"])
+                                    "09:00-17:00", "B12", "2030-01-07 09:00", "12345", "Queue 10234"])
 def test_viewer_column_value_keeps_work_values(value):
     from app.access import mask_row
 

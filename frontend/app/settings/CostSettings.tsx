@@ -156,6 +156,9 @@ export default function CostSettings() {
       loadScopes();
       notify("success", `Cost settings saved (effective ${eff}).`);
     } catch (e: any) {
+      // Someone saved a version on this date since the page loaded: ask, as for a known one
+      // (review on #141).
+      if (e?.status === 409 && !replace) { setAskReplace(eff); return; }
       notify("error", e?.message || "Could not save cost settings.");
     } finally {
       setBusy(false);

@@ -23,8 +23,11 @@ CREATE POLICY act_select ON app.activity FOR SELECT
 UPDATE app.activity a SET payload = a.payload || jsonb_build_object('scope', p.business_area)
   FROM app.plans p
  WHERE a.plan_id IS NULL AND a.action = 'deleted plan' AND a.payload->>'scope' IS NULL
-   AND p.id = (a.payload->>'plan_id')::bigint AND p.business_area <> '';
--- Earlier organisation-wide upload lines stay organisation-wide.
+   -- The cast is guarded: the planner may evaluate it before the other conditions (review on #141).
+   AND p.id = CASE WHEN a.payload->>'plan_id' ~ '^[0-9]{1,18}$' THEN (a.payload->>'plan_id')::bigint END
+   AND p.business_area <> '';
+-- Earlier organisation-wide upload lines stay organisation-wide (five writers, four action names:
+-- both shrinkage uploads write 'uploaded shrinkage').
 UPDATE app.activity SET payload = payload || '{"scope": "global"}'::jsonb
  WHERE plan_id IS NULL AND payload->>'scope' IS NULL
    AND action IN ('uploaded headcount', 'saved roster', 'saved new hire classes', 'uploaded shrinkage');

@@ -403,9 +403,12 @@ def access_for(db: Any) -> Access:
 # added to the viewer list, such a value is hidden whatever the header says.
 _CONTACT_VALUE = re.compile(
     r"[^\s@]+@[^\s@]+\.[a-z]{2,}"                                    # e-mail
-    r"|\+?\d(?:[\s().-]{0,2}\d){8,}"                                       # phone (9+ digits; not a date)
+    # Phone: international (+...), a national trunk 0, or (ddd) ddd-dddd / ddd-ddd-dddd; never a
+    # bare run of digits, so dates, times and work codes stay visible (review on #141).
+    r"|(?:\+|\b0)\d(?:[\s().-]{0,2}\d){8,}"
+    r"|\(\d{3}\)\s*\d{3}[\s.-]?\d{4}\b|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b"
     r"|\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b"                           # UK postcode
-    r"|\b\d{5}(?:-\d{4})?\b"                                            # US ZIP
+    r"|\b[a-z]{2}\s+\d{5}(?:-\d{4})?\b|\b\d{5}-\d{4}\b"                  # US state + ZIP, or ZIP+4
     r"|\b\d+[a-z]?\s+(?:[a-z]+\s+){0,3}(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|close|way|court|ct|"
     r"place|pl|crescent|terrace|boulevard|blvd|gardens|grove|square|sq|row|hill|park)\b",  # house number + street
     re.I)

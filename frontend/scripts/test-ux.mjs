@@ -804,3 +804,8 @@ test("RD12-5: Settings › Cost opens each scope on this week and asks before re
   assert.match(src, /versions\.some\(\(v\) => v\.effective_date === eff\)\) \{\s*setAskReplace\(eff\)/);
   assert.match(src, /settings, replace \}/);
 });
+
+test("RD12-5 (review on #141): a 409 from the server opens the replace question", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.match(src, /if \(e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
+});
