@@ -39,6 +39,7 @@ also raise "data quality" alerts.
 from __future__ import annotations
 
 import datetime as dt
+import re
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -634,6 +635,8 @@ def record(db: Db, kind: str, scope_key: str, issues: list[dict], rows_in: int, 
            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
            (kind, scope_key[:600] or "global", result["source"], result["status"], rows_in, jsonb(issues), latest,
             business_areas))
+    # The row tags of _tag_details stay in the stored result only.
+    result = {**result, "issues": [{k: v for k, v in i.items() if k != "detail_ba"} for i in issues]}
     db.dq_last = result  # surfaced in API responses and feed run history
     return result
 
@@ -658,12 +661,14 @@ class Gate:
         extra = prepare(db, self.spec, scope_key, raw)
         self.issues = check_raw(self.spec, raw, self.cfg, today) + extra
         self.bas = row_business_areas(self.spec, scope_key, raw)
+        _tag_details(self.spec, scope_key, raw, self.issues)
         if status_of(self.issues) == "blocked":
             raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None, self.bas))
 
     def finish(self, new: list[dict], combined: list[dict] | None = None) -> dict:
         combined = new if combined is None else combined
         self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today, self.raw)
+        _tag_details(self.spec, self.scope_key, self.raw, self.issues)
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
@@ -788,6 +793,42 @@ def start(db: Db, kind: str, scope_key: str, raw: list[dict]) -> Gate:
 
 # ---------------------------------------------------------------------------- status
 
+def _tag_details(spec: Spec, scope_key: str, raw: list[dict], issues: list[dict]) -> None:
+    """For an organisation-wide file, the business area of the row each detail line is about
+    ("row 7: ..."), so a reader sees only the lines of areas they can read (RA11-7: one area's
+    cell values were quoted to every area). In place; never sent to the browser."""
+    if not spec.ba_fields or (scope_key not in ("global", "") and not scope_key.startswith("location|")):
+        return
+    rows = [r for r in raw if isinstance(r, dict) and any(not _blank(v) for v in r.values())]
+    for i in issues:
+        if not i.get("details") or "detail_ba" in i:
+            continue
+        tags = []
+        for d in i["details"]:
+            m = re.match(r"row (\d+)", str(d))
+            n = int(m.group(1)) if m else 0
+            r = rows[n - 1] if 0 < n <= len(rows) else None
+            # None: a line not traceable to one row, shown only to readers of every area (fails
+            # closed, review on #128). "": a row with no business area, which every viewer reads.
+            tags.append(str(_col(r, spec.ba_fields)[1] or "").strip() if r else None)
+        i["detail_ba"] = tags
+
+
+def _visible_issue(i: dict, acc: Any) -> dict:
+    out = {k: v for k, v in i.items() if k not in ("details", "detail_ba")}
+    details, tags = i.get("details") or [], i.get("detail_ba")
+    if not tags:
+        return {**out, "details": details[:10]}
+    keep = [d for d, b in zip(details, tags) if (acc.can_read_all() if b is None else acc.can_read_ba(b))]
+    if len(keep) < len(details):
+        # Lines about other business areas' rows are left out, and the message no longer
+        # quotes one of them.
+        out["message"] = (f"{len(keep)} of {i.get('count', len(details))} row(s) in your business areas"
+                          + (f": {keep[0]}." if keep else "."))
+        out["count"] = len(keep)
+    return {**out, "details": keep[:10]}
+
+
 def latest_status(db: Db, kind_prefix: str | None = None) -> list[dict]:
     """Latest check per dataset kind and scope the caller can read (RLS)."""
     rows = db.all(
@@ -796,6 +837,8 @@ def latest_status(db: Db, kind_prefix: str | None = None) -> list[dict]:
         " ORDER BY kind, scope_key, checked_at DESC, id DESC",
         (kind_prefix, f"{kind_prefix}%" if kind_prefix else None),
     )
+    from .access import access
+    acc = access(db.principal)
     out = []
     for r in rows:
         issues = r["issues"] if isinstance(r["issues"], list) else []
@@ -805,8 +848,7 @@ def latest_status(db: Db, kind_prefix: str | None = None) -> list[dict]:
                     "checked_at": r["checked_at"].isoformat() if r["checked_at"] else None,
                     "errors": sum(1 for i in issues if i.get("severity") == "error"),
                     "warnings": sum(1 for i in issues if i.get("severity") == "warning"),
-                    "issues": [{k: v for k, v in i.items() if k != "details"} | {"details": (i.get("details") or [])[:10]}
-                               for i in issues][:20]})
+                    "issues": [_visible_issue(i, acc) for i in issues][:20]})
     return out
 
 

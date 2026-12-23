@@ -28,6 +28,7 @@ from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
 from ..calc.util import to_date, to_float
+from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..history import TYPE_LABELS, render, scope_matches
 from ..access import tenant_visible_columns
@@ -384,7 +385,7 @@ def _total_rows(upper: list[dict]) -> list[dict]:
 
 def _pdf_response(data: bytes, filename: str) -> StreamingResponse:
     return StreamingResponse(io.BytesIO(data), media_type="application/pdf",
-                             headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"})
+                             headers={"Content-Disposition": content_disposition(filename), "Cache-Control": "no-store"})
 
 
 @router.post("/api/planning/plan/pdf")
@@ -485,6 +486,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         "generated_by": _colleague(db.principal.name),
     }
     data = build_pack(pack)
-    db.activity(f"exported PDF leadership pack for {ba}", "export", None, {"business_area": ba})
+    # Scoped to the business area (RA11-6: an unscoped line was readable by every viewer).
+    db.activity(f"exported PDF leadership pack for {ba}", "export", None, {"business_area": ba, "scope": ba})
     safe = "".join(ch if ch.isalnum() else "_" for ch in ba)[:60]
     return _pdf_response(data, f"{safe}_rollup_leadership_pack.pdf")

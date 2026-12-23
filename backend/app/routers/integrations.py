@@ -112,7 +112,7 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     kid, full, digest, hint = new_api_key()
     db.run("INSERT INTO app.api_keys (id, name, secret_hash, hint, kinds, business_areas, expires_at) VALUES (%s, %s, %s, %s, %s, %s, %s)",
            (kid, name, digest, hint, sorted(set(kinds)), bas, expires))
-    db.activity(f"created API key {name}", "integration", payload={"key": str(kid), "kinds": kinds, "business_areas": bas})
+    db.activity(f"created API key {name}", "integration", payload={"key": str(kid), "kinds": kinds, "business_areas": bas, "scope": "admin"})
     row = db.one("SELECT id, name, hint, kinds, business_areas, created_at, expires_at, last_used_at, revoked_at FROM app.api_keys WHERE id = %s",
                  (kid,))
     # The full key is returned exactly once; only its hash is stored.
@@ -129,7 +129,7 @@ def revoke_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         raise HTTPException(422, "id is not a valid key id") from None
     if not n:
         raise HTTPException(404, "Key not found or already revoked")
-    db.activity("revoked API key", "integration", payload={"key": kid})
+    db.activity("revoked API key", "integration", payload={"key": kid, "scope": "admin"})
     return {"status": "revoked"}
 
 
@@ -449,7 +449,7 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
         new_id = db.one("INSERT INTO app.data_feeds (name, url, url_query_enc, format, kind, scope, options, mapping, auth_type,"
                         " credentials_enc, schedule_cron, every_hours, enabled, next_run_at)"
                         " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id", vals)["id"]
-    db.activity(f"{'updated' if existing else 'created'} data feed {name}", "integration", payload={"feed": new_id, "kind": kind})
+    db.activity(f"{'updated' if existing else 'created'} data feed {name}", "integration", payload={"feed": new_id, "kind": kind, "scope": "admin"})
     return {"feed": _feed_out(db.one(f"SELECT {FEED_COLS} FROM app.data_feeds WHERE id = %s", (new_id,)))}  # nosec B608
 
 
@@ -462,7 +462,7 @@ def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
         raise HTTPException(422, "id must be a feed id") from None
     if not db.run("DELETE FROM app.data_feeds WHERE id = %s", (fid,)):
         raise HTTPException(404, "Feed not found")
-    db.activity("deleted data feed", "integration", payload={"feed": fid})
+    db.activity("deleted data feed", "integration", payload={"feed": fid, "scope": "admin"})
     return {"status": "deleted"}
 
 

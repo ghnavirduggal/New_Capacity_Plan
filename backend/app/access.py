@@ -372,6 +372,10 @@ class Access:
             return self.best_rank() >= _ROLE_RANK[ROLE_VIEWER]
         return self.rank(ba) >= _ROLE_RANK[ROLE_VIEWER]
 
+    def can_read_all(self) -> bool:
+        """Reader of every business area (an organisation-wide viewer role or higher)."""
+        return self.all_rank >= _ROLE_RANK[ROLE_VIEWER]
+
     def can_see_pii(self, ba: Any) -> bool:
         """Personal details of a row naming no business area: tenant admins only (RA11-4
         decision), since such a row may belong to any area."""
