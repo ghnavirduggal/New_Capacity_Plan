@@ -27,7 +27,7 @@ import re
 from typing import Any, Iterable
 
 from .security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, ROLE_VIEWER, Principal
-from .scope import canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
+from .scope import ba_of, canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
 
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
@@ -141,7 +141,7 @@ def tenant_visible_columns(db: Any) -> frozenset[str]:
 
 
 def _norm(key: Any) -> str:
-    return re.sub(r"[^a-z0-9]", "", str(key or "").lower())
+    return header_key(key)       # the one header rule (scope.header_key)
 
 
 # Identifiers and special-category data can never be made visible to viewers (review
@@ -398,27 +398,53 @@ def access_for(db: Any) -> Access:
     return Access(db.principal, tenant_visible_columns(db))
 
 
+# Values that read as an address or a contact (review RA12-7, decision: every round found new
+# header synonyms for an address: "Remote City", "Worker Location"). In a column a tenant admin
+# added to the viewer list, such a value is hidden whatever the header says.
+_CONTACT_VALUE = re.compile(
+    r"[^\s@]+@[^\s@]+\.[a-z]{2,}"                                    # e-mail
+    # Phone: international (+...), a national trunk 0, or (ddd) ddd-dddd / ddd-ddd-dddd; never a
+    # bare run of digits, so dates, times and work codes stay visible (review on #141).
+    r"|(?:\+|\b0)\d(?:[\s().-]{0,2}\d){8,}"
+    r"|\(\d{3}\)\s*\d{3}[\s.-]?\d{4}\b|\b\d{3}[\s.-]\d{3}[\s.-]\d{4}\b"
+    r"|\b[a-z]{1,2}\d[a-z\d]?\s*\d[a-z]{2}\b"                           # UK postcode
+    r"|\b[a-z]{2}\s+\d{5}(?:-\d{4})?\b|\b\d{5}-\d{4}\b"                  # US state + ZIP, or ZIP+4
+    r"|\b\d+[a-z]?\s+(?:[a-z]+\s+){0,3}(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|close|way|court|ct|"
+    r"place|pl|crescent|terrace|boulevard|blvd|gardens|grove|square|sq|row|hill|park)\b",  # house number + street
+    re.I)
+
+
+def looks_like_contact(value: Any) -> bool:
+    """Does a value read as an e-mail, phone number, postcode or street address?"""
+    return isinstance(value, str) and bool(_CONTACT_VALUE.search(value[:500]))
+
+
+def column_value_visible(key: Any, value: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
+    """May a reader without planner rights see this value? Built-in work columns by header;
+    admin-added columns by header AND value (RA12-7)."""
+    if value in (None, "") or _DATE_KEY.match(str(key or "")):
+        return True
+    if not is_visible_column(key, extra):
+        return False
+    return _norm(key) in ROSTER_SAFE_FIELDS or not looks_like_contact(value)
+
+
 def mask_row(row: dict, extra: frozenset[str] | set[str] = frozenset()) -> dict:
     """Blank every non-allow-listed value (for readers without planner rights)."""
-    return {k: (v if v in (None, "") or is_visible_column(k, extra) else HIDDEN) for k, v in row.items()}
+    return {k: (v if column_value_visible(k, v, extra) else HIDDEN) for k, v in row.items()}
 
 
 def row_ba(row: dict, ba_fields: Iterable[str]) -> Any:
-    """The business area a row names: the first of ``ba_fields`` (any spelling, see
-    header_key) with a value. The ONE rule for tenant-wide files (review RA11-4: an exact
-    "Business Area" match made a "Business area" file untagged for every reader)."""
-    # The first non-blank value per spelling (review on #121: a blank "Business Area" next to
-    # a filled "business_area" made the row untagged, readable by every area).
-    by: dict = {}
-    for k, v in row.items():
-        key = header_key(k)
-        if not str(by.get(key) or "").strip():
-            by[key] = v
-    for f in ba_fields:
-        v = by.get(header_key(f))
-        if str(v or "").strip():
-            return v
-    return ""
+    """The business area a row names: scope.ba_of, the ONE reading shared with the upload rule
+    and the normalisers (review RA12-1: a second header rule here read "BusinessArea" as
+    untagged). A row naming two different business areas is for readers of every area only."""
+    ba, conflict = ba_of(row, ba_fields)
+    return _CONFLICT if conflict else ba
+
+
+# A row naming two different business areas (refused at upload since round 12; may exist in
+# older files): no single area may read it, so only readers of every business area do.
+_CONFLICT = "\x00two business areas"
 
 
 def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], mask: bool = True) -> tuple[list[dict], bool]:

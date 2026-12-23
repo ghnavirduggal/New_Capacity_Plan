@@ -104,7 +104,7 @@ export function CapacityTab({ data, pick }: { data: any; pick: Pick }) {
           <EChart title="By location" option={byLoc} height={280} onSelect={(n) => pick("loc", n)} csv={{ filename: "capacity_by_location.csv", rows: dim("location") }} />
         </section>
       </div>
-      <p className="forecast-muted hub-hint">Click a bar or slice to filter the whole dashboard; remove a filter with its chip above.</p>
+      <p className="forecast-muted hub-hint">Click a bar or slice to filter the whole dashboard; remove a filter with its chip above. At month and longer grains each group is averaged over the days its own plans cover, so the groups need not add up to the total.</p>
       <section className="section hub-card">
         <div className="rollup-section-head">
           <h4 className="ghanii" style={{ margin: 0 }}>Plans</h4>

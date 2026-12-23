@@ -26,7 +26,7 @@ def _demand(c, fte):
 def test_home_snapshot_follows_an_upload_without_opening_the_plan(client):  # noqa: F811
     pid = new_plan(client, ALICE, name="rc9-11 fresh").json()["id"]
     _demand(client, 35)
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     before = _upper(client, pid)
     _demand(client, 70)                              # data changes; nobody opens the plan
     after = _upper(client, pid)
@@ -36,7 +36,7 @@ def test_home_snapshot_follows_an_upload_without_opening_the_plan(client):  # no
 
 def test_workspace_marks_stale_cards_and_refreshes_them(client):  # noqa: F811
     pid = new_plan(client, ALICE, name="rc9-11 workspace").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     card = lambda: client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]  # noqa: E731
     assert card()["stale"] is False and card()["computed_at"]
     _demand(client, 42)
@@ -44,7 +44,7 @@ def test_workspace_marks_stale_cards_and_refreshes_them(client):  # noqa: F811
     assert client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).json()["refreshed"] == 1
     assert card()["stale"] is False
     # Opening a month view (a calculated snapshot, not an input) does not make the card stale.
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "month"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "month"}).status_code == 200
     assert card()["stale"] is False
 
 
@@ -52,7 +52,7 @@ def test_engine_version_bump_marks_cards_stale(client, monkeypatch):  # noqa: F8
     """Review on #111: the Workspace compared only the date in the snapshot key."""
     from app.routers import planning
     pid = new_plan(client, ALICE, name="rc9-11 engine").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     card = lambda: client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]  # noqa: E731
     assert card()["stale"] is False
     monkeypatch.setattr(planning, "ENGINE_VERSION", "next")
@@ -78,7 +78,7 @@ def test_inputs_moving_during_the_run_leave_the_snapshot_stale(client, monkeypat
         return "k-before" if len(calls) == 1 else "k-after"
     with monkeypatch.context() as m:
         m.setattr(planning, "_snapshot_key", fake_key)
-        client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+        assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     assert len(calls) == 2                                 # before the run, and the re-check after it
     card = client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]
     # Saved unstamped: without the re-check it would carry the run's start time.
@@ -93,7 +93,7 @@ def _card(c, pid, headers=ALICE, status=None):
 def test_a_note_does_not_make_the_card_stale(client):  # noqa: F811
     """RC10-1: the calculation never reads notes, saved scenarios or the bulk-upload log."""
     pid = new_plan(client, ALICE, name="rc10-1 note").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     r = client.post("/api/planning/plan/table/append", headers=ALICE, json={"plan_id": pid, "name": "notes", "row": {"note": "call HR"}})
     assert r.status_code == 200, r.text
     assert _card(client, pid)["stale"] is False
@@ -104,7 +104,7 @@ def test_refresh_clears_a_card_whose_inputs_did_not_change(client):  # noqa: F81
     report success without clearing it, because the plan's own key still matched."""
     from tests.test_api_db import DAVE, ERIN       # ERIN plans in every business area
     pid = new_plan(client, ALICE, name="rc10-1 restamp").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     before = _upper(client, pid)
     r = client.post("/api/demand", headers=DAVE, json={
         "scope": {"business_area": "Elsewhere", "sub_business_area": "X", "channel": "Back Office"},
@@ -119,7 +119,7 @@ def test_refresh_clears_a_card_whose_inputs_did_not_change(client):  # noqa: F81
 
 def test_history_cards_are_never_updating_and_refresh_skips_them(client):  # noqa: F811
     pid = new_plan(client, ALICE, name="rc10-1 history").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     new_plan(client, ALICE, name="rc10-1 history successor")        # takes the scope: pid goes to history
     _demand(client, 51)
     card = _card(client, pid, status="history")
@@ -144,13 +144,13 @@ def test_refresh_commits_each_plan(client, monkeypatch):  # noqa: F811
 def test_opening_a_current_plan_writes_no_snapshot(client):  # noqa: F811
     """RC10-6: a snapshot whose key still matches is not saved again on every open."""
     pid = new_plan(client, ALICE, name="rc10-6 open").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     at = lambda: _card(client, pid)["computed_at"]  # noqa: E731
     first = at()
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     assert at() == first
     _demand(client, 47)                                   # inputs change: the next open saves again
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     assert at() > first
 
 
@@ -160,7 +160,7 @@ def test_red_dot_and_gap_tile_count_plans_of_record_only(client):  # noqa: F811
     alt = client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": "rc10-4 alt"}).json()["id"]
     _demand(client, 500)                                   # both far short
     for p in (pid, alt):
-        client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": p, "grain": "week"})
+        assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": p, "grain": "week"}).status_code == 200
     s = client.get("/api/planning/workspace-summary?status=active", headers=ALICE).json()
     assert s["plans"][str(alt)]["short"] and s["plans"][str(pid)]["short"]
     plans = client.get("/api/planning/plan?status=active", headers=ALICE).json()
@@ -174,7 +174,7 @@ def test_a_card_refreshed_by_another_tab_meanwhile_is_not_written_again(client, 
     """RC11-8: two tabs refreshing the same stale card both recalculated and wrote it."""
     from app.routers import planning as P
     pid = new_plan(client, ALICE, name="rc11-8 two tabs").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     _demand(client, 43)
     calls = []
     real = P.current_snapshot
@@ -190,7 +190,7 @@ def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa
     so a stale card could be skipped. An older stamp in another notation is refreshed."""
     from app.routers import planning as P
     pid = new_plan(client, ALICE, name="rc11-8 stamps").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     _demand(client, 44)
     real_load = P.load_table
     monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2030, 1, 1, 0, 0, 0, 500000, tzinfo=P.dt.timezone.utc))
@@ -199,5 +199,5 @@ def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa
     calls = []
     real = P.current_snapshot
     monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
-    client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]})
+    assert client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).status_code == 200
     assert calls == [1]

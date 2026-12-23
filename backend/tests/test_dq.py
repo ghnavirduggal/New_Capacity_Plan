@@ -52,13 +52,14 @@ def test_types_negatives_duplicates_and_range_give_row_level_reasons():
     iss = dq.check_raw(spec, rows, CFG, TODAY)
     types = errors(iss, "types")[0]
     assert types["count"] == 3
-    assert "row 2: date 'Total' is not a date" in types["details"]
-    assert "row 4: interval '25:00' is not a time (HH:MM)" in types["details"]
-    assert "row 5: aht_sec 'abc' is not a number" in types["details"]
-    assert errors(iss, "negative")[0]["details"] == ["row 5: volume is -4"]
-    assert errors(iss, "duplicates")[0]["details"] == ["row 3 repeats row 1 (2026-12-07 / 09:00)"]
+    # Spreadsheet row numbers: the header is row 1, the first data row 2 (RA12-9).
+    assert "row 3: date 'Total' is not a date" in types["details"]
+    assert "row 5: interval '25:00' is not a time (HH:MM)" in types["details"]
+    assert "row 6: aht_sec 'abc' is not a number" in types["details"]
+    assert errors(iss, "negative")[0]["details"] == ["row 6: volume is -4"]
+    assert errors(iss, "duplicates")[0]["details"] == ["row 4 repeats row 2 (2026-12-07 / 09:00)"]
     # 2026-12-03 + 3 years = 2029-12-03 < 2035-01-01
-    assert errors(iss, "date_range")[0]["details"] == ["row 6: date 2035-01-01 is outside 2016-12-03 to 2029-12-03"]
+    assert errors(iss, "date_range")[0]["details"] == ["row 7: date 2035-01-01 is outside 2016-12-03 to 2029-12-03"]
 
 
 def test_weekly_duplicates_use_the_monday_and_keys():
@@ -69,7 +70,7 @@ def test_weekly_duplicates_use_the_monday_and_keys():
     # Attrition repeats are a warning, not a block (review R2-11): append keeps the last row.
     iss = dq.check_raw(spec, rows, CFG, TODAY)
     assert not errors(iss, "duplicates") and dq.status_of(iss) == "warning"
-    assert warnings(iss, "duplicates")[0]["details"] == ["row 2 repeats row 1 (2026-11-30 / retail)"]
+    assert warnings(iss, "duplicates")[0]["details"] == ["row 3 repeats row 2 (2026-11-30 / retail)"]
 
 
 def test_multi_site_shrinkage_is_not_a_duplicate():
@@ -98,9 +99,9 @@ def test_personal_files_never_quote_cell_values():
     spec_dated = dq.Spec(**{**spec.__dict__, "dates": ("start date",)})
     iss = dq.check_raw(spec, rows, CFG, TODAY) + dq.check_raw(spec_dated, rows[:1], CFG, TODAY)
     text = repr(iss).lower()
-    assert errors(iss, "duplicates")[0]["details"] == ["row 3 repeats row 1"]
+    assert errors(iss, "duplicates")[0]["details"] == ["row 4 repeats row 2"]
     assert "e1001" not in text and "alice" not in text and "not-a-date" not in text
-    assert "row 1: start date is not a date" in text
+    assert "row 2: start date is not a date" in text
     # Business areas of the rows scope the stored result; none named -> tenant admins only.
     assert dq.row_business_areas(spec, "global", rows) == ["Mortgages"]
     assert dq.row_business_areas(spec, "global", [{"brid": "x"}]) == []
@@ -112,7 +113,7 @@ def test_other_kinds_quote_only_a_short_sanitised_snippet():
     spec = dq.spec_for("fte_demand")
     rows = [{"week": "2026-12-07", "total_fte": "INTERNAL_SECRET_<script>alert(1)</script>_LONG"}]
     msg = errors(dq.check_raw(spec, rows, CFG, TODAY), "types")[0]["details"][0]
-    assert msg == "row 1: total_fte 'INTERNAL_SEC…' is not a number"
+    assert msg == "row 2: total_fte 'INTERNAL_SEC…' is not a number"
     assert "<" not in repr(dq.check_raw(spec, [{"<b>week</b>": "x", "fte": 1}], CFG, TODAY))
 
 
@@ -307,7 +308,7 @@ def test_duplicate_messages_never_quote_per_agent_identity_values(kind):
     for secret in ("jane doe", "g01234567", "1990-01-02"):
         assert secret not in text, (kind, secret)
     msg = warnings(iss, "duplicates")[0]["message"].lower()
-    assert "row 2 repeats row 1" in msg and "same" in msg   # columns are named, values are not
+    assert "row 3 repeats row 2" in msg and "same" in msg   # columns are named, values are not
 
 
 def test_dq_date_range_allows_plan_end():

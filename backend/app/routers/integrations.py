@@ -25,6 +25,7 @@ from ..api_route import GuardedRoute, hold_large_body, read_json
 from ..db import Db, get_db, jsonb
 from ..fileparse import FORMATS, apply_mapping, parse_upload
 from ..store import as_rows, ds_get, ds_scope_keys, text
+from ..scope import is_org_wide_key
 from ..security import FixedWindowLimiter, check_identity_rate
 
 router = APIRouter(route_class=GuardedRoute)
@@ -467,20 +468,22 @@ def delete_feed(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
 
 
 @router.post("/api/integrations/feeds/run")
-def run_feed_now(request: Request, payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    """Run a feed now (tenant admin). The run uses the feed's own identity, exactly
-    like a scheduled run, and is recorded in its history."""
+def run_feed_now(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
+    """Run a feed now (tenant admin). The worker runs it at its next pass, with the feed's own
+    identity exactly like a scheduled run, and records it in its history. The fetch never runs
+    inside this request (RA12-2: a slow server held a request thread and a database connection
+    for ever)."""
     _require_tenant_admin(db)
     try:
         fid = int(payload.get("id"))
     except (TypeError, ValueError):
         raise HTTPException(422, "id must be a feed id") from None
-    f = db.one("SELECT id, name, kind, scope FROM app.data_feeds WHERE id = %s", (fid,))
-    if not f:
+    f = db.one("SELECT id, name FROM app.data_feeds WHERE id = %s", (fid,))
+    if not f or not feeds.request_run(db, fid):
         raise HTTPException(404, "Feed not found")
-    tenant_key = db.one("SELECT tenant_key FROM app.tenants WHERE id = app.current_tenant_id()")["tenant_key"]
-    return feeds.run_feed(request.app.state.pool, request.app.state.settings, f["id"], tenant_key, f["name"], f["kind"],
-                          f["scope"] if isinstance(f["scope"], dict) else {}, "manual")
+    db.activity("asked to run data feed", "integration", payload={"feed": fid, "scope": "admin"})
+    return {"status": "queued", "feed_id": fid,
+            "message": f"{f['name']}: queued. It runs within a minute; the result appears in its run history."}
 
 
 @router.post("/api/integrations/feeds/preview")
@@ -568,12 +571,12 @@ def missing_business_area(db: Db = Depends(get_db, scope="function")) -> dict:
     out = []
     for kind, label in BA_DATASETS:
         # Every organisation-wide copy: the global one and each location's (review on #131).
-        keys = sorted(k for k in ds_scope_keys(db, kind) if k == "global" or k.startswith("location|"))
+        keys = sorted(k for k in ds_scope_keys(db, kind) if is_org_wide_key(k))
         for key in keys:
             rows = ds_get(db, kind, key)
             issues = dq.business_area_issues(dq.spec_for(kind), key, rows if isinstance(rows, list) else [])
             if issues:
-                where = "" if key == "global" else f" ({key.split('|', 1)[1]})"
+                where = "" if key.strip().lower() == "global" else f" ({key.split('|', 1)[-1] or key})"
                 out.append({"kind": kind, "label": label + where, "scope_key": key, "count": issues[0]["count"],
                             "rows": issues[0]["details"][:50]})
     return {"datasets": out}
@@ -662,7 +665,8 @@ def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db 
         _require_tenant_admin(db)
     rows = db.all("SELECT o.id, o.event_type, o.channel, o.subject, o.status, o.attempts, o.last_error, o.created_at, o.sent_at,"
                   " COALESCE(NULLIF(u.display_name, ''), u.email) AS recipient FROM app.notification_outbox o"
-                  " LEFT JOIN app.users u ON u.id = o.user_id WHERE (%s OR o.user_id = app.current_user_id())"
+                  # Bookkeeping marks ("in an alert summary") are not messages (RC12-7).
+                  " LEFT JOIN app.users u ON u.id = o.user_id WHERE (%s OR o.user_id = app.current_user_id()) AND NOT o.is_mark"
                   " ORDER BY o.created_at DESC, o.id DESC LIMIT %s", (all, limit))
     return {"messages": [{**r, "created_at": _iso(r["created_at"]), "sent_at": _iso(r["sent_at"])} for r in rows]}
 

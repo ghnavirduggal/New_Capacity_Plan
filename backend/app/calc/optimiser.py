@@ -97,6 +97,7 @@ class PlanModel:
     ot_cost_fte: dict[str, float | None] = field(default_factory=dict)    # per FTE-week
     agency_cost_fte: dict[str, float | None] = field(default_factory=dict)  # None = not available
     agency_why: dict[str, str] = field(default_factory=dict)              # why agency is unavailable
+    ot_why: dict[str, str] = field(default_factory=dict)                  # why overtime cap is 0 (RB12-13)
     options: list[ClassOption] = field(default_factory=list)
     min_size: int | None = None
     max_size: int | None = None
@@ -586,7 +587,7 @@ def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, l
     elif p.ot_cost_fte.get(w) is None:
         why.append("no overtime rate")
     elif (pid, w) not in o_of:
-        why.append("overtime cap (max overtime % already used by planned overtime)")
+        why.append(p.ot_why.get(w) or "overtime cap (max overtime % already used by planned overtime)")
     elif float(xv[o_of[(pid, w)]]) >= p.ot_cap_fte.get(w, 0.0) - 1e-6:
         why.append("overtime cap (max overtime %)")
     elif unmet_penalty is not None:

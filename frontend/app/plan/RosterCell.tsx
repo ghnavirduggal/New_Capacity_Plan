@@ -9,6 +9,8 @@ type Props = {
   label: string;
   /** Stable callback: hands the edited value to the roster (which saves it). */
   onCommit: (rowIdx: number, colId: string, value: string) => void;
+  /** The plan is read-only for this user or frozen (RC12-2): the value can be read and copied, not typed over. */
+  readOnly?: boolean;
 };
 
 const COMMIT_AFTER_MS = 400;
@@ -18,7 +20,7 @@ const COMMIT_AFTER_MS = 400;
  * goes to the roster when typing pauses or the cell loses focus, so a keystroke in a
  * 5,000-row roster no longer copies the roster and re-renders the whole plan page.
  */
-function RosterCell({ rowIdx, colId, value, label, onCommit }: Props) {
+function RosterCell({ rowIdx, colId, value, label, onCommit, readOnly = false }: Props) {
   const outer = value == null ? "" : String(value);
   const [text, setText] = useState(outer);
   const timer = useRef<number | null>(null);
@@ -44,7 +46,10 @@ function RosterCell({ rowIdx, colId, value, label, onCommit }: Props) {
       className="table-input"
       aria-label={label}
       value={text}
+      readOnly={readOnly}
+      aria-readonly={readOnly || undefined}
       onChange={(event) => {
+        if (readOnly) return;
         setText(event.target.value);
         if (timer.current) window.clearTimeout(timer.current);
         timer.current = window.setTimeout(commit, COMMIT_AFTER_MS);

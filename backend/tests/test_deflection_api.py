@@ -216,4 +216,4 @@ def test_concurrent_saves_keep_both_and_stale_edits_get_409(client, plans):  # n
     r = client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": first["id"], "version": first["version"]})
     assert r.status_code == 409
     for i in mine.values():
-        client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": i["id"]})
+        assert client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": i["id"]}).status_code == 200

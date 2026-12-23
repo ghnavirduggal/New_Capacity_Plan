@@ -71,3 +71,22 @@ def test_zero_volume_copies_keep_the_mean_aht():
     out = sum_repeated_intervals([{"date": "2030-10-27", "interval": "01:00", "volume": 0, "aht_sec": 200},
                                   {"date": "2030-10-27", "interval": "01:00", "volume": 0, "aht_sec": 400}])
     assert out[0]["aht_sec"] == 300
+
+
+def _file(step, repeat):
+    rows = [{"date": DAY, "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 10, "aht_sec": 300} for m in range(0, 24 * 60, step)]
+    return rows + [{"date": DAY, "interval": i, "volume": 6, "aht_sec": 200} for i in repeat]
+
+
+def test_clock_change_step_is_the_files_own_spacing():
+    """RC12-10: one repeated slot of a 30- or 15-min file was taken for the repeated hour (and a
+    15-min 01:15 repeat read as "01:15-02:14"). The step is the file's spacing that day."""
+    spec = dq.spec_for("ts_voice_forecast")
+    blocked = lambda rows: any(i["check"] == "duplicates" and i["severity"] == "error" for i in dq.check_raw(spec, rows, CFG))  # noqa: E731
+    clock = lambda rows: [i for i in dq.check_raw(spec, rows, CFG) if i["check"] == "clock_change"]  # noqa: E731
+    assert blocked(_file(30, ("01:00",)))                                  # half the hour
+    assert blocked(_file(15, ("01:15",)))                                  # one quarter, not hour-aligned
+    assert blocked(_file(15, ("01:15", "01:30", "01:45", "02:00")))        # a whole hour, but not on the hour
+    assert clock(_file(60, ("01:00",)))                                    # hourly file: one row is the hour
+    assert clock(_file(30, ("01:00", "01:30")))
+    assert "01:00-01:59" in clock(_file(15, ("01:00", "01:15", "01:30", "01:45")))[0]["message"]

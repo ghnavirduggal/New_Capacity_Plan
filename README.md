@@ -195,7 +195,8 @@ notifications). Calculated numbers do not change.
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
 | `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Admin › People & access |
-| `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30) | API + worker | limits for fetched files |
+| `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30, one read), `FEEDS_TOTAL_SECONDS` (120, a whole fetch) | API + worker | limits for fetched files and Teams webhooks |
+| `FEEDS_WORKERS` (2) | worker | feed pulls run at once (at most one per tenant); "Run now" is run by the worker |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
 
 Data-quality thresholds are ordinary Settings (Settings › Data-quality checks), not environment variables.
@@ -218,7 +219,8 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 | `RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE` | API | 10 × `RATE_LIMIT_PER_MINUTE` | ceiling on signed-in requests per organisation and client address, counted only after each user's own limit admitted them (one user flooding cannot use it up). 0 = off |
 | `RATE_LIMIT_PER_USER_PER_MINUTE` | API | 600 | requests per signed-in user / API key per minute, whatever address they use |
 | `NOTIFICATION_TESTS_PER_MINUTE` | API | 1 | "Send a test message" per user per minute (429 beyond); 0 = off |
-| `INFLIGHT_PER_USER`, `INFLIGHT_PER_TENANT` | API | 8, 24 | requests one signed-in user, and one tenant, may have in progress at once (429 beyond, checked before the request takes a thread or connection); 0 = off |
+| `INFLIGHT_PER_USER`, `INFLIGHT_PER_TENANT` | API | 4, `DB_POOL_MAX` ÷ 2 | requests one signed-in user, and one tenant, may have in progress at once (429 beyond, checked before the request takes a thread or connection). The tenant cap is never above half the database pool, and the user cap never above the tenant cap; 0 = off. The browser keeps each tab to 3 at once and retries a short busy refusal |
+| `HEAVY_READ_CONCURRENCY` | API | 2 | whole-file reads (shift schedule, headcount) decoded at once, shared fairly across tenants |
 | `TRUSTED_PROXY_HOPS` | web | 1 | reverse proxies in front of the web server that append to `X-Forwarded-For` (see "Client address") |
 | `FORWARDED_ALLOW_IPS` | API (uvicorn) | 127.0.0.1 | address(es) of the web tier, the only source whose `X-Forwarded-For` is trusted |
 

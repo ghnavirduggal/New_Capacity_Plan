@@ -100,9 +100,23 @@ def test_risk_band_uses_current_and_future_weeks_only(env, past_plan):
 
 
 def test_preview_rebalance_starts_this_week(env, past_plan):
-    r = env.c.post("/api/planning/plan/rebalancing", headers=PLANNER,
-                   json={"plan_id": past_plan.pid, "grain": "week", "start_date": past_plan.start.isoformat()})
+    """RE12-3: moves carry no period key, so the old check read an empty set; the rows the
+    preview measures are checked instead. Past weeks need 200 FTE (140 / 0.7), the current and
+    later weeks 100 (70 / 0.7); with no roster the shortfall equals the requirement."""
+    start = past_plan.start
+    rows = [{"week": (start + dt.timedelta(weeks=i)).isoformat(), "productive_fte": 140 if i < 4 else 70} for i in range(8)]
+    r = env.c.post("/api/demand", headers=PLANNER, json={"scope": {"business_area": "Retail", "sub_business_area": "PastWk",
+                                                                   "channel": "Back Office", "site": "Glasgow"},
+                                                         "rows": rows, "default_shrinkage_pct": 30})
     assert r.status_code == 200, r.text
-    assert r.json()["first_period"] == past_plan.this_week
-    periods = {str(x.get("period") or x.get("week") or "") for x in (r.json()["workforce"].get("moves") or [])}
-    assert not any(p and p < past_plan.this_week for p in periods)
+    r = env.c.post("/api/planning/plan/rebalancing", headers=PLANNER,
+                   json={"plan_id": past_plan.pid, "grain": "week", "start_date": start.isoformat()})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    wf = body["workforce"]
+    assert body["first_period"] == past_plan.this_week
+    assert [b["plan_id"] for b in wf["scope_balance"]] == [past_plan.pid]
+    oh = wf["org_hiring"]
+    assert oh["periods"] == 4                                                    # 8 if past weeks counted
+    assert oh["estimated_shortfall_fte"] == pytest.approx(100.0, abs=0.01)       # 150 if past weeks counted
+    assert oh["peak_shortfall_fte"] == pytest.approx(100.0, abs=0.01)            # 200 if past weeks counted

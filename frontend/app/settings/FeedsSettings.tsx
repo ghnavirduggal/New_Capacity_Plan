@@ -6,6 +6,7 @@ import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { useMe } from "../../lib/me";
+import { keyBusinessAreas } from "../../lib/key-scope";
 
 /**
  * Admin › Feeds & API keys (tenant administrators).
@@ -114,7 +115,7 @@ export default function FeedsSettings() {
   const createKey = async () => {
     setBusy(true);
     try {
-      const bas = newKey.bas.trim() === "*" || !newKey.bas.trim() ? ["*"] : newKey.bas.split(",").map((b) => b.trim()).filter(Boolean);
+      const bas = keyBusinessAreas(newKey.bas);
       const r = await apiPost<{ secret: string }>("/api/integrations/keys", { name: newKey.name, kinds: newKey.kinds, business_areas: bas,
         // Left empty: the key never expires (the API's default is a year, RA6-6).
         expires_days: newKey.expires ? Number(newKey.expires) : "never" });
@@ -166,10 +167,9 @@ export default function FeedsSettings() {
   const runNow = async (f: Feed) => {
     setBusy(true);
     try {
-      const r = await apiPost<{ status: string; rows_loaded: number; errors: Array<{ message: string }> }>("/api/integrations/feeds/run", { id: f.id });
-      notify(r.status === "ok" ? "success" : r.status === "warning" ? "warning" : "error",
-        r.status === "ok" || r.status === "warning" ? `${f.name}: ${r.rows_loaded} rows loaded${r.status === "warning" ? " with warnings" : ""}.`
-          : `${f.name}: ${r.errors[0]?.message ?? r.status}`);
+      // The worker runs it (RA12-2): the result appears in the feed's status and run history.
+      const r = await apiPost<{ status: string; message?: string }>("/api/integrations/feeds/run", { id: f.id });
+      notify("success", r.message ?? `${f.name}: queued. It runs within a minute; the result appears in its run history.`);
       await load();
     } catch (e: any) {
       notify("error", e?.message || "Could not run the feed.");
@@ -238,7 +238,7 @@ export default function FeedsSettings() {
         <div className="grid grid-2">
           <label><span className="label">Name</span>
             <input className="input" value={newKey.name} onChange={(e) => setNewKey({ ...newKey, name: e.target.value })} placeholder="e.g. Genesys nightly actuals" /></label>
-          <label><span className="label">Business areas (comma separated, or * for all)</span>
+          <label><span className="label">Business areas (comma separated; * = every business area, needed for organisation-wide data)</span>
             <input className="input" value={newKey.bas} onChange={(e) => setNewKey({ ...newKey, bas: e.target.value })} placeholder="Retail, Cards" /></label>
           <label><span className="label">Expires after (days, blank = never)</span>
             <input className="input" type="number" min={1} max={730} value={newKey.expires} onChange={(e) => setNewKey({ ...newKey, expires: e.target.value })} /></label>
@@ -252,7 +252,7 @@ export default function FeedsSettings() {
             </button>
           ))}
         </div>
-        <button type="button" className="btn btn-primary" disabled={busy || !newKey.name || !newKey.kinds.length} onClick={() => void createKey()}>Create key</button>
+        <button type="button" className="btn btn-primary" disabled={busy || !newKey.name || !newKey.kinds.length || !keyBusinessAreas(newKey.bas).length} onClick={() => void createKey()}>Create key</button>
       </fieldset>
 
       <h3 className="forecast-section-title" id="settings-feeds" style={{ marginTop: 24 }}>Scheduled feeds (pull)</h3>

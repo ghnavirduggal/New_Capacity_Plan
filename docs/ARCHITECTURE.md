@@ -599,13 +599,13 @@ API (`backend`):
 | `OIDC_TENANT_CLAIM` or `TENANT_KEY` | tenant from a token claim (multi-tenant) or a fixed key |
 | `DATABASE_URL` | `capacity_app` DSN (use `sslmode=verify-full` in production) |
 | `ALLOWED_HOSTS` | must include the host the Next.js server uses to reach the API |
-| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `INFLIGHT_PER_USER` (8), `INFLIGHT_PER_TENANT` (24), `DB_POOL_MAX` | limits (in-flight: requests in progress at once, checked at sign-in) |
+| `MAX_UPLOAD_BYTES`, `MAX_BODY_BYTES`, `RATE_LIMIT_PER_MINUTE`, `RATE_LIMIT_PER_USER_PER_MINUTE`, `INFLIGHT_PER_USER` (4), `INFLIGHT_PER_TENANT` (`DB_POOL_MAX` ÷ 2, never more), `HEAVY_READ_CONCURRENCY` (2), `DB_POOL_MAX` | limits (in-flight: requests in progress at once, checked at sign-in) |
 | `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (10), `CALC_PER_CALLER` (2), `CALC_QUEUE` (4 × concurrency) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry"; calculations one person or API key may have running or waiting (429 beyond); requests that may wait for a slot (503 at once beyond). A freed slot goes to the tenant, then caller, with the fewest running, then the tenant served least recently |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
 `SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
-`FEEDS_TIMEOUT_SECONDS` (see README). The worker (`python -m app.worker`) needs `DATABASE_URL`, and the feed and
+`FEEDS_TIMEOUT_SECONDS`, `FEEDS_TOTAL_SECONDS`, `FEEDS_WORKERS` (see README). Feed pulls, scheduled or "Run now", run only in the worker, on their own threads, at most one per tenant (`app.worker_claim_feeds`, migration 022), each bounded by `FEEDS_TOTAL_SECONDS`; no API request waits on another server. The worker (`python -m app.worker`) needs `DATABASE_URL`, and the feed and
 notification settings above for the features it runs (it decrypts feed credentials and sends messages). In a pilot
 (`docker-compose.pilot.yml`) both services get these, with `APP_BASE_URL` set to `https://$CAP_HOST`.
 

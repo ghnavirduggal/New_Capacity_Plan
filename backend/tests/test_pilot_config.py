@@ -285,7 +285,7 @@ def test_pilot_passes_every_feed_and_notification_variable():
              and c.args and isinstance(c.args[0], ast.Constant) and isinstance(c.args[0].value, str)}
     names |= {"TEAMS_ALLOWED_HOSTS"}
     # Tuning knobs with safe defaults may stay unset in a pilot.
-    optional = {"FEEDS_MAX_BYTES", "FEEDS_TIMEOUT_SECONDS", "NOTIFY_ALERTS_EVERY_MINUTES", "NOTIFY_MAX_IDLE_DAYS", "WORKER_POLL_SECONDS",
+    optional = {"FEEDS_MAX_BYTES", "FEEDS_TIMEOUT_SECONDS", "FEEDS_TOTAL_SECONDS", "FEEDS_WORKERS", "NOTIFY_ALERTS_EVERY_MINUTES", "NOTIFY_MAX_IDLE_DAYS", "WORKER_POLL_SECONDS",
                 "SMTP_TIMEOUT"}
     pilot = _pilot_services()
     for svc in ("api", "worker"):

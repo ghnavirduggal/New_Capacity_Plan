@@ -181,7 +181,7 @@ def test_drift_uses_one_driver_threshold_and_sends_it(env):
     # The drift payload carries the same threshold for the driver bars on screen.
     c = env.c
     pid = make_plan(c, name="rc7 drift", weeks=4)
-    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     b = c.post("/api/planning/plan/baselines", headers=ALICE, json={"plan_id": pid, "name": "b1"})
     assert b.status_code == 200, b.text
     r = c.post("/api/planning/plan/drift", headers=ALICE, json={"plan_id": pid, "baseline_id": b.json()["baseline"]["id"]})
@@ -210,7 +210,7 @@ def test_drift_reuses_unchanged_steps_and_gives_the_same_answer(env, monkeypatch
     pid = make_plan(c, name="rc3 drift", weeks=10)
     roster = [{"brid": f"D{i}", "role": "Agent", "ftpt_status": "FT", "production_start": "2026-06-01"} for i in range(30)]
     assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
-    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     bid = c.post("/api/planning/plan/baselines", headers=ALICE, json={"plan_id": pid, "name": "b"}).json()["baseline"]["id"]
     calls = {"n": 0}
     real = engine.compute
@@ -225,7 +225,7 @@ def test_drift_reuses_unchanged_steps_and_gives_the_same_answer(env, monkeypatch
     assert calls["n"] <= 3, calls            # was 11: base, (roster: masked copy), now
     # A roster change: only the roster step (and the plan now) are new.
     roster[0]["terminate_date"] = "2027-01-20"
-    c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster})
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
     calls["n"] = 0
     fast2 = _drift_core(c, pid, bid)
     assert calls["n"] <= 3, calls
@@ -237,7 +237,7 @@ def test_drift_reuses_unchanged_steps_and_gives_the_same_answer(env, monkeypatch
     assert calls["n"] >= 10
     assert slow2 == fast2 and fast != fast2
     roster[0].pop("terminate_date")
-    c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster})
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
     assert _drift_core(c, pid, bid) == fast
 
 
