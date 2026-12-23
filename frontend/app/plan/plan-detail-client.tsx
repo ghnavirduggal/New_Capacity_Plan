@@ -180,6 +180,9 @@ type PlanComputeResponse = {
   };
 };
 
+/** Engine warnings about typed leavers above the headcount start with this (RC11-5). */
+const LEAVER_WARNING = "Planned Attrition HC (#)";
+
 const TABLES: PlanTableConfig[] = [
   { key: "fw", label: "Forecast & Workload", editable: true },
   { key: "hc", label: "Headcount", editable: true },
@@ -4024,9 +4027,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 attrition are shown at the bottom.
               </p>
             ) : null}
-            {activeConfig.key === "shr" && supplyMeta.warnings.length ? (
+            {activeConfig.key === "shr" && supplyMeta.warnings.some((w) => !w.startsWith(LEAVER_WARNING)) ? (
               <ul className="plan-hiring-warn" role="note" aria-label="Leave calendar warnings">
-                {supplyMeta.warnings.map((w) => <li key={w}>{w}</li>)}
+                {supplyMeta.warnings.filter((w) => !w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
+              </ul>
+            ) : null}
+            {activeConfig.key === "attr" && supplyMeta.warnings.some((w) => w.startsWith(LEAVER_WARNING)) ? (
+              // Leavers typed above the headcount are kept as typed and applied up to it (RC11-5).
+              <ul className="plan-hiring-warn" role="note" aria-label="Leaver warnings">
+                {supplyMeta.warnings.filter((w) => w.startsWith(LEAVER_WARNING)).map((w) => <li key={w}>{w}</li>)}
               </ul>
             ) : null}
           </div>
