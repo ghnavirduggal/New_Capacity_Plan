@@ -89,11 +89,15 @@ def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba:
 # ---------------------------------------------------------------------------
 
 
-def _localized(raw: list[dict], db: Db | None = None) -> list[dict]:
-    """A preview reads the file's numbers and dates exactly as its upload will (RC9-8, RB10-8):
-    numbers in the file's own locale, dates in one order; values that could be read two ways
-    and files with both date orders are refused."""
-    dates = localize_dates(raw, dq.date_order(db))
+def _localized(raw: list[dict], db: Db | None = None, headers: bool = False) -> list[dict]:
+    """A preview, or an upload route that derives rows before its data-quality gate, reads the
+    file's numbers and dates exactly as a gated upload does (RC9-8, RB10-8, RB11-10): numbers in
+    the file's own locale, dates in one order (``headers``: also the day-column headers of a
+    shift schedule); values that could be read two ways and files with both date orders are
+    refused."""
+    dates = localize_dates(raw, dq.date_order(db), headers=headers)
+    if dates.get("same_day"):
+        raise HTTPException(422, f"Two columns are the same day ({dates['same_day']}), both with values: keep one column per day.")
     if dates["conflict"]:
         raise HTTPException(422, f"Dates in this file are written both day-first and month-first (e.g. {dates['conflict']}): "
                                  "write them as yyyy-mm-dd.")
@@ -422,7 +426,8 @@ def _holiday_closed_flag(r: dict) -> bool:
 def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key, _scope = _scope_from_payload(payload.get("scope") or {})
     rows = []
-    for r in as_rows(payload.get("rows"), 5000):
+    # One date order for the whole file (RB11-10: a US "07/04/2030" was saved as 7 April).
+    for r in _localized(as_rows(payload.get("rows"), 5000), db):
         d = to_date(pick(r, "date", "holiday_date"))
         if d:
             rows.append({"date": d.isoformat(), "name": text(pick(r, "name", "holiday", "holiday_name"), 200),
@@ -451,7 +456,8 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     if not raw:
         _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
     gate = dq.start(db, f"ts_{kind}", key, raw)
-    rows = domain.normalize_timeseries(kind, raw)
+    # The clock change's repeated hour (the only repeat the gate lets through) is one slot (RB11-2).
+    rows = domain.sum_repeated_intervals(domain.normalize_timeseries(kind, raw))
     existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
     merged = domain.merge_timeseries(existing, rows)
     # Outliers are judged against everything already saved for this scope, even on replace.
@@ -601,15 +607,20 @@ def get_roster(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, sco
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     wide = canonical_columns(as_rows(payload.get("wide"), 20000), domain.ROSTER_ID_COLS)
     long = canonical_columns(as_rows(payload.get("long")), domain.ROSTER_ID_COLS)
-    # The cap holds whether the long form is sent or built here (review on #108).
+    # The cap holds whether the long form is sent or built here (review on #108); checked first,
+    # before any heavier work.
     if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
         raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
                                  "Split it by site or business area and upload each part.")
+    _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
+    # The gate reads the file's dates (values AND the day-column headers) in one order BEFORE
+    # the long form is built from them (RB11-10: a US schedule's 01/02..01/12 landed on the 1st
+    # of February to December).
+    gate = dq.start(db, "roster_wide", "global", wide) if wide else None
     if not long:
         long = domain.roster_wide_to_long(wide)
-    _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
-    if wide:
-        dq.start(db, "roster_wide", "global", wide).finish(wide)
+    if gate:
+        gate.finish(wide)
     ds_put(db, "roster_wide", "global", wide)
     ds_put(db, "roster_long", "global", long)
     db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long)})
@@ -627,7 +638,7 @@ def normalize_roster(payload: dict = Body(...), _db: Db = Depends(get_db, scope=
     """A preview of the long form (planners: it previews their save). Only the first rows are
     built and returned, with the total count (RA9-7: any viewer could make the API build and
     send the whole expansion)."""
-    wide = as_rows(payload.get("rows"), 20000)
+    wide = _localized(as_rows(payload.get("rows"), 20000), _db, headers=True)
     return {"rows": domain.roster_wide_to_long(wide, ROSTER_PREVIEW_ROWS), "count": domain.roster_long_count(wide)}
 
 
@@ -708,7 +719,8 @@ def shrinkage_template(kind: str = "voice", _db: Db = Depends(get_db, scope="fun
 def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     kind = str(payload.get("kind") or "voice").strip().lower()
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
-    result = domain.shrinkage_from_raw(kind, as_rows(payload.get("rows")))
+    # Dates read in the file's one order before the weekly rows are derived (RB11-10).
+    result = domain.shrinkage_from_raw(kind, _localized(as_rows(payload.get("rows")), db))
     existing = ds_get(db, "shrinkage_weekly", "global")
     if mode == "append":
         combined = domain.merge_shrink_weekly(existing, result["weekly"])
@@ -791,7 +803,8 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     acc = access(db.principal)
     if scope and scope.get("business_area") and not acc.can_read_ba(scope["business_area"]):
         raise HTTPException(403, f"You have no access to business area '{scope['business_area']}'.")
-    raw = as_rows(payload.get("rows"))
+    # Dates read in the file's one order before leavers are booked into weeks (RB11-10).
+    raw = _localized(as_rows(payload.get("rows")), db)
     # Active headcount comes from the tenant-wide roster: only rows of business
     # areas the caller may read count (RA-8).
     roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]

@@ -46,7 +46,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .calc.util import localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
+from .calc.util import duration_seconds, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
 
 DEFAULTS = {
@@ -81,12 +81,14 @@ class Spec:
     weekly: bool = False                              # periods are weeks (booked on Monday)
     actual: bool = False                              # history (staleness = actuals limit)
     forecast: bool = False                            # forward-looking (staleness = forecast limit)
+    sums_repeats: bool = False                        # the clock change's repeated hour is added (RB11-2)
     outlier_field: str = ""                           # value field summed per period for outliers
     personal: bool = False                            # organisation-wide personal file: never quote cell values
     identity_columns: bool = False                    # duplicates keyed on every non-value column present
     dup_severity: str = "error"                       # severity of duplicate rows on the key
     dup_note: str = ""                                # explanation appended to a duplicates warning
     ba_fields: tuple[str, ...] = ()                   # business-area column aliases (tenant-wide files)
+    date_headers: bool = False                        # dates are column headers (shift schedule)
 
 
 TS_VALUES = {
@@ -105,6 +107,7 @@ TS_VALUES = {
 def _ts_spec(series: str) -> Spec:
     return Spec(label="Volume & AHT", dates=("date", "day", "week", "month", "start_date"), values=TS_VALUES,
                 nonneg=tuple(TS_VALUES), interval=True, actual=series == "actual", forecast=series != "actual",
+                sums_repeats=True,
                 outlier_field="volume")
 
 
@@ -146,7 +149,7 @@ SPECS: dict[str, Spec] = {
     "roster_wide": Spec(
         label="Shift schedule", need_value=False, key=("brid",), key_aliases={"brid": ("brid", "employee id", "employee_id", "agent id")},
         required={"BRID / employee id": ("brid", "employee id", "employee_id", "agent id")}, personal=True,
-        ba_fields=("business area", "business_area")),
+        ba_fields=("business area", "business_area"), date_headers=True),
     "new_hire": Spec(
         label="New-hire classes", need_value=False, key=("class_reference",),
         key_aliases={"class_reference": ("class_reference", "class reference")},
@@ -256,6 +259,36 @@ _LIMITS = {"dq_max_years_ahead": (1.0, 100.0), "dq_max_years_back": (1.0, 100.0)
 
 # ---------------------------------------------------------------------------- checks
 
+def _clock_change(keys: list[tuple]) -> str | None:
+    """"<date> 01:00-01:59" when the repeated keys are ONE day's intervals forming one block of
+    exactly an hour, each listed twice (the autumn clock change, RB11-2); else None. Real
+    duplicates (another day, another hour, a row three times) still block."""
+    if not keys or len({k[0] for k in keys}) != 1 or len(set(keys)) != len(keys):
+        return None
+    if len({tuple(k[2:]) for k in keys}) != 1:
+        return None                         # one site / team only: others' repeats are real (review on #123)
+    mins = []
+    for k in keys:
+        if len(k) < 2 or ":" not in str(k[1]):
+            return None
+        h, m = str(k[1]).split(":", 1)
+        try:
+            mins.append(int(h) * 60 + int(m[:2]))
+        except ValueError:
+            return None
+    mins.sort()
+    step = (mins[1] - mins[0]) if len(mins) > 1 else 60
+    if step <= 0 or 60 % step or len(mins) * step != 60 or any(b - a != step for a, b in zip(mins, mins[1:])):
+        return None
+    # Clocks go back in the small hours (00:00-03:59 local), in March-April or September-November
+    # (southern / northern hemisphere): a repeat at 09:00, or in July, is a real duplicate.
+    day = to_date(keys[0][0])
+    if mins[0] >= 4 * 60 or day is None or day.month not in (3, 4, 9, 10, 11):
+        return None
+    end = mins[0] + 59
+    return f"{keys[0][0]} {mins[0] // 60:02d}:{mins[0] % 60:02d}-{end // 60:02d}:{end % 60:02d}"
+
+
 def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
     """Blocking checks on the rows as received (after column mapping)."""
     today = today or dt.date.today()
@@ -282,6 +315,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
     out_of_range: list[str] = []
     seen: dict[tuple, int] = {}
     dups: list[str] = []
+    dup_keys: list[tuple] = []
     back = min(max(int(cfg["dq_max_years_back"]), 1), 100)
     ahead = min(max(int(cfg["dq_max_years_ahead"]), 1), 100)
     try:
@@ -353,6 +387,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         if ident:
             t = tuple(ident)
             if t in seen:
+                dup_keys.append(t)
                 if spec.personal:
                     dups.append(f"row {n} repeats row {seen[t]}")
                 else:
@@ -371,7 +406,17 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("types", "error", f"{len(bad_types)} cell(s) cannot be read: {bad_types[0]}.", bad_types))
     if negatives:
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
-    if dups:
+    # Only volume & AHT uploads add the repeated hour together (domain.sum_repeated_intervals); in
+    # any other dataset a repeated row stays a duplicate (review on #123).
+    clock = _clock_change(dup_keys) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
+    if clock:
+        # The autumn clock change: a file in local time lists the repeated hour twice (RB11-2:
+        # the whole upload, or every run of a rolling feed, was refused). Decision: the two copies
+        # are added together into one slot.
+        issues.append(_issue("clock_change", "warning",
+                             f"{clock}: the hour repeated by the clock change appears twice; both copies were added "
+                             "together into one slot."))
+    elif dups:
         note = f" {spec.dup_note}" if spec.dup_severity != "error" and spec.dup_note else ""
         issues.append(_issue("duplicates", spec.dup_severity, f"{len(dups)} duplicate row(s): {dups[0]}.{note}", dups))
     if out_of_range:
@@ -610,26 +655,8 @@ class Gate:
         # A personal file with no number columns (headcount, shift schedule) is not read for numbers
         # at all: its phone numbers and dotted dates are text. Other personal files never have
         # their values quoted (RA10-3).
-        two_way = ([] if self.spec.personal and not self.spec.values
-                   else localize_numbers(raw, quote=not self.spec.personal))
-        # The file's numeric dates in one order (RB10-8): from the file, else the organisation's
-        # setting; a file written in both orders is refused.
-        dates = localize_dates(raw, date_order(db, scope_key))
-        self.issues = check_raw(self.spec, raw, self.cfg, today)
-        if dates["conflict"]:
-            ex = "" if self.spec.personal else f" (e.g. {dates['conflict']})"
-            self.issues.append(_issue("date_order", "error",
-                                      f"Dates in this file are written both day-first and month-first{ex}: "
-                                      "write them as yyyy-mm-dd."))
-        elif dates["assumed"]:
-            self.issues.append(_issue("date_order", "warning",
-                                      "Every date in this file could be day/month or month/day; read as "
-                                      + ("month/day" if dates["order"] == "mdy" else "day/month")
-                                      + " (Settings › Data quality › Date order of uploads)."))
-        if two_way:
-            self.issues.append(_issue("number_format", "error",
-                                      f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
-                                      "without thousands separators, or with a decimal point.", two_way[:50]))
+        extra = prepare(db, self.spec, scope_key, raw)
+        self.issues = check_raw(self.spec, raw, self.cfg, today) + extra
         self.bas = row_business_areas(self.spec, scope_key, raw)
         if status_of(self.issues) == "blocked":
             raise DQBlocked(record(db, kind, scope_key, self.issues, len(raw), None, self.bas))
@@ -640,6 +667,94 @@ class Gate:
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
+
+
+def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[dict]:
+    """Read an uploaded file's numbers and dates the one way every check and save reads them
+    (in place), and return the blocking or warning issues that come from it. Run FIRST on the
+    raw rows, by the upload gate and by the dry run (RB11-10: the dry run and five upload
+    routes read dates value by value).
+
+    - Numbers in the file's own locale (RC9-8): "1.250" in a file that also has "12,5" is 1250;
+      a value that still reads two ways blocks the upload. A personal file with no number
+      columns (headcount, shift schedule) is not read for numbers at all: its phone numbers and
+      dotted dates are text. Other personal files never have their values quoted (RA10-3).
+    - Numeric dates in one order (RB10-8): from the file, else the organisation's setting; a
+      file written in both orders is refused. A shift schedule's date headers are read too."""
+    two_way = ([] if spec.personal and not spec.values else localize_numbers(raw, quote=not spec.personal))
+    dates = localize_dates(raw, date_order(db, scope_key), headers=spec.date_headers)
+    issues: list[dict] = []
+    if dates.get("same_day"):
+        issues.append(_issue("date_order", "error", f"Two columns are the same day ({dates['same_day']}), both with values: "
+                                                    "keep one column per day."))
+    elif dates["conflict"]:
+        ex = "" if spec.personal else f" (e.g. {dates['conflict']})"
+        issues.append(_issue("date_order", "error",
+                             f"Dates in this file are written both day-first and month-first{ex}: "
+                             "write them as yyyy-mm-dd."))
+    elif dates["assumed"]:
+        issues.append(_issue("date_order", "warning",
+                             "Every date in this file could be day/month or month/day; read as "
+                             + ("month/day" if dates["order"] == "mdy" else "day/month")
+                             + " (Settings › Data quality › Date order of uploads)."))
+    if two_way:
+        issues.append(_issue("number_format", "error",
+                             f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
+                             "without thousands separators, or with a decimal point.", two_way[:50]))
+    issues += _handling_times(spec, raw)
+    return issues
+
+
+# Columns that give a handling time in MINUTES (RB11-9), by _norm(header): read as seconds x 60.
+_MINUTE_COLUMNS = {"ahtmin": "aht_sec", "ahtmins": "aht_sec", "ahtminutes": "aht_sec", "sutmin": "sut_sec",
+                   "sutmins": "sut_sec", "sutminutes": "sut_sec", "budgetahtmin": "budget_aht_sec",
+                   "budgetahtminutes": "budget_aht_sec", "budgetsutmin": "budget_sut_sec", "budgetsutminutes": "budget_sut_sec"}
+# Below this volume-weighted average, a handling time "in seconds" is almost surely minutes.
+AHT_MINUTES_BELOW = 20.0
+
+
+def _handling_times(spec: Spec, raw: list[dict]) -> list[dict]:
+    """In place: AHT/SUT cells written as mm:ss become seconds, and a minutes column ("AHT (min)")
+    becomes the seconds column; then warn when the file's AHT looks like minutes (RB11-9: "5.5"
+    read as 5.5 seconds needed 1.79 FTE instead of 23.21). A warning, never a conversion: 30 can
+    be a 30-second chat or 30 minutes (decision)."""
+    fields = [f for f in spec.values if "aht" in f or "sut" in f]
+    if not fields:
+        return []
+    num = den = 0.0
+    for r in raw:
+        if not isinstance(r, dict):
+            continue
+        for k in list(r):
+            target = _MINUTE_COLUMNS.get(_norm(k))
+            # Also when the seconds column is there but blank in this row (review on #123).
+            if target and (target not in r or _blank(r.get(target))):
+                v = r.get(k)
+                secs = duration_seconds(v) if isinstance(v, str) and ":" in v else (
+                    None if to_float(v) is None else to_float(v) * 60.0)
+                if secs is not None:
+                    # Moved only when it reads; an unreadable cell stays under its own name, so the
+                    # type check names it (review on #123).
+                    r.pop(k)
+                    r[target] = secs
+        for f in fields:
+            col, v = _col(r, spec.values[f])
+            if col is not None and isinstance(v, str) and ":" in v:
+                secs = duration_seconds(v)
+                if secs is not None:
+                    r[col] = v = secs
+            a = to_float(v)
+            if a is not None and a > 0:
+                vol = to_float(_col(r, spec.values["volume"])[1]) if "volume" in spec.values else None
+                w = vol if vol and vol > 0 else 1.0
+                num += a * w
+                den += w
+    if den and num / den < AHT_MINUTES_BELOW:
+        return [_issue("aht_unit", "warning",
+                       f"The average handling time in this file is {num / den:.1f} seconds, which looks like minutes. "
+                       "AHT and SUT are read in seconds (5.5 minutes is 330): write them in seconds, as mm:ss (05:30), "
+                       "or in a column named \"AHT (min)\".")]
+    return []
 
 
 def date_order(db: Db | None, scope_key: str = "global") -> str:
