@@ -178,3 +178,19 @@ def test_staffing_note_only_when_something_was_filled():
             if r.start.weekday() in (0, 2, 4) and r.start.date() <= date(2026, 1, 16)]
     plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
     assert not any("scaled up" in n for n in plan.notes)
+
+
+
+def test_mixed_offsets_422():
+    """RD12-3: naive and UTC-offset interval times in one request could not be sorted: 500.
+    They are refused (422 through the API), at upload as well as at Calculate."""
+    from pydantic import ValidationError
+
+    naive = IntervalInput(start=datetime(2030, 1, 7, 9, 0), calls=10, aht_seconds=300)
+    aware = IntervalInput(start=datetime.fromisoformat("2030-01-07T09:30:00+01:00"), calls=10, aht_seconds=300)
+    with pytest.raises(ValidationError, match="UTC offset"):
+        PlanRequest(intervals=[naive, aware], settings=PlanSettings())
+    aware2 = IntervalInput(start=datetime.fromisoformat("2030-01-07T09:00:00+01:00"), calls=10, aht_seconds=300)
+    PlanRequest(intervals=[aware2, aware], settings=PlanSettings())          # all with an offset: fine
+    with pytest.raises(ForecastParseError, match="UTC offset"):
+        parse_forecast_csv("start,calls,aht_seconds\n2030-01-07T09:00:00,10,300\n2030-01-07T09:30:00+01:00,10,300\n")

@@ -168,7 +168,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     if fx is None:
         return None, {**meta, "excluded": f"No conversion rate from {cur} to the reporting currency (Settings › Cost)."}
     req, sup, ot_planned, avail = hc["req"], hc["sup"], hc["ot_hours"], hc.get("avail") or {}
-    gap, spare, ot_cap, ot_cost, ag_cost, ag_why = {}, {}, {}, {}, {}, {}
+    gap, spare, ot_cap, ot_cost, ag_cost, ag_why, ot_why = {}, {}, {}, {}, {}, {}, {}
     for w in weeks:
         g = max(req_cov * req.get(w, 0.0) - sup.get(w, 0.0), 0.0)
         gap[w] = g if g > 0.005 else 0.0
@@ -180,6 +180,14 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         wh = avail.get(w) or ft
         contracted_h = max(sup.get(w, 0.0) * wh - planned_h, 0.0)
         ot_cap[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0) / wh
+        # Why the cap is 0, recorded where it is worked out (RB12-13: every zero cap said
+        # "already used by planned overtime", also for a team with no supply or a 0 % setting).
+        if sup.get(w, 0.0) <= 0:
+            ot_why[w] = "overtime cap (no supply to work overtime)"
+        elif rt[w].max_ot_pct <= 0:
+            ot_why[w] = "overtime cap (max overtime % is 0, Settings › Cost)"
+        else:
+            ot_why[w] = "overtime cap (max overtime % already used by planned overtime)"
         ot_cost[w] = wh * rt[w].overtime_hourly * fx if rt[w].overtime_hourly is not None else None
         ag_from = this_w + dt.timedelta(weeks=rt[w].agency_lead_weeks)
         if rt[w].agency_hourly is None:
@@ -229,7 +237,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     model = PlanModel(
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
         avail_hours={w: avail.get(w) or ft for w in weeks},
-        ot_cap_fte=ot_cap, ot_cost_fte=ot_cost, agency_cost_fte=ag_cost, agency_why=ag_why, options=options,
+        ot_cap_fte=ot_cap, ot_cost_fte=ot_cost, agency_cost_fte=ag_cost, agency_why=ag_why, ot_why=ot_why, options=options,
         min_size=limits.min_size, max_size=limits.max_size or MAX_CLASS_SIZE, min_gap_weeks=limits.min_gap_weeks,
         existing_starts=[monday(e.start).isoformat() for e in hc["existing"]],
         hire_from_week=(earliest + dt.timedelta(weeks=lead)).isoformat(),

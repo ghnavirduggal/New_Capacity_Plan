@@ -266,10 +266,25 @@ def _read_xlsx(data: bytes) -> list[dict]:
                     if len(rows) >= MAX_ROWS:
                         # Refused like an over-long CSV or JSON file, never cut short (RC6-2).
                         raise HTTPException(413, f"Too many rows (max {MAX_ROWS:,}); split the file")
-                    rows.append(dict(zip(header, values)))
+                    rows.append(dict(zip(header, (_cell(v) for v in values))))
         finally:
             wb.close()
         return as_rows(rows)
+
+
+def _cell(v):
+    """A time-of-day or duration cell as "HH:MM:SS", as the browser's reader gives it (RB12-6: an
+    Excel mm:ss AHT cell reached feeds and API pushes as a time object and was refused, while
+    the same file uploaded in the browser read as 330 seconds)."""
+    import datetime as _dt
+
+    if isinstance(v, _dt.time):
+        return f"{v.hour:02d}:{v.minute:02d}:{v.second:02d}"
+    if isinstance(v, _dt.timedelta):
+        total = int(round(v.total_seconds()))
+        sign, total = ("-" if total < 0 else ""), abs(total)    # (review on #143: -330 s read "-1:54:30")
+        return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"
+    return v
 
 
 def apply_mapping(rows: list[dict], mapping: dict[str, str] | None) -> list[dict]:

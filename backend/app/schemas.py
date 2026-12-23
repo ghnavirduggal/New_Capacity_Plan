@@ -38,9 +38,18 @@ class PlanRequest(RequestModel):
     @model_validator(mode="after")
     def _unique_starts(self) -> "PlanRequest":
         starts = [i.start for i in self.intervals]
+        check_one_time_form(starts)
         if len(starts) != len(set(starts)):
             raise ValueError("Interval start times must be unique")
         return self
+
+
+def check_one_time_form(starts: list[datetime]) -> None:
+    """All times with a UTC offset, or none (RD12-3: a mix could not be sorted, so Calculate
+    answered 500)."""
+    aware = {s.tzinfo is not None and s.utcoffset() is not None for s in starts}
+    if len(aware) > 1:
+        raise ValueError("Some interval times have a UTC offset and others do not: write them all one way.")
 
 
 class IntervalResult(BaseModel):

@@ -798,6 +798,19 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
 
+test("RD12-4: a blank business-areas field never makes an all-areas API key", async () => {
+  const { keyBusinessAreas } = await import("../lib/key-scope.ts");
+  assert.deepEqual(keyBusinessAreas(""), []);
+  assert.deepEqual(keyBusinessAreas("   "), []);
+  assert.deepEqual(keyBusinessAreas("*"), ["*"]);
+  assert.deepEqual(keyBusinessAreas("Retail, Cards ,"), ["Retail", "Cards"]);
+  const src = readFileSync(join(FRONT, "app/settings/FeedsSettings.tsx"), "utf8");
+  assert.match(src, /!keyBusinessAreas\(newKey\.bas\)\.length\} onClick=\{\(\) => void createKey\(\)\}/);
+  for (const f of ["app/settings/FeedsSettings.tsx", "app/settings/settings-client.tsx"]) {
+    assert.doesNotMatch(readFileSync(join(FRONT, f), "utf8"), /!\w+(\.\w+)*\.trim\(\) \? \["\*"\]/, f);   // no "blank means all"
+  }
+});
+
 test("RC12-1: toasts that differ only by their request reference are one toast", async () => {
   const { toastKey } = await import("../lib/toast-key.ts");
   assert.equal(toastKey("Plan not found (ref abc123)"), toastKey("Plan not found (ref def456)"));
