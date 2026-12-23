@@ -684,7 +684,9 @@ def _tag_details(spec: Spec, scope_key: str, raw: list[dict], issues: list[dict]
             m = re.match(r"row (\d+)", str(d))
             n = int(m.group(1)) if m else 0
             r = rows[n - 1] if 0 < n <= len(rows) else None
-            tags.append(str(_col(r, spec.ba_fields)[1] or "").strip() if r else "")
+            # None: a line not traceable to one row, shown only to readers of every area (fails
+            # closed, review on #128). "": a row with no business area, which every viewer reads.
+            tags.append(str(_col(r, spec.ba_fields)[1] or "").strip() if r else None)
         i["detail_ba"] = tags
 
 
@@ -693,7 +695,7 @@ def _visible_issue(i: dict, acc: Any) -> dict:
     details, tags = i.get("details") or [], i.get("detail_ba")
     if not tags:
         return {**out, "details": details[:10]}
-    keep = [d for d, b in zip(details, tags) if acc.can_read_ba(b)]
+    keep = [d for d, b in zip(details, tags) if (acc.can_read_all() if b is None else acc.can_read_ba(b))]
     if len(keep) < len(details):
         # Lines about other business areas' rows are left out, and the message no longer
         # quotes one of them.

@@ -49,3 +49,16 @@ def test_dq_details_of_other_areas_are_left_out(client):  # noqa: F811
     assert neg, st
     assert neg[0]["details"] == ["row 1: leavers_fte is -1"] and "1 of 2" in neg[0]["message"]
     assert "is -2" not in str(st)
+
+
+def test_dq_lines_not_traceable_to_a_row_are_for_readers_of_every_area():
+    """Review on #128: an untraceable detail line (no "row N") reached readers of one area."""
+    from app.access import access
+    from app.security import Principal
+    from app.dq import _visible_issue
+    issue = {"check": "x", "severity": "warning", "message": "m", "count": 2,
+             "details": ["row 1: Retail value", "the file mixes 1.250 and 3,5"], "detail_ba": ["Retail", None]}
+    scoped = access(Principal(subject="s", roles=frozenset({"capacity.viewer@Retail"}), issuer="t"))
+    everyone = access(Principal(subject="o", roles=frozenset({"capacity.viewer"}), issuer="t"))
+    assert _visible_issue(issue, scoped)["details"] == ["row 1: Retail value"]
+    assert len(_visible_issue(issue, everyone)["details"]) == 2

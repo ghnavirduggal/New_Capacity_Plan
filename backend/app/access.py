@@ -347,6 +347,10 @@ class Access:
             return self.best_rank() >= _ROLE_RANK[ROLE_VIEWER]
         return self.rank(ba) >= _ROLE_RANK[ROLE_VIEWER]
 
+    def can_read_all(self) -> bool:
+        """Reader of every business area (an organisation-wide viewer role or higher)."""
+        return self.all_rank >= _ROLE_RANK[ROLE_VIEWER]
+
     def can_see_pii(self, ba: Any) -> bool:
         if _untagged(ba):
             return self.best_rank() >= _ROLE_RANK[ROLE_PLANNER]
