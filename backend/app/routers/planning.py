@@ -690,6 +690,10 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function"
     # Week snapshots (Home cards, the plan page's first paint) are never stale (RC9-11).
     rows = current_snapshot(db, plan, name) if name in SNAPSHOT_NAMES else load_table(db, plan_id, name[:90])
     rows = rows if isinstance(rows, list) else []
+    if name == "nh_classes":
+        from ..domain import current_classes
+
+        rows = current_classes(rows, lambda: _plan_class_nesting(db, plan))
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
     extra_out = {"version": table_version(db, plan_id, name)[0]} if name in NON_GRAIN else {}
@@ -927,6 +931,10 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             if dates["conflict"]:
                 raise HTTPException(422, "Dates in this roster are written both day-first and month-first: "
                                          "write them as yyyy-mm-dd.")
+        if name == "nh_classes":
+            from ..domain import mark_classes
+
+            rows = mark_classes(rows, lambda: _plan_class_nesting(db, plan), load_table(db, pid, name))
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
         if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
@@ -2088,22 +2096,18 @@ CLASS_LEVELS = [{"label": v.replace("-", " ").title(), "value": v} for v in ("ne
 
 @router.get("/api/planning/plan/new-hire/classes")
 def get_classes(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
-    get_plan(db, plan_id)
+    plan = get_plan(db, plan_id)
+    from ..domain import current_classes
+
     rows = load_table(db, plan_id, "nh_classes")
-    return {"rows": rows if isinstance(rows, list) else [], "class_types": CLASS_TYPES, "class_levels": CLASS_LEVELS}
+    rows = current_classes(rows if isinstance(rows, list) else [], lambda: _plan_class_nesting(db, plan))
+    return {"rows": rows, "class_types": CLASS_TYPES, "class_levels": CLASS_LEVELS}
 
 
 def _plan_class_nesting(db: Db, plan: dict):
-    """The plan's Settings nesting weeks at a class's training start, for a class without its
-    own (promised on #134: a blank value was saved as 0 weeks of nesting)."""
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-    resolve = make_settings_resolver(db, keys)
+    from ..calc.loader import plan_class_nesting
 
-    def nesting_for(row: dict) -> float | None:
-        start = to_date(row.get("training_start"))
-        return class_phase_defaults(resolve(start))[1] if start else None
-    return nesting_for
+    return plan_class_nesting(db, plan)
 
 
 @router.post("/api/planning/plan/new-hire/classes")
@@ -2112,7 +2116,8 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
     plan = get_plan(db, pid)
     from ..domain import normalize_new_hire
 
-    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan))
+    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan),
+                              stored=load_table(db, pid, "nh_classes"))
     before = load_table(db, pid, "nh_classes")
     save_table(db, pid, "nh_classes", rows)
     if (load_table(db, pid, "nh_classes") or []) != (before or []):

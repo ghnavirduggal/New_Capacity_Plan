@@ -368,3 +368,25 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         deflection=inits,
         shift_rows=shift_rows_for(db, plan, inits) if inits else {},
     )
+
+
+def plan_class_nesting(db: Db, plan: dict, cache: dict | None = None):
+    """``nesting_for(class_row)``: the plan's Settings › Nesting (OJT) weeks at a class's
+    training start, for a class without nesting weeks of its own (#134, #145). Used when a
+    class is saved and whenever its dates are shown, so a later Settings change reaches it."""
+    from .supply_model import class_phase_defaults
+    from .util import to_date
+
+    keys = settings_scope_keys(plan.get("location", "") or "", plan.get("business_area", "") or "",
+                               plan.get("sub_business_area", "") or "",
+                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", "") or "")
+    if cache is not None and tuple(keys) in cache:
+        return cache[tuple(keys)]       # one Settings read per scope in a request (pages over many plans)
+    resolve = make_settings_resolver(db, keys)
+
+    def nesting_for(row: dict) -> float | None:
+        start = to_date(row.get("training_start"))
+        return class_phase_defaults(resolve(start))[1] if start else None
+    if cache is not None:
+        cache[tuple(keys)] = nesting_for
+    return nesting_for

@@ -25,11 +25,12 @@ from fastapi.responses import StreamingResponse
 from .. import baselines as bl
 from ..api_route import GuardedRoute
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import hiring_actuals_for, load_inputs, settings_scope_keys
+from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, settings_scope_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
 from ..calc.util import to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
+from ..domain import current_classes
 from ..history import TYPE_LABELS, render, scope_matches
 from ..access import tenant_visible_columns
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -318,9 +319,12 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
     actuals = {(int(a["plan_id"]), str(a["class_reference"]).strip().lower()): a
                for a in hiring_actuals_for(db, [int(p["id"]) for p in plans])}
     out = []
+    nest_cache: dict = {}
     for p in plans:
         classes = load_table(db, int(p["id"]), "nh_classes")
-        for c in classes if isinstance(classes, list) else []:
+        # Dates from Settings follow today's Settings, as in the plan (#145).
+        classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
+        for c in classes:
             if not isinstance(c, dict):
                 continue
             ref = str(c.get("class_reference") or "")
