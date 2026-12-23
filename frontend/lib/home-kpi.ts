@@ -5,7 +5,11 @@
  * against another week (the old fallback compared it with a week three years later and showed
  * a false "Risk"), and the label never says "Actual" for a week still ahead.
  */
-export function pickKpiColumns(columns: string[], today: Date = new Date()): { current: string | null; previous: string | null; label: string } {
+export function pickKpiColumns(
+  columns: string[],
+  today: Date = new Date(),
+  allColumns?: string[],
+): { current: string | null; previous: string | null; label: string } {
   const t = new Date(today);
   t.setHours(0, 0, 0, 0);
   const dated = columns
@@ -16,7 +20,16 @@ export function pickKpiColumns(columns: string[], today: Date = new Date()): { c
   const past = dated.filter((x) => x.d.getTime() <= t.getTime());
   if (!past.length) {
     const first = dated[0].col;
-    return { current: first, previous: null, label: `Week of ${first} (plan, not started)` };
+    // "Not started" only when the PLAN starts after today, not when the chosen date range
+    // does (RC11-10: a running plan with a future range was called "not started"). A
+    // future range on a running plan is a forecast week, compared with the column before
+    // it in the whole plan.
+    const all = (allColumns ?? columns).filter((c) => /^\d{4}-\d{2}-\d{2}/.test(c)).sort();
+    const started = all.length > 0 && new Date(`${all[0].slice(0, 10)}T00:00:00`).getTime() <= t.getTime();
+    if (!started) return { current: first, previous: null, label: `Week of ${first} (plan, not started)` };
+    const i = all.indexOf(first);
+    const previous = i > 0 ? all[i - 1] : null;
+    return { current: first, previous, label: previous ? `Week of ${first} (forecast) vs ${previous}` : `Week of ${first} (forecast)` };
   }
   const current = past[past.length - 1].col;
   const previous = past.length > 1 ? past[past.length - 2].col : null;

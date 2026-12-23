@@ -1,5 +1,7 @@
 "use client";
 
+import { staleFirst } from "../../lib/workspace-refresh";
+import { APPROVAL_LABEL } from "../../lib/approval";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -43,7 +45,7 @@ type PlanRecord = {
 type PlanSummary = {
   approval?: string; gap?: number | null; required?: number | null; weeks?: number;
   // Week by week (RB5-11): the worst week and how many of the next weeks are short.
-  worst?: number | null; weeks_short?: number; short?: boolean;
+  worst?: number | null; weeks_short?: number; short?: boolean; business_area?: string;
   // RC9-11: calculated before its inputs last changed; refreshed in the background.
   stale?: boolean; computed_at?: string | null; refreshable?: boolean;
 };
@@ -52,12 +54,6 @@ type WorkspaceSummary = {
   business_areas: Record<string, { plans: number; short: number; pending: number }>;
 };
 
-const APPROVAL_LABEL: Record<string, [string, string]> = {
-  submitted: ["Pending approval", "amber"],
-  approved: ["Approved", "green"],
-  rejected: ["Changes requested", "red"],
-  draft: ["Not submitted", ""]
-};
 
 /** Chip for the plan's lifecycle (RC-4): drafts sit with current plans under "Active";
  *  History plans are locked, so they show that instead of an approval state. */
@@ -188,6 +184,7 @@ function canonicalChannel(label?: string) {
 // API); "current" in the API means the plan of record only, as roll-ups use it (RB6-10).
 const apiStatus = (s: "current" | "history") => (s === "current" ? "active" : s);
 
+
 export default function PlanningClient() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
@@ -273,14 +270,20 @@ export default function PlanningClient() {
 
   // Only the latest load may update the cards: a slower one for an older filter is ignored.
   const summaryRun = useRef(0);
+  // The business area on screen is refreshed first, read again each round so a new selection
+  // moves to the front (RC11-8: it waited for the whole tenant).
+  const selectedBaRef = useRef(selectedBa);
+  selectedBaRef.current = selectedBa;
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const loadSummary = useCallback(async () => {
     const run = ++summaryRun.current;
+    setRefreshFailed(false);
     const read = async (): Promise<number[] | null> => {
       const res = await apiGet<WorkspaceSummary>(`/api/planning/workspace-summary?status=${apiStatus(statusFilter)}`);
       if (run !== summaryRun.current) return null;
       const plansById = res.plans ?? {};
       setSummary({ plans: plansById, business_areas: res.business_areas ?? {} });
-      return Object.entries(plansById).filter(([, v]) => v?.stale && v?.refreshable).map(([id]) => Number(id));
+      return staleFirst(plansById, selectedBaRef.current);
     };
     let stale: number[] | null;
     try {
@@ -290,9 +293,11 @@ export default function PlanningClient() {
       return;
     }
     // Cards calculated before their data or settings last changed show "updating" and are
-    // recalculated in the background (RC9-11), 20 per request; each plan is tried once.
+    // recalculated in the background (RC9-11), 20 per request; each plan is tried once, until
+    // none is left (no round cap: past 200 cards some were never refreshed, RC11-8).
     const tried = new Set<number>();
-    for (let round = 0; stale && round < 10; round += 1) {
+    while (stale) {
+      if (run !== summaryRun.current) break;                       // a newer load took over (review on #129)
       const batch = stale.filter((id) => !tried.has(id)).slice(0, 20);
       if (!batch.length) break;
       batch.forEach((id) => tried.add(id));
@@ -300,7 +305,8 @@ export default function PlanningClient() {
         await apiPost("/api/planning/workspace-refresh", { plan_ids: batch });
         stale = await read();
       } catch {
-        break;                                                     // the cards keep saying "updating"
+        if (run === summaryRun.current) setRefreshFailed(true);   // said, with a Retry (RC11-8)
+        break;
       }
     }
   }, [statusFilter]);
@@ -894,6 +900,12 @@ export default function PlanningClient() {
                     <button type="button" className={view === "list" ? "on" : ""} aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
                   </div>
                 </div>
+                {refreshFailed ? (
+                  <p className="plan-hiring-warn" role="alert">
+                    Some cards could not be updated.{" "}
+                    <button type="button" className="btn btn-light btn-sm" onClick={() => void loadSummary()}>Retry</button>
+                  </p>
+                ) : null}
 
                 {view === "board" ? (
                   <div className="wsx-board">

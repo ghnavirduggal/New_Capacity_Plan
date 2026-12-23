@@ -164,12 +164,22 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     never waits for the rest of the batch. Plans the caller cannot write and History plans are
     skipped and returned as such (RC10-1)."""
     ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
+    started = _now()
     done: list[int] = []
     skipped: list[int] = []
     for pid in ids:
         plan = get_plan(db, int(pid))
         if plan.get("status") == "history" or not _can_write_plan(db, int(pid)):
             skipped.append(int(pid))
+            continue
+        # Another tab or colleague brought this card up to date after this request began
+        # (RC11-8): nothing to do, and no second write.
+        meta = load_table(db, int(pid), "snapshot_meta")
+        meta_at = _parse_ts(meta.get("at")) if isinstance(meta, dict) else None   # as datetimes, not text (review on #129)
+        if meta_at is not None and meta_at.tzinfo is None:
+            meta_at = meta_at.replace(tzinfo=dt.timezone.utc)
+        if meta_at is not None and meta_at >= started:
+            done.append(int(pid))
             continue
         current_snapshot(db, plan, "upper", restamp=True)
         db.commit_and_release()
@@ -222,7 +232,9 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
         # "refreshable": this caller may recalculate the card (planners); a viewer's stale card
         # says when it was calculated instead of "updating".
         out[str(pid)] = {"approval": st, **g, "stale": bool(stale), "computed_at": meta.get("at"),
-                         "refreshable": pid in writable and p.get("status") != "history"}
+                         "refreshable": pid in writable and p.get("status") != "history",
+                         # The area on screen is refreshed first (RC11-8).
+                         "business_area": text(p.get("business_area")) or ""}
         ba = text(p.get("business_area")) or "Unassigned"
         b = by_ba.setdefault(ba, {"plans": 0, "short": 0, "pending": 0})
         b["plans"] += 1

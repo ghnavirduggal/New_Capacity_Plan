@@ -70,10 +70,12 @@ outside `APP_ENV=development`) and point a second web app at it:
 ```bash
 cd backend
 APP_ENV=development AUTH_DISABLED=true DEV_USER=second-admin TENANT_KEY=default DATABASE_URL="host=localhost dbname=capacity user=capacity_app password=devonly" .venv/bin/uvicorn app.main:create_app --factory --port 8001
-cd ../frontend && BACKEND_URL=http://127.0.0.1:8001 npx next dev -H 127.0.0.1 -p 3001
+cd ../frontend && npm run build && BACKEND_URL=http://127.0.0.1:8001 npx next start -H 127.0.0.1 -p 3001
 ```
 
-Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
+The second web app runs from the production build: a second dev server in the same folder
+refuses to start while the first is running. `BACKEND_URL` is read on each request, so one
+build serves both. Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
 same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
 
 **Seeing the app as a viewer or recruiter locally.** Add `DEV_ROLES` to the same command

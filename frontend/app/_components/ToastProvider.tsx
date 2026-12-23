@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 
 type ToastType = "success" | "error" | "warning";
 
@@ -29,6 +29,9 @@ export function useToast() {
 
 export default function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const toastsRef = useRef(toasts);
+  toastsRef.current = toasts;
+  const timers = useRef(new Map<string, number>());
 
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((toast) => toast.id !== id));
@@ -36,8 +39,15 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
 
   const notify = useCallback((type: ToastType, message: string) => {
     const id = buildId();
-    setToasts((prev) => [...prev, { id, type, message }]);
-    window.setTimeout(() => removeToast(id), 4000);
+    // The same message already showing is not shown twice (RC11-4: one missing plan gave
+    // several "Plan not found" toasts, one per loader).
+    // A repeat of a showing toast restarts that toast's timer instead of adding a second one.
+    const same = toastsRef.current.find((t) => t.type === type && t.message === message);
+    const key = same ? same.id : id;
+    if (!same) setToasts((prev) => [...prev, { id, type, message }]);
+    const old = timers.current.get(key);
+    if (old) window.clearTimeout(old);
+    timers.current.set(key, window.setTimeout(() => { timers.current.delete(key); removeToast(key); }, 4000));
   }, [removeToast]);
 
   const value = useMemo(() => ({ notify }), [notify]);

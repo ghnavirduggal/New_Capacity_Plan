@@ -168,3 +168,36 @@ def test_red_dot_and_gap_tile_count_plans_of_record_only(client):  # noqa: F811
     assert any(p["id"] == alt and p["status"] == "draft" for p in plans)
     assert s["business_areas"]["Retail"]["short"] == sum(
         1 for p in plans if p["business_area"] == "Retail" and p["status"] == "current" and s["plans"][str(p["id"])]["short"])
+
+
+def test_a_card_refreshed_by_another_tab_meanwhile_is_not_written_again(client, monkeypatch):  # noqa: F811
+    """RC11-8: two tabs refreshing the same stale card both recalculated and wrote it."""
+    from app.routers import planning as P
+    pid = new_plan(client, ALICE, name="rc11-8 two tabs").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    _demand(client, 43)
+    calls = []
+    real = P.current_snapshot
+    monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2000, 1, 1, tzinfo=P.dt.timezone.utc))  # stored "at" is later
+    monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
+    out = client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).json()
+    assert out["refreshed_ids"] == [pid] and calls == []
+    assert client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]["business_area"]
+
+
+def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa: F811
+    """Review on #129: "2030-01-01T00:00:00Z" sorts after "2030-01-01T00:00:00.5+00:00" as text,
+    so a stale card could be skipped. An older stamp in another notation is refreshed."""
+    from app.routers import planning as P
+    pid = new_plan(client, ALICE, name="rc11-8 stamps").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    _demand(client, 44)
+    real_load = P.load_table
+    monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2030, 1, 1, 0, 0, 0, 500000, tzinfo=P.dt.timezone.utc))
+    monkeypatch.setattr(P, "load_table", lambda db, p, name: ({**(real_load(db, p, name) or {}), "at": "2030-01-01T00:00:00Z"}
+                                                            if name == "snapshot_meta" else real_load(db, p, name)))
+    calls = []
+    real = P.current_snapshot
+    monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
+    client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]})
+    assert calls == [1]

@@ -620,7 +620,7 @@ export default function HomePage() {
           const actualColumns = filterDateColumnsByRange(actualColumnsAll, dateFrom, dateTo);
           // One rule for the cards' columns (RC9-1): no fallback to another column, no "Actual"
           // label on a week still ahead.
-          const picked = pickKpiColumns(actualColumns);
+          const picked = pickKpiColumns(actualColumns, new Date(), actualColumnsAll);
           const lastActualCol = picked.current;
           const prevActualCol = picked.previous;
           const kpiMeta = lastActualCol ? picked.label : dateFrom || dateTo ? "No data in selected range" : "Plan detail";
@@ -1141,12 +1141,14 @@ export default function HomePage() {
                               <input
                                 className="input"
                                 type="date"
+                                aria-label="Date range from"
                                 value={dateFrom}
                                 onChange={(event) => setDateFrom(event.target.value)}
                               />
                               <input
                                 className="input"
                                 type="date"
+                                aria-label="Date range to"
                                 value={dateTo}
                                 onChange={(event) => setDateTo(event.target.value)}
                               />

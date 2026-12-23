@@ -65,7 +65,8 @@ def main() -> None:
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     try:
-        while True:
+        # Tested before each pass (RC11-13d): a TERM during the sleep ran one more pass.
+        while not stop["now"]:
             res = run_once(pool, settings)
             log.info("worker pass %s", res)
             if args.once or stop["now"]:
