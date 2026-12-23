@@ -417,7 +417,7 @@ def localize_dates(rows: list[dict], default_order: str = "dmy", headers: bool =
             if t:
                 by_target.setdefault(t, []).append(k)
         for t, srcs in by_target.items():
-            cols = srcs + ([t] if any(isinstance(r, dict) and t in r for r in rows) else [])
+            cols = srcs + ([t] if t not in srcs and any(isinstance(r, dict) and t in r for r in rows) else [])
             if len(cols) > 1 and any(isinstance(r, dict) and sum(1 for c in cols if str(r.get(c) or "").strip()) > 1
                                      for r in rows):
                 return {"order": order, "conflict": None, "assumed": False, "same_day": f"{cols[0]} and {cols[1]}"}
@@ -445,7 +445,8 @@ def _iso_in(text: str, order: str) -> str | None:
         return None
 
 
-_DURATION = re.compile(r"(?:(\d{1,2}):)?(\d{1,3}):([0-5]\d)(?:[.,]\d+)?")
+# h:mm:ss with minutes 00-59, or mm:ss with up to 3-digit minutes ("1:75:00" is no time, review on #123).
+_DURATION = re.compile(r"(?:(\d{1,2}):([0-5]\d)|()(\d{1,3})):([0-5]\d)(?:[.,]\d+)?")
 
 
 def duration_seconds(v: Any) -> float | None:
@@ -454,7 +455,9 @@ def duration_seconds(v: Any) -> float | None:
     if isinstance(v, str):
         m = _DURATION.fullmatch(v.strip())
         if m:
-            h, mnt, sec = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
+            h = int(m.group(1)) if m.group(1) else 0
+            mnt = int(m.group(2) if m.group(2) is not None else m.group(4))
+            sec = int(m.group(5))
             return float(h * 3600 + mnt * 60 + sec)
     return to_float(v)
 

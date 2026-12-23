@@ -124,10 +124,26 @@ def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
                 va, vb = to_float(a.get(vol_key), 0.0) or 0.0, to_float(r.get(vol_key), 0.0) or 0.0
                 ta, tb = to_float(a.get(t_key)), to_float(r.get(t_key))
                 if ta is not None or tb is not None:
-                    w = va + vb
-                    a[t_key] = ((ta or 0.0) * va + (tb or 0.0) * vb) / w if w else (ta if ta is not None else tb)
+                    # Weighted over the copies that carry a handling time only (review on #123).
+                    wa, wb = (va if ta is not None else 0.0), (vb if tb is not None else 0.0)
+                    w = wa + wb
+                    a[t_key] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else (ta if ta is not None else tb)
+                if vol_key == "volume":
+                    # The connect rate, weighted by volume like the AHT.
+                    ca, cb = to_float(a.get("connect_rate")), to_float(r.get("connect_rate"))
+                    if ca is not None or cb is not None:
+                        wa, wb = (va if ca is not None else 0.0), (vb if cb is not None else 0.0)
+                        a["connect_rate"] = ((ca or 0.0) * wa + (cb or 0.0) * wb) / (wa + wb) if wa + wb else (ca if ca is not None else cb)
                 a[vol_key] = va + vb
+        # Every other amount of the repeated hour is added too, as the warning says (review on #123).
+        for f in SUMMED_REPEAT_FIELDS:
+            fa, fb = to_float(a.get(f)), to_float(r.get(f))
+            if fa is not None or fb is not None:
+                a[f] = (fa or 0.0) + (fb or 0.0)
     return out
+
+
+SUMMED_REPEAT_FIELDS = ("billable_hours", "billable_fte", "billable_txns")
 
 
 def _ts_grain_class(r: dict) -> str:

@@ -81,6 +81,7 @@ class Spec:
     weekly: bool = False                              # periods are weeks (booked on Monday)
     actual: bool = False                              # history (staleness = actuals limit)
     forecast: bool = False                            # forward-looking (staleness = forecast limit)
+    sums_repeats: bool = False                        # the clock change's repeated hour is added (RB11-2)
     outlier_field: str = ""                           # value field summed per period for outliers
     personal: bool = False                            # organisation-wide personal file: never quote cell values
     identity_columns: bool = False                    # duplicates keyed on every non-value column present
@@ -106,6 +107,7 @@ TS_VALUES = {
 def _ts_spec(series: str) -> Spec:
     return Spec(label="Volume & AHT", dates=("date", "day", "week", "month", "start_date"), values=TS_VALUES,
                 nonneg=tuple(TS_VALUES), interval=True, actual=series == "actual", forecast=series != "actual",
+                sums_repeats=True,
                 outlier_field="volume")
 
 
@@ -263,6 +265,8 @@ def _clock_change(keys: list[tuple]) -> str | None:
     duplicates (another day, another hour, a row three times) still block."""
     if not keys or len({k[0] for k in keys}) != 1 or len(set(keys)) != len(keys):
         return None
+    if len({tuple(k[2:]) for k in keys}) != 1:
+        return None                         # one site / team only: others' repeats are real (review on #123)
     mins = []
     for k in keys:
         if len(k) < 2 or ":" not in str(k[1]):
@@ -402,7 +406,9 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("types", "error", f"{len(bad_types)} cell(s) cannot be read: {bad_types[0]}.", bad_types))
     if negatives:
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
-    clock = _clock_change(dup_keys) if dups and spec.dates and not spec.weekly else None
+    # Only volume & AHT uploads add the repeated hour together (domain.sum_repeated_intervals); in
+    # any other dataset a repeated row stays a duplicate (review on #123).
+    clock = _clock_change(dup_keys) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
     if clock:
         # The autumn clock change: a file in local time lists the repeated hour twice (RB11-2:
         # the whole upload, or every run of a rolling feed, was refused). Decision: the two copies
@@ -712,7 +718,8 @@ def _handling_times(spec: Spec, raw: list[dict]) -> list[dict]:
             continue
         for k in list(r):
             target = _MINUTE_COLUMNS.get(_norm(k))
-            if target and target not in r:
+            # Also when the seconds column is there but blank in this row (review on #123).
+            if target and (target not in r or _blank(r.get(target))):
                 v = r.pop(k)
                 secs = duration_seconds(v) if isinstance(v, str) and ":" in v else (
                     None if to_float(v) is None else to_float(v) * 60.0)

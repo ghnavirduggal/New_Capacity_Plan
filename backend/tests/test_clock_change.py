@@ -41,3 +41,26 @@ def test_other_repeats_still_block():
     assert any(i["check"] == "duplicates" for i in dq.check_raw(spec, midday, CFG))
     two_days = _day() + [{"date": "2027-11-01", "interval": "09:00", "volume": 1}] * 2
     assert any(i["check"] == "duplicates" for i in dq.check_raw(spec, two_days, CFG))
+
+
+def test_repeats_of_different_sites_are_real_duplicates():
+    """Review on #123: two sites each repeating half an hour formed a "clock change"."""
+    from app.dq import _clock_change
+    keys = [("2030-10-27", "01:00", "A"), ("2030-10-27", "01:30", "B")]
+    assert _clock_change(keys) is None
+    assert _clock_change([("2030-10-27", "01:00", "A"), ("2030-10-27", "01:30", "A")])
+
+
+def test_other_amounts_of_the_repeated_hour_are_added_and_missing_aht_not_zero():
+    """Review on #123: billable hours of the second copy were dropped; a copy without an AHT
+    counted as 0 seconds."""
+    from app.domain import sum_repeated_intervals
+    rows = [{"date": "2030-10-27", "interval": "01:00", "volume": 10, "aht_sec": 300, "billable_hours": 2.0},
+            {"date": "2030-10-27", "interval": "01:00", "volume": 10, "billable_hours": 3.0}]
+    out = sum_repeated_intervals(rows)
+    assert len(out) == 1 and out[0]["volume"] == 20 and out[0]["aht_sec"] == 300 and out[0]["billable_hours"] == 5.0
+
+
+def test_only_volume_uploads_add_a_repeated_hour():
+    from app.dq import spec_for
+    assert spec_for("ts_voice_forecast").sums_repeats and not spec_for("fte_demand").sums_repeats

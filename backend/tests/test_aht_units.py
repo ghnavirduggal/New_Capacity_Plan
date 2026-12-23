@@ -47,3 +47,15 @@ def test_seconds_are_unchanged():
     raw = [{"date": "2030-01-07", "volume": 100, "AHT (min)": "5.5"}]
     dq._handling_times(dq.spec_for("ts_voice_forecast"), raw)
     assert raw[0] == {"date": "2030-01-07", "volume": 100, "aht_sec": 330.0}
+
+
+def test_hours_minutes_seconds_need_minutes_below_60():
+    from app.calc.util import duration_seconds
+    assert duration_seconds("1:75:00") is None and duration_seconds("1:15:00") == 4500 and duration_seconds("75:00") == 4500
+
+
+def test_minutes_column_used_when_the_seconds_cell_is_blank():
+    from app.dq import _handling_times, spec_for
+    raw = [{"date": "2030-01-07", "volume": 10, "AHT (min)": "5", "aht_sec": ""}]
+    _handling_times(spec_for("ts_voice_forecast"), raw)
+    assert raw[0]["aht_sec"] == 300.0
