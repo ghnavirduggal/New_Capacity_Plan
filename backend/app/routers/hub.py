@@ -112,8 +112,8 @@ def capacity_tab(db: Db, f: dict) -> dict:
         if r["date"] >= first_open:   # a hiring need counts current and future periods only (RB7-10)
             a["peak_need"] = max(a["peak_need"], r["required_fte"] - r["supply_fte"])
     # Each plan is averaged over its OWN periods (RB7-6): a 4-week plan in an 8-week window used
-    # to show half its required and supply. A breakdown group is averaged over its own plans'
-    # periods and days likewise (RB12-11, decision 5).
+    # to show half its required and supply. The breakdowns stay averages over the whole range,
+    # where a plan that has not started counts 0.
     plans = [{**{k: v for k, v in a.items() if k not in ("req", "sup", "peak_need", "n")},
               "avg_required": round(a["req"] / a["n"], 2), "avg_supply": round(a["sup"] / a["n"], 2),
               "avg_over_under": round((a["sup"] - a["req"]) / a["n"], 2),
@@ -121,15 +121,13 @@ def capacity_tab(db: Db, f: dict) -> dict:
     by: dict[str, dict[str, dict[str, float]]] = {k: defaultdict(lambda: defaultdict(float)) for k in ("sba", "location", "plan_type")}
     # A group is weighted over its own plans' days (decision for RB12-11), as the Attrition and
     # Shrinkage tab's breakdowns are, so the parts need not add up to the total.
-    # Each group is averaged over its own periods too (review on #139), as when it is opened.
+    # Across periods a breakdown stays an average over the whole range, where a plan that is not
+    # running counts 0 (RB7-6); within a period a group is weighted over its own plans' days.
+    n = max(len({r["date"] for r in level_rows}), 1)
     for dim in ("sba", "location", "plan_type"):
-        own_periods: dict[str, set[str]] = defaultdict(set)
-        for r in level_rows:
-            own_periods[r[dim] or "(not set)"].add(r["date"])
         for r in group_levels(level_rows, lambda r, dim=dim: r[dim] or "(not set)"):
-            g = r[dim] or "(not set)"
-            by[dim][g]["req"] += r["required_fte"] / len(own_periods[g])
-            by[dim][g]["sup"] += r["supply_fte"] / len(own_periods[g])
+            by[dim][r[dim] or "(not set)"]["req"] += r["required_fte"] / n
+            by[dim][r[dim] or "(not set)"]["sup"] += r["supply_fte"] / n
     summary["breakdowns"] = {dim: [{"name": k, "required": round(v["req"], 2), "supply": round(v["sup"], 2)} for k, v in sorted(d.items())]
                              for dim, d in by.items()}
     summary["plans"] = sorted(plans, key=lambda p: p["avg_over_under"])

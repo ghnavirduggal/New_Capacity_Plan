@@ -155,13 +155,3 @@ def test_capacity_tab_plan_average_is_own_level(monkeypatch):
     b = {x["name"]: x["required"] for x in out["breakdowns"]["sba"]}
     assert b["B"] == pytest.approx(20.0) and b["A"] == pytest.approx(10.0)
 
-
-def test_capacity_breakdown_group_averages_its_own_periods(monkeypatch):
-    """Review on #139: a group covering fewer periods than the filter was divided by every
-    period and read lower than when opened."""
-    rows = _weighted([_rows(1, "A", m, [m, m[:8] + "28"], 10.0, 10.0) for m in ("2030-01-01", "2030-02-01", "2030-03-01")]
-                     + [_rows(2, "B", "2030-03-01", ["2030-03-01", "2030-03-28"], 20.0, 20.0)])
-    monkeypatch.setattr(hub, "_rows", lambda db, f, g: [dict(r) for r in rows])
-    monkeypatch.setattr(hub, "ops_summary", lambda db, f, rows: {})
-    b = {x["name"]: x["required"] for x in hub.capacity_tab(None, {"grain": "M"})["breakdowns"]["sba"]}
-    assert b == {"A": pytest.approx(10.0), "B": pytest.approx(20.0)}
