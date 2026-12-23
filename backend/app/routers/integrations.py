@@ -515,8 +515,12 @@ DQ_KIND_FOR = {"volume_forecast": "ts_{ch}_forecast", "volume_actual": "ts_{ch}_
 def _dry_run(db: Db, kind: str, scope: dict, rows: list[dict]) -> list[dict]:
     dkind = DQ_KIND_FOR[kind].format(ch=ingest.CH_KIND.get(scope.get("channel", ""), "voice"))
     spec = dq.spec_for(dkind)
-    cfg = dq.thresholds(db, ingest.target_key(kind, scope))
-    issues = dq.check_raw(spec, rows, cfg)
+    key = ingest.target_key(kind, scope)
+    cfg = dq.thresholds(db, key)
+    # Numbers and dates read exactly as the upload will read them (RB11-10: the preview passed
+    # files the save refused, and read dates value by value).
+    extra = dq.prepare(db, spec, key, rows)
+    issues = dq.check_raw(spec, rows, cfg) + extra
     if not any(i["severity"] == "error" for i in issues) and spec.dates:
         try:
             normalised = _normalise_for_check(kind, scope, rows)

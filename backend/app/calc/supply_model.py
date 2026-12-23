@@ -462,6 +462,7 @@ def solve_hiring(
     ramp_weeks: int = 0,
     today: dt.date | None = None,
     counts_nesting: bool = False,
+    paid: Callable[[dt.date, dt.date, dt.date], float] | None = None,
 ) -> dict:
     """Greedy, constraint-aware hiring plan.
 
@@ -489,6 +490,7 @@ def solve_hiring(
         soonest += dt.timedelta(weeks=1)
     earliest = soonest + dt.timedelta(weeks=limits.recruit_lead_weeks)
     added = [0.0] * len(wk)
+    added_paid = [0.0] * len(wk)
     trainees: dict[dt.date, float] = {}
     nclasses: dict[dt.date, int] = {}
     starts: list[dt.date] = []
@@ -602,6 +604,8 @@ def solve_hiring(
                     # (review RB7-3), so the class counts from its start, not its production.
                     if wj >= (c if counts_nesting else prod):
                         added[j] += size * keep(c, prod, wj)
+                    if paid is not None and wj >= prod:
+                        added_paid[j] += size * paid(c, prod, wj)
                 remaining = shortfall[i] - added[i]
                 placed_here = True
                 if limits.min_gap_weeks and limits.max_size is not None and top["grads_needed"] >= limits.max_size:
@@ -632,7 +636,11 @@ def solve_hiring(
     for k in classes:
         k.pop("_week", None)
     return {"classes": classes, "residual": residual, "too_soon": too_soon, "unclosed": unclosed,
-            "added": added, "earliest_start_week": earliest.isoformat()}
+            "added": added, "earliest_start_week": earliest.isoformat(),
+            # Graduates paid in production each week (RB11-5): ``added`` is OUTPUT, which also
+            # counts nesting weeks (already paid as trainee weeks) and leaves out the SDA ramp
+            # (people are paid in full while ramping).
+            **({"added_paid": added_paid} if paid is not None else {})}
 
 
 # ---------------------------------------------------------------------------

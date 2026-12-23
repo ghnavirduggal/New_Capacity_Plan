@@ -26,8 +26,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from .security import _ROLE_RANK, ROLE_PLANNER, ROLE_VIEWER, Principal
-from .scope import name_key
+from .security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, ROLE_VIEWER, Principal
+from .scope import canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
 
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
@@ -373,8 +373,10 @@ class Access:
         return self.rank(ba) >= _ROLE_RANK[ROLE_VIEWER]
 
     def can_see_pii(self, ba: Any) -> bool:
+        """Personal details of a row naming no business area: tenant admins only (RA11-4
+        decision), since such a row may belong to any area."""
         if _untagged(ba):
-            return self.best_rank() >= _ROLE_RANK[ROLE_PLANNER]
+            return self.all_rank >= _ROLE_RANK[ROLE_ADMIN]
         return self.rank(ba) >= _ROLE_RANK[ROLE_PLANNER]
 
 
@@ -397,6 +399,24 @@ def mask_row(row: dict, extra: frozenset[str] | set[str] = frozenset()) -> dict:
     return {k: (v if v in (None, "") or is_visible_column(k, extra) else HIDDEN) for k, v in row.items()}
 
 
+def row_ba(row: dict, ba_fields: Iterable[str]) -> Any:
+    """The business area a row names: the first of ``ba_fields`` (any spelling, see
+    header_key) with a value. The ONE rule for tenant-wide files (review RA11-4: an exact
+    "Business Area" match made a "Business area" file untagged for every reader)."""
+    # The first non-blank value per spelling (review on #121: a blank "Business Area" next to
+    # a filled "business_area" made the row untagged, readable by every area).
+    by: dict = {}
+    for k, v in row.items():
+        key = header_key(k)
+        if not str(by.get(key) or "").strip():
+            by[key] = v
+    for f in ba_fields:
+        v = by.get(header_key(f))
+        if str(v or "").strip():
+            return v
+    return ""
+
+
 def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], mask: bool = True) -> tuple[list[dict], bool]:
     """Rows of a tenant-wide document the caller may see; returns (rows, pii_hidden)."""
     out: list[dict] = []
@@ -404,7 +424,7 @@ def visible_rows(rows: Iterable[Any], acc: Access, ba_fields: tuple[str, ...], m
     for r in rows:
         if not isinstance(r, dict):
             continue
-        ba = next((r.get(f) for f in ba_fields if str(r.get(f) or "").strip()), "")
+        ba = row_ba(r, ba_fields)
         if not acc.can_read_ba(ba):
             continue
         if mask and not acc.can_see_pii(ba):

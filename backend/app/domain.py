@@ -15,7 +15,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from .scope import name_key
+from .scope import canonical_columns, name_key
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -103,6 +103,49 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         for r in dated:
             r["_grain"] = "month"
     return out
+
+
+def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
+    """Rows of one upload for the same date and interval added together: the autumn clock change
+    lists the repeated hour twice (RB11-2, decision). Volume is summed, AHT/SUT volume-weighted;
+    the data-quality gate has already refused any other repeated row."""
+    out: list[dict] = []
+    at: dict[tuple[str, str], int] = {}
+    for r in rows:
+        k = (r.get("date"), r.get("interval"))
+        if not r.get("interval") or k not in at:
+            if r.get("interval"):
+                at[k] = len(out)
+            out.append(dict(r))
+            continue
+        a = out[at[k]]
+        for vol_key, t_key in (("volume", "aht_sec"), ("items", "sut_sec")):
+            if vol_key in r or vol_key in a:
+                va, vb = to_float(a.get(vol_key), 0.0) or 0.0, to_float(r.get(vol_key), 0.0) or 0.0
+                ta, tb = to_float(a.get(t_key)), to_float(r.get(t_key))
+                if ta is not None or tb is not None:
+                    # Weighted over the copies that carry a handling time only (review on #123).
+                    wa, wb = (va if ta is not None else 0.0), (vb if tb is not None else 0.0)
+                    w = wa + wb
+                    have = [x for x in (ta, tb) if x is not None]
+                    # No volume to weight by: the plain mean of the handling times given (review on #123).
+                    a[t_key] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else sum(have) / len(have)
+                if vol_key == "volume":
+                    # The connect rate, weighted by volume like the AHT.
+                    ca, cb = to_float(a.get("connect_rate")), to_float(r.get("connect_rate"))
+                    if ca is not None or cb is not None:
+                        wa, wb = (va if ca is not None else 0.0), (vb if cb is not None else 0.0)
+                        a["connect_rate"] = ((ca or 0.0) * wa + (cb or 0.0) * wb) / (wa + wb) if wa + wb else (ca if ca is not None else cb)
+                a[vol_key] = va + vb
+        # Every other amount of the repeated hour is added too, as the warning says (review on #123).
+        for f in SUMMED_REPEAT_FIELDS:
+            fa, fb = to_float(a.get(f)), to_float(r.get(f))
+            if fa is not None or fb is not None:
+                a[f] = (fa or 0.0) + (fb or 0.0)
+    return out
+
+
+SUMMED_REPEAT_FIELDS = ("billable_hours", "billable_fte", "billable_txns")
 
 
 def _ts_grain_class(r: dict) -> str:
@@ -557,14 +600,16 @@ def roster_template(start: dt.date, end: dt.date, sample: bool) -> list[dict]:
 def roster_wide_to_long(rows: list[dict], limit: int | None = None) -> list[dict]:
     """The long form (one row per person per dated column) of a wide roster. Each distinct
     header is read as a date once, not once per cell (RA9-7: 73 us per non-date column, for
-    every row). ``limit`` stops building after that many rows (a preview)."""
+    every row). ``limit`` stops building after that many rows (a preview). ID columns are
+    read in any spelling ("Business area", RA11-4)."""
+    rows = canonical_columns(rows, ROSTER_ID_COLS)
     return list(islice(_roster_long_iter(rows), limit)) if limit is not None else list(_roster_long_iter(rows))
 
 
 def roster_long_count(rows: list[dict]) -> int:
     """How many long rows a wide roster makes, without building them (no row dicts). Shares
     _roster_cells with the expansion, so the cap and the real expansion cannot disagree."""
-    return sum(1 for _ in _roster_cells(rows))
+    return sum(1 for _ in _roster_cells(canonical_columns(rows, ROSTER_ID_COLS)))
 
 
 def _roster_cells(rows: list[dict]):

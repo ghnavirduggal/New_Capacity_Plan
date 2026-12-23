@@ -11,6 +11,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { csvField } from "../../lib/csv";
+import { useMe } from "../../lib/me";
 
 type HeadcountOptions = {
   business_areas?: string[];
@@ -197,6 +198,10 @@ export default function PlanningClient() {
   const [search, setSearch] = useState("");
   const [businessAreas, setBusinessAreas] = useState<string[]>([]);
   const [selectedBa, setSelectedBa] = useState<string>("");
+  // New plans only where the caller can plan (RC11-3: viewers got the full form; Create 403'd).
+  const { me, canPlanIn } = useMe();
+  const canCreate = Boolean(me) && canPlanIn(selectedBa);
+  const createTitle = canCreate ? undefined : `Creating plans needs a planner in ${selectedBa || "this business area"}.`;
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [segmentFilter, setSegmentFilter] = useState<string>("All");
   const [typeFilter, setTypeFilter] = useState<string>("All");
@@ -749,7 +754,7 @@ export default function PlanningClient() {
             <button type="button" className={statusFilter === "history" ? "on" : ""} aria-pressed={statusFilter === "history"}
               onClick={() => setStatusFilter("history")}>History</button>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => openNewPlan()}>+ New capacity plan</button>
+          <button type="button" className="btn btn-primary" onClick={() => openNewPlan()} disabled={!canCreate} title={createTitle}>+ New capacity plan</button>
         </header>
         {message ? <div className="ws-message" role="status">{message}</div> : null}
 
@@ -902,8 +907,8 @@ export default function PlanningClient() {
                             <h3>{sba || "Overall"}</h3>
                             <span>{count} plan{count === 1 ? "" : "s"}</span>
                             <span className="wsx-sp" />
-                            <button type="button" className="wsx-add" aria-label={`New plan in ${sba}`} title={`New plan in ${sba}`}
-                              onClick={() => openNewPlan(sba)}>+</button>
+                            <button type="button" className="wsx-add" aria-label={`New plan in ${sba}`} title={createTitle ?? `New plan in ${sba}`}
+                              onClick={() => openNewPlan(sba)} disabled={!canCreate}>+</button>
                           </div>
                           {channelKeys.length ? (
                             channelKeys.map((ch) => (
@@ -923,7 +928,7 @@ export default function PlanningClient() {
                               {plans.length && visiblePlans.length !== plans.length
                                 ? "No plans here match the filters."
                                 : `Headcount is loaded for ${sba} but there is no plan yet.`}
-                              <button type="button" className="btn btn-link" onClick={() => openNewPlan(sba)}>+ Create a plan here</button>
+                              <button type="button" className="btn btn-link" onClick={() => openNewPlan(sba)} disabled={!canCreate} title={createTitle}>+ Create a plan here</button>
                             </div>
                           )}
                         </div>
@@ -1209,7 +1214,7 @@ export default function PlanningClient() {
                 <button type="button" className="btn btn-primary" onClick={() => void createPlan(true)}>
                   Make this plan current
                 </button>
-                <button type="button" className="btn" onClick={() => setDemoteConfirm(null)}>
+                <button type="button" className="btn" onClick={() => setDemoteConfirm(null)} data-autofocus>
                   Cancel
                 </button>
               </div>
@@ -1229,7 +1234,7 @@ export default function PlanningClient() {
                 <button type="button" className="btn btn-danger" onClick={confirmDelete}>
                   Delete
                 </button>
-                <button type="button" className="btn" onClick={() => setDeletePlanId(null)}>
+                <button type="button" className="btn" onClick={() => setDeletePlanId(null)} data-autofocus>
                   Cancel
                 </button>
               </div>

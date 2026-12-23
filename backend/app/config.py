@@ -30,6 +30,9 @@ def _list(name: str, default: str = "") -> list[str]:
 class Settings:
     env: str = "production"
     auth_disabled: bool = False
+    # Development only, with AUTH_DISABLED: the dev identity's roles (RC11-3 decision), e.g.
+    # "capacity.viewer@Retail" to see the app as a viewer. Empty = tenant admin.
+    dev_roles: tuple[str, ...] = ()
     # Local development only (AUTH_DISABLED): which dev identity the API acts as, so a
     # second API process can play a second admin and approve the first one's plan.
     dev_user: str = "local-dev"
@@ -53,6 +56,11 @@ class Settings:
     # the caller's own limit admitted them (RA8-1). None = 10 x rate_limit_per_minute; 0 = off.
     rate_limit_signed_in_per_address_per_minute: int | None = None
     notification_tests_per_minute: int = 1    # "Send a test message" per user (RA11-11); 0 = off
+    # Requests in progress at once (RA11-5: one viewer's 45 parallel computes took every worker
+    # thread and pool connection; another tenant waited 15 s). Checked at sign-in, before the
+    # request takes a thread or a connection. 0 = off.
+    inflight_per_user: int = 8
+    inflight_per_tenant: int = 24
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -108,10 +116,14 @@ def load_settings() -> Settings:
         )
 
     dev_user = re.sub(r"[^a-z0-9-]", "", (os.environ.get("DEV_USER") or "").strip().lower())[:40] or "local-dev"
+    dev_roles = tuple(r.strip() for r in (os.environ.get("DEV_ROLES") or "").split(",") if r.strip())
+    if dev_roles and not auth_disabled:
+        raise RuntimeError("DEV_ROLES is only permitted with APP_ENV=development AUTH_DISABLED=true")
     return Settings(
         env=env,
         auth_disabled=auth_disabled,
         dev_user=dev_user if auth_disabled else "local-dev",
+        dev_roles=dev_roles,
         oidc_issuer=issuer,
         oidc_audience=audience,
         oidc_jwks_url=os.environ.get("OIDC_JWKS_URL")
@@ -130,6 +142,8 @@ def load_settings() -> Settings:
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
         rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
         notification_tests_per_minute=int(os.environ.get("NOTIFICATION_TESTS_PER_MINUTE", 1)),
+        inflight_per_user=int(os.environ.get("INFLIGHT_PER_USER", 8)),
+        inflight_per_tenant=int(os.environ.get("INFLIGHT_PER_TENANT", 24)),
         rate_limit_signed_in_per_address_per_minute=(
             int(os.environ["RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE"])
             if os.environ.get("RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE", "").strip() else None),
