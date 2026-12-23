@@ -110,7 +110,7 @@ def test_unchanged_roster_save_writes_no_history_line(env):
     c = env.c
     pid = make_plan(c, ANN, name="Quiet save")
     rows = [{"brid": "Q1", "role": "Agent", "ftpt_status": "FT"}]
-    c.post("/api/planning/plan/table", headers=ANN, json={"plan_id": pid, "name": "emp", "rows": rows})
+    assert c.post("/api/planning/plan/table", headers=ANN, json={"plan_id": pid, "name": "emp", "rows": rows}).status_code == 200
 
     def roster_lines():
         h = c.get(f"/api/planning/plan/history?plan_id={pid}", headers=ANN)
@@ -119,5 +119,5 @@ def test_unchanged_roster_save_writes_no_history_line(env):
 
     before = len(roster_lines())
     assert before == 1                                  # the first save is recorded
-    c.post("/api/planning/plan/table", headers=ANN, json={"plan_id": pid, "name": "emp", "rows": rows})
+    assert c.post("/api/planning/plan/table", headers=ANN, json={"plan_id": pid, "name": "emp", "rows": rows}).status_code == 200
     assert len(roster_lines()) == before
