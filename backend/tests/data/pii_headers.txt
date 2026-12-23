@@ -120,3 +120,40 @@ Home Contact 2
 Work Line 1
 Contact 2
 Account 01
+# RA11-1 / RA11-3: word order, brackets and plurals
+Contact (Home)
+Contact - Work
+Contact Home
+Contact-Home
+Contacts Home
+Contact Of Home
+Line (Home)
+Line Home
+Line Of Home
+Contact(s)
+Home Contact(s)
+Home Contact's
+Work Line(s)
+Account(s)
+Contact / Home
+Contact Home 2
+Lines (Work)
+Line - Mobile
+Accounts (Home)
+City (Home)
+Location (Home)
+Region - Home
+Country (Home)
+Area Of Home
+Location Home
+Building (Home)
+Lead (Team)
+Lead (Previous)
+Lead - Team
+Lead Of Team
+Lead Team
+Lead Shift
+Lead (Current)
+Escalation Number
+Escalation Name
+Routing Number

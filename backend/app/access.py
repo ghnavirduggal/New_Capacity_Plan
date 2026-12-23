@@ -271,48 +271,73 @@ VIEWER_COLUMN_WORDS = frozenset({
 
 def admin_column_allowed(key: Any) -> bool:
     """May a tenant admin make this column visible to viewers? The ONE rule used when the
-    list is saved (sort_extra_columns) and when rows are read (is_visible_column)."""
-    words = _words(key)
+    list is saved (sort_extra_columns) and when rows are read (is_visible_column).
+
+    Judged by the SET of words, not their positions (RA11-1 / RA11-3: every positional rule was
+    bypassed by reordering, brackets or a plural: "Contact (Home)", "Line - Work", "Contact(s)",
+    "Lead (Team)", "City (Home)")."""
+    # "(s)" and "'s" are not words: "Contact(s)" is judged as "Contact".
+    words = [w for w in _words(key) if w != "s"]
     # "#" reads as "number" ("Desk #" like "Desk No"); a person's number ("Emp #") is refused by
     # is_pii_column, and a header needs at least one real word.
     named = [w for w in words if w != "#"]
     if not named or is_pii_column(key) or not all(w in VIEWER_COLUMN_WORDS or w.isdigit() for w in named):
         return False
-    # Position matters, not just the words (RA9-1): an identifier word ("ID", "Name", "Number",
-    # "#") is allowed only right after a word naming a thing of the organisation ("Site Code",
-    # "Desk #", "Class Reference"), never after a person-ish word ("Home Number", "Lead ID",
-    # "Account Number", "Contact Name") or at the start. "Home" + a place is an address.
+    # An identifier word ("ID", "Name", "Number", "#") is allowed only right after a word naming a
+    # thing of the organisation ("Site Code", "Desk #", "Class Reference"), never after a
+    # person-ish word ("Home Number", "Lead ID", "Account Number", "Contact Name") or at the start.
     for i, w in enumerate(words):
         if w in ID_TAILS and (i == 0 or words[i - 1] not in ENTITY_HEADS):
             return False
-        if w == "home" and i + 1 < len(words) and words[i + 1] in HOME_PLACES:
-            return False
-    # A header that ENDS in a means-of-contact word names a phone, e-mail or account
-    # ("Home Contact", "Work Line", "Account"), RA10-1. Not last, the word is a work attribute
-    # ("Contact Type", "Line of Business"); "Service Line" and "Product Line" are work streams.
-    # Digits are skipped: "Home Contact 2" is still a contact (review on #112).
     core = [w for w in named if not w.isdigit()]
-    last, prev = (core[-1] if core else None), (core[-2] if len(core) > 1 else None)
-    if last in CONTACT_TAILS and not (last in {"line", "lines"} and prev in LINE_OK_AFTER):
+    # "Home" with a place word anywhere is an address ("Home City", "City (Home)", "Region - Home").
+    if "home" in core and set(core) & HOME_PLACES_ANY:
         return False
+    # A means-of-contact or leadership word is allowed only inside a listed work phrase, in any
+    # position ("Contact Type", "Line of Business", "Service Line", "Lead Time", "Client Account").
+    for i, w in enumerate(core):
+        if w not in GUARDED_WORDS:
+            continue
+        nxt = core[i + 1] if i + 1 < len(core) else None
+        prv = core[i - 1] if i else None
+        ok = nxt in GUARDED_NEXT_OK.get(w, ()) or prv in GUARDED_PREV_OK.get(w, ())
+        if w in ("line", "lines") and nxt == "of":
+            ok = (core[i + 2] if i + 2 < len(core) else None) == "business"   # "Line of Business" only
+        if not ok:
+            return False
     return True
 
 
-CONTACT_TAILS = frozenset({"contact", "contacts", "line", "lines", "account"})
-LINE_OK_AFTER = frozenset({"service", "product"})
+# Words that name a person's phone, e-mail, account or manager unless inside a work phrase.
+GUARDED_NEXT_OK = {   # guarded word -> words allowed right AFTER it
+    "contact": frozenset({"type", "reason", "centre", "center", "rate", "per", "mix", "split", "ratio", "count", "target",
+                          "channel", "handling"}),
+    "contacts": frozenset({"per", "count", "target", "forecast", "actual"}),
+    "line": frozenset({"of"}), "lines": frozenset({"of"}),
+    "account": frozenset({"type", "tier", "category", "segment"}),
+    "lead": frozenset({"time", "ratio", "count"}), "leader": frozenset({"board"}),
+}
+GUARDED_PREV_OK = {   # guarded word -> words allowed right BEFORE it
+    "line": frozenset({"service", "product"}), "lines": frozenset({"service", "product"}),
+    "account": frozenset({"client", "portfolio"}),
+}
+GUARDED_WORDS = frozenset(GUARDED_NEXT_OK) | frozenset(GUARDED_PREV_OK)
 
 
 ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
 HOME_PLACES = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town", "postcode"})
-# Not "business", "contract" or "service": "Business Number" or "Contract Number" can be a
-# person's phone or employment contract (RA10-1).
+HOME_PLACES_ANY = HOME_PLACES | {"building"}
+# Never a word a PERSON can own (deliberately left out: "business", "contract" and "service",
+# RA10-1: "Business Number", "Contract Number"; "escalation" and "routing", RA11-3: "Escalation
+# Number" is a person's phone, "Routing Number" a bank account). tests/test_viewer_column_words.py
+# pins these exclusions.
 ENTITY_HEADS = frozenset({
     "site", "shift", "skill", "skillset", "team", "queue", "class", "cost", "centre", "center", "cc", "campaign",
     "position", "org", "organisation", "organization", "unit", "requisition", "req", "job", "grade", "location", "region",
     "area", "zone", "country", "city", "state", "language", "lob", "channel", "program", "programme", "project", "wave",
     "batch", "cohort", "vendor", "agency", "department", "dept", "function", "product", "brand", "segment",
     "journey", "division", "pod", "squad", "tier", "group", "desk", "client", "seat", "rota", "pattern",
-    "floor", "building", "bay", "hub", "grid", "escalation", "routing", "portfolio", "market", "role", "level",
+    "floor", "building", "bay", "hub", "grid", "portfolio", "market", "role", "level",
     "band", "category", "type", "media", "status",
 })
 

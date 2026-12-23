@@ -36,7 +36,7 @@ def client(admin_dsn):
     dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"})
     settings = Settings(env="production", oidc_issuer=ISSUER, oidc_audience="capacity-api",
                         oidc_jwks_url="https://idp.example.test/jwks", allowed_hosts=["testserver"],
-                        rate_limit_per_minute=10**7, rate_limit_per_user_per_minute=10**7, tenant_claim="tid")
+                        rate_limit_per_minute=10**7, rate_limit_per_user_per_minute=10**7, notification_tests_per_minute=10**7, tenant_claim="tid")
     pool = create_pool(dsns["app"], 4)
     pool.wait()
     app = create_app(settings, pool=pool)

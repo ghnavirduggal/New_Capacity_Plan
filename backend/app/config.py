@@ -55,6 +55,7 @@ class Settings:
     # Ceiling for signed-in requests per (tenant, client address) per minute, counted only after
     # the caller's own limit admitted them (RA8-1). None = 10 x rate_limit_per_minute; 0 = off.
     rate_limit_signed_in_per_address_per_minute: int | None = None
+    notification_tests_per_minute: int = 1    # "Send a test message" per user (RA11-11); 0 = off
     # Requests in progress at once (RA11-5: one viewer's 45 parallel computes took every worker
     # thread and pool connection; another tenant waited 15 s). Checked at sign-in, before the
     # request takes a thread or a connection. 0 = off.
@@ -140,6 +141,7 @@ def load_settings() -> Settings:
         max_body_bytes=int(os.environ.get("MAX_BODY_BYTES", 25 * 1024 * 1024)),
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
         rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
+        notification_tests_per_minute=int(os.environ.get("NOTIFICATION_TESTS_PER_MINUTE", 1)),
         inflight_per_user=int(os.environ.get("INFLIGHT_PER_USER", 8)),
         inflight_per_tenant=int(os.environ.get("INFLIGHT_PER_TENANT", 24)),
         rate_limit_signed_in_per_address_per_minute=(
