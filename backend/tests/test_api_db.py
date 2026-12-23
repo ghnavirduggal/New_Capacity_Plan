@@ -487,7 +487,7 @@ def test_tenant_wide_reference_data_needs_tenant_admin(client):
         ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
         ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
         ("/api/forecast/shrinkage", {"rows": wk}),
-        ("/api/forecast/attrition", {"rows": [{"week": MON, "attrition_pct": 1}]}),
+        ("/api/forecast/attrition", {"rows": [{"week": MON, "program": "Retail", "attrition_pct": 1}]}),
         ("/api/uploads/timeseries", {"kind": "voice_forecast", "scope_key": "global", "rows": [{"date": MON, "volume": 1}]}),
     ]
     for url, body in writes:

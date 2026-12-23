@@ -76,7 +76,9 @@ def test_plan_uses_only_its_own_business_areas_attrition_rows(client):
     past = [m - dt.timedelta(weeks=20 - i) for i in range(16)]
     rows = [{"week": w.isoformat(), "program": "Retail", "attrition_pct": 13.0} for w in past[:8]]
     rows += [{"week": w.isoformat(), "program": "Collections", "attrition_pct": 260.0} for w in past[8:]]
-    rows += [{"week": w.isoformat(), "program": "All", "attrition_pct": 500.0} for w in past[8:]]
+    # "All" rows are refused at upload (every row needs its business area).
+    bad = rows + [{"week": past[8].isoformat(), "program": "All", "attrition_pct": 500.0}]
+    assert client.post("/api/forecast/attrition", headers=DAVE, json={"rows": bad}).status_code == 422
     assert c.post("/api/forecast/attrition", headers=DAVE, json={"rows": rows}).status_code == 200
     pid = new_plan(c, ALICE, name="attr scope").json()["id"]
     # 13 % a year -> 0.25 % a week; Collections' 260 % (5 % a week) and the "All" rows are not used.

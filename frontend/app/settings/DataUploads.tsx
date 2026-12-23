@@ -80,6 +80,14 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   // tenant-admin only; business-area data needs planner rights in that business area.
   const orgWide = !meta.needsHier && !(item === "holidays" && scopeMode === "hier");
   const canWrite = orgWide ? isTenantAdmin : canPlanIn(scope.businessArea);
+  // Rows saved before every row had to name its business area (tenant admins): fix or replace them.
+  const [missingBa, setMissingBa] = useState<Array<{ kind: string; label: string; count: number; rows: string[] }>>([]);
+  useEffect(() => {
+    if (!isTenantAdmin) return;
+    apiGet<{ datasets: typeof missingBa }>("/api/dq/missing-business-area")
+      .then((r) => setMissingBa(r.datasets ?? []))
+      .catch(() => setMissingBa([]));
+  }, [isTenantAdmin]);
   const readOnly = Boolean(me) && !canWrite && !(meta.needsHier && !hierReady);
   const blocked = (meta.needsHier && !hierReady) || readOnly;
   const scopeKey = [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter((x, i) => i < 3 || x).join("|");
@@ -256,6 +264,16 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   };
   return (
     <div className="uploads">
+      {missingBa.length ? (
+        <div className="uploads-warn" role="alert">
+          Saved rows that name no business area (every row needs one; upload a corrected file to replace them):
+          <ul>
+            {missingBa.map((d) => (
+              <li key={d.kind}>{d.label}: {d.count} row(s) — {d.rows.slice(0, 10).join(", ")}{d.count > 10 ? " …" : ""}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
         {ITEMS.map((i) => (
           <button key={i.key} type="button" role="radio" aria-checked={item === i.key} className={`uploads-item${item === i.key ? " active" : ""}`}

@@ -787,3 +787,11 @@ test("Role mapping text round-trips and names lines it cannot read (RB11-3)", as
   assert.deepEqual(errors, ["line 5"]);
   assert.deepEqual(parseRoleMapping(formatRoleMapping(mapping)).mapping, mapping);
 });
+
+test("Every row needs a business area: help says so; admins see older rows without one", () => {
+  const help = readFileSync(join(FRONT, "app/help/help-content.tsx"), "utf8");
+  assert.match(help, /is refused at upload with the rows listed/);
+  const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
+  assert.match(up, /\/api\/dq\/missing-business-area/);
+  assert.match(up, /if \(!isTenantAdmin\) return;/);
+});
