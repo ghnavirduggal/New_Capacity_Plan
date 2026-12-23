@@ -84,6 +84,32 @@ def rows_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     return [r if isinstance(r, list) else [] for r in stored_by_scope(db, kind, keys)]
 
 
+def header_key(name: Any) -> str:
+    """A column header as compared: case, spaces and underscores ignored ("Business area",
+    "BUSINESS AREA" and "business_area" are one column)."""
+    return re.sub(r"[\s_]+", " ", str(name or "")).strip().lower()
+
+
+def canonical_columns(rows: list[dict], names: Iterable[str]) -> list[dict]:
+    """Rows with each header that matches one of ``names`` (header_key) renamed to that name,
+    so stored files use one spelling for the columns the app reads by name."""
+    want = {header_key(n): n for n in names}
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            out.append(r)
+            continue
+        fixed: dict = {}
+        for k, v in r.items():
+            name = want.get(header_key(k), k)
+            if name != k and (name in r or name in fixed):
+                fixed[k] = v              # the exact header is there too: leave this one as it is
+            else:
+                fixed[name] = v
+        out.append(fixed)
+    return out
+
+
 def sql_name(column: str) -> str:
     """SQL expression comparing a name column the same way (compare with name_key(value))."""
     if not re.fullmatch(r"[a-z_][a-z0-9_.]*", column):
