@@ -36,6 +36,20 @@ def test_engine_sources_cover_every_module_the_engine_reads():
             "calc/intervals.py", "calc/util.py", "calc/loader.py", "erlang.py", "scope.py"} <= names
 
 
+def test_engine_sources_include_existing_ancestor_package_initializers():
+    sources = set(version.engine_sources())
+    initializers = set()
+    for root in version.ROOTS:
+        parts = root.split(".")
+        for end in range(1, len(parts)):
+            initializer = version.APP_DIR.joinpath(*parts[1:end]) / "__init__.py"
+            if initializer.is_file():
+                initializers.add(initializer)
+
+    assert initializers
+    assert initializers <= sources
+
+
 def test_any_edit_to_engine_code_changes_the_version(tmp_path):
     app = tmp_path / "app"
     shutil.copytree(version.APP_DIR, app, ignore=shutil.ignore_patterns("__pycache__"))

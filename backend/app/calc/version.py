@@ -75,6 +75,8 @@ def engine_sources(app_dir: Path = APP_DIR, roots: tuple[str, ...] = ROOTS) -> l
         if path is None:
             continue
         seen[mod] = path
+        parts = mod.split(".")
+        todo.extend(".".join(parts[:i]) for i in range(1, len(parts)))
         todo.extend(_imports(app_dir, path))
     return sorted(set(seen.values()), key=lambda p: p.relative_to(app_dir).as_posix())
 
