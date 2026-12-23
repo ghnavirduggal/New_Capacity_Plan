@@ -1,9 +1,10 @@
 {
-  "engine_version": "2026-12-r11b",
+  "engine_version": "2026-12-r11c",
   "digests": {
     "voice_week": "af57a40fed5d",
     "chat_day_month": "b8a792da5538",
     "back_office_week": "e9c8e4e70c10",
-    "fte_demand_week": "c67a041a9730"
+    "fte_demand_week": "c67a041a9730",
+    "voice_interval_budget": "d027d57f826e"
   }
 }
