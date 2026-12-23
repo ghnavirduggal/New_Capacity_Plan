@@ -81,9 +81,9 @@ def test_plan_uses_only_its_own_business_areas_attrition_rows(client, monkeypatc
     assert client.post("/api/forecast/attrition", headers=DAVE, json={"rows": rows + old_all}).status_code == 422
     # ...but rows stored before that rule must still be ignored by plans (review on #131).
     from app import dq
-    monkeypatch.setattr(dq, "business_area_issues", lambda *a: [])
-    assert c.post("/api/forecast/attrition", headers=DAVE, json={"rows": rows + old_all}).status_code == 200
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(dq, "business_area_issues", lambda *a: [])
+        assert c.post("/api/forecast/attrition", headers=DAVE, json={"rows": rows + old_all}).status_code == 200
     pid = new_plan(c, ALICE, name="attr scope").json()["id"]
     # 13 % a year -> 0.25 % a week; Collections' 260 % (5 % a week) and the "All" rows are not used.
     assert _attrition_rate(c, pid) == {0.25}
