@@ -11,6 +11,10 @@ load is subject to the same row-level security as a person's upload. Several
 workers can run side by side: feeds and messages are leased with
 FOR UPDATE SKIP LOCKED.
 
+Feed pulls run on their own threads (FEEDS_WORKERS, default 2), at most one per
+tenant, each bounded by FEEDS_TOTAL_SECONDS: alerts, digests and message delivery
+never wait behind a slow feed server (review RA12-2).
+
 Nothing happens until a tenant admin enables a feed or a person turns a
 notification on.
 """
@@ -21,7 +25,9 @@ import argparse
 import logging
 import os
 import signal
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from .config import Settings, integration_settings
 from .db import create_pool
@@ -38,11 +44,63 @@ def settings_from_env() -> Settings:
                     **integration_settings(env))
 
 
-def run_once(pool, settings: Settings, alerts: bool = True) -> dict:
+class FeedRunner:
+    """Runs claimed feeds on a small thread pool, never more at once than it has threads.
+    The claim (app.worker_claim_feeds) already gives at most one feed per tenant and skips
+    tenants with a pull still running."""
+
+    def __init__(self, pool, settings: Settings):
+        self.pool, self.settings = pool, settings
+        self.size = max(int(getattr(settings, "feeds_workers", 2) or 2), 1)
+        self._ex = ThreadPoolExecutor(max_workers=self.size, thread_name_prefix="feed")
+        self._running: dict[Future, dict] = {}       # run -> its claim
+        self._lock = threading.Lock()
+
+    def start_due(self) -> int:
+        """Claim as many feeds as there are free threads and start them; does not wait."""
+        from . import feeds
+
+        with self._lock:
+            self._running = {f: c for f, c in self._running.items() if not f.done()}
+            free = self.size - len(self._running)
+            if free <= 0:
+                return 0
+            claimed = feeds.claim_feeds(self.pool, free)
+            for f in claimed:
+                self._running[self._ex.submit(feeds.run_claimed, self.pool, self.settings, f)] = f
+            return len(claimed)
+
+    def wait(self) -> None:
+        for f in list(self._running):
+            f.result()
+
+    def close(self, wait_seconds: float = 5.0) -> None:
+        """Stop within a container's stop grace period (review on #133). Runs not started are
+        cancelled and their claims handed back. Runs still going after ``wait_seconds`` keep
+        their claim (no second run starts while they finish); if the process is killed, the
+        lease expires and the feed is due again, with any "Run now" still recorded."""
+        from . import feeds
+
+        with self._lock:
+            items = list(self._running.items())
+        self._ex.shutdown(wait=False, cancel_futures=True)
+        until = time.monotonic() + wait_seconds
+        for fut, claim in items:
+            if fut.cancelled():
+                feeds.release_claim(self.pool, claim)
+                continue
+            try:
+                fut.result(timeout=max(until - time.monotonic(), 0.0))
+            except Exception:  # noqa: BLE001 - still running past the wait, or run_claimed logged it
+                pass
+
+
+def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner | None = None) -> dict:
     from . import feeds, notify
 
     out: dict = {}
-    for name, job in (("feeds", lambda: len(feeds.run_due_feeds(pool, settings))),
+    feed_job = (lambda: runner.start_due()) if runner else (lambda: len(feeds.run_due_feeds(pool, settings)))
+    for name, job in (("feeds", feed_job),
                       ("alerts", lambda: notify.scan_alerts(pool, settings) if alerts else 0),
                       ("digests", lambda: notify.run_digests(pool, settings)),
                       ("delivery", lambda: notify.deliver_pending(pool, settings))):
@@ -64,10 +122,11 @@ def main() -> None:
     pool.wait()
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
+    runner = None if args.once else FeedRunner(pool, settings)
     try:
         # Tested before each pass (RC11-13d): a TERM during the sleep ran one more pass.
         while not stop["now"]:
-            res = run_once(pool, settings)
+            res = run_once(pool, settings, runner=runner)
             log.info("worker pass %s", res)
             if args.once or stop["now"]:
                 break
@@ -76,6 +135,8 @@ def main() -> None:
                     break
                 time.sleep(1)
     finally:
+        if runner:
+            runner.close()      # running pulls end within FEEDS_TOTAL_SECONDS
         pool.close()
 
 

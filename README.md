@@ -195,7 +195,8 @@ notifications). Calculated numbers do not change.
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |
 | `NOTIFY_MAX_IDLE_DAYS` (30) | API + worker | no e-mail / Teams messages to people who have not signed in for this many days (their roles are those of their last sign-in); tenant admins can also deactivate a person in Admin › People & access |
-| `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30) | API + worker | limits for fetched files |
+| `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30, one read), `FEEDS_TOTAL_SECONDS` (120, a whole fetch) | API + worker | limits for fetched files and Teams webhooks |
+| `FEEDS_WORKERS` (2) | worker | feed pulls run at once (at most one per tenant); "Run now" is run by the worker |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
 
 Data-quality thresholds are ordinary Settings (Settings › Data-quality checks), not environment variables.
