@@ -120,3 +120,31 @@ def test_entity_heads_have_no_person_heads():
     """Heads a person can own are deliberately not ENTITY_HEADS (RA10-1, RA11-3)."""
     from app.access import ENTITY_HEADS
     assert not {"business", "contract", "service", "escalation", "routing"} & ENTITY_HEADS
+
+
+# RA12-7 (decision): an address or contact in a column a tenant admin made visible is hidden
+# by its value, whatever the header ("Remote City", "Worker Location" passed the word rule).
+@_pytest.mark.parametrize("value", ["12 Baker Street", "Flat 2, 14 Mill Road", "SW1A 1AA", "M1 4BT", "90210",
+                                    "jo.bloggs@example.com", "+44 7700 900123", "07700 900123", "(212) 555-0187 x12"])
+def test_viewer_column_value_masks_contact(value):
+    from app.access import HIDDEN, mask_row
+
+    extra = frozenset({_norm("Worker Location")})
+    assert mask_row({"Worker Location": value}, extra)["Worker Location"] == HIDDEN
+
+
+@_pytest.mark.parametrize("value", ["Leeds", "Glasgow site", "Floor 3", "Team 40", "Desk 14", "North West", "2030-01-07",
+                                    "09:00-17:00", "B12"])
+def test_viewer_column_value_keeps_work_values(value):
+    from app.access import mask_row
+
+    extra = frozenset({_norm("Worker Location")})
+    assert mask_row({"Worker Location": value}, extra)["Worker Location"] == value
+
+
+def test_value_mask_applies_only_to_admin_added_columns():
+    """Built-in work columns (a site, a team) are judged by header, as before."""
+    from app.access import ROSTER_SAFE_FIELDS, mask_row
+
+    builtin = next(iter(sorted(ROSTER_SAFE_FIELDS)))
+    assert mask_row({builtin: "12 Baker Street"})[builtin] == "12 Baker Street"

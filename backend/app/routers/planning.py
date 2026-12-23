@@ -28,6 +28,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import dq, notify
+from .. import feeds as feeds_mod
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
@@ -444,14 +445,20 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     return {"status": "saved", "id": pid}
 
 
+# Activity actors that are not people (RA12-3): shown by kind, without the key or feed name,
+# to everyone but tenant admins.
+MACHINE_ACTORS = {feeds_mod.KEY_ISSUER: "API key", feeds_mod.FEED_ISSUER: "Data feed"}
+
+
 @router.post("/api/planning/plan/delete")
 def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
     ok = db.one("SELECT app.soft_delete_plan(%s) AS ok", (pid,))["ok"]
     if not ok:
         raise HTTPException(404, "Plan not found")
-    db.activity("deleted plan", "plan", None, {"plan_id": pid})
+    # Scoped to the plan's business area (RA12-3: every viewer saw another area's deletions).
+    db.activity("deleted plan", "plan", None, {"plan_id": pid, "scope": plan.get("business_area") or "admin"})
     return {"status": "deleted", "id": pid}
 
 
@@ -647,16 +654,24 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
     if plan_id is not None:
         get_plan(db, plan_id)
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name, u.idp_issuer,"
             " u.id::text AS actor_key FROM app.activity a JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id=%s"
             " ORDER BY a.at DESC LIMIT %s", (plan_id, limit))
     else:
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name, u.idp_issuer,"
             " u.id::text AS actor_key, p.plan_name FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
             " LEFT JOIN app.plans p ON p.id = a.plan_id ORDER BY a.at DESC LIMIT %s", (limit,))
     out = []
+    admin = db.principal.is_admin          # tenant-wide admin
     for r in rows:
+        issuer = r.pop("idp_issuer", None)
+        if issuer in MACHINE_ACTORS and not admin:
+            # API key and feed names are for tenant admins (RA12-3, decision): others see the kind.
+            r.pop("display_name"), r.pop("idp_name")
+            out.append(clean({**r, "actor": MACHINE_ACTORS[issuer], "actor_renamed": False, "actor_idp_name": "",
+                              "actor_key": "", "created_at": r["at"], "ts": r["at"]}))
+            continue
         # Current name (never an e-mail), with a "renamed" marker when it differs from the IdP's (RA-9).
         who = person(r.pop("display_name"), r.pop("idp_name"))
         out.append(clean({**r, "actor": who["name"], "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"],

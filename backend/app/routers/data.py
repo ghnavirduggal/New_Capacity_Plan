@@ -529,7 +529,7 @@ def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
         dq.start(db, "headcount", "global", rows).finish(rows)
     ds_put(db, "headcount", "global", rows)
     ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
-    db.activity("uploaded headcount", "headcount", payload={"rows": len(rows)})
+    db.activity("uploaded headcount", "headcount", payload={"rows": len(rows), "scope": "global"})
     return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}, "data_quality": db.dq_last}
 
 
@@ -625,7 +625,7 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
         gate.finish(wide)
     ds_put(db, "roster_wide", "global", wide)
     ds_put(db, "roster_long", "global", long)
-    db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long)})
+    db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long), "scope": "global"})
     return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
 
 
@@ -670,7 +670,7 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     _refuse_empty_replace(db, "new_hire", "global", rows, payload)
     quality = gate.finish(rows) if gate else None
     ds_put(db, "new_hire", "global", rows)
-    db.activity("saved new hire classes", "newhire", payload={"rows": len(rows)})
+    db.activity("saved new hire classes", "newhire", payload={"rows": len(rows), "scope": "global"})
     return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
@@ -708,7 +708,7 @@ def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
     quality = gate.finish(rows) if gate else None
     ds_put(db, "shrinkage_weekly", "global", rows)
-    db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows)})
+    db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows), "scope": "global"})
     return {"status": "saved", "rows": rows, "count": len(rows), "data_quality": quality}
 
 
@@ -742,7 +742,7 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         ds_put(db, f"shrinkage_raw_{'bo' if kind in ('bo', 'back office', 'backoffice') else kind if kind in ('chat', 'ob') else 'voice'}",
                "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
-        db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind})
+        db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind, "scope": "global"})
     # The merged view includes stored rows of every business area: return only the
     # ones the caller may read (RA-8), as GET /api/forecast/shrinkage does.
     combined = visible_rows(combined, access(db.principal), ("program",), mask=False)[0]

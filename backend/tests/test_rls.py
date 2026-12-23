@@ -381,10 +381,12 @@ def test_business_area_datasets_are_read_only_inside_that_business_area(db):
         s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('fte_demand', 'retail|Read|Voice', '[1]')")
         s.q("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('settings', 'location|Read', '[]')")
         s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'cards upload', '{\"scope\": \"Cards|Read|Voice\"}')")
-        s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'org upload', '{}')")
+        s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'org upload', '{\"scope\": \"global\"}')")
+        # A line with no plan and no scope is for tenant admins only (RA12-3, migration 024).
+        s.q("INSERT INTO app.activity (actor_id, action, payload) VALUES (app.current_user_id(), 'unscoped line', '{}')")
         s.conn.commit()
     keys = "SELECT scope_key FROM app.datasets WHERE scope_key LIKE '%%Read%%' ORDER BY 1"
-    acts = "SELECT action FROM app.activity WHERE action IN ('cards upload', 'org upload') ORDER BY 1"
+    acts = "SELECT action FROM app.activity WHERE action IN ('cards upload', 'org upload', 'unscoped line') ORDER BY 1"
     with Session(db, "bob") as s:  # viewer of Retail only
         assert [r[0] for r in s.q(keys)] == ["location|Read", "retail|Read|Voice"]
         assert [r[0] for r in s.q(acts)] == ["org upload"]

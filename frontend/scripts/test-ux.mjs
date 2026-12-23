@@ -796,3 +796,11 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /if \(!isTenantAdmin\) return;/);
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
+
+test("RD12-5: Settings › Cost opens each scope on this week and asks before replacing a version", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.doesNotMatch(src, /if \(latest\) setEff\(latest\.effective_date\)/);
+  assert.match(src, /setEff\(mondayIso\(\)\);/);
+  assert.match(src, /versions\.some\(\(v\) => v\.effective_date === eff\)\) \{\s*setAskReplace\(eff\)/);
+  assert.match(src, /settings, replace \}/);
+});
