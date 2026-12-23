@@ -322,3 +322,25 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
         if not prepared:
             bad.append(fn.name)
     assert not bad, bad
+
+
+def test_whole_file_reads_in_routes_use_the_fair_read_lane():
+    """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
+    headcount file) does it inside ``with heavy_read():``, so two viewers cannot hold every
+    pooled connection and most of the CPU while another tenant waits."""
+    import ast
+    heavy = {"roster_wide", "headcount"}
+    bad = []
+    for path in sorted((Path(__file__).resolve().parents[1] / "app" / "routers").glob("*.py")):
+        tree = ast.parse(path.read_text())
+        guarded: set[int] = set()
+        for w in ast.walk(tree):
+            if isinstance(w, ast.With) and any(isinstance(i.context_expr, ast.Call)
+                                               and getattr(i.context_expr.func, "id", "") == "heavy_read" for i in w.items):
+                guarded |= {n.lineno for n in ast.walk(w) if hasattr(n, "lineno")}
+        for c in ast.walk(tree):
+            if (isinstance(c, ast.Call) and getattr(c.func, "id", "") == "ds_get" and len(c.args) >= 3
+                    and all(isinstance(a, ast.Constant) for a in c.args[1:3])
+                    and c.args[1].value in heavy and c.args[2].value == "global" and c.lineno not in guarded):
+                bad.append(f"{path.name}:{c.lineno}")
+    assert not bad, f"whole-file reads outside heavy_read(): {bad}"

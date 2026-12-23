@@ -59,8 +59,10 @@ class Settings:
     # Requests in progress at once (RA11-5: one viewer's 45 parallel computes took every worker
     # thread and pool connection; another tenant waited 15 s). Checked at sign-in, before the
     # request takes a thread or a connection. 0 = off.
-    inflight_per_user: int = 8
-    inflight_per_tenant: int = 24
+    # RA12-6 (decision): 4 per user, and per tenant at most half the database pool, so one tenant
+    # never holds every connection. INFLIGHT_PER_TENANT is clamped to DB_POOL_MAX // 2.
+    inflight_per_user: int = 4
+    inflight_per_tenant: int = 5
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -84,6 +86,22 @@ class Settings:
     @property
     def is_dev(self) -> bool:
         return self.env == "development"
+
+
+def _inflight_caps(pool_max: int) -> dict:
+    """In-flight caps tied to the database pool (review RA12-6: 8 per user and 24 per tenant
+    against a pool of 10 let two viewers hold every connection). Per tenant at most half the pool
+    (at least 1), so other tenants always find connections; per user no more than per tenant.
+    0 still switches a cap off."""
+    half = max(pool_max // 2, 1)
+    per_user = int(os.environ.get("INFLIGHT_PER_USER", 4))
+    raw_tenant = os.environ.get("INFLIGHT_PER_TENANT", "").strip()
+    per_tenant = int(raw_tenant) if raw_tenant else half
+    if per_tenant > half:
+        per_tenant = half
+    if per_tenant and per_user > per_tenant:
+        per_user = per_tenant
+    return {"inflight_per_user": per_user, "inflight_per_tenant": per_tenant}
 
 
 def load_settings() -> Settings:
@@ -142,8 +160,7 @@ def load_settings() -> Settings:
         rate_limit_per_minute=int(os.environ.get("RATE_LIMIT_PER_MINUTE", 600)),
         rate_limit_per_user_per_minute=int(os.environ.get("RATE_LIMIT_PER_USER_PER_MINUTE", 600)),
         notification_tests_per_minute=int(os.environ.get("NOTIFICATION_TESTS_PER_MINUTE", 1)),
-        inflight_per_user=int(os.environ.get("INFLIGHT_PER_USER", 8)),
-        inflight_per_tenant=int(os.environ.get("INFLIGHT_PER_TENANT", 24)),
+        **_inflight_caps(int(os.environ.get("DB_POOL_MAX", 10))),
         rate_limit_signed_in_per_address_per_minute=(
             int(os.environ["RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE"])
             if os.environ.get("RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE", "").strip() else None),

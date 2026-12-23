@@ -158,7 +158,14 @@ class _FairSlots:
             if self.free > 0 and not self.waiters:
                 self._take(tenant, who)
                 return True
-            if len(self.waiters) >= queue_limit:
+            # Admission by tenant before the queue check (review RA12-4: five viewers of one tenant
+            # filled the queue and another tenant was refused at once). A tenant holds at most half
+            # the queue; a tenant with nothing running or waiting is always let in to wait, so the
+            # queue is bounded by queue_limit plus the number of tenants.
+            mine = sum(1 for w in self.waiters if w[1] == tenant)
+            if queue_limit and mine >= max(1, queue_limit // 2):
+                raise Busy()
+            if len(self.waiters) >= queue_limit and (not queue_limit or mine or self.running_t[tenant]):
                 raise Busy()   # the queue is full: say so now rather than hold a thread
             self.seq += 1
             me = (self.seq, tenant, who)
@@ -191,6 +198,27 @@ class _FairSlots:
 
 
 _fair = _FairSlots(CONCURRENCY)
+
+# Heavy organisation-wide reads (the whole shift schedule or headcount file decoded and filtered
+# per request) get their own small fair lane (review RA12-6: two viewers' roster reads held every
+# pooled connection and most of the CPU, and another tenant waited 6-13 s).
+READ_CONCURRENCY = int(_env_num("HEAVY_READ_CONCURRENCY", 2, 1))
+_reads = _FairSlots(READ_CONCURRENCY)
+
+
+@contextmanager
+def heavy_read() -> Iterator[None]:
+    """Run a heavy read in the fair read lane, without holding a pooled connection while it
+    waits (the request's read-only connection is given back first; the next query takes one)."""
+    _release_connection()
+    who = _caller() or "|worker"
+    if not _reads.acquire(who, WAIT_SECONDS, 4 * READ_CONCURRENCY):
+        stats["busy"] += 1
+        raise Busy()
+    try:
+        yield
+    finally:
+        _reads.release(who)
 
 
 def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:

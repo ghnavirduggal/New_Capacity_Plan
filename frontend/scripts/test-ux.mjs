@@ -796,3 +796,21 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /if \(!isTenantAdmin\) return;/);
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
 });
+
+test("RA12-6: a tab keeps at most 3 requests in progress and retries only a short busy refusal", async () => {
+  const { createGate, retryDelayMs } = await import("../lib/request-gate.ts");
+  const gate = createGate(3);
+  let active = 0, peak = 0;
+  const job = () => gate(async () => { active += 1; peak = Math.max(peak, active); await new Promise((r) => setTimeout(r, 5)); active -= 1; return 1; });
+  const out = await Promise.all(Array.from({ length: 9 }, job));          // a plan page opens with about nine
+  assert.equal(out.length, 9);
+  assert.equal(peak, 3);
+  assert.ok(retryDelayMs(429, "1", 0) >= 1000);                           // too many in progress
+  assert.ok(retryDelayMs(503, "2", 2) >= 2000);
+  assert.equal(retryDelayMs(429, "60", 0), null);                         // a rate limit is not retried
+  assert.equal(retryDelayMs(429, null, 0), null);
+  assert.equal(retryDelayMs(429, "1", 3), null);                          // gives up after 3 tries
+  assert.equal(retryDelayMs(500, "1", 0), null);
+  const api = readFileSync(join(FRONT, "lib/api.ts"), "utf8");
+  assert.match(api, /const gate = createGate\(3\);/);
+});

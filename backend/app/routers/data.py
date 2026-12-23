@@ -24,6 +24,7 @@ from ..access import access, access_for, canonical_columns, visible_rows
 from ..api_route import GuardedRoute
 from ..calc import roles as role_rules
 from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
+from ..calc.cache import heavy_read
 from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
                            settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
@@ -516,7 +517,11 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
 def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, scope="function")) -> dict:
     # Tenant-wide file: other business areas' rows are left out, personal details
     # blanked for people without planner rights in the row's business area.
-    visible, hidden = visible_rows(ds_get(db, "headcount", "global"), access_for(db), HEADCOUNT_BA_FIELDS)
+    with heavy_read():          # fair across tenants; no pooled connection held while it decodes (RA12-6)
+        stored = ds_get(db, "headcount", "global")
+        acc = access_for(db)
+        db.release()
+        visible, hidden = visible_rows(stored, acc, HEADCOUNT_BA_FIELDS)
     return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
 
 
@@ -599,7 +604,11 @@ def get_roster(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, sco
     """The first ``rows`` rows of the saved shift schedule the caller may see, and how many
     there are. Not the long form (RA11-9: up to 500,000 person-day rows, ~0.5 GB per request
     for any viewer); the calculation reads that itself."""
-    wide, hidden = visible_rows(ds_get(db, "roster_wide", "global"), access_for(db), ROSTER_BA_FIELDS)
+    with heavy_read():          # fair across tenants; no pooled connection held while it decodes (RA12-6)
+        stored = ds_get(db, "roster_wide", "global")
+        acc = access_for(db)
+        db.release()
+        wide, hidden = visible_rows(stored, acc, ROSTER_BA_FIELDS)
     return {"wide": wide[:rows], "total": len(wide), "pii_hidden": hidden}
 
 
@@ -809,8 +818,9 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     raw = _localized(as_rows(payload.get("rows")), db)
     # Active headcount comes from the tenant-wide roster: only rows of business
     # areas the caller may read count (RA-8).
-    roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
-    weekly = domain.attrition_from_raw(raw, roster, scope)
+    with heavy_read():          # the whole schedule, decoded in the fair read lane (RA12-6)
+        roster = visible_rows(ds_get(db, "roster_wide", "global"), acc, ROSTER_BA_FIELDS, mask=False)[0]
+        weekly = domain.attrition_from_raw(raw, roster, scope)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
     if payload.get("save"):
