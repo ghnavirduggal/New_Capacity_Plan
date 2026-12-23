@@ -178,13 +178,19 @@ def test_history_shows_old_and_new_values_and_masks_people(client, plan):  # noq
 
 def test_pdf_pack_for_plan_and_business_area(client, plan):  # noqa: F811
     pytest.importorskip("reportlab")
-    # Leave a note with markup in it: it must come out as text.
-    client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": plan, "name": "notes", "rows": [
-        {"when": TODAY.isoformat(), "user": "x", "note": "<img src='/etc/passwd'/> watch week 3 → hiring"}]})
+    # Leave a note with markup in it: it must come out as text (RE12-3: the setup posted to the
+    # replace route, which refuses notes since RA6-2, so the note never reached the pack).
+    from tests.pdftext import pdf_text
+    r = client.post("/api/planning/plan/table/append", headers=PLANNER,
+                    json={"plan_id": plan, "name": "notes", "row": {"note": "<img src='/etc/passwd'/> watch week 3 → hiring"}})
+    assert r.status_code == 200, r.text
     before = approval(client, plan)
     r = client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan})
     assert r.status_code == 200, r.text
     assert r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
+    text = pdf_text(r.content)
+    assert "<img src='/etc/passwd'/> watch week 3 -> hiring" in text      # markup drawn as text
+    assert "Figures are this plan's saved values" in text                   # the footer is drawn (RE12-4e)
     assert "leadership_pack.pdf" in r.headers["content-disposition"]
     assert approval(client, plan) == before              # exporting is not an edit
     r = client.post("/api/planning/rollup/pdf", headers=VIEWER, json={"business_area": "GovBA"})
@@ -201,8 +207,11 @@ def test_pdf_text_is_escaped():
     assert safe("<b>x</b> → y") == "&lt;b&gt;x&lt;/b&gt; -&gt; y"
     data = build_pack({"title": "<img src='/etc/passwd'/>", "kind": "plan", "scope": [("Business area", "<br/>")],
                        "kpis": {}, "chart": {}, "monthly": [], "hiring": [], "risks": [], "notes": [
-                           {"when": "2030-01-01", "user": "a", "note": "<font size=99>x</font>"}], "drift": None})
+                           {"when": "2030-01-01", "user": "a", "note": "<img src='/nonexistent'/> x"}], "drift": None})
+    # An unescaped <img> would make ReportLab open the path and fail (RE12-3): it is text.
     assert data.startswith(b"%PDF")
+    from tests.pdftext import pdf_text
+    assert "<img src='/nonexistent'/> x" in pdf_text(data)
 
 
 def test_baselines_rls_in_the_database(client, plan):  # noqa: F811
@@ -269,8 +278,8 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     real = pp.build_pack
     monkeypatch.setattr(pp, "build_pack", lambda pack: (captured.update(pack), real(pack))[1])
     # Notes are appended with the server-stamped author (RA6-2); a client-sent e-mail is ignored.
-    client.post("/api/planning/plan/table/append", headers=PLANNER, json={"plan_id": plan, "name": "notes", "row":
-        {"when": TODAY.isoformat(), "user": "someone@example.test", "note": "check week 2"}})
+    assert client.post("/api/planning/plan/table/append", headers=PLANNER, json={"plan_id": plan, "name": "notes", "row":
+        {"when": TODAY.isoformat(), "user": "someone@example.test", "note": "check week 2"}}).status_code == 200
     assert client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan}).status_code == 200
     assert captured["approval"]["by"] == "Gov-Admin"
     assert "@" not in str({k: captured[k] for k in ("approval", "notes", "scope", "generated_by")})

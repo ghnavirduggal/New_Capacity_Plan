@@ -116,7 +116,7 @@ def test_reference_form_payload_shape(client):
 def test_viewer_reads_but_cannot_write(client):
     pid = new_plan(client, ALICE, name="viewer test").json()["id"]
     assert client.get(f"/api/planning/plan?plan_id={pid}", headers=BOB).status_code == 200
-    assert client.post("/api/planning/plan/table", headers=BOB, json={"plan_id": pid, "name": "notes", "rows": []}).status_code == 403
+    assert client.post("/api/planning/plan/table", headers=BOB, json={"plan_id": pid, "name": "emp", "rows": []}).status_code == 403
     assert new_plan(client, BOB, name="nope").status_code == 403
     assert client.post("/api/forecast/settings", headers=BOB, json={"scope": {"scope_type": "global"}, "settings": {"shrinkage_pct": 0.2}}).status_code == 403
 
@@ -151,18 +151,21 @@ def test_delete_rules(client):
 
 def test_history_plan_is_locked(client):
     old = new_plan(client, ERIN, name="lockme", channel="Chat").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ERIN, json={"plan_id": old})
+    assert client.post("/api/planning/plan/detail/compute", headers=ERIN, json={"plan_id": old}).status_code == 200
     # A new current plan for the same scope demotes the old one to history.
     assert new_plan(client, ERIN, name="lockme v2", channel="Chat").status_code == 200
     assert client.get(f"/api/planning/plan?plan_id={old}", headers=ERIN).json()["plan"]["status"] == "history"
-    assert client.post("/api/planning/plan/table", headers=ERIN, json={"plan_id": old, "name": "notes", "rows": []}).status_code == 409
+    assert client.post("/api/planning/plan/table", headers=ERIN, json={"plan_id": old, "name": "emp", "rows": []}).status_code == 409
+    # The append route has the same lock (RE12-B-2: only the replace route was tested).
+    assert client.post("/api/planning/plan/table/append", headers=ERIN,
+                       json={"plan_id": old, "name": "notes", "row": {"note": "x"}}).status_code == 409
     r = client.post("/api/planning/plan/detail/compute", headers=ERIN, json={"plan_id": old})
     assert r.status_code == 200 and r.json()["job"]["locked"] is True
 
 
 def test_grid_edits_become_overrides(client):
     pid = new_plan(client, ALICE, name="override test").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).status_code == 200
     rows = client.get(f"/api/planning/plan/table?plan_id={pid}&name=hc", headers=ALICE).json()["rows"]
     for r in rows:
         if r["metric"] == "Planned/Tactical HC (#)":
@@ -182,7 +185,7 @@ def test_approval_requires_admin_and_separation_of_duties(client):
     assert r.status_code == 200 and r.json()["status"] == "approved"
     # Admin who submitted cannot approve their own submission.
     pid2 = new_plan(client, DAVE, name="self approve").json()["id"]
-    client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid2, "action": "submit"})
+    assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid2, "action": "submit"}).status_code == 200
     assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid2, "action": "approve"}).status_code == 403
 
 
@@ -224,10 +227,10 @@ def _plan_with(client, headers, ba, sba, channel, site, location, demand_total, 
             "plan_type": "FTE Demand Based", "start_week": MON, "end_week": MON, "location": location, "site": site,
             "is_current": True}
     pid = client.post("/api/planning/plan", json=body, headers=headers).json()["id"]
-    client.post("/api/demand", headers=headers, json={"scope": {"business_area": ba, "sub_business_area": sba, "channel": channel, "site": site},
-                                                      "rows": [{"week": MON, "total_fte": demand_total}], "default_shrinkage_pct": 30})
-    client.post("/api/planning/plan/table", headers=headers, json={"plan_id": pid, "name": "emp",
-                                                                   "rows": [{"brid": f"{pid}-{i}", "role": "Agent"} for i in range(agents)]})
+    assert client.post("/api/demand", headers=headers, json={"scope": {"business_area": ba, "sub_business_area": sba, "channel": channel, "site": site},
+                                                      "rows": [{"week": MON, "total_fte": demand_total}], "default_shrinkage_pct": 30}).status_code == 200
+    assert client.post("/api/planning/plan/table", headers=headers, json={"plan_id": pid, "name": "emp",
+                                                                   "rows": [{"brid": f"{pid}-{i}", "role": "Agent"} for i in range(agents)]}).status_code == 200
     return pid
 
 
@@ -290,15 +293,15 @@ def test_compare_plans_at_other_grains(client):
         r = client.post("/api/planning/plan/compare", headers=DAVE, json={"plan_id": a, "compare_id": b, "grain": grain}).json()
         assert r["grain"] == grain
         cols = {k for row in r["current"] for k in row if k != "metric"}
-        assert (key in cols) or grain == "month"  # month id is the month start
+        assert key in cols                        # the month id is the month start
     r = client.post("/api/planning/plan/compare", headers=DAVE, json={"plan_id": a, "compare_id": b, "grain": "interval", "interval_date": MON}).json()
     assert r["grain"] == "interval" and r["interval_date"] == MON
 
 
 def test_workspace_summary_reads_saved_gap_and_approval(client):
     pid = new_plan(client, DAVE, name="ws summary").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=DAVE, json={"plan_id": pid, "grain": "week"})
-    client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "submit"})
+    assert client.post("/api/planning/plan/detail/compute", headers=DAVE, json={"plan_id": pid, "grain": "week"}).status_code == 200
+    assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "submit"}).status_code == 200
     r = client.get("/api/planning/workspace-summary?status=current", headers=DAVE).json()
     card = r["plans"][str(pid)]
     assert card["approval"] == "submitted"
@@ -336,9 +339,9 @@ def test_reference_data_writes_need_planner_in_that_business_area(client):
 def test_saveas_starts_as_unapproved_draft(client):
     """R-3: Save-As must not copy the source plan's approval."""
     pid = new_plan(client, ALICE, name="approved src").json()["id"]
-    client.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"})
+    assert client.post("/api/planning/plan/approval", headers=ALICE, json={"plan_id": pid, "action": "submit"}).status_code == 200
     assert client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"}).json()["status"] == "approved"
-    client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}})
+    assert client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}}).status_code == 200
     new = client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": "approved copy"}).json()["id"]
     st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
     assert st["status"] == "draft" and st["history"] == []
@@ -386,9 +389,9 @@ def test_registry_needs_tenant_wide_admin(client):
 def test_fte_delta_whatif_is_kept_and_applied(client):
     """R-5: the FTE Demand Delta dial survives Apply and saved scenarios."""
     pid = new_plan(client, ALICE, name="fte delta").json()["id"]
-    client.post("/api/demand", headers=ALICE, json={
+    assert client.post("/api/demand", headers=ALICE, json={
         "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
-        "rows": [{"week": MON, "total_fte": 20}]})
+        "rows": [{"week": MON, "total_fte": 20}]}).status_code == 200
     base = upper(client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json(), "FTE Required (#)")[MON]
     r = client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"fte_delta": 10, "vol_delta": 0}})
     assert r.json()["overrides"]["fte_delta"] == 10
@@ -402,9 +405,9 @@ def test_fte_delta_whatif_is_kept_and_applied(client):
 def test_compute_whatif_is_validated(client):
     """R-6: a what-if sent to compute is cleaned like an applied one (no negative FTE)."""
     pid = new_plan(client, ALICE, name="neg whatif").json()["id"]
-    client.post("/api/demand", headers=ALICE, json={
+    assert client.post("/api/demand", headers=ALICE, json={
         "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
-        "rows": [{"week": MON, "total_fte": 20}]})
+        "rows": [{"week": MON, "total_fte": 20}]}).status_code == 200
     for wf in ({"vol_delta": -300}, {"vol_delta": "1e300"}):
         res = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "whatif": wf}).json()
         assert 0 <= upper(res, "FTE Required (#)")[MON] <= 20 * 6
@@ -416,9 +419,9 @@ def test_hiring_solver_defaults_to_planned_attrition(client):
     scope = {"scope_type": "hier", "business_area": "SolverBA", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}
     assert client.post("/api/forecast/settings", headers=ERIN, json={"scope": scope, "settings": {"planned_attrition_annual_pct": 26},
                                                                        "effective_date": "2020-01-06"}).status_code == 200
-    client.post("/api/demand", headers=ERIN, json={"scope": {k: v for k, v in scope.items() if k != "scope_type"},
+    assert client.post("/api/demand", headers=ERIN, json={"scope": {k: v for k, v in scope.items() if k != "scope_type"},
                                                    "rows": [{"week": (dt.date.fromisoformat(MON) + dt.timedelta(weeks=i)).isoformat(),
-                                                             "total_fte": 20} for i in range(8)]})
+                                                             "total_fte": 20} for i in range(8)]}).status_code == 200
     params = {"training_weeks": 0, "nesting_weeks": 0}
     hp = client.post("/api/planning/plan/hiring-plan", headers=ERIN, json={"plan_id": pid, "params": params}).json()
     assert hp["attrition_source"] == "plan" and hp["attrition_weekly_pct"] == pytest.approx(0.5)
@@ -577,7 +580,7 @@ def test_business_area_admin_edits_own_scope_tags(client):
 
 
 def _approve(client, pid, planner=ALICE):
-    client.post("/api/planning/plan/approval", headers=planner, json={"plan_id": pid, "action": "submit"})
+    assert client.post("/api/planning/plan/approval", headers=planner, json={"plan_id": pid, "action": "submit"}).status_code == 200
     r = client.post("/api/planning/plan/approval", headers=DAVE, json={"plan_id": pid, "action": "approve"})
     assert r.json()["status"] == "approved", r.text
 
@@ -585,20 +588,22 @@ def _approve(client, pid, planner=ALICE):
 def test_editing_an_approved_or_submitted_plan_returns_it_to_draft(client):
     """Decision R-4: any edit to an approved (or submitted) plan sends it back to Draft, attributed."""
     pid = new_plan(client, ALICE, name="approved edit").json()["id"]
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).status_code == 200
     _approve(client, pid)
     # Not edits: recalculating, notes, a personal what-if, saving the grid unchanged.
-    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid})
-    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "notes", "rows": [{"note": "hi"}]})
-    client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}})
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).status_code == 200
+    # Notes go through the append route (RE12-B-1: the replace route refused them with 422).
+    assert client.post("/api/planning/plan/table/append", headers=ALICE,
+                       json={"plan_id": pid, "name": "notes", "row": {"note": "hi"}}).status_code == 200
+    assert client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"vol_delta": 5}}).status_code == 200
     hc = client.get(f"/api/planning/plan/table?plan_id={pid}&name=hc", headers=ALICE).json()["rows"]
-    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc}).status_code == 200
     assert client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "approved"
     # A grid edit is an edit.
     for r in hc:
         if r["metric"] == "Planned/Tactical HC (#)":
             r[MON] = 33
-    client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc})
+    assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "hc", "rows": hc}).status_code == 200
     st = client.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()
     assert st["status"] == "draft" and st["available_actions"] == ["submit"]
     last = st["history"][-1]
@@ -648,9 +653,9 @@ def test_whatif_is_a_personal_view(client):
     snapshot, compare, export, roll-ups and the hiring solver use the plan of record."""
     pid = new_plan(client, ALICE, name="personal whatif").json()["id"]
     other = new_plan(client, ALICE, name="personal whatif peer", channel="Chat").json()["id"]
-    client.post("/api/demand", headers=ALICE, json={
+    assert client.post("/api/demand", headers=ALICE, json={
         "scope": {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
-        "rows": [{"week": MON, "total_fte": 20}]})
+        "rows": [{"week": MON, "total_fte": 20}]}).status_code == 200
     base = upper(client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid}).json(), "FTE Required (#)")[MON]
     r = client.post("/api/planning/plan/whatif", headers=ALICE, json={"plan_id": pid, "overrides": {"fte_delta": 10}})
     assert r.status_code == 200 and r.json()["personal"] is True

@@ -7,6 +7,8 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import hashlib
+import threading
+import time
 import os
 from types import SimpleNamespace
 
@@ -23,6 +25,7 @@ from app.worker import run_once
 from tests.fakes import FakeHTTP, FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, as_
+from tests.feed_helpers import run_now
 
 FEED_TOKEN = os.urandom(8).hex()
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
@@ -159,7 +162,7 @@ def test_push_blocked_by_data_quality_is_recorded(env):
     body = r.json()
     assert body["status"] == "blocked"
     details = " ".join(d for e in body["errors"] for d in e["details"])
-    assert "row 3: week 'not a week' is not a date" in details and "row 4: total_fte is -2" in details
+    assert "row 4: week 'not a week' is not a date" in details and "row 5: total_fte is -2" in details
     # Nothing saved, the rejection is on record and visible to Retail people only.
     assert env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Loans", "channel": "Voice"}).json()["rows"] == []
     st = {d["scope_key"]: d for d in env.c.get("/api/dq/status", headers=VIEWER).json()["datasets"]}
@@ -211,15 +214,14 @@ def test_pull_feed_run_now_with_encrypted_credentials(env):
     stored = su(env, "SELECT credentials_enc FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["credentials_enc"]
     assert stored.startswith("v1:") and FEED_TOKEN not in stored
     assert FEED_TOKEN not in str(su(env, "SELECT new_data FROM app.audit_log WHERE table_name = 'data_feeds'"))
-    run = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
-    assert run.status_code == 200, run.text
-    assert run.json()["status"] == "ok" and run.json()["rows_loaded"] == 4
+    run = run_now(env.c, TADMIN, f["id"])
+    assert run["status"] == "ok" and run["rows_loaded"] == 4
     assert env.web.requests[-1]["headers"]["Authorization"] == f"Bearer {FEED_TOKEN}"
     rows = env.c.get("/api/demand/rows", headers=VIEWER, params={"ba": "Retail", "sba": "Pulled", "channel": "Voice"}).json()["rows"]
     assert [x["total_fte"] for x in rows] == [20, 21, 22, 23]
     # Saving again without credentials keeps them; the redacted URL keeps the real one.
     again = env.c.post("/api/integrations/feeds", headers=TADMIN, json={**feed_body(f["url"]), "id": f["id"], "credentials": None})
-    assert again.status_code == 200 and env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).json()["status"] == "ok"
+    assert again.status_code == 200 and run_now(env.c, TADMIN, f["id"])["status"] == "ok"
     hist = env.c.get("/api/integrations/runs", headers=TADMIN, params={"feed_id": f["id"]}).json()["runs"]
     assert [h["trigger"] for h in hist] == ["manual", "manual"]
     assert env.c.post("/api/integrations/feeds/run", headers=RETAIL_ADMIN, json={"id": f["id"]}).status_code == 403
@@ -545,3 +547,152 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         assert len(d) == 1 and d[0]["id"] not in {r["id"] for r in held}, (held, d)
         first.rollback()
         second.rollback()
+
+
+def test_activity_hides_key_name_from_viewers(env):
+    """RA12-3 (decision): a viewer sees "API key" as the actor of a key's upload, not the key's
+    name; tenant admins see the name."""
+    r = make_key(env, ["fte_demand"], ["Retail"], name="Workday HR export (layoffs Q1)")
+    assert r.status_code == 200, r.text
+    ok = env.c.post("/api/feeds/push/fte_demand", headers={"X-API-Key": r.json()["secret"]},
+                    json={"scope": SCOPE, "rows": demand_rows()})
+    assert ok.status_code == 200, ok.text
+    seen = env.c.get("/api/planning/activity?limit=200", headers=VIEWER).json()["rows"]
+    mine = [x for x in seen if x["actor"] == "API key"]
+    assert mine and "layoffs" not in str(seen)
+    admin = env.c.get("/api/planning/activity?limit=200", headers=TADMIN).json()["rows"]
+    assert any("Workday HR export (layoffs Q1)" in str(x["actor"]) for x in admin)
+
+# ---------------------------------------------------------------------------- RA12-2: feeds run in the worker, fairly
+def test_run_now_queues_and_never_fetches_in_the_request(env, monkeypatch):
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/q.csv", name="Queued")).json()["feed"]
+
+    def boom(*_a, **_k):
+        raise AssertionError("fetched inside the API request")
+
+    monkeypatch.setattr(feeds, "http_request", boom)
+    r = env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]})
+    assert r.status_code == 200 and r.json()["status"] == "queued" and "run history" in r.json()["message"]
+    assert su(env, "SELECT run_requested_at IS NOT NULL AS asked FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["asked"]
+    assert env.c.post("/api/integrations/feeds/run", headers=RETAIL_ADMIN, json={"id": f["id"]}).status_code == 403
+    assert env.c.post("/api/integrations/feeds/run", headers=OTHER_TENANT, json={"id": f["id"]}).status_code == 404
+    # The worker picks it up as a manual run, although the feed is disabled.
+    claimed = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+    assert [x["trigger"] for x in claimed] == ["manual"] and claimed[0]["claim_token"]
+    asked = lambda: su(env, "SELECT run_requested_at IS NOT NULL AS a FROM app.data_feeds WHERE id = %s", (f["id"],))[0]["a"]  # noqa: E731
+    assert asked()                       # kept until the run finishes (review on #133)
+    assert all(x["feed_id"] != f["id"] for x in feeds.claim_feeds(env.pool, 10))   # not handed out twice
+    feeds.run_claimed(env.pool, env.settings, claimed[0])
+    assert not asked()
+
+
+def test_claim_gives_one_feed_per_tenant_and_waits_for_a_running_pull(env):
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    mine = [env.c.post("/api/integrations/feeds", headers=TADMIN,
+                       json=feed_body(env.web.base + f"/a{i}.csv", name=f"A{i}", enabled=True)).json()["feed"]["id"]
+            for i in range(3)]
+    theirs = env.c.post("/api/integrations/feeds", headers=OTHER_TENANT,
+                        json=feed_body(env.web.base + "/b.csv", name="B", enabled=True))
+    assert theirs.status_code == 200, theirs.text
+    su(env, "UPDATE app.data_feeds SET next_run_at = now() - interval '1 minute' WHERE id = ANY(%s)",
+       (mine + [theirs.json()["feed"]["id"]],))
+    first = feeds.claim_feeds(env.pool, 10)
+    assert sorted(x["tenant_key"] for x in first) == ["org-a", "org-b"]       # not three of org-a's first
+    a = next(x["feed_id"] for x in first if x["tenant_key"] == "org-a")
+    # org-a's pull is running (claimed, lease active): its other due feeds wait.
+    su(env, "UPDATE app.data_feeds SET last_status = 'running' WHERE id = %s", (a,))
+    assert feeds.claim_feeds(env.pool, 10) == []
+    su(env, "UPDATE app.data_feeds SET last_status = 'ok' WHERE id = %s", (a,))
+    nxt = feeds.claim_feeds(env.pool, 10)
+    assert [x["tenant_key"] for x in nxt] == ["org-a"] and nxt[0]["feed_id"] in mine and nxt[0]["feed_id"] != a
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, last_status = NULL WHERE id = ANY(%s)", (mine,))
+
+
+def test_worker_delivery_does_not_wait_for_a_slow_feed(env, monkeypatch):
+    from app.worker import FeedRunner
+
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/slow.csv", name="Slow")).json()["feed"]
+    release = threading.Event()
+
+    def slow(*_a, **_k):
+        release.wait(10)
+        raise feeds.FetchError("stop")
+
+    monkeypatch.setattr(feeds, "http_request", slow)
+    delivered = []
+    monkeypatch.setattr(notify, "deliver_pending", lambda *_a, **_k: delivered.append(1) or {"sent": 0})
+    runner = FeedRunner(env.pool, env.settings)
+    try:
+        assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+        t0 = time.monotonic()
+        res = run_once(env.pool, env.settings, alerts=False, runner=runner)
+        assert res["feeds"] == 1 and delivered == [1] and time.monotonic() - t0 < 5
+    finally:
+        release.set()
+        runner.wait()
+        runner.close()
+
+
+def test_stopping_worker_keeps_a_running_claim_and_its_run_now(env, monkeypatch):
+    """Review on #133: shutdown waits only briefly; a run still going keeps its claim (no second
+    run), and its "Run now" stays recorded until the run has finished."""
+    from app.worker import FeedRunner
+
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/hang.csv", name="Hangs")).json()["feed"]
+    release = threading.Event()
+
+    def hang(*_a, **_k):
+        release.wait(10)
+        raise feeds.FetchError("stop")
+
+    monkeypatch.setattr(feeds, "http_request", hang)
+    runner = FeedRunner(env.pool, env.settings)
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    assert runner.start_due() == 1
+    time.sleep(0.3)
+    t0 = time.monotonic()
+    runner.close(wait_seconds=0.5)
+    assert time.monotonic() - t0 < 2
+    row = lambda: su(env, "SELECT run_requested_at IS NOT NULL AS asked, last_status FROM app.data_feeds WHERE id = %s",  # noqa: E731
+                     (f["id"],))[0]
+    assert row() == {"asked": True, "last_status": "running"}
+    assert all(x["feed_id"] != f["id"] for x in feeds.claim_feeds(env.pool, 10))     # no second run meanwhile
+    release.set()
+    for _ in range(50):
+        if not row()["asked"]:
+            break
+        time.sleep(0.1)
+    assert row() == {"asked": False, "last_status": "failed"}
+
+
+def test_only_the_claims_own_token_releases_it(env):
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Token")).json()["feed"]
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+    feeds.release_claim(env.pool, {**claim, "claim_token": "00000000-0000-0000-0000-000000000000"})   # a stale worker
+    state = lambda: su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked FROM app.data_feeds WHERE id = %s",  # noqa: E731
+                       (f["id"],))[0]
+    assert state() == {"last_status": "running", "asked": True}
+    feeds.release_claim(env.pool, claim)
+    assert state() == {"last_status": None, "asked": True}       # due again, still asked for
+
+
+def test_a_run_that_fails_before_it_starts_hands_its_claim_back(env, monkeypatch):
+    """Review on #133: a run that raised before closing its run record was finished, so the feed
+    stayed 'running' for the whole lease and its Run now was lost. It is released instead."""
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Fails")).json()["feed"]
+    assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
+    (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
+
+    def boom(*a, **kw):
+        raise RuntimeError("database went away")
+
+    monkeypatch.setattr(feeds, "run_feed", boom)
+    assert feeds.run_claimed(env.pool, env.settings, claim) is None
+    state = su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked, claim_token FROM app.data_feeds "
+                    "WHERE id = %s", (f["id"],))[0]
+    assert state == {"last_status": None, "asked": True, "claim_token": None}

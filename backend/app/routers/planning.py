@@ -22,12 +22,13 @@ import random
 import re
 import statistics
 import uuid
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from .. import dq, notify
+from .. import feeds as feeds_mod
 from ..access import access, mask_row, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
@@ -38,7 +39,8 @@ from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
-from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
+from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
+from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
@@ -444,14 +446,20 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     return {"status": "saved", "id": pid}
 
 
+# Activity actors that are not people (RA12-3): shown by kind, without the key or feed name,
+# to everyone but tenant admins.
+MACHINE_ACTORS = {feeds_mod.KEY_ISSUER: "API key", feeds_mod.FEED_ISSUER: "Data feed"}
+
+
 @router.post("/api/planning/plan/delete")
 def delete_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
+    plan = get_plan(db, pid)
     ok = db.one("SELECT app.soft_delete_plan(%s) AS ok", (pid,))["ok"]
     if not ok:
         raise HTTPException(404, "Plan not found")
-    db.activity("deleted plan", "plan", None, {"plan_id": pid})
+    # Scoped to the plan's business area (RA12-3: every viewer saw another area's deletions).
+    db.activity("deleted plan", "plan", None, {"plan_id": pid, "scope": plan.get("business_area") or "admin"})
     return {"status": "deleted", "id": pid}
 
 
@@ -647,16 +655,24 @@ def activity(limit: int = Query(10, ge=1, le=200), plan_id: int | None = None, d
     if plan_id is not None:
         get_plan(db, plan_id)
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name, u.idp_issuer,"
             " u.id::text AS actor_key FROM app.activity a JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id=%s"
             " ORDER BY a.at DESC LIMIT %s", (plan_id, limit))
     else:
         rows = db.all(
-            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name,"
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.at, u.display_name, u.idp_name, u.idp_issuer,"
             " u.id::text AS actor_key, p.plan_name FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
             " LEFT JOIN app.plans p ON p.id = a.plan_id ORDER BY a.at DESC LIMIT %s", (limit,))
     out = []
+    admin = db.principal.is_admin          # tenant-wide admin
     for r in rows:
+        issuer = r.pop("idp_issuer", None)
+        if issuer in MACHINE_ACTORS and not admin:
+            # API key and feed names are for tenant admins (RA12-3, decision): others see the kind.
+            r.pop("display_name"), r.pop("idp_name")
+            out.append(clean({**r, "actor": MACHINE_ACTORS[issuer], "actor_renamed": False, "actor_idp_name": "",
+                              "actor_key": "", "created_at": r["at"], "ts": r["at"]}))
+            continue
         # Current name (never an e-mail), with a "renamed" marker when it differs from the IdP's (RA-9).
         who = person(r.pop("display_name"), r.pop("idp_name"))
         out.append(clean({**r, "actor": who["name"], "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"],
@@ -861,6 +877,10 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     plan = get_plan(db, pid)
     if plan["status"] == "history":
         raise HTTPException(409, "Plan is locked (history).")
+    # Write rights before the stale-copy check (RC12-2): a reader of another area's plan was told
+    # "changed by someone else" because RLS hides the row the version check locks.
+    if not _can_write_plan(db, pid):
+        raise HTTPException(403, "You can read this plan but not change it.")
     name = str(payload.get("name") or "")[:90]
     base = name.split("_")[0]
     grain = str(payload.get("grain") or "week").lower()
@@ -917,7 +937,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         if name == "emp":
             keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
                                        (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
-            mapping = role_rules.clean_mapping(make_settings_resolver(db, keys)(dt.date.today()).get("role_mapping"))
+            mapping = role_rules.mapping_at(make_settings_resolver(db, keys), to_date(plan.get("start_week")), dt.date.today())
             out["warnings"] = roster_warnings(rows, mapping)
         return out
     elif base in GRID_KEYS or base == "upper":
@@ -935,6 +955,7 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
     or support (not production supply)."""
     unknown: dict[str, int] = {}
     classed: dict[tuple[str, str], int] = {}
+    agents: dict[str, int] = {}
     for r in rows:
         if not isinstance(r, dict):
             continue
@@ -947,6 +968,8 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
         c = role_rules.role_class(role, mapping)
         if c in (role_rules.TEAM_LEADER, role_rules.SUPPORT):
             classed[(role[:40], c)] = classed.get((role[:40], c), 0) + 1
+        elif c == role_rules.AGENT and role:
+            agents[role[:40]] = agents.get(role[:40], 0) + 1
     out = []
     if unknown:
         vals = ", ".join(f'"{k}" ({n})' for k, n in sorted(unknown.items())[:5])
@@ -954,6 +977,12 @@ def roster_warnings(rows: list[dict], mapping: dict[str, str] | None = None) -> 
     if classed:
         vals = ", ".join(f'"{k}" ({role_rules.ROLE_CLASS_LABELS[c]}, {n})' for (k, c), n in sorted(classed.items())[:8])
         out.append(f"Not counted as production supply: {vals}. Settings › Role mapping changes how a role is read.")
+    if len(agents) > 1:
+        # Both directions of the reading (RB12-4: "Workforce Planner" or "Team Leaders" became
+        # production supply and nothing said so).
+        top = sorted(agents.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+        vals = ", ".join(f'"{k}" ({n})' for k, n in top)
+        out.append(f"Counted as agents (production supply): {vals}. Settings › Role mapping changes how a role is read.")
     return out
 
 
@@ -1031,9 +1060,9 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
-# Bumped when the engine's results change for the same inputs, so every stored snapshot is
-# recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r12-notes"
+# Changes whenever the code the calculation runs changes, so every stored snapshot is
+# recalculated on its next read (RC9-11; automatic since RB12-9, see app/calc/version.py).
+ENGINE_VERSION = engine_version.ENGINE_VERSION
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make
@@ -1766,9 +1795,9 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     today = engine.TODAY()
     today_w = monday(today)
     s_now = {**engine.DEFAULT_SETTINGS, **(inputs.settings_for(today_w) or {})}
-    # Training/nesting weeks: the planner's figures, else Settings (nesting), else 4 / 2.
-    tw_default = 4
-    nw_default = to_float(s_now.get("nesting_weeks")) or 2
+    # Training/nesting weeks: the planner's figures, else 4 and Settings nesting (0 included,
+    # RB12-8: a saved 0 used to become 2).
+    tw_default, nw_default = class_phase_defaults(s_now)
     tw = int(min(max(to_float(p.get("training_weeks"), tw_default) or 0, 0), 52))
     nw = int(min(max(to_float(p.get("nesting_weeks"), nw_default) or 0, 0), 52))
     buffer = 0.0 if no_buffer else (to_float(p.get("buffer_pct"), 0) or 0) / 100.0
@@ -1800,9 +1829,37 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         attr_by_week = {w: min(max(planned.get(w, 0.0), 0.0), 100.0) / 100.0 for w in weeks}
         attr_source = "plan"
 
+    tp_cache: dict[dt.date, tuple[float, float]] = {}
+
+    def _tp(start: dt.date) -> tuple[float, float]:
+        if start not in tp_cache:
+            tp_cache[start] = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})},
+                                                      nw > 0)
+        return tp_cache[start]
+
     def throughput(start: dt.date) -> float:
-        tp_train, tp_nest = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, nw > 0)
+        tp_train, tp_nest = _tp(start)
         return tp_train * tp_nest
+
+    # Survival of graduates between two dates, in one cumulative pass (RC12-5: keep/paid used
+    # to rescan every plan week on every call, cubic in the plan length). A 100 % week is kept
+    # apart, so a class reaching production after it is not wiped out (RB12-10), as in the engine.
+    cum: list[tuple[float, int]] = []
+    parts = (1.0, 0)
+    for wj in wk_dates:
+        if attr_source != "tenure":
+            parts = engine.survival_step(parts, 1 - attr_by_week[wj.isoformat()])
+        cum.append(parts)
+
+    def survives(start: dt.date, prod: dt.date, week: dt.date) -> float:
+        """Share of a class's graduates (production ``prod``) still there in ``week``."""
+        if attr_source == "tenure":
+            curve = model.survival(start)
+            return engine.survival_between(curve.parts.get(prod, (1.0, 0)), curve.parts.get(week, (1.0, 0)))
+        i, j = bisect.bisect_right(wk_dates, week) - 1, bisect.bisect_right(wk_dates, prod) - 1
+        if i <= j or i < 0:
+            return 1.0
+        return engine.survival_between(cum[j] if j >= 0 else None, cum[i])
 
     limits = HiringLimits.of(s_now)
 
@@ -1816,7 +1873,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         prod_s = ne_s + dt.timedelta(weeks=nw)
         if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
             return 0.0
-        tp_train = engine.class_throughput({**engine.DEFAULT_SETTINGS, **(inputs.settings_for(start) or {})}, True)[0]
+        tp_train = _tp(start)[0]     # the training pass rate does not depend on nesting
         tot = 0.0
         for i in range(7):
             d = week + dt.timedelta(days=i)
@@ -1837,18 +1894,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
                 tot += 1.0 - engine._sda_loss(ctx, d, prod_s)
         return tot / 7.0
 
-    if attr_source == "tenure":
-        def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
-            curve = model.survival(start)
-            return (throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * share(start, week)
-                    + nest(start, week))
-    else:
-        def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
-            k = throughput(start)
-            for wj in wk_dates:
-                if prod < wj <= week:
-                    k *= 1 - attr_by_week[wj.isoformat()]
-            return k * share(start, week) + nest(start, week)
+    def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
+        return throughput(start) * survives(start, prod, week) * share(start, week) + nest(start, week)
 
     def in_production(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
@@ -1856,19 +1903,10 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
         return sum(1 for i in range(7) if week + dt.timedelta(days=i) >= prod_s) / 7.0
 
-    if attr_source == "tenure":
-        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
-            curve = model.survival(start)
-            return throughput(start) * curve.get(week, 1.0) / max(curve.get(prod, 1.0), 1e-12) * in_production(start, week)
-    else:
-        def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
-            """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
-            (nesting weeks are paid as trainee weeks) and no SDA share."""
-            k = throughput(start)
-            for wj in wk_dates:
-                if prod < wj <= week:
-                    k *= 1 - attr_by_week[wj.isoformat()]
-            return k * in_production(start, week)
+    def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
+        """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
+        (nesting weeks are paid as trainee weeks) and no SDA share."""
+        return throughput(start) * survives(start, prod, week) * in_production(start, week)
 
     # Weeks after the production week before a graduate counts in full (mid-week start,
     # SDA ramp-up): the solver starts classes that much earlier when it can.
@@ -1899,14 +1937,14 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         out_c: dict[str, float] = {}
         if attr_source == "tenure":
             curve = model.survival(start)
-            base = max(curve.get(prod, 1.0), 1e-12)
+            base = curve.parts.get(prod, (1.0, 0))
         f, ramped = 1.0, False
         first = prod - dt.timedelta(weeks=nw + 1)   # nesting weeks count too (RB7-3)
         for wj in wk_dates:
             if wj < first:
                 continue
             if attr_source == "tenure":
-                surv = curve.get(wj, 1.0) / base
+                surv = engine.survival_between(base, curve.parts.get(wj, (1.0, 0)))
             else:
                 if prod < wj:
                     f *= 1 - attr_by_week[wj.isoformat()]
@@ -1996,12 +2034,23 @@ def _next_class_ref(classes: list[dict], pid: int) -> str:
     return f"NH-{pid}-{n:03d}"
 
 
+def _plan_class_defaults(db: Db, plan: dict) -> tuple[int, int]:
+    """Training and nesting weeks for a plan's new classes when none are given: 4, and the
+    plan's Settings nesting weeks (0 included, RB12-8). Shared by the hiring solver's Apply
+    and the optimiser."""
+    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(monday(engine.TODAY())) or {})}
+    return class_phase_defaults(s_now)
+
+
 @router.post("/api/planning/plan/hiring-plan/apply")
 def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
-    get_plan(db, pid)
-    tw = int(min(max(to_float(payload.get("training_weeks"), 4) or 0, 0), 52))
-    nw = int(min(max(to_float(payload.get("nesting_weeks"), 2) or 0, 0), 52))
+    plan = get_plan(db, pid)
+    tw_d, nw_d = _plan_class_defaults(db, plan)
+    tw = int(min(max(to_float(payload.get("training_weeks"), tw_d) or 0, 0), 52))
+    nw = int(min(max(to_float(payload.get("nesting_weeks"), nw_d) or 0, 0), 52))
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     n_before = len(classes)
@@ -2162,8 +2211,8 @@ def _actions(state: dict, db: Db, plan: dict) -> list[str]:
         acts = [a for a in acts if a not in ("approve", "reject")]
     elif "withdraw" in acts and not is_admin_for_ba:
         acts = [a for a in acts if a != "withdraw"]  # only the submitter (or an admin) can withdraw
-    if not _can_write_plan(db, int(plan["id"])):
-        acts = []
+    if not _can_write_plan(db, int(plan["id"])) or plan.get("status") == "history":
+        acts = []        # a History plan is frozen: nothing to submit or approve (RC12-11)
     return acts
 
 
@@ -2347,9 +2396,33 @@ def _weight_levels(rows: list[dict]) -> None:
         for r, (a, b) in zip(rs, spans):
             w = ((b - a).days + 1) / union if union else 1.0
             r["level_weight"] = round(w, 6)
+            r["own"] = {f: r[f] for f in _LEVEL_FIELDS if isinstance(r.get(f), (int, float))}
             for f in _LEVEL_FIELDS:
                 if isinstance(r.get(f), (int, float)):
                     r[f] = r[f] * w
+
+
+def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
+    """Copies of portfolio rows whose FTE levels are weighted over the days covered by the plans
+    of THEIR group (decision for RB12-11): a level for one plan is its own period value
+    (``key`` = plan id), and a group of plans (a breakdown, a roll-up child) is Σ level × days
+    covered ÷ the days covered by that group's plans, so a child reads as it does when opened.
+    Totals over every row keep portfolio's weighting (over all listed plans). Rows that were not
+    weighted (week grain, unknown coverage) are returned unchanged."""
+    by: dict[tuple, list[dict]] = defaultdict(list)
+    for r in rows:
+        by[(key(r), r["date"])].append(r)
+    out = []
+    for rs in by.values():
+        if not all("own" in r for r in rs):
+            out += [dict(r) for r in rs]
+            continue
+        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
+        union = _union_days(spans)
+        for r, (a, b) in zip(rs, spans):
+            w = ((b - a).days + 1) / union if union else 1.0
+            out.append({**r, **{f: v * w for f, v in r["own"].items()}, "level_weight": round(w, 6)})
+    return out
 
 
 def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
@@ -2459,6 +2532,11 @@ FLOW_METRICS = frozenset({
     "Total Demand Hours (#)", "In-Office Shrink Hours (#)", "OOO Shrink Hours (#)", "Actual Attrition HC (#)",
     "Planned Attrition HC (#)", "Actual New Hire HC (#)", "Planned New Hire HC (#)", "Training Start (#)",
     "Training End (#)", "Nesting Start (#)", "Nesting End (#)", "Projected Handling Capacity (#)",
+    # Counts and hours the engine sums over a month (RB12-5: they were averaged as levels in
+    # roll-ups). tests/test_round12_aggregation.py checks this list against the engine itself.
+    "Billable Hours", "Billable Txns", "Billable Transactions", "Channel Shift In (#)", "Connected Contacts (#)",
+    "Deflected Billable Hours (#)", "Deflected Volume (#)", "Gross Billable Hours", "Gross Forecast Volume",
+    "Net Billable Hours", "Net Forecast Volume", "Projected Items Worked (#)",
 })
 
 

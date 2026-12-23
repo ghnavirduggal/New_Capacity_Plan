@@ -130,8 +130,9 @@ def test_close_the_gap_is_analysis_only(client, cost_plan):  # noqa: F811
     opt = {o["key"]: o for o in out["options"]}
     # Agency: 10 FTE x 40 h x 25 INR x 10 weeks = 100,000 INR = 1,000 GBP.
     assert opt["agency"]["cost"] == pytest.approx(100000) and opt["agency"]["cost_reporting"] == pytest.approx(1000)
-    # Hiring needs 6 weeks (4 training + 2 nesting): the first weeks cannot be covered in time.
-    assert opt["hiring"]["weeks_not_covered_count"] >= 5
+    # Hiring needs 4 weeks (4 training + Settings nesting 0, RB12-8): the first weeks cannot be
+    # covered in time.
+    assert opt["hiring"]["weeks_not_covered_count"] >= 3
     # Not an edit: the plan stays submitted.
     st = client.get("/api/planning/plan/approval", headers=PLANNER, params={"plan_id": cost_plan}).json()
     assert st["status"] == "submitted"
@@ -313,3 +314,20 @@ def test_flow_in_range_is_grain_invariant():
     totals = {g: sum(flow_in_range(vals, lo, hi, g).values()) for g in "DWMQY"}
     assert set(totals.values()) == {140.0}
     assert flow_in_range(vals, lo, hi, "Q") == {"2026-Q4": 20.0, "2027-Q1": 120.0}
+
+
+def test_cost_save_on_an_existing_date_needs_replace(client):  # noqa: F811
+    """RD12-5: the page opened on the latest version's date, so a routine save replaced that
+    past version and re-priced every plan from it. Replacing now needs replace: true."""
+    scope = {"scope_type": "site", "site": "Replace City"}
+    first = {"scope": scope, "effective_date": "2030-01-07", "settings": {"annual_cost_per_fte": 30000}}
+    assert client.post("/api/cost/settings", headers=TENANT_ADMIN, json=first).status_code == 200
+    again = {**first, "settings": {"annual_cost_per_fte": 40000}}
+    r = client.post("/api/cost/settings", headers=TENANT_ADMIN, json=again)
+    assert r.status_code == 409 and "replace" in r.text
+    newer = {**again, "effective_date": "2030-02-04"}
+    r = client.post("/api/cost/settings", headers=TENANT_ADMIN, json=newer)
+    assert r.status_code == 200 and [v["effective_date"] for v in r.json()["versions"]] == ["2030-01-07", "2030-02-04"]
+    r = client.post("/api/cost/settings", headers=TENANT_ADMIN, json={**again, "replace": True})
+    assert r.status_code == 200
+    assert r.json()["versions"][0]["settings"]["annual_cost_per_fte"] == 40000

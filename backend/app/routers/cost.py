@@ -120,7 +120,13 @@ def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope
         raise HTTPException(422, "effective_date must be a date (YYYY-MM-DD)")
     existing = db.one("SELECT scope_key FROM app.cost_settings WHERE lower(scope_key) = lower(%s)", (key,))
     key = existing["scope_key"] if existing else key   # one row per scope, whatever the letter case
-    versions = [v for v in _versions(db, key) if str(v.get("effective_date")) != eff.isoformat()]
+    stored = _versions(db, key)
+    if any(str(v.get("effective_date")) == eff.isoformat() for v in stored) and payload.get("replace") is not True:
+        # Replacing a version re-prices every plan from its date: only when asked for (RD12-5:
+        # the page opened on the latest version's date and a routine save overwrote it).
+        raise HTTPException(409, f"A cost version effective {eff.isoformat()} already exists. Send replace: true to "
+                                 "replace it, or save with this week's date to add a new version.")
+    versions = [v for v in stored if str(v.get("effective_date")) != eff.isoformat()]
     versions.append({"effective_date": eff.isoformat(), "settings": settings})
     versions.sort(key=lambda v: str(v.get("effective_date")))
     db.run("INSERT INTO app.cost_settings (scope_key, versions) VALUES (%s, %s)"

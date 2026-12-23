@@ -48,6 +48,11 @@ def plans(client):  # noqa: F811
     ok = client.post("/api/cost/settings", headers=ADMIN, json={
         "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": COSTS})
     assert ok.status_code == 200, ok.text
+    # Nesting weeks for new classes come from Settings (RB12-8: 0 is honoured); 2 here, so
+    # classes the optimiser places start producing after this plan's 12 weeks.
+    nest = client.post("/api/forecast/settings", headers=ADMIN, json={
+        "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": {"nesting_weeks": 2}})
+    assert nest.status_code == 200, nest.text
     # Two plans in one sub business area and channel: one demand upload serves both.
     d = client.post("/api/demand", headers=PLANNER, json={
         "scope": {"business_area": "OptBA", "sub_business_area": "Claims", "channel": "Back Office", "site": "Leeds"},
@@ -166,7 +171,7 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     a = plans["a"]
     st = client.get("/api/planning/plan/approval", headers=PLANNER, params={"plan_id": a}).json()
     if st["status"] != "submitted":
-        client.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": a, "action": "submit"})
+        assert client.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": a, "action": "submit"}).status_code == 200
     run_id, ver = _versions(client)
     week = (MON + dt.timedelta(weeks=2)).isoformat()
     body = {"business_area": "OptBA", "apply_overtime": True, "run_id": run_id,
@@ -192,7 +197,8 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     classes = client.get("/api/planning/plan/new-hire/classes", headers=PLANNER, params={"plan_id": a}).json()["rows"]
     added = [c for c in classes if c.get("source_system_id") == "ba-optimiser"]
     assert added and added[0]["status"] == "tentative" and added[0]["grads_needed"] == 7
-    # R4-6: training / nesting weeks come from the plan's settings (4 + 2 here), not the request.
+    # R4-6 / RB12-8: training / nesting weeks come from the plan's settings (4 + Settings nesting
+    # 2 here), not the request.
     assert added[0]["training_weeks"] == 4 and added[0]["nesting_weeks"] == 2
     assert overtime(client, a, week) == pytest.approx(12.5)
     # R4-5: the same run cannot be applied twice (the first Apply changed the plan) -> 409,
@@ -214,8 +220,8 @@ def test_apply_writes_tentative_classes_and_overtime(client, plans):  # noqa: F8
     assert r.status_code == 422 and "Nothing to apply" in r.json()["detail"]
     # Tidy up for the other tests: remove the optimiser's classes and the overtime.
     rest = [c for c in classes2 if c.get("source_system_id") != "ba-optimiser"]
-    client.post("/api/planning/plan/table", headers=PLANNER,
-                json={"plan_id": a, "name": "nh_classes", "rows": rest, "allow_empty": True})
+    assert client.post("/api/planning/plan/table", headers=PLANNER,
+                json={"plan_id": a, "name": "nh_classes", "rows": rest, "allow_empty": True}).status_code == 200
     r = client.post("/api/planning/plan/table", headers=PLANNER, json={
         "plan_id": a, "name": "fw", "cells": [{"metric": "Overtime Hours (#)", "period": week, "value": None}]})
     assert r.status_code == 200, r.text

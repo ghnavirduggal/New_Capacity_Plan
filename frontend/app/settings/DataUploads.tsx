@@ -44,6 +44,12 @@ function mondayIso(offsetWeeks = 0) {
   return localMondayIso(new Date(), offsetWeeks);
 }
 
+// Where stored rows without a business area are put right (RC12-9).
+const MISSING_BA_FIX: Record<string, string> = {
+  shrinkage_weekly: "Fix them on the Shrinkage page (Weekly tab: fill in the Business Area cell, then Save).",
+  attrition_weekly: "Fix them on the Shrinkage page, Attrition tab: upload the file again with every row's business area.",
+};
+
 export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeMode: ScopeMode; scope: Scope; scopePayload: Record<string, unknown> }) {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
@@ -81,7 +87,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   const orgWide = !meta.needsHier && !(item === "holidays" && scopeMode === "hier");
   const canWrite = orgWide ? isTenantAdmin : canPlanIn(scope.businessArea);
   // Rows saved before every row had to name its business area (tenant admins): fix or replace them.
-  const [missingBa, setMissingBa] = useState<Array<{ kind: string; label: string; count: number; rows: string[] }>>([]);
+  const [missingBa, setMissingBa] = useState<Array<{ kind: string; label: string; scope_key?: string; count: number; rows: string[] }>>([]);
   const loadMissingBa = useCallback(async () => {
     if (!isTenantAdmin) return;
     try { setMissingBa((await apiGet<{ datasets: typeof missingBa }>("/api/dq/missing-business-area")).datasets ?? []); }
@@ -266,17 +272,23 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     }
   };
   return (
-    <div className="uploads">
+    <>
       {missingBa.length ? (
-        <div className="uploads-warn" role="alert">
-          Saved rows that name no business area (every row needs one; upload a corrected file to replace them):
+        // Above the grid, not one of its cells (RC12-9: it squeezed the upload panel), and saying
+        // where each item is fixed.
+        <div className="uploads-warn uploads-warn--block" role="alert">
+          Saved rows that name no business area (every row needs one):
           <ul>
             {missingBa.map((d) => (
-              <li key={d.kind}>{d.label}: {d.count} row(s) — {d.rows.slice(0, 10).join(", ")}{d.count > 10 ? " …" : ""}</li>
+              <li key={`${d.kind}|${d.scope_key ?? ""}`}>
+                {d.label}: {d.count} row(s) — {d.rows.slice(0, 10).join(", ")}{d.count > 10 ? " …" : ""}.{" "}
+                {MISSING_BA_FIX[d.kind] ?? "Upload a corrected file here to replace them."}
+              </li>
             ))}
           </ul>
         </div>
       ) : null}
+    <div className="uploads">
       <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
         {ITEMS.map((i) => (
           <button key={i.key} type="button" role="radio" aria-checked={item === i.key} className={`uploads-item${item === i.key ? " active" : ""}`}
@@ -449,5 +461,6 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         </p>
       </div>
     </div>
+    </>
   );
 }

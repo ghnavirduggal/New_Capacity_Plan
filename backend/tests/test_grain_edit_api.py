@@ -67,8 +67,8 @@ def test_week_rows_still_work_for_api_clients(env):
     assert r.status_code == 200, r.text
     assert _overrides(env, pid, "seat") == {"Seats Available (#)": {"2027-03-08": 40.0}}
     # Blanking clears the override.
-    c.post("/api/planning/plan/table", headers=ALICE, json={
-        "plan_id": pid, "name": "seat", "rows": [{"metric": "Seats Available (#)", "2027-03-08": ""}]})
+    assert c.post("/api/planning/plan/table", headers=ALICE, json={
+        "plan_id": pid, "name": "seat", "rows": [{"metric": "Seats Available (#)", "2027-03-08": ""}]}).status_code == 200
     assert _overrides(env, pid, "seat") == {}
 
 
@@ -127,7 +127,7 @@ def test_saving_cells_never_stores_the_personal_what_if(env):
     pid = make_plan(c, name="rc5 whatif", start="2027-03-01", weeks=4)
     assert c.post("/api/planning/plan/whatif", headers=ALICE, json={
         "plan_id": pid, "action": "apply", "overrides": {"shrink_delta": 10, "attr_delta": 5}}).status_code == 200
-    c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    assert c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     r = _cells(c, pid, "shr", "week", ("Planned Shrinkage %", "2027-03-08", 33))
     assert r.status_code == 200, r.text
     assert _overrides(env, pid, "shr") == {"Planned Shrinkage %": {"2027-03-08": 33.0}}
