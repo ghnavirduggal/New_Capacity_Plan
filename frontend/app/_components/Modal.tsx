@@ -56,6 +56,11 @@ export default function Modal({ onClose, children, className = "ws-modal", role 
     // Initial focus: an element that asked for it (autoFocus), else the first field, else
     // the first footer/body button, else the dialog itself.
     const pick = (): HTMLElement | null => {
+      // An element marked data-autofocus wins first, so the choice does not depend on effect
+      // timing: under React StrictMode (dev) the effect runs twice and the first cleanup moved
+      // focus back to the opener, so "Delete this plan?" opened on Delete there (RC11-9).
+      const marked = box.querySelector<HTMLElement>("[data-autofocus]:not([disabled])");
+      if (marked) return marked;
       if (box.contains(document.activeElement) && document.activeElement !== box) return document.activeElement as HTMLElement;
       const field = box.querySelector<HTMLElement>(FIRST_FIELD);
       if (field) return field;

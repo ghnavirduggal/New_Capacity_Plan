@@ -300,3 +300,25 @@ def test_regexes_are_linear():
                 slow.append(f"{name} on {s[:6]!r}... ({len(s)} chars)")
                 break
     assert not slow, "backtracking pattern(s): " + "; ".join(slow)
+
+
+def test_upload_routes_localise_raw_rows_before_deriving_from_them():
+    """RB11-10: routes that built rows from a raw file (leavers, raw shrinkage, the shift
+    schedule's long form) or saved dates with no gate read dates value by value. Every route
+    function that derives rows from an upload calls _localized(...) or dq.start(...) first."""
+    import ast
+    src = (Path(__file__).resolve().parents[1] / "app" / "routers" / "data.py").read_text()
+    tree = ast.parse(src)
+    derive = ("_from_raw", "roster_wide_to_long")      # (roster_long_count is only the size cap)
+    bad = []
+    for fn in [n for n in tree.body if isinstance(n, ast.FunctionDef)]:
+        if not any(isinstance(d, ast.Call) and getattr(d.func, "attr", "") in ("post",) for d in fn.decorator_list):
+            continue
+        calls = [(c.lineno, getattr(c.func, "attr", getattr(c.func, "id", ""))) for c in ast.walk(fn) if isinstance(c, ast.Call)]
+        first_derive = min((ln for ln, name in calls if any(name.endswith(d) for d in derive)), default=None)
+        if first_derive is None:
+            continue
+        prepared = [ln for ln, name in calls if name in ("_localized", "start") and ln <= first_derive]
+        if not prepared:
+            bad.append(fn.name)
+    assert not bad, bad

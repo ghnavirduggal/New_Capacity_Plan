@@ -58,8 +58,13 @@ export default function NotificationPrefs() {
   };
   const test = async () => {
     try {
-      const r = await apiPost<{ queued: number }>("/api/notifications/test", {});
-      notify(r.queued ? "success" : "warning", r.queued ? "Test message queued; it arrives within a minute." : "Save your settings first.");
+      const r = await apiPost<{ queued: number; skipped?: Array<{ channel: string; reason: string }> }>("/api/notifications/test", {});
+      // Each channel that cannot deliver is named (RC11-12), not promised.
+      const label = (c: string) => (c === "teams" ? "Teams" : c === "email" ? "E-mail" : c);
+      const why = (r.skipped ?? []).map((x) => `${label(x.channel)}: ${x.reason}`).join("; ");
+      notify(r.queued ? (why ? "warning" : "success") : "warning",
+        r.queued ? `Test message queued; it arrives within a minute.${why ? ` Not sent: ${why}` : ""}`
+          : why || "Save your settings first.");
       await load();
     } catch (e: any) {
       notify("error", e?.message || "Could not queue a test message.");

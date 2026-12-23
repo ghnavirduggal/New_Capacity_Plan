@@ -78,6 +78,11 @@ refuses to start while the first is running. `BACKEND_URL` is read on each reque
 build serves both. Submit on http://localhost:3000, approve on http://localhost:3001. The test suite exercises the
 same flow with separate identities (`tests/test_api_db.py::test_approval_requires_admin_and_separation_of_duties`).
 
+**Seeing the app as a viewer or recruiter locally.** Add `DEV_ROLES` to the same command
+(development only, with `AUTH_DISABLED=true`; refused anywhere else), e.g.
+`DEV_ROLES=capacity.viewer@Retail` or `DEV_ROLES=capacity.recruiter@Retail,capacity.viewer@Cards`.
+The dev identity then has exactly those roles, so plans outside them are read-only and New plan is off.
+
 **Upgrading.** After pulling a new version, re-run the database step (without `--app-password`, so the
 `capacity_app` password is left as it is) before starting the API: `init_db` applies any new migrations
 and skips the ones already applied, so it is safe to run on every upgrade.
@@ -212,6 +217,8 @@ Data-quality thresholds are ordinary Settings (Settings › Data-quality checks)
 | `RATE_LIMIT_PER_MINUTE` | API | 600 | requests per client address per minute that are not signed in (no or invalid token, a token with no role in this application, a failed API key; with sign-in disabled, all requests). Signed-in users meet their own limit first, before the body is read, so everyone behind one load balancer or NAT address is not limited together. Rate limit at the gateway too |
 | `RATE_LIMIT_SIGNED_IN_PER_ADDRESS_PER_MINUTE` | API | 10 × `RATE_LIMIT_PER_MINUTE` | ceiling on signed-in requests per organisation and client address, counted only after each user's own limit admitted them (one user flooding cannot use it up). 0 = off |
 | `RATE_LIMIT_PER_USER_PER_MINUTE` | API | 600 | requests per signed-in user / API key per minute, whatever address they use |
+| `NOTIFICATION_TESTS_PER_MINUTE` | API | 1 | "Send a test message" per user per minute (429 beyond); 0 = off |
+| `INFLIGHT_PER_USER`, `INFLIGHT_PER_TENANT` | API | 8, 24 | requests one signed-in user, and one tenant, may have in progress at once (429 beyond, checked before the request takes a thread or connection); 0 = off |
 | `TRUSTED_PROXY_HOPS` | web | 1 | reverse proxies in front of the web server that append to `X-Forwarded-For` (see "Client address") |
 | `FORWARDED_ALLOW_IPS` | API (uvicorn) | 127.0.0.1 | address(es) of the web tier, the only source whose `X-Forwarded-For` is trusted |
 

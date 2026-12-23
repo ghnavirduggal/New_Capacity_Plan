@@ -1,6 +1,6 @@
 "use client";
 
-import { pickKpiColumns } from "../lib/home-kpi";
+import { kpiStatus, pickKpiColumns } from "../lib/home-kpi";
 import Link from "next/link";
 import React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -134,35 +134,6 @@ type UserInfo = {
   key?: string;
   brid?: string;
 };
-
-
-function computeStatus(name: string, delta: number | null): string {
-  if (delta === null) return "Watch";
-  switch (name) {
-    case "Staffing Gap":
-      return delta < 0 ? "Risk" : "Met";
-    case "Hiring":
-      return delta < 0 ? "Risk" : "Watch";
-    case "Shrinkage":
-      // Increases in shrinkage are bad
-      return delta > 0 ? "Risk" : "Met";
-    case "Attrition":
-      // Increases in attrition are bad
-      return delta > 0 ? "Risk" : "Met";
-    case "Service Level":
-      // Decreases in service level are bad
-      return delta < 0 ? "Risk" : "Met";
-    case "Handling Capacity":
-      return delta < 0 ? "Risk" : "Met";
-    case "Hiring Need":
-      // A growing hiring need is bad
-      return delta > 0 ? "Risk" : "Met";
-    case "Productive FTE Required":
-      return "Watch";
-    default:
-      return "Watch";
-  }
-}
 
 
 const statusStyles: { [key: string]: React.CSSProperties } = {
@@ -717,6 +688,12 @@ export default function HomePage() {
           const slDelta = metricDelta(upper, ["Projected Service Level"], lastActualCol, prevActualCol);
           const capValue = metricValue(upper, ["Projected Handling Capacity (#)"], lastActualCol);
           const capDelta = metricDelta(upper, ["Projected Handling Capacity (#)"], lastActualCol, prevActualCol);
+          // Targets the chips are graded against (RC11-2): the SL gap, and the planned figures.
+          const slGap = metricValue(upper, ["Projected SL Gap vs Target (pts)"], lastActualCol);
+          const shrinkActual = metricValue(shr, ["Overall Shrinkage %"], lastActualCol);
+          const shrinkPlanned = metricValue(shr, ["Planned Shrinkage %"], lastActualCol);
+          const attrActual = metricValue(attr, ["Actual Attrition %"], lastActualCol);
+          const attrPlanned = metricValue(attr, ["Planned Attrition %"], lastActualCol);
 
           setKpis([
             {
@@ -726,7 +703,7 @@ export default function HomePage() {
               delta: formatDelta(staffingDelta),
               meta: kpiMeta,
               tone: "blue",
-              status: computeStatus("Staffing Gap", staffingDelta),
+              status: kpiStatus("Staffing Gap", staffingValue),
               trend: metricSeries(
                 upper,
                 ["FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"],
@@ -740,7 +717,7 @@ export default function HomePage() {
               delta: formatDelta(hiringDelta),
               meta: kpiMeta,
               tone: "mint",
-              status: computeStatus("Hiring", hiringDelta),
+              status: kpiStatus("Hiring", null),
               trend: metricSeries(nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], actualColumns)
             },
             {
@@ -749,7 +726,7 @@ export default function HomePage() {
               delta: formatDelta(shrinkDelta, "%"),
               meta: kpiMeta,
               tone: "indigo",
-              status: computeStatus("Shrinkage", shrinkDelta),
+              status: kpiStatus("Shrinkage", shrinkActual, shrinkPlanned),
               trend: metricSeries(shr, ["Overall Shrinkage %", "Planned Shrinkage %"], actualColumns)
             },
             {
@@ -759,7 +736,7 @@ export default function HomePage() {
               delta: formatDelta(attrDelta, "%"),
               meta: kpiMeta,
               tone: "peach",
-              status: computeStatus("Attrition", attrDelta),
+              status: kpiStatus("Attrition", attrActual, attrPlanned),
               trend: metricSeries(attr, ["Actual Attrition %", "Planned Attrition %"], actualColumns)
             },
             ...(isDemandPlan
@@ -771,7 +748,7 @@ export default function HomePage() {
                     delta: formatDelta(needDelta),
                     meta: kpiMeta,
                     tone: "teal",
-                    status: computeStatus("Hiring Need", needDelta),
+                    status: kpiStatus("Hiring Need", needValue),
                     trend: metricSeries(upper, ["Hiring Need (#)"], actualColumns)
                   },
                   {
@@ -781,7 +758,7 @@ export default function HomePage() {
                     delta: formatDelta(prodDelta),
                     meta: kpiMeta,
                     tone: "sun",
-                    status: computeStatus("Productive FTE Required", prodDelta),
+                    status: kpiStatus("Productive FTE Required", prodValue),
                     trend: metricSeries(upper, ["Productive FTE Required (#)"], actualColumns)
                   }
                 ]
@@ -793,7 +770,7 @@ export default function HomePage() {
                   delta: formatDelta(slDelta, "%"),
                   meta: kpiMeta,
                   tone: "teal",
-                  status: computeStatus("Service Level", slDelta),
+                  status: kpiStatus("Service Level", slValue, slGap),
                   trend: metricSeries(upper, ["Projected Service Level"], actualColumns)
                 },
                 {
@@ -803,7 +780,7 @@ export default function HomePage() {
                   delta: formatDelta(capDelta),
                   meta: kpiMeta,
                   tone: "sun",
-                  status: computeStatus("Handling Capacity", capDelta),
+                  status: kpiStatus("Handling Capacity", capValue),
                   trend: metricSeries(upper, ["Projected Handling Capacity (#)"], actualColumns)
                 }
                 ])
@@ -982,6 +959,9 @@ export default function HomePage() {
             setInsightSummary(`No adverse staffing-gap drivers last week. Largest favourable mover: ${best.title} ${formatDelta(best.fte, "FTE")} (${best.detail}).`);
           } else if (staffingDelta !== null && staffingDelta < 0) {
             setInsightSummary("Staffing gap worsened last week, but driver data is unavailable for this scope.");
+          } else if (staffingValue !== null && staffingValue < 0) {
+            // A steady gap is still a gap (RC11-2): say it is short, not "stable".
+            setInsightSummary(`Staffing gap unchanged at ${formatDelta(staffingValue, "FTE")} (short). No material drivers detected this week.`);
           } else {
             setInsightSummary("Staffing gap is stable. No material drivers detected this week.");
           }

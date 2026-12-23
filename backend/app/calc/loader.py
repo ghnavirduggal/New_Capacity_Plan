@@ -9,7 +9,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
-from ..scope import row_in_scope, rows_by_scope
+from ..scope import row_in_scope, rows_by_scope, stored_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
@@ -134,13 +134,12 @@ def scoped_rows(db: Db, kind: str, plan: dict, channel: str | None = None) -> li
     ch = channel or plan.get("channel", "")
     candidates = []
     if site:
-        candidates.append(norm_key(f"{ba}|{sba}|{ch}|{site}"))
-    candidates.append(norm_key(f"{ba}|{sba}|{ch}"))
-    rows = db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s", (kind,))
-    by_key = {norm_key(r["scope_key"]): r["rows"] for r in rows}
-    for c in candidates:
-        if c in by_key and isinstance(by_key[c], list):
-            return by_key[c]
+        candidates.append(f"{ba}|{sba}|{ch}|{site}")
+    candidates.append(f"{ba}|{sba}|{ch}")
+    # Only this plan's scopes are fetched (review RC11-7: not every scope's upload of the kind).
+    for rows in stored_by_scope(db, kind, candidates):
+        if isinstance(rows, list):
+            return rows
     return []
 
 
@@ -224,8 +223,11 @@ def deflection_for(db: Db, plan: dict) -> list[dict]:
     Read under RLS like any business-area dataset."""
     ba = norm_key(plan.get("business_area") or "")
     out: list[dict] = []
-    for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s", (dfl.KIND,)):
-        if norm_key(row["scope_key"]) != ba or not isinstance(row["rows"], list):
+    keys = [r["scope_key"] for r in db.all("SELECT scope_key FROM app.datasets WHERE kind = %s", (dfl.KIND,))
+            if norm_key(r["scope_key"]) == ba]
+    for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)",
+                      (dfl.KIND, keys)) if keys else []:
+        if not isinstance(row["rows"], list):
             continue
         out.extend(dfl.calc_view(i) for i in row["rows"] if isinstance(i, dict) and dfl.applies_to(i, plan))
     return sorted(out, key=lambda i: str(i.get("id") or ""))
@@ -273,13 +275,21 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     # the record's shape: list and single-plan reads of the same plan share one load. The
     # caller's own plan record goes back in the result, so a changed copy (another end
     # week, say) is calculated as given.
-    key = (bool(with_cost),) + tuple(str(plan.get(k) or "") for k in _MEMO_FIELDS)
+    # One load per plan whether or not costs are wanted (review RC11-7: the snapshot key read
+    # it without costs and the calculation with them, so every compute loaded twice). Only
+    # the cost configuration differs: it is added, or left out, on the shared load.
+    key = tuple(str(plan.get(k) or "") for k in _MEMO_FIELDS)
     memo = getattr(db, "_inputs_memo", None)
     if memo is None:
         memo = db._inputs_memo = {}
     if key not in memo:
         memo[key] = _load_inputs(db, plan, with_cost)
     cached = memo[key]
+    if dataclasses.is_dataclass(cached):
+        if with_cost and cached.cost is None:
+            cached = memo[key] = dataclasses.replace(cached, cost=cost_config_for(db, plan))
+        elif not with_cost and cached.cost is not None:
+            cached = dataclasses.replace(cached, cost=None)
     if dataclasses.is_dataclass(cached):
         fields = {f.name: plain_copy(getattr(cached, f.name)) for f in dataclasses.fields(cached) if f.name != "plan"}
         return dataclasses.replace(cached, plan=plan, **fields)

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { ApiError, apiGet, apiPost } from "../../lib/api";
@@ -92,6 +93,7 @@ export default function DeflectionSettings() {
   const { notify } = useToast();
   const { me, canPlanIn } = useMe();
   const [items, setItems] = useState<Initiative[]>([]);
+  const [ask, setAsk] = useState<{ title: string; body: string; label: string; run: () => Promise<void> } | null>(null);
   const [plansBa, setPlansBa] = useState<string[]>([]);
   const [scopes, setScopes] = useState<{ sba: string[]; site: string[] }>({ sba: [], site: [] });
   const [filter, setFilter] = useState("");
@@ -160,21 +162,31 @@ export default function DeflectionSettings() {
     }
   };
 
+  // A confirmation that opens on Cancel, never the browser's confirm (Enter = OK there), RC11-9.
   const remove = async (i: Initiative) => {
-    if (!i.id || !window.confirm(`Delete '${i.name}'? Plans in ${i.business_area} will stop using it.`)) return;
-    try {
-      await apiPost("/api/deflection/initiatives/delete", { id: i.id, version: i.version });
-      notify("success", `Deleted '${i.name}'.`);
-      await load();
-    } catch (e) {
-      notify("error", errText(e));
-    }
+    if (!i.id) return;
+    setAsk({
+      title: "Delete initiative?", body: `Delete '${i.name}'? Plans in ${i.business_area} will stop using it.`, label: "Delete",
+      run: async () => {
+        try {
+          await apiPost("/api/deflection/initiatives/delete", { id: i.id, version: i.version });
+          notify("success", `Deleted '${i.name}'.`);
+          await load();
+        } catch (e) {
+          notify("error", errText(e));
+        }
+      }
+    });
   };
 
   const set = <K extends keyof Initiative>(k: K, v: Initiative[K]) => setEdit((prev) => (prev ? { ...prev, [k]: v } : prev));
 
   return (
     <div>
+      {ask ? (
+        <ConfirmDialog title={ask.title} body={ask.body} confirmLabel={ask.label}
+          onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />
+      ) : null}
       <p className="forecast-muted" style={{ marginTop: 0 }}>
         A chatbot, IVR self-service or web form removes a share of a channel&apos;s forecast from its start date, ramping up to
         its target. Plans in the scope use the saved initiatives from the current week on (never actuals or past weeks) and show

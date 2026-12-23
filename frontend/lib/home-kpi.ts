@@ -36,3 +36,33 @@ export function pickKpiColumns(
   return { current, previous, label: previous ? `Week of ${current} vs ${previous}` : `Week of ${current}` };
 }
 
+
+/**
+ * A Home KPI chip: does the plan meet its target this week (RC11-2 decision)? The week-on-week
+ * change is shown in the small label next to it, never graded here ("Met" was shown in green
+ * for a plan 26 FTE short whose gap did not move).
+ *
+ * - Staffing Gap: short (below 0) is Risk, otherwise Met.
+ * - Hiring Need: any need is Risk, none is Met.
+ * - Service Level: below its target (the SL gap row) is Risk, otherwise Met.
+ * - Shrinkage, Attrition: above the planned figure is Risk, at or below Met.
+ * - Hiring, Handling Capacity, Productive FTE Required have no target here: Watch.
+ * - No value (or no target to compare with): Watch.
+ */
+export function kpiStatus(name: string, value: number | null, target: number | null = null): "Met" | "Risk" | "Watch" {
+  if (value === null || !Number.isFinite(value)) return "Watch";
+  switch (name) {
+    case "Staffing Gap":
+      return value < 0 ? "Risk" : "Met";
+    case "Hiring Need":
+      return value > 0 ? "Risk" : "Met";
+    case "Service Level":
+      // ``target`` is the gap to the SL target in points (Projected SL Gap vs Target).
+      return target === null ? "Watch" : target < 0 ? "Risk" : "Met";
+    case "Shrinkage":
+    case "Attrition":
+      return target === null ? "Watch" : value > target ? "Risk" : "Met";
+    default:
+      return "Watch";
+  }
+}

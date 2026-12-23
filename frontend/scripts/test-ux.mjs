@@ -708,3 +708,82 @@ test("RC11-13: loader subtitle contrast, card footer wrap, approval labels, date
   assert.match(home, /aria-label="Date range from"/);
   assert.match(home, /aria-label="Date range to"/);
 });
+
+test("Home KPI chips grade the value against its target, not the week-on-week change (RC11-2)", async () => {
+  const { kpiStatus } = await import("../lib/home-kpi.ts");
+  assert.equal(kpiStatus("Staffing Gap", -26.43), "Risk");          // a steady 26 FTE gap
+  assert.equal(kpiStatus("Staffing Gap", 200), "Met");              // a shrinking surplus
+  assert.equal(kpiStatus("Hiring Need", 26.43), "Risk");
+  assert.equal(kpiStatus("Hiring Need", 0), "Met");
+  assert.equal(kpiStatus("Service Level", 78, -2), "Risk");
+  assert.equal(kpiStatus("Service Level", 82, 2), "Met");
+  assert.equal(kpiStatus("Shrinkage", 34, 30), "Risk");
+  assert.equal(kpiStatus("Attrition", 1, 2), "Met");
+  assert.equal(kpiStatus("Shrinkage", 34, null), "Watch");
+  assert.equal(kpiStatus("Staffing Gap", null), "Watch");
+  const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
+  assert.ok(!/computeStatus/.test(page), "chips use kpiStatus only");
+});
+
+test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)", () => {
+  const files = [];
+  const walk = (d) => readdirSync(d).forEach((f) => {
+    const p = join(d, f);
+    if (statSync(p).isDirectory()) walk(p);
+    else if (/\.tsx?$/.test(f)) files.push(p);
+  });
+  walk(join(FRONT, "app"));
+  const confirms = files.filter((p) => /window\.confirm\(/.test(readFileSync(p, "utf8")));
+  assert.deepEqual(confirms.map((p) => relative(FRONT, p)), [], "use ConfirmDialog, not window.confirm (Enter = OK)");
+  const modal = readFileSync(join(FRONT, "app/_components/Modal.tsx"), "utf8");
+  const pick = modal.slice(modal.indexOf("const pick"));
+  assert.ok(pick.indexOf("[data-autofocus]") < pick.indexOf("document.activeElement"), "data-autofocus is checked first");
+  const confirm = readFileSync(join(FRONT, "app/_components/ConfirmDialog.tsx"), "utf8");
+  assert.ok(/onClick=\{onCancel\} data-autofocus/.test(confirm));
+  // Replace / Delete / Remove / Make current dialogs mark their Cancel.
+  for (const [file, label] of [["app/plan/plan-detail-client.tsx", "Delete plan"], ["app/plan/GovernancePanels.tsx", "Delete"],
+    ["app/planning/planning-client.tsx", "Make this plan current"], ["app/shrinkage/shrinkage-client.tsx", "Replace Existing"],
+    ["app/settings/settings-client.tsx", "Replace Existing"]]) {
+    const src = readFileSync(join(FRONT, file), "utf8");
+    assert.ok(src.includes(label) && /data-autofocus/.test(src), `${file}: ${label} dialog opens on Cancel`);
+  }
+});
+
+test("A plan the caller cannot change is read-only (RC11-3)", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.ok(/can_edit !== false/.test(src), "the page reads the server's can_edit");
+  assert.ok(/const isLocked = isHistory \|\| !canWrite/.test(src));
+  assert.ok(/onClick=\{\(\) => void saveAll\(\)\} disabled=\{isRollup \|\| isLocked/.test(src), "Save is off when read-only");
+  assert.equal((src.match(/<fieldset className="plan-toolbar plan-fieldset" disabled=\{isLocked\}/g) ?? []).length, 3,
+    "roster, roster upload and new-hire toolbars are disabled as a whole");
+  const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
+  assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 3, "New plan buttons need planner rights");
+});
+
+test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isLocked=\{isLocked\} \/>/);
+  for (const h of ["handleApplyWhatIf = async () => {", "handleClearWhatIf = async () => {", "handleApplyScenario = async (scenario: SavedScenario) => {"]) {
+    const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
+    assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);
+  }
+  assert.match(src, /setConflictAsk\(\(cur\) => \(cur === ask \? null : cur\)\)/);     // clears only its own question
+  assert.match(src, /if \(!settled\) \{ settled = true; resolve\(yes\); \}/);
+  assert.match(src, /useEffect\(\(\) => \(\) => conflictAskRef\.current\?\.answer\(false\), \[\]\)/);
+});
+
+test("FT/PT status is read by whole words, as the engine reads it (RB11-4)", async () => {
+  const { ftptClass } = await import("../lib/roster-rules.ts");
+  const fx = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/ftpt_cases.json"), "utf8"));
+  for (const v of fx.ft) assert.equal(ftptClass(v), "ft", v);
+  for (const v of fx.pt) assert.equal(ftptClass(v), "pt", v);
+  for (const v of fx.unknown) assert.equal(ftptClass(v), null, v);
+});
+
+test("Role mapping text round-trips and names lines it cannot read (RB11-3)", async () => {
+  const { parseRoleMapping, formatRoleMapping } = await import("../lib/roster-rules.ts");
+  const { mapping, errors } = parseRoleMapping("Case Manager = agent\nTeam Coach = Team Leader\n\nQA Lead = support\nbad line");
+  assert.deepEqual(mapping, { "Case Manager": "agent", "Team Coach": "team_leader", "QA Lead": "support" });
+  assert.deepEqual(errors, ["line 5"]);
+  assert.deepEqual(parseRoleMapping(formatRoleMapping(mapping)).mapping, mapping);
+});
