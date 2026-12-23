@@ -9,7 +9,7 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table, norm_key
-from ..scope import row_in_scope, rows_by_scope, stored_by_scope
+from ..scope import location_of, row_in_scope, rows_by_scope, stored_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
@@ -114,7 +114,7 @@ def settings_provenance(keys: list[str], versions: dict[str, list[dict]], d: dt.
             chosen = versions[k][0]
         vals = {kk: vv for kk, vv in ((chosen or {}).get("settings") or {}).items() if vv not in (None, "")}
         for kk in vals:
-            source[kk] = "global" if k == "global" else ("location" if k.startswith("location|") else "scope" if k == keys[-1] else "team")
+            source[kk] = "global" if k == "global" else ("location" if location_of(k) else "scope" if k == keys[-1] else "team")
         if k == keys[-1]:
             own = vals
     return own, source

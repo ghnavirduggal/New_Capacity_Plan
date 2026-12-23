@@ -121,5 +121,102 @@ def test_one_user_flooding_computes_does_not_stall_others(env, monkeypatch):
         codes = sorted(f.result().status_code for f in flood)
     assert other.status_code == 200 and waited < 1.0, (other.status_code, waited)
     assert codes.count(429) >= 8 and set(codes) <= {200, 429}, codes
-    r429 = next(f.result() for f in flood if f.result().status_code == 429)
-    assert r429.headers.get("Retry-After") == "5" and "already have calculations" in r429.text
+    # Ten requests from one user meet two limits: the per-user in-flight cap (8 at once,
+    # Retry-After 2) and the calculation slots (Retry-After 5). Which refusal comes first
+    # depends on timing, so look for the calculation one among the 429s.
+    refused = [f.result() for f in flood if f.result().status_code == 429]
+    calc = [r for r in refused if "already have calculations" in r.text]
+    assert calc and all(r.headers.get("Retry-After") == "5" for r in calc)
+    assert all(r.headers.get("Retry-After") in ("2", "5") for r in refused)
+
+
+def _waiting(slots, who, results, timeout=3):
+    def go():
+        try:
+            results[who] = slots.acquire(who, timeout, 4)
+        except cache.Busy:
+            results[who] = "busy"
+    t = threading.Thread(target=go)
+    t.start()
+    return t
+
+
+def test_fair_slots_second_tenant_admitted_when_queue_full():
+    """Review RA12-4: one tenant filled the whole queue and another tenant was refused at once.
+    A tenant holds at most half the queue, and a tenant with nothing running or waiting is always
+    let in to wait."""
+    slots = cache._FairSlots(1)
+    slots._take("A", "A|u0")                        # tenant A holds the only slot
+    res: dict = {}
+    threads = [_waiting(slots, f"A|u{i}", res) for i in (1, 2, 3)]
+    time.sleep(0.2)
+    assert res.get("A|u3") == "busy"                # A's share of a queue of 4 is 2
+    assert len(slots.waiters) == 2
+    threads.append(_waiting(slots, "C|c1", res))
+    threads.append(_waiting(slots, "B|b1", res))
+    time.sleep(0.2)
+    assert len(slots.waiters) == 4                  # the queue is now full
+    threads.append(_waiting(slots, "D|d1", res))    # a tenant with nothing in flight: admitted
+    threads.append(_waiting(slots, "B|b2", res))    # B already waits: refused
+    time.sleep(0.2)
+    assert res.get("B|b2") == "busy"
+    assert len(slots.waiters) == 5
+    slots.release("A|u0")
+    # The freed slot goes to a tenant with nothing running, not to A again.
+    time.sleep(0.2)
+    assert any(res.get(w) is True for w in ("C|c1", "B|b1", "D|d1"))
+    assert "A|u1" not in res and "A|u2" not in res
+    for _ in range(6):
+        time.sleep(0.05)
+        running = [w for w, ok in res.items() if ok is True]
+        for w in running:
+            slots.release(w)
+            res[w] = "done"
+    for t in threads:
+        t.join(5)
+    assert {res[w] for w in ("A|u1", "A|u2", "B|b1", "C|c1", "D|d1")} <= {"done", True}
+
+
+def test_heavy_reads_have_their_own_fair_lane(monkeypatch):
+    """Review RA12-6: heavy organisation-wide reads go through a fair lane of their own, and give
+    back the request's pooled connection before waiting."""
+    released = []
+    monkeypatch.setattr(cache, "_release_connection", lambda: released.append(1))
+    monkeypatch.setattr(cache, "_caller", lambda: "t|alice")
+    monkeypatch.setattr(cache, "_reads", cache._FairSlots(1))
+    with cache.heavy_read():
+        assert cache._reads.running_t["t"] == 1
+        assert not cache._fair.running_t.get("t")    # the calculation slots are untouched
+    assert released == [1] and not cache._reads.running_t
+
+
+def test_inflight_caps_validated_against_pool(monkeypatch):
+    """Review RA12-6 (decision): 4 per user, per tenant at most half the pool, never above it."""
+    from app import config
+
+    for k in ("INFLIGHT_PER_USER", "INFLIGHT_PER_TENANT"):
+        monkeypatch.delenv(k, raising=False)
+    assert config._inflight_caps(10) == {"inflight_per_user": 4, "inflight_per_tenant": 5}
+    assert config._inflight_caps(30) == {"inflight_per_user": 4, "inflight_per_tenant": 15}
+    monkeypatch.setenv("INFLIGHT_PER_TENANT", "24")
+    assert config._inflight_caps(10)["inflight_per_tenant"] == 5       # clamped to the pool
+    monkeypatch.setenv("INFLIGHT_PER_TENANT", "2")
+    assert config._inflight_caps(10) == {"inflight_per_user": 2, "inflight_per_tenant": 2}
+    monkeypatch.setenv("INFLIGHT_PER_TENANT", "0")                    # 0 still switches it off
+    assert config._inflight_caps(10) == {"inflight_per_user": 4, "inflight_per_tenant": 0}
+
+
+def test_heavy_read_counts_a_full_queue_as_busy(monkeypatch):
+    """Review on #137: a heavy read refused because the queue was full was not counted."""
+    monkeypatch.setattr(cache, "_release_connection", lambda: None)
+    monkeypatch.setattr(cache, "_caller", lambda: "t|alice")
+    slots = cache._FairSlots(1)
+    slots._take("t", "t|bob")
+    slots.waiters.extend([(1, "t", "t|x"), (2, "t", "t|y")])          # t already holds its share
+    monkeypatch.setattr(cache, "_reads", slots)
+    before = cache.stats["busy"]
+    with pytest.raises(cache.Busy):
+        with cache.heavy_read():
+            pass
+    assert cache.stats["busy"] == before + 1
+

@@ -28,7 +28,7 @@ from ..calc.periods import forward_start
 from ..calc.util import monday, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_RECRUITER, require_role
-from ..store import get_plan, load_table
+from ..store import get_plan, load_table, text
 from .insights import _filtered_plans
 from .planning import portfolio
 
@@ -75,6 +75,9 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     scoped: dict = {}
     today = dt.date.today()
     actuals = {(a["plan_id"], str(a["class_reference"]).strip().lower()): a for a in hiring_actuals_for(db, [p["id"] for p in plans])}
+    # Per plan, from the same rule as RLS (RD12-2: one global flag offered edit boxes for
+    # every class to a recruiter of any area); History plans are frozen (RD12-1).
+    editable = _editable_plans(db, [p for p in plans])
     rows: list[dict] = []
     weekly: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for p in plans:
@@ -94,6 +97,7 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
             rows.append({
                 "plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"],
                 "sub_business_area": p["sub_business_area"], "channel": p["channel"], "location": p["location"], "site": p["site"],
+                "can_edit": p["id"] in editable,
                 "class_reference": ref, "class_status": st or "tentative", "training_start": tr_s.isoformat(),
                 "production_start": c.get("production_start") or "", "planned": planned,
                 **{k: a.get(k) for k in ACTUAL_FIELDS},
@@ -144,8 +148,18 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
         "weekly": [{"week": w, "planned": round(weekly[w]["planned"], 1), "joined": round(weekly[w]["joined"], 1),
                     "hiring_need": round(weekly[w]["hiring_need"], 1)} for w in weeks],
         "classes": sorted(rows, key=lambda r: (r["training_start"], r["plan_name"], r["class_reference"])),
-        "can_edit": db.principal.has_at_least(ROLE_RECRUITER),
+        "can_edit": bool(editable),      # some row can be edited (the Save bar)
     }
+
+
+def _editable_plans(db: Db, plans: list[dict]) -> set[int]:
+    """Plans whose hiring results this caller may record: recruiter (or higher) in the plan's
+    business area, by the database's own rule, and not History."""
+    ids = [int(p["id"]) for p in plans if p.get("status") != "history"]
+    if not ids:
+        return set()
+    rows = db.all("SELECT id FROM unnest(%s::bigint[]) AS id WHERE app.can_access_plan(id, 'capacity.recruiter')", (ids,))
+    return {int(r["id"]) for r in rows}
 
 
 @router.post("/api/hiring/cadence")
@@ -184,6 +198,14 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             raise HTTPException(422, f"Row {i}: expected an object")
         plan = get_plan(db, r.get("plan_id"))
         ref = str(r.get("class_reference") or "").strip()
+        # Checked before anything is written, with the row named (RD12-1 / RD12-2): a History
+        # plan is frozen; another area's class used to fail the whole batch with a bare 403.
+        if plan["status"] == "history":
+            raise HTTPException(409, f"Row {i} (plan '{text(plan['plan_name'], 60)}', class '{ref[:60]}'): the plan is "
+                                     "locked (history). Record hiring results on the current plan.")
+        if plan["id"] not in _editable_plans(db, [plan]):
+            raise HTTPException(403, f"Row {i} (plan '{text(plan['plan_name'], 60)}', class '{ref[:60]}'): "
+                                     "not in a business area where you can record hiring results.")
         if plan["id"] not in classes_cache:
             cls = load_table(db, plan["id"], "nh_classes")
             classes_cache[plan["id"]] = {str(c.get("class_reference") or "").strip().lower(): str(c.get("class_reference") or "").strip()
