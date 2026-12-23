@@ -1033,7 +1033,7 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
 
 # Bumped when the engine's results change for the same inputs, so every stored snapshot is
 # recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r11f"
+ENGINE_VERSION = "2026-12-r12-notes"
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make

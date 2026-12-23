@@ -206,7 +206,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       } else if (item === "budget") {
         res = await apiPost("/api/forecast/budget", { scope: hier, rows });
       } else if (item === "holidays") {
-        await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
+        res = await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
       } else if (item === "shift") {
         res = await apiPost("/api/forecast/roster", { wide: rows });
       } else if (item === "headcount") {
@@ -218,7 +218,9 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       }
       void loadDqStatus();
       void loadMissingBa();
-      notify(res?.data_quality?.status === "warning" ? "warning" : "success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${rows.length} rows).`);
+      // The count saved, from the server (RC12-8: the file's row count was shown).
+      const savedCount = Array.isArray(res?.rows) && item === "holidays" ? res.rows.length : rows.length;
+      notify(res?.data_quality?.status === "warning" ? "warning" : "success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${savedCount} rows).`);
       setRows([]); setPreview([]); setFileName("");
       await loadCurrent();
     } catch (e: any) {

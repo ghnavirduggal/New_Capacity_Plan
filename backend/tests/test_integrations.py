@@ -406,6 +406,10 @@ def test_opting_in_with_many_open_alerts_sends_one_summary(env, monkeypatch):
     sent = [m for m in outbox(env, "int-tadmin") if m["event_type"] == "alert" and m["status"] != "skipped"]
     assert len(sent) == 1 and sent[0]["subject"].endswith("open alerts in CAP-CONNECT"), [m["subject"] for m in sent]
     assert any(m["status"] == "skipped" for m in outbox(env, "int-tadmin"))
+    # The marks are bookkeeping: "My recent messages" lists the summary, not them (RC12-7).
+    listed = env.c.get("/api/notifications/outbox?limit=10", headers=TADMIN).json()["messages"]
+    assert not any(m["subject"] == "Included in an alert summary" for m in listed)
+    assert [m for m in listed if m["event_type"] == "alert"][0]["subject"].endswith("open alerts in CAP-CONNECT")
     su(env, "UPDATE app.notification_prefs SET last_alert_scan_at = NULL")
     notify.scan_alerts(env.pool, env.settings)                    # the alerts in the summary are not sent again
     assert len([m for m in outbox(env, "int-tadmin") if m["event_type"] == "alert" and m["status"] != "skipped"]) == 1

@@ -2,6 +2,7 @@
 
 import type { ReactNode } from "react";
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
+import { toastKey } from "../../lib/toast-key";
 
 type ToastType = "success" | "error" | "warning";
 
@@ -42,9 +43,12 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
     // The same message already showing is not shown twice (RC11-4: one missing plan gave
     // several "Plan not found" toasts, one per loader).
     // A repeat of a showing toast restarts that toast's timer instead of adding a second one.
-    const same = toastsRef.current.find((t) => t.type === type && t.message === message);
+    // Compared without the request reference (RC12-1); the showing toast takes the newest text,
+    // so the reference shown is the latest one support can trace.
+    const same = toastsRef.current.find((t) => t.type === type && toastKey(t.message) === toastKey(message));
     const key = same ? same.id : id;
     if (!same) setToasts((prev) => [...prev, { id, type, message }]);
+    else if (same.message !== message) setToasts((prev) => prev.map((t) => (t.id === same.id ? { ...t, message } : t)));
     const old = timers.current.get(key);
     if (old) window.clearTimeout(old);
     timers.current.set(key, window.setTimeout(() => { timers.current.delete(key); removeToast(key); }, 4000));

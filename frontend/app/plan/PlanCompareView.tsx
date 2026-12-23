@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { fmtMoney } from "../../lib/money";
+import { compareCards } from "../../lib/metric-rows";
 
 type Row = Record<string, any>;
 
-const KEY_METRICS = ["FTE Required (#)", "Projected Supply HC", "FTE Over/Under (#)"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const isPeriod = (k: string) => /^\d{4}-\d{2}(-\d{2})?$/.test(k) || /^\d{2}:\d{2}$/.test(k);
@@ -99,7 +99,7 @@ export default function PlanCompareView({
   };
 
   const shown = metric === "all" ? metrics : [metric];
-  const cards = KEY_METRICS.filter((m) => curByMetric.has(m) || cmpByMetric.has(m));
+  const cards = compareCards((m) => curByMetric.has(m) || cmpByMetric.has(m));
   const tone = (v: number | null) => (v === null || Math.abs(v) < 0.05 ? "" : v > 0 ? "pos" : "neg");
 
   return (
@@ -122,13 +122,13 @@ export default function PlanCompareView({
 
       {cards.length && overlap.length ? (
         <div className="pcmp-cards">
-          {cards.map((m) => {
+          {cards.map(({ title, metric: m }) => {
             const a = avg(curByMetric, m);
             const b = avg(cmpByMetric, m);
             const d = a !== null && b !== null ? a - b : null;
             return (
-              <div key={m} className="pcmp-card">
-                <div className="pcmp-card-title">{m.replace(" (#)", "")} <small>avg / {unit}</small></div>
+              <div key={m} className="pcmp-card" title={`From the row "${m}"`}>
+                <div className="pcmp-card-title">{title} <small>avg / {unit}</small></div>
                 <div className="pcmp-card-vals">
                   <span><small>Current</small>{fmt(a)}</span>
                   <span><small>Comparison</small>{fmt(b)}</span>

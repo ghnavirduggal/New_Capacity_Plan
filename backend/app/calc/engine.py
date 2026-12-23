@@ -407,13 +407,19 @@ class Ctx:
         return self._leave_cache[key]
 
     def calendar_warnings(self) -> list[str]:
+        return [msg for _topic, msg in self.calendar_notes()]
+
+    def calendar_notes(self) -> list[tuple[str, str]]:
+        """(topic, text): "leave" for the leave calendar, "calendar" for working days."""
         for w in self.span.weeks:
             self.calendar(w)
         out: list[str] = []
+        topics: dict[str, str] = {}
         for ly in self._leave_cache.values():
             for msg in ly.warnings:
                 if msg not in out:
                     out.append(msg)
+                    topics[msg] = "leave"
         # Working days per week are read from the plan's first week (review RB6-11): say so
         # when Settings change them inside the plan.
         for ch in dict.fromkeys(self.channels):
@@ -426,8 +432,9 @@ class Ctx:
                            f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
                     if msg not in out:
                         out.append(msg)
+                        topics[msg] = "calendar"
                     break
-        return out
+        return [(topics[m], m) for m in out]
 
     def days_in(self, grain: str) -> dict[str, list[dt.date]]:
         """The plan's days grouped by period at ``grain`` (worked out once per grain: a
@@ -3104,6 +3111,10 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Variance (#)": {p: (actual_fte[p] - budget_fte[p]) if actual_fte[p] is not None and p in budget_fte else None for p in ids},
     }, ids)
 
+    # Each note carries its topic, so the page shows it where it applies (RC12-6: demand and
+    # working-day notes were shown only on the Shrinkage tab, as "Leave calendar warnings").
+    notes = (ctx.calendar_notes() + [("demand", m) for m in dem.warnings]
+             + [("leavers", m) for m in sup.leaver_warnings])
     out = {
         "grain": grain,
         "upper": upper_rows,
@@ -3112,7 +3123,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             "ratio": ratio_rows, "seat": seat_rows, "bva": bva_rows, "nh": nh_rows,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
-                 "tenure_attrition": sup.tenure_on, "warnings": ctx.calendar_warnings() + dem.warnings + sup.leaver_warnings,
+                 "tenure_attrition": sup.tenure_on, "warnings": [m for _t, m in notes], "warning_topics": [t for t, _m in notes],
                  "period_days": period_days(ctx, grain)},
     }
     queue = _queue_model_meta(ctx)

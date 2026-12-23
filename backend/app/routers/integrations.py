@@ -662,7 +662,8 @@ def my_messages(all: bool = False, limit: int = Query(30, ge=1, le=200), db: Db 
         _require_tenant_admin(db)
     rows = db.all("SELECT o.id, o.event_type, o.channel, o.subject, o.status, o.attempts, o.last_error, o.created_at, o.sent_at,"
                   " COALESCE(NULLIF(u.display_name, ''), u.email) AS recipient FROM app.notification_outbox o"
-                  " LEFT JOIN app.users u ON u.id = o.user_id WHERE (%s OR o.user_id = app.current_user_id())"
+                  # Bookkeeping marks ("in an alert summary") are not messages (RC12-7).
+                  " LEFT JOIN app.users u ON u.id = o.user_id WHERE (%s OR o.user_id = app.current_user_id()) AND NOT o.is_mark"
                   " ORDER BY o.created_at DESC, o.id DESC LIMIT %s", (all, limit))
     return {"messages": [{**r, "created_at": _iso(r["created_at"]), "sent_at": _iso(r["sent_at"])} for r in rows]}
 

@@ -6419,3 +6419,8 @@ html[data-theme="dark"] .topbar-user .avatar-fallback { background: #1e3a78 !imp
 /* Home: which plan the six cards show (HP-1). */
 .home-plan-picker { display: inline-flex; white-space: nowrap; align-items: center; gap: 6px; margin-top: 6px; font-size: 12px; color: var(--muted); }
 .home-plan-picker .select { padding: 2px 8px; font-size: 12px; max-width: 320px; }
+
+/* The "plan not found" panel had no padding (RC12-1). */
+.plan-missing {
+  padding: var(--space-6, 24px);
+}

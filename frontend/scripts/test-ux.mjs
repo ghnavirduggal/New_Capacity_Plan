@@ -682,7 +682,7 @@ test("RC11-4: a missing plan shows one panel; the same toast is not shown twice"
   assert.match(src, /This plan does not exist, or you do not have access to it\./);
   assert.match(src, /isRollup \? "rollup" : ""\)/);
   const toast = readFileSync(join(FRONT, "app/_components/ToastProvider.tsx"), "utf8");
-  assert.match(toast, /toastsRef\.current\.find\(\(t\) => t\.type === type && t\.message === message\)/);
+  assert.match(toast, /toastsRef\.current\.find\(\(t\) => t\.type === type && toastKey\(t\.message\) === toastKey\(message\)\)/);
   assert.match(toast, /window\.clearTimeout\(old\)/);                         // a repeat restarts the timer
   assert.match(src, /if \(!planId\) return;\n    setPlanMissing\(false\);/);
 });
@@ -795,4 +795,38 @@ test("Every row needs a business area: help says so; admins see older rows witho
   assert.match(up, /\/api\/dq\/missing-business-area/);
   assert.match(up, /if \(!isTenantAdmin\) return;/);
   assert.match(up, /void loadDqStatus\(\);\n\s*void loadMissingBa\(\);/);       // refreshed after a save
+});
+
+test("RC12-1: toasts that differ only by their request reference are one toast", async () => {
+  const { toastKey } = await import("../lib/toast-key.ts");
+  assert.equal(toastKey("Plan not found (ref abc123)"), toastKey("Plan not found (ref def456)"));
+  assert.equal(toastKey("Plan not found (ref abc123)"), "Plan not found");
+  assert.notEqual(toastKey("Plan not found"), toastKey("Could not save"));
+  const src = readFileSync(join(FRONT, "app/_components/ToastProvider.tsx"), "utf8");
+  assert.match(src, /toastKey\(t\.message\) === toastKey\(message\)/);
+});
+
+test("RD12-6: compare cards show requirement, supply and over/under for every plan type", async () => {
+  const { compareCards } = await import("../lib/metric-rows.ts");
+  const kinds = {
+    volume: ["FTE Required @ Forecast Volume", "Projected Supply HC", "FTE Over/Under vs MTP"],
+    fte: ["FTE Required (#)", "Projected Supply HC", "FTE Over/Under (#)"],
+    billable: ["Billable FTE Required (#)", "Headcount Required With Shrinkage (#)", "Projected Supply HC", "FTE Over/Under (#)"],
+  };
+  for (const [kind, rows] of Object.entries(kinds)) {
+    const cards = compareCards((m) => rows.includes(m));
+    assert.deepEqual(cards.map((c) => c.title), ["FTE Required", "Projected Supply HC", "FTE Over/Under"], kind);
+  }
+  assert.equal(compareCards((m) => kinds.billable.includes(m))[0].metric, "Headcount Required With Shrinkage (#)");
+  const src = readFileSync(join(FRONT, "app/plan/PlanCompareView.tsx"), "utf8");
+  assert.match(src, /compareCards\(/);
+  assert.doesNotMatch(src, /KEY_METRICS/);
+});
+
+test("RC12-6: demand and working-day notes show on every tab, not under the Shrinkage tab's leave heading", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(src, /\{notesFor\(supplyMeta, \["demand", "calendar"\]\)\.length \? \(/);          // not tied to a tab
+  assert.match(src, /activeConfig\.key === "shr" && notesFor\(supplyMeta, \["leave"\]\)/);
+  assert.match(src, /activeConfig\.key === "attr" && notesFor\(supplyMeta, \["leavers"\]\)/);
+  assert.match(src, /m\.warning_topics/);
 });
