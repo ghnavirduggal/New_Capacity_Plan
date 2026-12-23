@@ -130,8 +130,9 @@ def test_close_the_gap_is_analysis_only(client, cost_plan):  # noqa: F811
     opt = {o["key"]: o for o in out["options"]}
     # Agency: 10 FTE x 40 h x 25 INR x 10 weeks = 100,000 INR = 1,000 GBP.
     assert opt["agency"]["cost"] == pytest.approx(100000) and opt["agency"]["cost_reporting"] == pytest.approx(1000)
-    # Hiring needs 6 weeks (4 training + 2 nesting): the first weeks cannot be covered in time.
-    assert opt["hiring"]["weeks_not_covered_count"] >= 5
+    # Hiring needs 4 weeks (4 training + Settings nesting 0, RB12-8): the first weeks cannot be
+    # covered in time.
+    assert opt["hiring"]["weeks_not_covered_count"] >= 3
     # Not an edit: the plan stays submitted.
     st = client.get("/api/planning/plan/approval", headers=PLANNER, params={"plan_id": cost_plan}).json()
     assert st["status"] == "submitted"

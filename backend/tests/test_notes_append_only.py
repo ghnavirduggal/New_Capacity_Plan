@@ -46,7 +46,7 @@ def test_bulk_log_keeps_known_fields_only(client):
 
 def test_notes_and_bulk_log_cannot_be_replaced(client):
     pid = _plan(client, "Replace plan")
-    client.post("/api/planning/plan/table/append", headers=ALICE, json={"plan_id": pid, "name": "notes", "row": {"note": "keep"}})
+    assert client.post("/api/planning/plan/table/append", headers=ALICE, json={"plan_id": pid, "name": "notes", "row": {"note": "keep"}}).status_code == 200
     for name in ("notes", "bulk_files"):
         r = client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": name, "rows": []})
         assert r.status_code == 422 and "append" in r.text, (name, r.text)
@@ -80,7 +80,7 @@ def test_plan_export_survives_control_characters(client):
     pid = _plan(client, "Export plan")
     roster = [{"brid": "A1", "role": "Agent\x0b", "Team\x02": "Blue"}]
     assert client.post("/api/planning/plan/table", headers=ALICE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
-    client.post("/api/planning/plan/table/append", headers=ALICE, json={"plan_id": pid, "name": "notes", "row": {"note": "ok\x01"}})
+    assert client.post("/api/planning/plan/table/append", headers=ALICE, json={"plan_id": pid, "name": "notes", "row": {"note": "ok\x01"}}).status_code == 200
     r = client.post("/api/planning/plan/export", headers=ALICE, json={"plan_id": pid})
     assert r.status_code == 200, r.text[:300]
     wb = load_workbook(io.BytesIO(r.content), read_only=True)

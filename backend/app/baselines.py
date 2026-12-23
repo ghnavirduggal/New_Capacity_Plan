@@ -470,7 +470,7 @@ def summarize(inputs: PlanInputs, result: dict) -> dict:
     roster = [r for r in inputs.roster if isinstance(r, dict)]
     # Agents and SMEs by the shared role rule (RB11-3: only a role spelled exactly "agent" counted).
     start = to_date(inputs.plan.get("start_week")) or dt.date.today()
-    classify = role_rules.classifier((inputs.settings_for(start) or {}).get("role_mapping"))
+    classify = role_rules.classifier_at(inputs.settings_for, start, dt.date.today())
     agents = sum(1 for r in roster
                  if classify(pick(r, "role", "position", "job_role")) in (role_rules.AGENT, role_rules.SME))
     plan = inputs.plan

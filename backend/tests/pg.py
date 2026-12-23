@@ -57,12 +57,36 @@ def admin_dsn_fixture():
         shutil.rmtree(data, ignore_errors=True)
 
 
+CREATED: list[tuple[str, str]] = []     # (admin DSN, database) made by this test session
+
+
+def drop_created_databases() -> list[str]:
+    """Drop every database this session created (RE12-4d: a full run against a long-lived dev
+    server left dozens of capacity_test_* databases). Open sessions are ended first."""
+    import psycopg
+
+    dropped = []
+    while CREATED:
+        admin_dsn, name = CREATED.pop()
+        try:
+            with psycopg.connect(admin_dsn, autocommit=True) as c:
+                c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = %s AND pid <> pg_backend_pid()",
+                          (name,))
+                c.execute(f"DROP DATABASE IF EXISTS {name}")
+            dropped.append(name)
+        except psycopg.Error:
+            pass   # the server went away: nothing left to clean here
+    return dropped
+
+
 def create_database(admin_dsn: str, tenants: dict[str, str]) -> dict[str, str]:
-    """Create a fresh migrated database; returns superuser and app DSNs."""
+    """Create a fresh migrated database; returns superuser and app DSNs. It is dropped when the
+    test session ends (tests/conftest.py)."""
     import psycopg
     import psycopg.sql
 
     name = f"capacity_test_{uuid.uuid4().hex[:8]}"
+    CREATED.append((admin_dsn, name))
     with psycopg.connect(admin_dsn, autocommit=True) as c:
         c.execute((MIGRATIONS / "000_bootstrap.sql").read_text())
         c.execute(f"CREATE DATABASE {name} OWNER capacity_owner ENCODING 'UTF8' TEMPLATE template0")

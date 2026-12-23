@@ -59,6 +59,10 @@ def clean_scope(kind: str, scope: Any) -> dict:
         raise HTTPException(422, "scope needs business_area, sub_business_area and channel for this kind")
     if fk.scope == "hier" and kind.startswith("volume_") and out["channel"] not in CH_KIND:
         raise HTTPException(422, "channel must be Voice, Back Office, Chat or Outbound for volume data")
+    if fk.scope == "ba_optional" and not out["business_area"] and any(out.values()):
+        # A sub-area, channel or site without its business area (review RA12-5: such a key was
+        # neither organisation-wide nor any area's, so no rule or read filter applied to it).
+        raise HTTPException(422, "scope needs business_area when it names a sub business area, channel or site")
     if fk.scope == "org":
         out = {k: "" for k in out}
     if fk.scope == "plans":

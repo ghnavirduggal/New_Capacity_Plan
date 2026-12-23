@@ -15,6 +15,8 @@ type ClassRow = {
   class_reference: string; class_status: string; training_start: string; production_start: string; planned: number;
   requisitions: number | null; offers: number | null; offers_accepted: number | null; joined: number | null; early_dropouts: number | null;
   join_date: string | null; notes: string; started: boolean; achievement_pct: number | null; rag: string; updated_at: string | null;
+  /** This caller may record this class's results (recruiter or higher in its business area; RD12-2). */
+  can_edit?: boolean;
 };
 export type Cadence = {
   window: { start: string; end: string };
@@ -24,6 +26,7 @@ export type Cadence = {
   funnel: Array<{ stage: string; value: number }>;
   weekly: Array<{ week: string; planned: number; joined: number; hiring_need: number }>;
   classes: ClassRow[];
+  /** Some class can be edited (shows the upload and Save controls). */
   can_edit: boolean;
 };
 
@@ -208,7 +211,8 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
           Requirement comes from the capacity plans; HR records results per class. Recorded joiners (minus early drop-outs) replace
           the planned graduates in the plan&apos;s supply. Status: joined (started classes) or accepted offers (upcoming) against planned —
           on track ≥ 95%, watch ≥ {data.alerts.alert_achievement_pct}%, at risk below.
-          {data.can_edit ? "" : " You have read-only access."}
+          {data.can_edit ? (rows.some((r) => r.can_edit === false) ? " Classes of business areas you can only read show their results without edit boxes." : "")
+            : " You have read-only access."}
         </p>
         <div className="table-wrap">
           <table className="table hiring-table">
@@ -229,14 +233,14 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
                   <td>{fmt(r.planned)}</td>
                   {EDIT_FIELDS.map(([f, l]) => (
                     <td key={f}>
-                      {data.can_edit ? (
+                      {data.can_edit && r.can_edit !== false ? (
                         <input className="input input-num" type="number" min={0} step={1} value={val(r, f) ?? ""}
                           aria-label={`${l} for ${r.class_reference}`} onChange={(e) => edit(r, f, e.target.value)} />
                       ) : fmt(r[f] as number | null)}
                     </td>
                   ))}
                   <td>
-                    {data.can_edit ? (
+                    {data.can_edit && r.can_edit !== false ? (
                       <input className="input" type="date" value={val(r, "join_date") ?? ""} aria-label={`Join date for ${r.class_reference}`}
                         onChange={(e) => edit(r, "join_date", e.target.value)} />
                     ) : r.join_date ?? "—"}

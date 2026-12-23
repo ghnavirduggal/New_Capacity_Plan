@@ -43,11 +43,11 @@ def test_api_key_activity_is_for_tenant_admins(client):  # noqa: F811
 
 def test_dq_details_of_other_areas_are_left_out(client):  # noqa: F811
     rows = [{"week": MON, "program": "Retail", "leavers_fte": -1}, {"week": MON, "program": "Secret", "leavers_fte": -2}]
-    client.post("/api/forecast/attrition", headers=DAVE, json={"scope": {}, "rows": rows})
+    assert client.post("/api/forecast/attrition", headers=DAVE, json={"scope": {}, "rows": rows}).status_code == 422
     st = client.get("/api/dq/status?kind=attrition", headers=BOB).json()["datasets"]
     neg = [i for d in st for i in d["issues"] if i["check"] == "negative"]
     assert neg, st
-    assert neg[0]["details"] == ["row 1: leavers_fte is -1"] and "1 of 2" in neg[0]["message"]
+    assert neg[0]["details"] == ["row 2: leavers_fte is -1"] and "1 of 2" in neg[0]["message"]
     assert "is -2" not in str(st)
 
 

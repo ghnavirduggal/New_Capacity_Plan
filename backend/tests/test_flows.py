@@ -185,9 +185,9 @@ def test_shrinkage_uploads_are_kept_per_channel(client):  # noqa: F811
 def test_new_hire_class_adds_supply_after_training_and_nesting(client):  # noqa: F811
     pid = plan(client, "FlowG", "Cards", "Back Office", "Leeds")
     agents(client, pid, 20)
-    client.post("/api/forecast/settings", headers=BOSS, json={
+    assert client.post("/api/forecast/settings", headers=BOSS, json={
         "scope": {"scope_type": "hier", "business_area": "FlowG", "sub_business_area": "Cards", "channel": "Back Office"},
-        "effective_date": WEEKS[0], "settings": {"throughput_train_pct": 100, "throughput_nest_pct": 100, "planned_attrition_annual_pct": 0}})
+        "effective_date": WEEKS[0], "settings": {"throughput_train_pct": 100, "throughput_nest_pct": 100, "planned_attrition_annual_pct": 0}}).status_code == 200
     r = client.post("/api/planning/plan/new-hire/class", headers=BOSS, json={"plan_id": pid, "data": {
         "training_start": WEEKS[0], "training_weeks": 1, "nesting_weeks": 1, "grads_needed": 10, "status": "confirmed"}})
     assert r.status_code == 200, r.text
@@ -233,15 +233,30 @@ def test_dataflow_debug_lists_sources(client):  # noqa: F811
 
 # --------------------------------------------------------------------------- Accidental empty saves
 
-def test_empty_save_does_not_wipe_org_data(client):  # noqa: F811
-    hc = [{"Level 3": "Retail", "Level 4": "Cards", "BRID": "B1", "Full Name": "A"}]
-    assert client.post("/api/forecast/headcount", headers=BOSS, json={"rows": hc}).status_code == 200
-    for url, body in (("/api/forecast/headcount", {"rows": []}), ("/api/forecast/new-hire", {"rows": []}),
-                      ("/api/forecast/roster", {"wide": []}), ("/api/forecast/shrinkage", {"rows": []})):
-        r = client.post(url, headers=BOSS, json=body)
-        assert r.status_code in (200, 422), (url, r.text)   # 200 only when there was nothing to lose
-    assert client.get("/api/forecast/headcount", headers=BOSS).json()["rows"] == hc
-    assert client.post("/api/forecast/headcount", headers=BOSS, json={"rows": [], "allow_empty": True}).status_code == 200
+_NEXT_MON = (dt.date.today() - dt.timedelta(days=dt.date.today().weekday()) + dt.timedelta(weeks=1)).isoformat()
+EMPTY_SAVE = [  # (url, key in the POST body, one valid row, key in the GET reply)
+    ("/api/forecast/headcount", "rows", {"Business Area": "Retail", "Level 4": "Cards", "BRID": "B1", "Full Name": "A"}, "rows"),
+    ("/api/forecast/new-hire", "rows", {"business_area": "Retail", "class_reference": "NH-E1", "training_start": _NEXT_MON}, "rows"),
+    ("/api/forecast/roster", "wide", {"BRID": "R1", "Business Area": "Retail"}, "wide"),
+    ("/api/forecast/shrinkage", "rows", {"week": _NEXT_MON, "program": "Retail", "overall_pct": 30}, "rows"),
+]
+
+
+@pytest.mark.parametrize("url, body_key, row, get_key", EMPTY_SAVE, ids=[d[0].rsplit("/", 1)[-1] for d in EMPTY_SAVE])
+def test_empty_save_does_not_wipe_org_data(client, url, body_key, row, get_key):  # noqa: F811
+    """RE12-3: only headcount was stored before the empty saves, so the other three returned 200
+    with nothing to lose and the test passed with their guards removed."""
+    assert client.post(url, headers=BOSS, json={body_key: [row]}).status_code == 200
+    stored = client.get(url, headers=BOSS).json()[get_key]
+    assert len(stored) == 1
+    r = client.post(url, headers=BOSS, json={body_key: []})
+    assert r.status_code == 422 and "allow_empty" in r.text, r.text
+    assert client.get(url, headers=BOSS).json()[get_key] == stored
+    assert client.post(url, headers=BOSS, json={body_key: [], "allow_empty": True}).status_code == 200
+    assert client.get(url, headers=BOSS).json()[get_key] == []
+
+
+def test_empty_save_does_not_wipe_a_plan_roster(client):  # noqa: F811
     pid = plan(client, "FlowJ", "Cards", "Back Office", "Leeds")
     agents(client, pid, 2)
     r = client.post("/api/planning/plan/table", headers=BOSS, json={"plan_id": pid, "name": "emp", "rows": []})

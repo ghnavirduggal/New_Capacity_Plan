@@ -58,8 +58,8 @@ def test_mixed_order_file_refused_and_setting_decides_ambiguous_files(client):  
     bad = client.post("/api/forecast/settings", headers=DAVE, json={"scope": {"scope_type": "global"},
                                                                     "settings": {"upload_date_order": "ymd"}})
     assert bad.status_code == 422
-    client.post("/api/forecast/settings", headers=DAVE, json={"scope": {"scope_type": "global"},
-                                                              "settings": {"upload_date_order": "dmy"}})
+    assert client.post("/api/forecast/settings", headers=DAVE, json={"scope": {"scope_type": "global"},
+                                                              "settings": {"upload_date_order": "dmy"}}).status_code == 200
 
 
 def test_upload_previews_are_for_planners(client):  # noqa: F811
@@ -100,7 +100,7 @@ def test_ambiguous_schedule_headers_use_the_setting(client):  # noqa: F811
         assert r.status_code == 200 and any(i["check"] == "date_order" for i in r.json()["data_quality"]["issues"])
         assert "2030-03-04" in client.get("/api/forecast/roster", headers=DAVE).json()["wide"][0]
     finally:
-        client.post("/api/forecast/settings", headers=DAVE, json={"scope": {}, "settings": {"upload_date_order": None}})
+        assert client.post("/api/forecast/settings", headers=DAVE, json={"scope": {}, "settings": {"upload_date_order": None}}).status_code == 200
 
 
 def test_mixed_order_schedule_is_refused(client):  # noqa: F811
