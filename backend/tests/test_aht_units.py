@@ -59,3 +59,10 @@ def test_minutes_column_used_when_the_seconds_cell_is_blank():
     raw = [{"date": "2030-01-07", "volume": 10, "AHT (min)": "5", "aht_sec": ""}]
     _handling_times(spec_for("ts_voice_forecast"), raw)
     assert raw[0]["aht_sec"] == 300.0
+
+
+def test_an_unreadable_minutes_cell_stays_under_its_own_name():
+    from app.dq import _handling_times, spec_for
+    raw = [{"date": "2030-01-07", "volume": 10, "AHT (min)": "five"}]
+    _handling_times(spec_for("ts_voice_forecast"), raw)
+    assert raw[0]["AHT (min)"] == "five" and "aht_sec" not in raw[0]

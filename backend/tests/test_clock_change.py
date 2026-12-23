@@ -64,3 +64,10 @@ def test_other_amounts_of_the_repeated_hour_are_added_and_missing_aht_not_zero()
 def test_only_volume_uploads_add_a_repeated_hour():
     from app.dq import spec_for
     assert spec_for("ts_voice_forecast").sums_repeats and not spec_for("fte_demand").sums_repeats
+
+
+def test_zero_volume_copies_keep_the_mean_aht():
+    from app.domain import sum_repeated_intervals
+    out = sum_repeated_intervals([{"date": "2030-10-27", "interval": "01:00", "volume": 0, "aht_sec": 200},
+                                  {"date": "2030-10-27", "interval": "01:00", "volume": 0, "aht_sec": 400}])
+    assert out[0]["aht_sec"] == 300

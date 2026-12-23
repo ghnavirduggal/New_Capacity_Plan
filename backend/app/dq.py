@@ -720,10 +720,14 @@ def _handling_times(spec: Spec, raw: list[dict]) -> list[dict]:
             target = _MINUTE_COLUMNS.get(_norm(k))
             # Also when the seconds column is there but blank in this row (review on #123).
             if target and (target not in r or _blank(r.get(target))):
-                v = r.pop(k)
+                v = r.get(k)
                 secs = duration_seconds(v) if isinstance(v, str) and ":" in v else (
                     None if to_float(v) is None else to_float(v) * 60.0)
-                r[target] = secs if secs is not None else v
+                if secs is not None:
+                    # Moved only when it reads; an unreadable cell stays under its own name, so the
+                    # type check names it (review on #123).
+                    r.pop(k)
+                    r[target] = secs
         for f in fields:
             col, v = _col(r, spec.values[f])
             if col is not None and isinstance(v, str) and ":" in v:

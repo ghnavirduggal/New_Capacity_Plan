@@ -127,7 +127,9 @@ def sum_repeated_intervals(rows: list[dict]) -> list[dict]:
                     # Weighted over the copies that carry a handling time only (review on #123).
                     wa, wb = (va if ta is not None else 0.0), (vb if tb is not None else 0.0)
                     w = wa + wb
-                    a[t_key] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else (ta if ta is not None else tb)
+                    have = [x for x in (ta, tb) if x is not None]
+                    # No volume to weight by: the plain mean of the handling times given (review on #123).
+                    a[t_key] = ((ta or 0.0) * wa + (tb or 0.0) * wb) / w if w else sum(have) / len(have)
                 if vol_key == "volume":
                     # The connect rate, weighted by volume like the AHT.
                     ca, cb = to_float(a.get("connect_rate")), to_float(r.get("connect_rate"))
