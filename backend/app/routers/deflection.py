@@ -159,17 +159,13 @@ def preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         raise HTTPException(422, "; ".join(errors)[:800])
     start = monday(to_date(init["start_date"]))
     weeks = int(min(max(to_float(payload.get("weeks"), 0) or (init["ramp_weeks"] + 6), 4), 156))
-    try:
-        curve = dfl.weekly_curve([init], start - dt.timedelta(weeks=1), weeks + 1)
-    except OverflowError as e:   # dates are bounded by validate(); never a 500
-        raise HTTPException(422, "Dates out of range.") from e
     vol = max(to_float(payload.get("volume"), 0.0) or 0.0, 0.0)
     pts = []
-    for c in curve:
+    for i in range(-1, weeks):   # from the week before the start
         # Weekly average of the daily rate over Monday-Friday (as a 5-day week is spread).
-        d0 = dt.date.fromisoformat(c["week"])
-        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=i)) for i in range(5)) / 5.0
-        pt = {"week": c["week"], "pct": round(avg * 100, 3)}
+        d0 = start + dt.timedelta(weeks=i)
+        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=k)) for k in range(5)) / 5.0
+        pt = {"week": d0.isoformat(), "pct": round(avg * 100, 3)}
         if vol:
             pt["deflected"] = round(vol * avg, 2)
             pt["shifted"] = round(vol * avg * (init["shift_pct"] or 0.0) / 100.0, 2)

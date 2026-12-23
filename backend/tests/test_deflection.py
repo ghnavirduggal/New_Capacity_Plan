@@ -109,6 +109,13 @@ def test_validation_reasons():
     assert any("End date" in e for e in errors)
 
 
+def test_percent_text_is_read_as_whole_percent():
+    # "20%" was saved as 0.2, a 0.2 % target.
+    init, errors = dfl.validate({"name": "Bot", "business_area": "Retail", "channel": "Voice", "start_date": "2030-04-01",
+                                 "target_pct": "20%", "ramp_weeks": 8, "shift_channel": "Chat", "shift_pct": "30%"})
+    assert errors == [] and init["target_pct"] == 20 and init["shift_pct"] == 30
+
+
 # ---- the worked example -------------------------------------------------------------
 
 def test_worked_example_ramp_volume_and_fte_saved():

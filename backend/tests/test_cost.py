@@ -416,9 +416,76 @@ def test_a_period_after_today_has_no_actual_cost():
     days = [W0 + dt.timedelta(days=i) for i in range(14)]
     ids = [iso(W0), iso(W1)]
     cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, ft_hours=40,
-                    production={d: 10.0 for d in days}, trainees={}, hires={}, ot_hours={}, required={p: 10.0 for p in ids},
-                    supply={p: 10.0 for p in ids}, budget_fte={p: 12.0 for p in ids}, actual_fte={p: 10.0 for p in ids},
+                    production={d: 10.0 for d in days}, trainees={}, hires={}, ot_hours={}, gap_week={},
+                    budget_fte={p: 12.0 for p in ids}, actual_fte={p: 10.0 for p in ids},
                     today=W0 + dt.timedelta(days=2))
     rows = {r["metric"]: r for r in plan_cost(cfg(**RATES), cs)["rows"]}
     assert rows["Actual Cost"][iso(W0)] == pytest.approx(3000) and rows["Actual Cost"][iso(W1)] is None
     assert rows["Actual vs Budget Cost"][iso(W1)] is None
+
+
+# ---- Close the gap when rates change, start late or cannot be used -----------------------
+# 52,000 a year = 1,000 a week = 25 an hour at 40 h; overtime at 1.5 = 37.50 an hour.
+
+def _dated_gap(versions, n, short_from=0, hiring=None):
+    """Options for ``n`` weeks with 100 FTE of supply, 10 FTE short from week ``short_from``."""
+    weeks = [iso(MON + dt.timedelta(weeks=k)) for k in range(n)]
+    req = {w: (110.0 if k >= short_from else 100.0) for k, w in enumerate(weeks)}
+    c = CostConfig(make_resolver({"global": versions[0], "Retail": versions[1]}, ["global", "Retail"]), as_of=MON)
+    out = close_gap(c, weeks, req, {w: 100.0 for w in weeks}, 40, MON,
+                    hiring or {"added": [0.0] * n, "classes": []}, 4, 2)
+    return out, {o["key"]: o for o in out["options"]}
+
+
+def _since(week, **settings):
+    return {"effective_date": iso(MON + dt.timedelta(weeks=week)), "settings": settings}
+
+
+def test_blend_takes_the_cheaper_stop_gap_of_each_week():
+    """Agency costs 40 an hour, then 20 from week 4: overtime (37.50) for 3 weeks = 45,000,
+    agency for 3 weeks = 24,000. The order was fixed by the first week: 90,000, dearer than
+    agency alone (72,000)."""
+    _, opt = _dated_gap(([_since(-50, annual_cost_per_fte=52000, max_overtime_pct=50, agency_cost_per_hour=40),
+                          _since(3, annual_cost_per_fte=52000, max_overtime_pct=50, agency_cost_per_hour=20)], []), 6)
+    assert opt["overtime"]["cost"] == 90000 and opt["agency"]["cost"] == 72000
+    assert opt["blend"]["cost"] == 69000 and opt["blend"]["fte_weeks_covered"] == 60
+    assert opt["blend"]["detail"]["parts"]["overtime"]["cost"] == 45000
+
+
+def test_overtime_is_not_free_in_weeks_without_a_price():
+    """The business area's salary applies from week 4, so the first 3 weeks have no overtime
+    price: no overtime there (it was used at a cost of 0, and came out cheapest)."""
+    out, opt = _dated_gap(([_since(-50, agency_cost_per_hour=20)],
+                           [_since(3, annual_cost_per_fte=52000, max_overtime_pct=50)]), 6)
+    assert opt["overtime"]["fte_weeks_covered"] == 30 and opt["overtime"]["cost_per_fte_week"] == 1500
+    assert opt["overtime"]["weeks_not_covered_count"] == 3
+    assert out["cheapest_per_fte_week"] == "agency"
+    assert opt["blend"]["cost"] == 48000 and opt["blend"]["fte_weeks_covered"] == 60     # agency, 800 a week
+
+
+# 10 people hired in week 1 cover the 6 short weeks (weeks 7-12) for 120,000 (2,000 an FTE-week).
+HIRE_10 = {"added": [0.0] * 6 + [10.0] * 6, "classes": [{"start_week": iso(MON), "grads_needed": 10}]}
+
+
+@pytest.mark.parametrize("agency_from", [-50, 1])
+def test_a_stop_gap_without_a_rate_yet_does_not_rule_out_hiring(agency_from):
+    """Agency costs 2,400 an FTE-week. With its rate starting in week 2, before any shortfall,
+    it was compared with hiring at 0: the blend cost 144,000 instead of 120,000."""
+    _, opt = _dated_gap(([_since(-50, annual_cost_per_fte=52000, overtime_hourly_rate=90)],
+                         [_since(agency_from, agency_cost_per_hour=60)]), 12, 6, HIRE_10)
+    assert opt["blend"]["detail"]["uses_hiring"] is True and opt["blend"]["cost"] == 120000
+
+
+def test_overtime_that_cannot_be_worked_does_not_rule_out_hiring():
+    """Maximum overtime 0%: its 1,500 an FTE-week is not on offer, so hiring (2,000) is compared
+    with agency (2,400). The blend used to skip hiring and pay 144,000 for agency."""
+    _, opt = _dated_gap(([_since(-50, annual_cost_per_fte=52000, max_overtime_pct=0, agency_cost_per_hour=60)], []),
+                        12, 6, HIRE_10)
+    assert opt["overtime"]["fte_weeks_covered"] == 0 and opt["agency"]["cost"] == 144000
+    assert opt["blend"]["detail"]["uses_hiring"] is True and opt["blend"]["cost"] == 120000
+
+
+def test_max_overtime_percent_text_is_whole_percent():
+    # "10%" was stored as 0.1, a 0.1 % cap; the premium stays a multiplier ("150%" = 1.5).
+    ok, errs = validate_settings({"max_overtime_pct": "10%", "overtime_premium": "150%"}, tenant_wide=False)
+    assert not errs and ok == {"max_overtime_pct": 10.0, "overtime_premium": 1.5}

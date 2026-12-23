@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import copy
 import dataclasses
 import datetime as dt
 from typing import Any
@@ -14,7 +13,7 @@ from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
-from .util import channel_kind, plain_copy, plan_channels, to_date
+from .util import channel_kind, plain_copy, plan_channels, settings_in_force, to_date, to_float
 
 # ---------------------------------------------------------------------------
 # Settings (scope + effective-dated)
@@ -33,11 +32,6 @@ def settings_scope_keys(location: str = "", ba: str = "", sba: str = "", channel
     return keys
 
 
-def _versions(db: Db, key: str) -> list[dict]:
-    rows = ds_get(db, "settings", key)
-    return sorted((r for r in rows if isinstance(r, dict)), key=lambda r: str(r.get("effective_date") or ""))
-
-
 def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
     """Effective-dated settings versions per scope key (sorted by effective date)."""
     # Matched like every scope (app.scope): case and spaces ignored, for location keys too
@@ -54,18 +48,7 @@ def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
     def resolve(d: dt.date) -> dict:
         merged: dict[str, Any] = {}
         for k in keys:
-            chosen = None
-            for v in versions.get(k, []):
-                eff = to_date(v.get("effective_date")) or dt.date.min
-                if eff <= d:
-                    chosen = v
-            if chosen is None and k == "global" and versions.get(k):
-                # The organisation baseline has nothing to fall back to, so its
-                # first version also covers earlier dates. Scoped overrides
-                # apply strictly from their effective date.
-                chosen = versions[k][0]
-            if chosen:
-                merged.update({kk: vv for kk, vv in (chosen.get("settings") or {}).items() if vv not in (None, "")})
+            merged.update(settings_in_force(versions.get(k, []), d, k == "global"))
         return merged
 
     return resolve
@@ -92,13 +75,6 @@ def holiday_sets(scoped: list[list[dict]]) -> tuple[set[dt.date], set[dt.date]]:
     return set(closed), {d for d, c in closed.items() if not c}
 
 
-def _holidays_by_key(db: Db, keys: list[str]) -> list[list]:
-    """Holidays per scope key, matched like settings (review RB6-6)."""
-
-
-    return rows_by_scope(db, "holidays", keys)
-
-
 def settings_provenance(keys: list[str], versions: dict[str, list[dict]], d: dt.date) -> tuple[dict, dict[str, str]]:
     """The most specific scope's own settings in force on ``d`` and, per key of the merged
     result, which scope it comes from (review RC6-1: the Settings form could not tell a
@@ -106,13 +82,7 @@ def settings_provenance(keys: list[str], versions: dict[str, list[dict]], d: dt.
     source: dict[str, str] = {}
     own: dict[str, Any] = {}
     for k in keys:
-        chosen = None
-        for v in versions.get(k, []):
-            if (to_date(v.get("effective_date")) or dt.date.min) <= d:
-                chosen = v
-        if chosen is None and k == "global" and versions.get(k):
-            chosen = versions[k][0]
-        vals = {kk: vv for kk, vv in ((chosen or {}).get("settings") or {}).items() if vv not in (None, "")}
+        vals = settings_in_force(versions.get(k, []), d, k == "global")
         for kk in vals:
             source[kk] = "global" if k == "global" else ("location" if location_of(k) else "scope" if k == keys[-1] else "team")
         if k == keys[-1]:
@@ -154,14 +124,14 @@ def attrition_rows_for(db: Db, plan: dict) -> list[dict]:
     attrition setting."""
     ba, sba, site = plan.get("business_area", ""), plan.get("sub_business_area", ""), plan.get("site", "")
     keys: list[str] = []
-    for ch in plan_channels(plan.get("channel")) or [""]:
-        for variant in channel_label_variants(ch) if ch else [""]:
+    for ch in plan_channels(plan.get("channel")):
+        for variant in channel_label_variants(ch):
             if site:
                 keys.append(norm_key(f"{ba}|{sba}|{variant}|{site}"))
             keys.append(norm_key(f"{ba}|{sba}|{variant}"))
     keys += [norm_key(f"{ba}|{sba}"), norm_key(ba)]
     for rows in rows_by_scope(db, "attrition_weekly", list(dict.fromkeys(k for k in keys if k.strip("|")))):
-        if isinstance(rows, list) and rows:
+        if rows:
             return rows
     channels = [v for ch in plan_channels(plan.get("channel")) for v in channel_label_variants(ch)]
     return [r for r in ds_get(db, "attrition_weekly", "global")  # guard: scope-filtered
@@ -221,15 +191,8 @@ def deflection_for(db: Db, plan: dict) -> list[dict]:
     """Deflection initiatives of the plan's business area that match its sub business area
     and site (every channel: the engine picks its own channels and channel-shift sources).
     Read under RLS like any business-area dataset."""
-    ba = norm_key(plan.get("business_area") or "")
-    out: list[dict] = []
-    keys = [r["scope_key"] for r in db.all("SELECT scope_key FROM app.datasets WHERE kind = %s", (dfl.KIND,))
-            if norm_key(r["scope_key"]) == ba]
-    for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)",
-                      (dfl.KIND, keys)) if keys else []:
-        if not isinstance(row["rows"], list):
-            continue
-        out.extend(dfl.calc_view(i) for i in row["rows"] if isinstance(i, dict) and dfl.applies_to(i, plan))
+    rows = rows_by_scope(db, dfl.KIND, [plan.get("business_area") or ""])[0]
+    out = [dfl.calc_view(i) for i in rows if isinstance(i, dict) and dfl.applies_to(i, plan)]
     return sorted(out, key=lambda i: str(i.get("id") or ""))
 
 
@@ -242,7 +205,7 @@ def shift_rows_for(db: Db, plan: dict, inits: list[dict]) -> dict[str, list[dict
     out: dict[str, list[dict]] = {}
     for init in inits:
         src = init.get("channel")
-        if init.get("shift_channel") not in targets or not (to_float_or_zero(init.get("shift_pct")) > 0) or src in out:
+        if init.get("shift_channel") not in targets or not (to_float(init.get("shift_pct")) or 0.0) > 0 or src in out:
             continue
         for variant in channel_label_variants(src):
             rows = scoped_rows(db, f"ts_{channel_kind(src)}_forecast", plan, variant)
@@ -250,13 +213,6 @@ def shift_rows_for(db: Db, plan: dict, inits: list[dict]) -> dict[str, list[dict
                 out[src] = rows
                 break
     return out
-
-
-def to_float_or_zero(v: Any) -> float:
-    try:
-        return float(v or 0)
-    except (TypeError, ValueError):
-        return 0.0
 
 
 def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
@@ -285,15 +241,12 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     if key not in memo:
         memo[key] = _load_inputs(db, plan, with_cost)
     cached = memo[key]
-    if dataclasses.is_dataclass(cached):
-        if with_cost and cached.cost is None:
-            cached = memo[key] = dataclasses.replace(cached, cost=cost_config_for(db, plan))
-        elif not with_cost and cached.cost is not None:
-            cached = dataclasses.replace(cached, cost=None)
-    if dataclasses.is_dataclass(cached):
-        fields = {f.name: plain_copy(getattr(cached, f.name)) for f in dataclasses.fields(cached) if f.name != "plan"}
-        return dataclasses.replace(cached, plan=plan, **fields)
-    return copy.deepcopy(cached)
+    if with_cost and cached.cost is None:
+        cached = memo[key] = dataclasses.replace(cached, cost=cost_config_for(db, plan))
+    elif not with_cost and cached.cost is not None:
+        cached = dataclasses.replace(cached, cost=None)
+    fields = {f.name: plain_copy(getattr(cached, f.name)) for f in dataclasses.fields(cached) if f.name != "plan"}
+    return dataclasses.replace(cached, plan=plan, **fields)
 
 
 
@@ -302,10 +255,16 @@ _MEMO_FIELDS = ("id", "updated_at", "status", "plan_type", "business_area", "sub
                 "location", "site", "start_week", "end_week")
 
 
+def plan_settings_keys(plan: dict) -> list[str]:
+    """Settings scope keys of a plan, least to most specific (a plan with several channels
+    uses its first one's settings)."""
+    return settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
+                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+
+
 def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     pid = int(plan["id"])
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     versions = settings_versions(db, keys)
     resolver = resolver_from_versions(keys, versions)
     timeseries: dict[str, list[dict]] = {}
@@ -332,7 +291,7 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
                 budget.extend({**r, "_channel": ch} for r in rows)
                 break
     attrition = attrition_rows_for(db, plan)
-    holidays, open_holidays = holiday_sets(_holidays_by_key(db, keys))
+    holidays, open_holidays = holiday_sets(rows_by_scope(db, "holidays", keys))   # matched like settings (RB6-6)
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
     if isinstance(classes, list) and classes:
@@ -375,11 +334,8 @@ def plan_class_nesting(db: Db, plan: dict, cache: dict | None = None):
     training start, for a class without nesting weeks of its own (#134, #145). Used when a
     class is saved and whenever its dates are shown, so a later Settings change reaches it."""
     from .supply_model import class_phase_defaults
-    from .util import to_date
 
-    keys = settings_scope_keys(plan.get("location", "") or "", plan.get("business_area", "") or "",
-                               plan.get("sub_business_area", "") or "",
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", "") or "")
+    keys = plan_settings_keys(plan)
     if cache is not None and tuple(keys) in cache:
         return cache[tuple(keys)]       # one Settings read per scope in a request (pages over many plans)
     resolve = make_settings_resolver(db, keys)

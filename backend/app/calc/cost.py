@@ -43,7 +43,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .util import monday, r, to_date, to_float
+from .util import monday, pct_float, r, settings_in_force, to_float
 
 COST_ROWS = ["Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost", "Cost of FTE Gap",
              "Budgeted Cost", "Actual Cost", "Actual vs Budget Cost"]
@@ -95,7 +95,7 @@ def validate_settings(settings: Any, tenant_wide: bool) -> tuple[dict, list[str]
                 out[k] = b
             continue
         if k in NUMERIC_KEYS:
-            f = to_float(v)
+            f = pct_float(v) if k == "max_overtime_pct" else to_float(v)
             lo, hi = NUMERIC_KEYS[k]
             if f is None or isinstance(v, bool):
                 errors.append(f"{k} must be a number")
@@ -174,14 +174,7 @@ def make_resolver(versions_by_key: dict[str, list[dict]], keys: list[str]) -> Ca
             return cache[d]
         merged: dict[str, Any] = {}
         for k in keys:
-            chosen = None
-            for v in ordered.get(k, []):
-                if (to_date(v.get("effective_date")) or dt.date.min) <= d:
-                    chosen = v
-            if chosen is None and k == "global" and ordered.get(k):
-                chosen = ordered[k][0]
-            if chosen:
-                merged.update({kk: vv for kk, vv in (chosen.get("settings") or {}).items() if vv not in (None, "")})
+            merged.update(settings_in_force(ordered[k], d, k == "global"))
         cache[d] = merged
         return merged
 
@@ -261,11 +254,9 @@ class CostSeries:
     trainees: dict[dt.date, float]          # FTE in training or nesting
     hires: dict[dt.date, float]             # people starting training
     ot_hours: dict[dt.date, float]
-    required: dict[str, float]              # FTE per period
-    supply: dict[str, float]                # projected supply FTE per period
     budget_fte: dict[str, float]
     actual_fte: dict[str, float | None]
-    gap_week: dict[dt.date, float] | None = None   # max(required - supply, 0) per week (keyed by Monday)
+    gap_week: dict[dt.date, float]   # max(required - supply, 0) per week (keyed by Monday)
     saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week (keyed by Monday)
     today: dt.date | None = None            # actual cost counts days up to and including today
 
@@ -296,16 +287,13 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         supply_c[p] += cs.production.get(d, 0.0) * rt.daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
         hire_c[p] += cs.trainees.get(d, 0.0) * rt.daily + cs.hires.get(d, 0.0) * rt.per_hire
-        if cs.gap_week is not None:
-            gap_c[p] += cs.gap_week.get(monday(d), 0.0) * rt.daily
+        gap_c[p] += cs.gap_week.get(monday(d), 0.0) * rt.daily
         if cs.saved_week is not None:
             saved_c[p] += cs.saved_week.get(monday(d), 0.0) * rt.daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 
     total = {p: supply_c[p] + ot_c[p] + hire_c[p] for p in ids}
-    gap = gap_c if cs.gap_week is not None else \
-        {p: max(cs.required.get(p, 0.0) - cs.supply.get(p, 0.0), 0.0) * rate_sum[p] for p in ids}
     budget = {p: (cs.budget_fte[p] * rate_sum[p]) if p in cs.budget_fte else None for p in ids}
     # Actual cost is a flow to date (RB10-2): the period in progress counts only the days up to
     # today, so day, week and month totals agree; its budget side is taken over the same days.
@@ -315,7 +303,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     var = {p: (actual[p] - cs.budget_fte[p] * rate_to_date[p]) if actual[p] is not None and p in cs.budget_fte else None
            for p in ids}
     data = {"Supply Cost": only(supply_c), "Overtime Cost": only(ot_c), "Hiring Cost": only(hire_c), "Total Cost": only(total),
-            "Cost of FTE Gap": only(gap), "Budgeted Cost": only(budget), "Actual Cost": only(actual),
+            "Cost of FTE Gap": only(gap_c), "Budgeted Cost": only(budget), "Actual Cost": only(actual),
             "Actual vs Budget Cost": only(var)}
     metrics = list(COST_ROWS)
     total_keys = ["Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost", "Cost of FTE Gap"]
@@ -394,21 +382,17 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     added = {w: hiring["added"][idx[w]] for w in future}
     hire_cov = {w: min(gap[w], added[w]) for w in future}
     lead = training_weeks + nesting_weeks
-    hire_cost = 0.0
-    one_off = salary_train = salary_prod = 0.0
+    one_off = salary_train = 0.0
     for c in hiring["classes"]:
         sw = c["start_week"]
         rs = rates(cfg.settings_for(dt.date.fromisoformat(sw)), ft_hours)
         one_off += c["grads_needed"] * rs.per_hire
-        salary_train += (to_float(c.get("trainee_fte_weeks")) if to_float(c.get("trainee_fte_weeks")) is not None
-                         else c["grads_needed"] * lead) * (rs.weekly or 0.0)
+        salary_train += to_float(c.get("trainee_fte_weeks"), c["grads_needed"] * lead) * (rs.weekly or 0.0)
     # Production pay from the graduates paid each week (RB11-5): ``added`` is output, which also
     # counts nesting weeks (already paid above as trainee weeks) and leaves out the SDA ramp.
     paid_series = hiring.get("added_paid")
     paid = {w: paid_series[idx[w]] for w in future} if paid_series else added
-    for w in weeks:
-        if w in paid:
-            salary_prod += paid[w] * weekly(w)
+    salary_prod = sum(paid[w] * weekly(w) for w in future)
     hire_cost = one_off + salary_train + salary_prod
     hire_opt = _option("hiring", "Hire (new classes)", hire_cost, hire_cov, gap,
                        {"classes": hiring["classes"], "new_hires": sum(c["grads_needed"] for c in hiring["classes"]),
@@ -431,7 +415,9 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     for w in future:
         planned_h = max(planned_ot_hours.get(w, 0.0), 0.0)
         contracted_h = max(supply.get(w, 0.0) * ah(w) - planned_h, 0.0)
-        ot_cap_h[w] = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0)
+        cap_h = max(rt[w].max_ot_pct / 100.0 * contracted_h - planned_h, 0.0)
+        # No overtime where it has no price, as in the optimiser: it is not free there.
+        ot_cap_h[w] = cap_h if rt[w].overtime_hourly is not None else 0.0
     ot_h = {w: min(gap[w] * ah(w), ot_cap_h[w]) for w in future}
     ot_cost = sum(ot_h[w] * (rt[w].overtime_hourly or 0.0) for w in future)
     ot_opt = _option("overtime", "Overtime", ot_cost, {w: ot_h[w] / ah(w) for w in future}, gap,
@@ -458,11 +444,12 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
 
     # (d) blend: hire if it is cheaper per FTE-week covered than the cheapest stop-gap,
     # then fill what is left each week with the cheaper of overtime (to its cap) and agency.
+    # Each stop-gap's unit cost is the one of the first week that has a rate (no rate is not free).
     temp_unit = []
-    if any(rt[w].overtime_hourly for w in future):
-        temp_unit.append(("overtime", ah(future[0]) * (rt[future[0]].overtime_hourly or 0.0)))
+    if any(ot_h[w] > 0 and rt[w].overtime_hourly for w in future):     # none with a 0 cap
+        temp_unit.append(("overtime", next(ah(w) * rt[w].overtime_hourly for w in future if rt[w].overtime_hourly is not None)))
     if ag_ok and agency_offered:
-        temp_unit.append(("agency", ah(future[0]) * (rt[future[0]].agency_hourly or 0.0)))
+        temp_unit.append(("agency", next(ah(w) * rt[w].agency_hourly for w in future if rt[w].agency_hourly is not None)))
     temp_unit.sort(key=lambda t: t[1])
     hire_fw = sum(hire_cov.values())
     use_hire = hire_fw > 0 and (not temp_unit or hire_cost / hire_fw < temp_unit[0][1])
@@ -476,18 +463,18 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         blend_cov = dict(hire_cov)
     for w in future:
         left = gap[w] - blend_cov[w]
-        for kind, _unit in temp_unit:
+        week_rate = {"overtime": rt[w].overtime_hourly or 0.0, "agency": rt[w].agency_hourly or 0.0}
+        for kind in sorted((k for k, _unit in temp_unit), key=lambda k: week_rate[k]):
             if left <= 1e-9:
                 break
-            rate = ah(w) * ((rt[w].overtime_hourly if kind == "overtime" else rt[w].agency_hourly) or 0.0)
+            rate = ah(w) * week_rate[kind]
             if unmet_penalty is not None and rate > unmet_penalty:
                 continue   # leaving the week short is cheaper
             if kind == "overtime":
                 take = min(left, ot_cap_h[w] / ah(w))
-                cost = take * rate
             else:
                 take = left if dt.date.fromisoformat(w) >= ag_from[w] else 0.0
-                cost = take * rate
+            cost = take * rate
             parts[kind]["fte_weeks"] += take
             parts[kind]["cost"] += cost
             blend_cov[w] += take

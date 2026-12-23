@@ -110,45 +110,14 @@ def _r(v: float) -> float:
 BOOK_ON_MONDAY = {("attr", "Planned Attrition HC (#)"), ("attr", "Planned Attrition %")}
 
 
-def _count_exact(cal: Calendar, edits: dict[dt.date, float], current_week: dict[dt.date, float | None],
-                 wd: dict[tuple[dt.date, dt.date], int],
-                 in_month: dict[tuple[dt.date, dt.date], float] | None = None) -> dict[dt.date, float] | None:
-    """Month totals that read back exactly (see month_to_weeks), or None if a month cannot."""
-    week_wd = {w: sum(c for (ww, _m), c in wd.items() if ww == w) for w in cal.weeks}
-    months_of = {w: {m for (ww, m) in wd if ww == w} for w in cal.weeks}
-    frozen = {w for w in cal.weeks if months_of[w] & set(edits) and months_of[w] - set(edits)}
-
-    def _kept(w: dt.date, m: dt.date) -> float:
-        # The part of a kept week that falls in month m: as the plan shows it (``in_month``,
-        # from the day view: a tactical forecast keeps its daily shape, review RB6-4), else
-        # by working days.
-        if in_month is not None and any(ww == w for ww, _m in in_month):
-            return in_month.get((w, m), 0.0)
-        return (current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w]
-
-    rate: dict[dt.date, float] = {}
-    for m, total in edits.items():
-        fixed = sum(_kept(w, m) for w in frozen if (w, m) in wd)
-        free_days = sum(c for (w, mm), c in wd.items() if mm == m and w not in frozen)
-        rest = total - fixed
-        if free_days == 0 or rest < -1e-9:
-            return None
-        rate[m] = max(rest, 0.0) / free_days
-    # Each month's part of each free week (working days x the month's daily rate), rounded,
-    # with the rounding residue on the month's largest part so the parts add up exactly.
-    parts: dict[tuple[dt.date, dt.date], float] = {}
-    for m, total in edits.items():
-        fixed = sum(_kept(w, m) for w in frozen if (w, m) in wd)
-        mine = [w for w in cal.weeks if (w, m) in wd and w not in frozen]
-        for w in mine:
-            parts[(w, m)] = _r(rate[m] * wd[(w, m)])
-        if mine:
-            big = max(mine, key=lambda w: (wd[(w, m)], w))
-            parts[(big, m)] = _r(parts[(big, m)] + (max(total - fixed, 0.0) - sum(parts[(w, m)] for w in mine)))
-    out: dict[dt.date, float] = {}
-    for (w, _m), v in parts.items():
-        out[w] = _r(out.get(w, 0.0) + v)
-    return out
+def _spread(total: float, days: dict[dt.date, int]) -> dict[dt.date, float]:
+    """``total`` split over weeks by working days, rounded; the rounding residue goes to the
+    largest part so the weeks add up exactly."""
+    rate = total / sum(days.values())
+    part = {w: _r(rate * n) for w, n in days.items()}
+    big = max(days, key=lambda w: (days[w], w))
+    part[big] = _r(part[big] + (total - sum(part.values())))
+    return part
 
 
 def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
@@ -165,41 +134,53 @@ def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
     for m in edits:
         if m not in cal.months():
             raise GrainEditError(f"{m.isoformat()} is not a month of this plan")
-    # Working days of each (week, month) pair, and of each month within the plan. Weeks
+    # Working days of each (week, month) pair within the plan. Weeks
     # booked on their Monday count wholly in the Monday's month.
     wd: dict[tuple[dt.date, dt.date], int] = {}
-    month_wd: dict[dt.date, int] = {}
     for w in cal.weeks:
         for d in cal.week_days(w):
             if cal.is_work(d):
                 key = (w, month_start(w) if book_on_monday else month_start(d))
                 wd[key] = wd.get(key, 0) + 1
-                month_wd[key[1]] = month_wd.get(key[1], 0) + 1
     out: dict[dt.date, float] = {}
     if kind == COUNT:
-        exact = _count_exact(cal, edits, current_week, wd, None if book_on_monday else in_month)
-        if exact is not None:
-            return exact
+        months_of = {w: {m for (ww, m) in wd if ww == w} for w in cal.weeks}
+        week_wd = {w: sum(wd[(w, m)] for m in months_of[w]) for w in cal.weeks}
+        # Weeks shared with a month that was not edited.
+        frozen = {w for w in cal.weeks if months_of[w] & set(edits) and months_of[w] - set(edits)}
+        shown = None if book_on_monday else in_month
+        shown_weeks = {w for w, _m in shown or {}}
+
+        def _kept(w: dt.date, m: dt.date) -> float:
+            # The part of a kept week that falls in month m: as the plan shows it (``in_month``,
+            # from the day view: a tactical forecast keeps its daily shape, review RB6-4), else
+            # by working days.
+            if shown is not None and w in shown_weeks:
+                return shown.get((w, m), 0.0)
+            return (current_week.get(w) or 0.0) * wd[(w, m)] / week_wd[w]
+
         shares: dict[dt.date, float] = {}
+        split: set[dt.date] = set()          # months that cannot read back exactly
         for m, total in edits.items():
-            n = month_wd.get(m, 0)
-            if n == 0:
+            days = {w: wd[(w, m)] for w in cal.weeks if (w, m) in wd}
+            if not days:
                 raise GrainEditError(f"{m.strftime('%B %Y')} has no working days in this plan")
-            weeks = [w for w in cal.weeks if wd.get((w, m))]
-            part = {w: _r(total * wd[(w, m)] / n) for w in weeks}
-            # Rounding residue goes to the largest share so the weeks add up exactly.
-            big = max(weeks, key=lambda w: (wd[(w, m)], w))
-            part[big] = _r(part[big] + (total - sum(part.values())))
+            rest = total - sum(_kept(w, m) for w in days if w in frozen)
+            free = {w: n for w, n in days.items() if w not in frozen}
+            if free and rest >= -1e-9:
+                part = _spread(max(rest, 0.0), free)
+            else:
+                split.add(m)
+                part = _spread(total, days)
             for w, v in part.items():
                 shares[w] = shares.get(w, 0.0) + v
-        touched = [w for w in cal.weeks if any(month_start(d) in edits for d in cal.week_days(w))]
-        for w in touched:
-            share = shares.get(w, 0.0)
-            week_wd = sum(c for (ww, _m), c in wd.items() if ww == w)
-            other_wd = sum(c for (ww, mm), c in wd.items() if ww == w and mm not in edits)
-            cur = current_week.get(w) or 0.0
-            keep = cur * other_wd / week_wd if week_wd else 0.0
-            out[w] = _r(share + keep)
+        for w in cal.weeks:
+            if any(month_start(d) in split for d in cal.week_days(w)):
+                other_wd = sum(wd[(w, m)] for m in months_of[w] if m not in edits)
+                keep = (current_week.get(w) or 0.0) * other_wd / week_wd[w] if week_wd[w] else 0.0
+                out[w] = _r(shares.get(w, 0.0) + keep)
+            elif w in shares:
+                out[w] = _r(shares[w])
         return out
     for w in cal.weeks:
         parts = {mm: c for (ww, mm), c in wd.items() if ww == w}

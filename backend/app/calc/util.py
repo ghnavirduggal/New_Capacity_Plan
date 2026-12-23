@@ -213,6 +213,19 @@ def monday(d: dt.date) -> dt.date:
     return d - dt.timedelta(days=d.weekday())
 
 
+def settings_in_force(versions: list[dict], d: dt.date, is_global: bool) -> dict[str, Any]:
+    """The set (not blank) values of one scope's version in force on ``d`` (``versions`` sorted
+    by effective date). The organisation baseline has nothing to fall back to, so its first
+    version also covers earlier dates; scoped versions apply strictly from their effective date."""
+    chosen = None
+    for v in versions:
+        if (to_date(v.get("effective_date")) or dt.date.min) <= d:
+            chosen = v
+    if chosen is None and is_global and versions:
+        chosen = versions[0]
+    return {k: v for k, v in ((chosen or {}).get("settings") or {}).items() if v not in (None, "")}
+
+
 def month_start(d: dt.date) -> dt.date:
     return d.replace(day=1)
 

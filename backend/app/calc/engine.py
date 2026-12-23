@@ -3214,7 +3214,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             days=ctx.span.days, period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
             production=sup.production,
             trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
-            hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day, required=req_total, supply=supply,
+            hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day,
             budget_fte=budget_fte, actual_fte=actual_fte, gap_week=gap_week, saved_week=saved_week, today=ctx.today))
     return out
 

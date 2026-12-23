@@ -171,6 +171,7 @@ def test_preview_curve(client):  # noqa: F811
     assert pts["2030-03-25"]["pct"] == 0
     assert pts["2030-04-01"]["deflected"] == pytest.approx(300 * 10 / 56, abs=0.01)
     assert pts["2030-05-27"]["pct"] == pytest.approx(15)
+    assert len(pts) == 15 and max(pts) == "2030-07-01"      # the week before the start, then ramp + 6 weeks
     assert client.post("/api/deflection/preview", headers=VIEWER, json={"initiative": {"channel": "Voice"}}).status_code == 422
 
 
