@@ -934,7 +934,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         if name == "nh_classes":
             from ..domain import mark_classes
 
-            rows = mark_classes(rows, lambda: _plan_class_nesting(db, plan))
+            rows = mark_classes(rows, lambda: _plan_class_nesting(db, plan), load_table(db, pid, name))
         before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
         save_table(db, pid, name, rows)
         if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
@@ -2116,7 +2116,8 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
     plan = get_plan(db, pid)
     from ..domain import normalize_new_hire
 
-    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan))
+    rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan),
+                              stored=load_table(db, pid, "nh_classes"))
     before = load_table(db, pid, "nh_classes")
     save_table(db, pid, "nh_classes", rows)
     if (load_table(db, pid, "nh_classes") or []) != (before or []):

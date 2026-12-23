@@ -716,7 +716,7 @@ def _class_nesting(db: Db):
 def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
-    rows = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db))
+    rows = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db), stored=ds_get(db, "new_hire", "global"))
     _refuse_empty_replace(db, "new_hire", "global", rows, payload)
     quality = gate.finish(rows) if gate else None
     ds_put(db, "new_hire", "global", rows)
@@ -728,7 +728,8 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
 def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
-    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None, nesting_for=_class_nesting(db))
+    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None, nesting_for=_class_nesting(db),
+                                    stored=ds_get(db, "new_hire", "global"))
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)

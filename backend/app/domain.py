@@ -704,27 +704,38 @@ def auto_dates(row: dict, nesting_default: float | None = None) -> dict:
     return row
 
 
-def follows_settings(row: dict, nesting: float | None) -> bool:
-    """True when a class's nesting dates are the ones Settings gives (blank, or equal to them):
-    such a class keeps ``nesting_from_settings``. A different nesting end or production start
-    was typed, and wins from then on."""
+def _stored_by_ref(stored: list | None) -> dict[str, dict]:
+    return {str(c.get("class_reference") or "").strip().lower(): c
+            for c in (stored or []) if isinstance(c, dict) and _truthy(c.get("nesting_from_settings"))}
+
+
+def follows_settings(row: dict, nesting: float | None, stored: dict | None = None) -> bool:
+    """True when a class's nesting dates are the ones Settings gives: blank, equal to today's
+    Settings value, or unchanged from the class as last saved with the marker (``stored``, so a
+    copy loaded before a Settings change is not read as typed). Such a class keeps
+    ``nesting_from_settings``; a nesting end or production start that differs from both was
+    typed, and wins from then on."""
     cd = class_dates({**row, "nesting_from_settings": True}, nesting or 0.0)
     if not cd:
         return False
     ne_e, prod = cd[3], cd[4]
-    return (str(row.get("nesting_end") or "") in ("", ne_e.isoformat() if ne_e else "")
-            and str(row.get("production_start") or "") in ("", prod.isoformat()))
+    old = stored or {}
+    return (str(row.get("nesting_end") or "") in ("", ne_e.isoformat() if ne_e else "", str(old.get("nesting_end") or ""))
+            and str(row.get("production_start") or "") in ("", prod.isoformat(), str(old.get("production_start") or "")))
 
 
-def mark_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float | None]]) -> list:
+def mark_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float | None]], stored: list | None = None) -> list:
     """Rows saved as they are (the plan table API): a class keeps ``nesting_from_settings``
-    only while its dates still match Settings; one whose dates were changed loses it."""
+    only while its dates still match Settings or the class as saved (``stored``); one whose
+    dates were changed loses it."""
     resolve = None
+    before = _stored_by_ref(stored)
     out = []
     for c in rows:
         if isinstance(c, dict) and _truthy(c.get("nesting_from_settings")):
             resolve = resolve or nesting_for()
-            if to_float(c.get("nesting_weeks"), None) is not None or not follows_settings(c, resolve(c)):
+            old = before.get(str(c.get("class_reference") or "").strip().lower())
+            if to_float(c.get("nesting_weeks"), None) is not None or not follows_settings(c, resolve(c), old):
                 c = {k: v for k, v in c.items() if k != "nesting_from_settings"}
         out.append(c)
     return out
@@ -746,10 +757,12 @@ def current_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float
 
 
 def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
-                       nesting_for: Callable[[dict], float | None] | None = None) -> list[dict]:
+                       nesting_for: Callable[[dict], float | None] | None = None,
+                       stored: list | None = None) -> list[dict]:
     """Uploaded or typed classes, cleaned. ``nesting_for(row)`` gives the Settings nesting
     weeks for a class that names none (its business area or plan, at its training start): a
     blank nesting value is kept blank, never read as 0, so the class follows Settings."""
+    before = _stored_by_ref(stored)
     out = []
     for i, row in enumerate(rows):
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
@@ -782,7 +795,8 @@ def normalize_new_hire(rows: list[dict], default_ba: str | None = None,
             # Dates worked out from Settings (none typed, or saved before with the marker) are
             # worked out again whenever the class is read, so a Settings change reaches them.
             if not (rec["nesting_end"] or rec["production_start"]) or (
-                    _truthy(row.get("nesting_from_settings")) and follows_settings(rec, nest_default)):
+                    _truthy(row.get("nesting_from_settings"))
+                    and follows_settings(rec, nest_default, before.get(str(rec["class_reference"]).strip().lower()))):
                 rec["nesting_from_settings"] = True
         out.append(auto_dates(rec, nest_default))
     return out

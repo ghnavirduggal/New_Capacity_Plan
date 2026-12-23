@@ -102,3 +102,33 @@ def test_typed_dates_are_kept():
     (row,) = normalize_new_hire([{"class_reference": "T", "training_start": START.isoformat(), "training_weeks": 4,
                                   "production_start": typed}], nesting_for=lambda r: 3)
     assert "nesting_from_settings" not in row and row["production_start"] == typed
+
+
+def test_a_copy_loaded_before_a_settings_change_keeps_following_settings():
+    """Gitar on #146: a client re-sending a class loaded before a Settings change sends the
+    old dates. They match the class as saved, so they are not typed: the marker stays."""
+    from app.domain import current_classes, mark_classes
+
+    (saved,) = normalize_new_hire([{"class_reference": "O", "training_start": START.isoformat(), "training_weeks": 4}],
+                                  nesting_for=lambda r: 3)
+    stale = {**saved, "grads_needed": 9}                  # edited elsewhere, dates as loaded (3 weeks)
+    for row in (normalize_new_hire([stale], nesting_for=lambda r: 1, stored=[saved])[0],
+                mark_classes([stale], lambda: (lambda r: 1), [saved])[0]):
+        assert row["nesting_from_settings"] is True
+        assert current_classes([row], lambda: (lambda r: 1))[0]["production_start"] == (START + dt.timedelta(weeks=5)).isoformat()
+
+
+def test_settings_read_once_per_scope():
+    from app.calc import loader
+
+    calls = []
+    real = loader.make_settings_resolver
+    try:
+        loader.make_settings_resolver = lambda db, keys: calls.append(keys) or (lambda d: {})
+        cache: dict = {}
+        plan = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
+        loader.plan_class_nesting(None, plan, cache)
+        loader.plan_class_nesting(None, dict(plan), cache)
+        assert len(calls) == 1
+    finally:
+        loader.make_settings_resolver = real

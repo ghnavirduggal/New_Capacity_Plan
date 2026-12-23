@@ -319,10 +319,11 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
     actuals = {(int(a["plan_id"]), str(a["class_reference"]).strip().lower()): a
                for a in hiring_actuals_for(db, [int(p["id"]) for p in plans])}
     out = []
+    nest_cache: dict = {}
     for p in plans:
         classes = load_table(db, int(p["id"]), "nh_classes")
         # Dates from Settings follow today's Settings, as in the plan (#145).
-        classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p))
+        classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
         for c in classes:
             if not isinstance(c, dict):
                 continue
