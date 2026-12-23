@@ -292,6 +292,7 @@ export default function PlanningClient() {
     // none is left (no round cap: past 200 cards some were never refreshed, RC11-8).
     const tried = new Set<number>();
     while (stale) {
+      if (run !== summaryRun.current) break;                       // a newer load took over (review on #129)
       const batch = stale.filter((id) => !tried.has(id)).slice(0, 20);
       if (!batch.length) break;
       batch.forEach((id) => tried.add(id));

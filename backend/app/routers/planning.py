@@ -159,7 +159,7 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     never waits for the rest of the batch. Plans the caller cannot write and History plans are
     skipped and returned as such (RC10-1)."""
     ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
-    started = _now().isoformat()
+    started = _now()
     done: list[int] = []
     skipped: list[int] = []
     for pid in ids:
@@ -170,7 +170,10 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
         # Another tab or colleague brought this card up to date after this request began
         # (RC11-8): nothing to do, and no second write.
         meta = load_table(db, int(pid), "snapshot_meta")
-        if isinstance(meta, dict) and meta.get("at") and str(meta["at"]) >= started:
+        meta_at = _parse_ts(meta.get("at")) if isinstance(meta, dict) else None   # as datetimes, not text (review on #129)
+        if meta_at is not None and meta_at.tzinfo is None:
+            meta_at = meta_at.replace(tzinfo=dt.timezone.utc)
+        if meta_at is not None and meta_at >= started:
             done.append(int(pid))
             continue
         current_snapshot(db, plan, "upper", restamp=True)

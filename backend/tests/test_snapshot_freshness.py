@@ -183,3 +183,21 @@ def test_a_card_refreshed_by_another_tab_meanwhile_is_not_written_again(client, 
     out = client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).json()
     assert out["refreshed_ids"] == [pid] and calls == []
     assert client.get("/api/planning/workspace-summary", headers=ALICE).json()["plans"][str(pid)]["business_area"]
+
+
+def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa: F811
+    """Review on #129: "2030-01-01T00:00:00Z" sorts after "2030-01-01T00:00:00.5+00:00" as text,
+    so a stale card could be skipped. An older stamp in another notation is refreshed."""
+    from app.routers import planning as P
+    pid = new_plan(client, ALICE, name="rc11-8 stamps").json()["id"]
+    client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+    _demand(client, 44)
+    real_load = P.load_table
+    monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2030, 1, 1, 0, 0, 0, 500000, tzinfo=P.dt.timezone.utc))
+    monkeypatch.setattr(P, "load_table", lambda db, p, name: ({**(real_load(db, p, name) or {}), "at": "2030-01-01T00:00:00Z"}
+                                                            if name == "snapshot_meta" else real_load(db, p, name)))
+    calls = []
+    real = P.current_snapshot
+    monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
+    client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]})
+    assert calls == [1]

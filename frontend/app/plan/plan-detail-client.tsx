@@ -1400,10 +1400,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const loadPlan = useCallback(async () => {
     if (!planId) return;
+    setPlanMissing(false);
     try {
       const res = await apiGet<{ plan?: PlanRecord }>(`/api/planning/plan?plan_id=${planId}`);
       setPlanMeta(res.plan ?? null);
-      setPlanMissing(false);
     } catch (error: any) {
       if (error?.status === 404 || error?.status === 403) {
         setPlanMissing(true);

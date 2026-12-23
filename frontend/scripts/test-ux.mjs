@@ -682,12 +682,15 @@ test("RC11-4: a missing plan shows one panel; the same toast is not shown twice"
   assert.match(src, /This plan does not exist, or you do not have access to it\./);
   assert.match(src, /isRollup \? "rollup" : ""\)/);
   const toast = readFileSync(join(FRONT, "app/_components/ToastProvider.tsx"), "utf8");
-  assert.match(toast, /prev\.some\(\(t\) => t\.type === type && t\.message === message\)/);
+  assert.match(toast, /toastsRef\.current\.find\(\(t\) => t\.type === type && t\.message === message\)/);
+  assert.match(toast, /window\.clearTimeout\(old\)/);                         // a repeat restarts the timer
+  assert.match(src, /if \(!planId\) return;\n    setPlanMissing\(false\);/);
 });
 
 test("RC11-8: the area on screen refreshes first, with no round cap and a Retry", async () => {
   const src = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
   assert.doesNotMatch(src, /round < 10/);
+  assert.match(src, /while \(stale\) \{\n      if \(run !== summaryRun\.current\) break;/);
   assert.match(src, /Some cards could not be updated\./);
   const { staleFirst } = await import("../lib/workspace-refresh.ts");
   const plans = { 1: { stale: true, refreshable: true, business_area: "Mortgages" }, 2: { stale: true, refreshable: true, business_area: "Retail" }, 3: { stale: false, refreshable: true, business_area: "Retail" } };
