@@ -39,6 +39,7 @@ from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, solve_hiring
+from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
@@ -1031,9 +1032,9 @@ def _run(db: Db, plan: dict, grain: str, whatif: dict | None = None, interval_da
     return compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
 
 
-# Bumped when the engine's results change for the same inputs, so every stored snapshot is
-# recalculated on its next read (RC9-11). Pinned by tests/test_engine_golden.py (RB11-8).
-ENGINE_VERSION = "2026-12-r11f"
+# Changes whenever the code the calculation runs changes, so every stored snapshot is
+# recalculated on its next read (RC9-11; automatic since RB12-9, see app/calc/version.py).
+ENGINE_VERSION = engine_version.ENGINE_VERSION
 SNAPSHOT_NAMES = frozenset({"upper", *GRID_KEYS})
 _SNAPSHOT_TABLE_NAMES = frozenset({*SNAPSHOT_NAMES, "snapshot_meta", "approval"})
 # Plan tables the calculation never reads (RC10-1): a note or a saved scenario does not make
