@@ -20,6 +20,7 @@ import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
 import { firstBusySlot, slotKeys } from "../../lib/interval-scroll";
 import { applyPaste, cleanNumberIn, misplacedPercent, parsePaste } from "../../lib/bulk-edit";
+import { ftptClass } from "../../lib/roster-rules";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -1944,6 +1945,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const skipped: string[] = [];
       // A week shared by two months is a working-day-weighted mix: the other month can move too (RB6-5).
       const alsoChanged: string[] = [];
+      const rosterWarnings: string[] = [];
       for (const body of bodies) {
         const res = await apiPost<{ skipped?: { metric: string; period: string }[]; also_changed?: { metric: string; month: string }[] }>(
           "/api/planning/plan/table", body);
@@ -1955,13 +1957,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const roster = tables.emp ?? [];
       if (JSON.stringify(roster) !== syncedRosterRef.current) {
         try {
-          const res = await apiPost<{ version?: string }>("/api/planning/plan/table", {
+          const res = await apiPost<{ version?: string; warnings?: string[] }>("/api/planning/plan/table", {
             plan_id: planId,
             name: "emp",
             rows: roster,
             base_version: tableVersionRef.current.emp ?? ""
           });
           noteSync("emp", roster, res?.version);
+          (res?.warnings ?? []).forEach((w) => rosterWarnings.push(w));
         } catch (error: any) {
           if (error?.status !== 409) throw error;
           // Grid values above were saved; only the roster was refused.
@@ -1983,6 +1986,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (skipped.length) {
         notify("warning", `Not saved (not a working day; rates are set for working days only): ${skipped.slice(0, 5).join(", ")}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ""}.`);
       }
+      rosterWarnings.forEach((w) => notify("warning", w));
       if (bodies.length) void computePlanTables({ force: true, wait: true });
       return true;
     } catch (error: any) {
@@ -3102,7 +3106,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterSavingRef.current = true;
     const rowsToSave = rowsOverride ?? tables.emp ?? [];
     try {
-      const saved = await apiPost<{ version?: string }>("/api/planning/plan/table", {
+      const saved = await apiPost<{ version?: string; warnings?: string[] }>("/api/planning/plan/table", {
         plan_id: planId,
         name: "emp",
         rows: rowsToSave,
@@ -3128,7 +3132,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       markLocalEdit("emp");
       setTables((prev) => ({ ...prev, emp: savedRows }));
       lastRosterSaveAtRef.current = Date.now();
-      setMessage("Roster saved.");
+      // How the plan reads roles and FT/PT that may not match what the roster means (RB11-3/4).
+      setMessage(["Roster saved.", ...(saved?.warnings ?? [])].join(" "));
       void computePlanTables();
     } catch (error: any) {
       if (error?.status === 409) await resolveRosterConflict(error.message);
@@ -3372,7 +3377,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         // Hours follow the status (the plan counts FTE from hours): use the plan's
         // standard full-time / part-time weekly hours.
         const meta = planMeta as (PlanRecord & { ft_weekly_hours?: number; pt_weekly_hours?: number }) | null;
-        const std = /part/i.test(String(row.ftpt_status)) ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
+        const std = ftptClass(row.ftpt_status) === "pt" ? meta?.pt_weekly_hours : meta?.ft_weekly_hours;
         if (std) row.ftpt_hours = String(std);
       } else if (rosterAction === "loa") {
         row.work_status = "LOA";
