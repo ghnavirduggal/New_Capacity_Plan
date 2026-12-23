@@ -246,16 +246,7 @@ class Span:
 
 
 def period_ids(span: Span, grain: str) -> list[str]:
-    if grain == "day":
-        return [d.isoformat() for d in span.days]
-    if grain == "month":
-        seen: list[str] = []
-        for d in span.days:
-            m = month_start(d).isoformat()
-            if m not in seen:
-                seen.append(m)
-        return seen
-    return [w.isoformat() for w in span.weeks]
+    return list(dict.fromkeys(period_of(d, grain) for d in span.days))
 
 
 def default_aht(s: dict, channel: str | None) -> float:
@@ -406,20 +397,14 @@ class Ctx:
             self._leave_cache[key] = leave_year(s, day, wd, self.inputs.holidays)
         return self._leave_cache[key]
 
-    def calendar_warnings(self) -> list[str]:
-        return [msg for _topic, msg in self.calendar_notes()]
-
     def calendar_notes(self) -> list[tuple[str, str]]:
         """(topic, text): "leave" for the leave calendar, "calendar" for working days."""
         for w in self.span.weeks:
             self.calendar(w)
-        out: list[str] = []
-        topics: dict[str, str] = {}
+        topics: dict[str, str] = {}      # text -> topic, each text once
         for ly in self._leave_cache.values():
             for msg in ly.warnings:
-                if msg not in out:
-                    out.append(msg)
-                    topics[msg] = "leave"
+                topics.setdefault(msg, "leave")
         # Working days per week are read from the plan's first week (review RB6-11): say so
         # when Settings change them inside the plan.
         for ch in dict.fromkeys(self.channels):
@@ -430,11 +415,9 @@ class Ctx:
                 if n != used:
                     msg = (f"Working days per week change to {n} from the week of {w.isoformat()}; this plan uses "
                            f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
-                    if msg not in out:
-                        out.append(msg)
-                        topics[msg] = "calendar"
+                    topics.setdefault(msg, "calendar")
                     break
-        return [(topics[m], m) for m in out]
+        return [(topic, msg) for msg, topic in topics.items()]
 
     def days_in(self, grain: str) -> dict[str, list[dt.date]]:
         """The plan's days grouped by period at ``grain`` (worked out once per grain: a
@@ -945,6 +928,19 @@ def _period_end(start: dt.date, grain: str) -> dt.date:
     return start
 
 
+def _queue_required(calls: float, aht: float, ivl_sec: float, sl: float, sl_sec: float, occ: float, qa):
+    """Agents for one interval's queue: Erlang A when set (``qa``: patience, max abandon), else C."""
+    if qa is not None:
+        return required_agents_a(calls, aht, ivl_sec, sl, sl_sec, qa[0], qa[1], occ, with_asa=False)   # ASA is not shown
+    return required_agents(calls, aht, ivl_sec, sl, sl_sec, occ)
+
+
+def _period_start(d: dt.date, grain: str) -> dt.date:
+    if grain == "week":
+        return monday(d)
+    return month_start(d) if grain == "month" else d
+
+
 VOLUME_KEYS = ("volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials")
 AHT_KEYS = ("aht_sec", "sut_sec", "aht", "sut", "avg_aht")
 
@@ -971,7 +967,7 @@ def _shift_in_volumes(ctx: Ctx, target: str) -> dict[tuple[dt.date, str | None],
             vol = to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0
             if not vol:
                 continue
-            start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+            start = _period_start(d, grain)
             days = {start: vol} if grain in ("day", "interval") else spread(ctx, start, grain, vol, workdays)
             for day, v in days.items():
                 if day not in span:
@@ -1214,9 +1210,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 fc_spacing = spacing
                 _note_spacing(ctx, dem, channel, spacing, odd)
             for d, ivl, row, grain in rows:
-                start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
-                vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
-                aht = to_float(pick(row, "aht_sec", "sut_sec", "aht", "sut", "avg_aht"), None)
+                start = _period_start(d, grain)
+                vol = to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0
+                aht = to_float(pick(row, *AHT_KEYS), None)
                 s = ctx.settings(start)
                 if aht is None:
                     aht = default_aht(s, channel)
@@ -1264,11 +1260,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         sl_t = frac(s.get("target_sl"), 0.8) or 0.8
                         sl_sec = float(to_float(s.get("sl_seconds"), 20) or 20)
                     qa = erlang_a_params(s, kind)
-                    if qa is not None:
-                        res = required_agents_a(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1],
-                                                max(occ, 0.05), with_asa=False)   # ASA at Required is not shown
-                    else:
-                        res = required_agents(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05))
+                    res = _queue_required(vol * cr, max(eff_aht, 1.0), ivl_min * 60, sl_t, sl_sec, max(occ, 0.05), qa)
                     hours = res.agents * ivl_min / 60.0
                     dial_agents = 0.0
                     if kind == "ob":
@@ -1360,11 +1352,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         sl_sec = max(float(to_float(sd.get("sl_seconds"), 20) or 20), 0.0)
                         per_ivl = v / (open_h * 60.0 / ivl_min)
                         qa = erlang_a_params(sd, kind)
-                        if qa is not None:
-                            res = required_agents_a(per_ivl, max(a_, 1.0), ivl_min * 60, sl_t, sl_sec, qa[0], qa[1], occ,
-                                                    with_asa=False)
-                        else:
-                            res = required_agents(per_ivl, max(a_, 1.0), ivl_min * 60, sl_t, sl_sec, occ)
+                        res = _queue_required(per_ivl, max(a_, 1.0), ivl_min * 60, sl_t, sl_sec, occ, qa)
                         per_day[d_] = res.agents * open_h
                         occ_day[d_] = res.occupancy
                         if which == "forecast" and d_ in span_days:
@@ -1445,8 +1433,8 @@ def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
     out: dict[dt.date, float] = {}
     workdays = ctx.workdays(channel)
     for d, _ivl, row, grain in _rows_by_grain(_ts_rows(ctx, channel, "forecast"))[1]:
-        start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
-        vol = to_float(pick(row, "volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials"), 0.0) or 0.0
+        start = _period_start(d, grain)
+        vol = to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0
         for d_, v in spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays).items():
             out[monday(d_)] = out.get(monday(d_), 0.0) + v
     # Contacts shifted in from other channels' deflection are part of this channel's forecast
@@ -1486,10 +1474,6 @@ def _budget_aht_row(ctx: Ctx, dem: Demand, channel: str) -> None:
                 dem.fw_wavg("Budgeted AHT/SUT", w + dt.timedelta(days=i), aht_b, 1.0)
 
 
-_VOL_KEYS = ("volume", "items", "calls", "vol", "txns", "transactions", "attempts", "dials")
-_AHT_KEYS = ("aht_sec", "sut_sec", "aht", "sut", "avg_aht")
-
-
 def _alt_volume_rows(ctx: Ctx, dem: Demand, channel: str, before: tuple[dict, dict, dict], fc_rows: list[tuple],
                      weeks: dict[dt.date, tuple[float | None, float | None]], typed: bool) -> list[tuple]:
     """Rows for another volume of the same channel (a budget, a typed Tactical Forecast), shaped
@@ -1521,7 +1505,7 @@ def _alt_volume_rows(ctx: Ctx, dem: Demand, channel: str, before: tuple[dict, di
             wt = a[1] - b[1]
             return (a[0] - b[0]) / wt / max(ctx.aht_mult(d), 1e-9) if wt > 1e-12 else None
 
-        week_v = sum(to_float(pick(r, *_VOL_KEYS), 0.0) or 0.0 for _d, _i, r in ivl_rows) + sum(day_v.values())
+        week_v = sum(to_float(pick(r, *VOLUME_KEYS), 0.0) or 0.0 for _d, _i, r in ivl_rows) + sum(day_v.values())
         if vol is None and week_v <= 0:
             continue
         if week_v <= 0:
@@ -1530,7 +1514,7 @@ def _alt_volume_rows(ctx: Ctx, dem: Demand, channel: str, before: tuple[dict, di
             continue
         scale = 1.0 if vol is None else max(vol, 0.0) / week_v
         for d, ivl, row in ivl_rows:
-            v = (to_float(pick(row, *_VOL_KEYS), 0.0) or 0.0) * scale
+            v = (to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0) * scale
             new = {k: x for k, x in row.items() if k != "_shift_in"}
             new.update({"volume": v, "_typed": typed})
             if aht:
@@ -1561,26 +1545,10 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
     A budget week with no volume keeps the forecast volume at the budget AHT."""
     hrs0, vol0, aht0 = before
     span_days = set(ctx.span.days)
-    rows = _channel_rows(ctx, channel)
-    # Untagged rows of a multi-channel plan can't say which channel a volume is for.
-    use_vol = len(ctx.channels) == 1 or all(r.get("_channel") for r in rows)
-    weeks: dict[dt.date, list[tuple[float | None, float | None]]] = {}
-    for brow in rows:
-        w = to_date(pick(brow, "week"))
-        if not w:
-            continue
-        w = monday(w)
-        aht_b = to_float(pick(brow, "budget_aht_sec", "budget_sut_sec"))
-        vol_b = to_float(pick(brow, "budget_volume")) if use_vol else None
-        weeks.setdefault(w, []).append((vol_b, aht_b if aht_b and aht_b > 0 else None))
     f_hours = dem.total_hours
     f_vol = dem.fw_day.get("Forecast", {})
     f_aht = dem.fw_avg.get("Forecast AHT/SUT", {})
-    for w, entries in weeks.items():
-        vols = [v for v, _a in entries if v is not None]
-        ahts = [a for _v, a in entries if a is not None]
-        vol_b = sum(vols) if vols else None
-        aht_b = sum(ahts) / len(ahts) if ahts else None
+    for w, (vol_b, aht_b) in _budget_weeks(ctx, channel).items():
         days = [w + dt.timedelta(days=i) for i in range(7)]
         ch_h = {d: f_hours.get(d, 0.0) - hrs0.get(d, 0.0) for d in days}
         ch_v = {d: f_vol.get(d, 0.0) - vol0.get(d, 0.0) for d in days}
@@ -1593,8 +1561,6 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
         week_h = sum(ch_h.values())
         week_v = sum(ch_v.values())
         if vol_b is None:
-            if aht_b is None:
-                continue
             for d in days:
                 fa = ch_aht(d)
                 if d in span_days and ch_h[d] > 0 and fa:
@@ -1744,7 +1710,7 @@ def _billable_daily(ctx: Ctx, names: tuple[str, ...], kind: str,
             v = to_float(pick(row, *names))
             if v is None:
                 continue
-            start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+            start = _period_start(d, grain)
             if kind == "fte":
                 if grain == "interval":
                     v *= interval_length(ctx, start, spacing) / 60.0  # the row's own spacing (RB8-1)
@@ -1791,7 +1757,7 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     dem.grain_in = next((g for g in GRAIN_ORDER if g in grains), dem.grain_in)
     span_days = set(ctx.span.days)
     for d, ivl, row, grain, spacing in parsed:
-        start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else month_start(d))
+        start = _period_start(d, grain)
         channel = canon_channel(pick(row, "channel") or ctx.channels[0])
         s = ctx.settings(start)
         shr = ctx.shrink(start, channel)
@@ -2199,6 +2165,34 @@ class _DayBuckets:
                 bucket[d] = bucket.get(d, 0.0) + vals[i] if d in bucket else vals[i]
 
 
+def _roster_agent(ctx: "Ctx", sup: "Supply", row: dict, class_by_ref: dict) -> tuple:
+    """One roster row as both supply loops read it; its leaver and hire events are booked."""
+    weight = _fte_weight(ctx, row)
+    status = str(pick(row, "current_status", "work_status", "status") or "").strip().lower()
+    term = to_date(pick(row, "terminate_date", "termination_date", "exit_date"))
+    loa = to_date(pick(row, "loa_date"))
+    back = to_date(pick(row, "back_from_loa_date"))
+    phases = tuple(to_date(pick(row, k)) for k in ("training_start", "training_end", "nesting_start", "nesting_end", "production_start"))
+    # Agents linked to a new-hire class take any dates the roster row lacks
+    # from that class, so they ramp up through training and nesting.
+    cls = class_by_ref.get(str(pick(row, "class_ref", "class_reference") or "").strip().lower())
+    if cls and not (phases[0] or phases[2] or phases[4]):
+        phases = _class_dates(ctx, cls) or phases
+    tr_s, prod_s = phases[0], phases[4]
+    cls = role_class_of(ctx, row)
+    # Actual attrition and new hires count production staff only (RB12-2): team leaders and
+    # support are not in the headcount it is divided by, and a leaver who left before the
+    # production start is a training loss, not attrition (decision: as Planned Attrition %).
+    if term and _agent_leaver(cls, term, prod_s) and ctx.span.days[0] <= term <= ctx.span.days[-1]:
+        sup.leavers[term] = sup.leavers.get(term, 0.0) + weight
+    if tr_s and role_rules.is_agent(cls):
+        _event(sup, "Actual New Hire HC (#)", tr_s, 1)
+        _event(sup, HIRES_EVENT, tr_s, 1)
+    inactive = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
+    return (weight, term, loa, back, *phases, cls == role_rules.TEAM_LEADER, cls == role_rules.SME,
+            cls == role_rules.SUPPORT, inactive)
+
+
 def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: dict, survival: "Survival",
                  pre_plan: "Survival | None" = None) -> None:
     """The plan roster's contribution to supply with flat attrition (tenure bands off):
@@ -2211,7 +2205,6 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
     days = ctx.span.days
     n = len(days)
     today = ctx.today
-    first, last = (days[0], days[-1]) if days else (None, None)
     surv = [survival[d] for d in days]
     surv_parts = [survival.parts[d] for d in days]
     b_tl, b_sme, b_train, b_nest, b_nest_eff, b_hc0, b_act, b_prod, b_sda, b_support = (_DayBuckets(n) for _ in range(10))
@@ -2225,33 +2218,8 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
 
     groups: dict[tuple, int] = {}
     for row in roster:
-        weight = _fte_weight(ctx, row)
-        status = str(pick(row, "current_status", "work_status", "status") or "").strip().lower()
-        term = to_date(pick(row, "terminate_date", "termination_date", "exit_date"))
-        loa = to_date(pick(row, "loa_date"))
-        back = to_date(pick(row, "back_from_loa_date"))
-        tr_s = to_date(pick(row, "training_start"))
-        tr_e = to_date(pick(row, "training_end"))
-        ne_s = to_date(pick(row, "nesting_start"))
-        ne_e = to_date(pick(row, "nesting_end"))
-        prod_s = to_date(pick(row, "production_start"))
-        cls = class_by_ref.get(str(pick(row, "class_ref", "class_reference") or "").strip().lower())
-        if cls and not (tr_s or ne_s or prod_s):
-            cd = _class_dates(ctx, cls)
-            if cd:
-                tr_s, tr_e, ne_s, ne_e, prod_s = cd
-        cls = role_class_of(ctx, row)
-        # Actual attrition and new hires count production staff only (RB12-2): team leaders and
-        # support are not in the headcount it is divided by, and a leaver who left before the
-        # production start is a training loss, not attrition (decision: as Planned Attrition %).
-        if term and _agent_leaver(cls, term, prod_s):
-            if term in survival or first <= term <= last:
-                sup.leavers[term] = sup.leavers.get(term, 0.0) + weight
-        if tr_s and role_rules.is_agent(cls):
-            _event(sup, "Actual New Hire HC (#)", tr_s, 1)
-            _event(sup, HIRES_EVENT, tr_s, 1)
-        is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
-        inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
+        (weight, term, loa, back, tr_s, tr_e, ne_s, ne_e, prod_s,
+         is_tl, is_sme, is_support, inactive_status) = _roster_agent(ctx, sup, row, class_by_ref)
         if inactive_status or not n:
             continue
         # Survival when the agent's production starts (the plan's or the pre-plan days').
@@ -2446,32 +2414,8 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
     else:
         # Reference loop (tenure bands need each cohort's own curve and leavers).
         for row in roster:
-            weight = _fte_weight(ctx, row)
-            status = str(pick(row, "current_status", "work_status", "status") or "").strip().lower()
-            term = to_date(pick(row, "terminate_date", "termination_date", "exit_date"))
-            loa = to_date(pick(row, "loa_date"))
-            back = to_date(pick(row, "back_from_loa_date"))
-            tr_s = to_date(pick(row, "training_start"))
-            tr_e = to_date(pick(row, "training_end"))
-            ne_s = to_date(pick(row, "nesting_start"))
-            ne_e = to_date(pick(row, "nesting_end"))
-            prod_s = to_date(pick(row, "production_start"))
-            # Agents linked to a new-hire class take any dates the roster row lacks
-            # from that class, so they ramp up through training and nesting.
-            cls = class_by_ref.get(str(pick(row, "class_ref", "class_reference") or "").strip().lower())
-            if cls and not (tr_s or ne_s or prod_s):
-                cd = _class_dates(ctx, cls)
-                if cd:
-                    tr_s, tr_e, ne_s, ne_e, prod_s = cd
-            cls = role_class_of(ctx, row)
-            if term and _agent_leaver(cls, term, prod_s):          # (RB12-2, as _roster_flat)
-                if term in survival or ctx.span.days[0] <= term <= ctx.span.days[-1]:
-                    add(sup.leavers, term, weight)
-            if tr_s and role_rules.is_agent(cls):
-                _event(sup, "Actual New Hire HC (#)", tr_s, 1)
-                _event(sup, HIRES_EVENT, tr_s, 1)
-            is_tl, is_sme, is_support = cls == role_rules.TEAM_LEADER, cls == role_rules.SME, cls == role_rules.SUPPORT
-            inactive_status = any(k in status for k in ("terminated", "resigned", "exited", "inactive")) and not term
+            (weight, term, loa, back, tr_s, tr_e, ne_s, ne_e, prod_s,
+             is_tl, is_sme, is_support, inactive_status) = _roster_agent(ctx, sup, row, class_by_ref)
             from_prod = None   # tenure: an agent still ramping up erodes from its production start
             if tenure:
                 hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "joining_date")) or tr_s or ne_s or prod_s
@@ -2799,35 +2743,16 @@ def period_days(ctx: Ctx, grain: str) -> dict[str, list[str]]:
     """The first and last day the plan covers in each period: a level (FTE, HC) of a period is
     the plan's average over those days, so combining plans weights each by its own days
     (RB11-6: a plan covering 4 days of January added its full level to the month)."""
-    out: dict[str, list[str]] = {}
-    for d in ctx.span.days:
-        p = period_of(d, grain)
-        iso = d.isoformat()
-        if p in out:
-            out[p][1] = iso
-        else:
-            out[p] = [iso, iso]
-    return out
+    return {p: [ds[0].isoformat(), ds[-1].isoformat()] for p, ds in ctx.days_in(grain).items()}
 
 
-def _mean(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str) -> dict[str, float]:
+def _mean(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str, upto: dt.date | None = None) -> dict[str, float]:
+    """Average over each period's days; with ``upto``, over its days up to then only (the
+    period in progress gives the average so far, a completed period is unchanged)."""
     tot = {i: 0.0 for i in ids}
     cnt = {i: 0 for i in ids}
     for d in ctx.span.days:
-        p = period_of(d, grain)
-        if p in tot:
-            tot[p] += bucket.get(d, 0.0)
-            cnt[p] += 1
-    return {i: (tot[i] / cnt[i] if cnt[i] else 0.0) for i in ids}
-
-
-def _mean_upto(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str, upto: dt.date) -> dict[str, float]:
-    """Average over the period's days up to ``upto`` only: for the period in progress this
-    is the average so far (a completed period gives the same as :func:`_mean`)."""
-    tot = {i: 0.0 for i in ids}
-    cnt = {i: 0 for i in ids}
-    for d in ctx.span.days:
-        if d > upto:
+        if upto is not None and d > upto:
             break
         p = period_of(d, grain)
         if p in tot:
@@ -2874,8 +2799,6 @@ def _level_with_overrides(ctx: Ctx, ids: list[str], grain: str,
     cnt: dict[str, int] = {}
     for d in ctx.span.days:
         p = period_of(d, grain)
-        if p not in ids:
-            continue
         w = monday(d)
         v = None
         for table, metric in layers:
@@ -2967,7 +2890,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                 metric == "Training" and ptype == "Billable Hours Based"):
             fw[metric] = _sum(bucket, ids, grain)   # day-keyed flows
         else:
-            fw[metric] = _from_weekly(bucket, ids, grain, how="mean")
+            fw[metric] = _from_weekly(bucket, ids, grain)
     for metric, bucket in dem.fw_avg.items():
         fw[metric] = _wavg(bucket, ids, grain)
     fw["Overtime Hours (#)"] = ot_hours
@@ -3075,12 +2998,12 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # ---- headcount -------------------------------------------------------------
     # Roster agents in production, averaged over the days elapsed so far in the
     # period in progress (actuals only exist up to today).
-    actual_hc = _mean_upto(sup.actual_hc, ctx, ids, grain, ctx.today)
+    actual_hc = _mean(sup.actual_hc, ctx, ids, grain, ctx.today)
     sme = _level_with_overrides(ctx, ids, grain, lambda d, _p: sup.sme.get(d, 0.0), ("hc", "SME Billable HC (#)"))
     hc_rows = _grid(TABLE_SPEC["hc"], {
         "Budgeted HC (#)": budget_hc,
         "Planned/Tactical HC (#)": planned_hc,
-        "Actual Agent HC (#)": {p: actual_hc[p] if _is_past(p, grain, ctx.today) else None for p in ids},
+        "Actual Agent HC (#)": {p: actual_hc[p] if _is_past(p, ctx.today) else None for p in ids},
         "SME Billable HC (#)": sme,
         # Roster support roles (trainer, QA, WFM...): counted, never production supply (RB11-3).
         "Support HC (#)": _mean(sup.support_count, ctx, ids, grain),
@@ -3105,7 +3028,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         if p in planned_pct:
             planned_pct[p] += sup.planned_attr_pct.get(w, 0.0)
     avg_hc = _mean({d: sup.production.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days}, ctx, ids, grain)
-    actual_pct = {p: (actual_leavers[p] / avg_hc[p] * 100.0) if avg_hc[p] and _is_past(p, grain, ctx.today) else None for p in ids}
+    actual_pct = {p: (actual_leavers[p] / avg_hc[p] * 100.0) if avg_hc[p] and _is_past(p, ctx.today) else None for p in ids}
     attr_data: dict[str, dict[str, Any]] = {
         "Planned Attrition HC (#)": planned_leavers,
         "Actual Attrition HC (#)": actual_leavers,
@@ -3172,7 +3095,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Seat Utilization %": {p: (seats_req[p] / seats_av[p] * 100.0) if seats_av.get(p) else None for p in ids},
         "Variance vs Available": {p: (seats_av[p] - seats_req[p]) if p in seats_av else None for p in ids},
     }, ids)
-    actual_fte = {p: (actual_hc[p] if _is_past(p, grain, ctx.today) else None) for p in ids}
+    actual_fte = {p: (actual_hc[p] if _is_past(p, ctx.today) else None) for p in ids}
     bva_rows = _grid(TABLE_SPEC["bva"], {
         "Budgeted FTE (#)": budget_fte,
         "Actual FTE (#)": actual_fte,
@@ -3282,11 +3205,11 @@ def _pdate(p: str) -> dt.date:
     return dt.date.fromisoformat(p)
 
 
-def _is_past(p: str, grain: str, today: dt.date) -> bool:
+def _is_past(p: str, today: dt.date) -> bool:
     return _pdate(p) <= today
 
 
-def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str, how: str) -> dict[str, float]:
+def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str) -> dict[str, float]:
     """Weekly-keyed planner inputs shown at another grain."""
     if grain == "week":
         return {w.isoformat(): v for w, v in bucket.items() if w.isoformat() in ids}
@@ -3295,8 +3218,8 @@ def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str, how: 
         for i in range(7):
             p = period_of(w + dt.timedelta(days=i), grain)
             if p in ids:
-                acc.setdefault(p, []).append(v / 7.0 if how == "sum" else v)
-    return {p: (sum(v) if how == "sum" else sum(v) / len(v)) for p, v in acc.items()}
+                acc.setdefault(p, []).append(v)
+    return {p: sum(v) / len(v) for p, v in acc.items()}
 
 
 def history_attrition_weekly(rows: list[dict]) -> float | None:
@@ -3347,30 +3270,26 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
         w = to_date(pick(row, "week", "date"))
         if not w:
             continue
-        if not (to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0):
+        days = [monday(w) + dt.timedelta(days=i) for i in range(7)] if grain == "day" else [monday(w)]
+        base = to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0
+        if not base:
             po, pi = pct_float(pick(row, "ooo_pct")), pct_float(pick(row, "ino_pct"))
             if po is not None or pi is not None:
-                days = [monday(w) + dt.timedelta(days=i) for i in range(7)] if grain == "day" else [monday(w)]
                 for d_ in days:
                     pd_ = period_of(d_, grain)
                     if pd_ in pct_only:
                         pct_only[pd_].append((po, pi))
             continue
-        p = period_of(monday(w), grain) if grain != "day" else None
-        if grain == "day":
-            for i in range(7):
-                pd_ = period_of(monday(w) + dt.timedelta(days=i), "day")
-                if pd_ in ids:
-                    ooo_h[pd_] += (to_float(pick(row, "ooo_hours", "ooo_hrs"), 0.0) or 0.0) / 7
-                    ino_h[pd_] += (to_float(pick(row, "ino_hours", "in_office_hours", "ino_hrs"), 0.0) or 0.0) / 7
-                    base_h[pd_] += (to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0) / 7
-                    ttw_h[pd_] += (to_float(pick(row, "ttw_hours"), 0.0) or 0.0) / 7
-            continue
-        if p in ids:
-            ooo_h[p] += to_float(pick(row, "ooo_hours", "ooo_hrs"), 0.0) or 0.0
-            ino_h[p] += to_float(pick(row, "ino_hours", "in_office_hours", "ino_hrs"), 0.0) or 0.0
-            base_h[p] += to_float(pick(row, "base_hours", "scheduled_hours", "paid_hours"), 0.0) or 0.0
-            ttw_h[p] += to_float(pick(row, "ttw_hours"), 0.0) or 0.0
+        ooo = to_float(pick(row, "ooo_hours", "ooo_hrs"), 0.0) or 0.0
+        ino = to_float(pick(row, "ino_hours", "in_office_hours", "ino_hrs"), 0.0) or 0.0
+        ttw = to_float(pick(row, "ttw_hours"), 0.0) or 0.0
+        for d_ in days:
+            p = period_of(d_, grain)
+            if p in base_h:
+                ooo_h[p] += ooo / len(days)
+                ino_h[p] += ino / len(days)
+                base_h[p] += base / len(days)
+                ttw_h[p] += ttw / len(days)
     ooo_pct = {p: (ooo_h[p] / base_h[p] * 100.0) if base_h[p] else None for p in ids}
     is_bo = ctx.channels[0] == "Back Office"
     ino_den = {p: (ttw_h[p] if is_bo and ttw_h[p] else base_h[p]) for p in ids}
@@ -3819,7 +3738,7 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
     for ivl, vals in slots.items():
         for k, v in vals.items():
             metrics.setdefault(k, {})[ivl] = v
-    multi_queue = any(len(v.get("_queues") or {}) > 1 for v in slots.values())
+    multi_queue = ctx.ptype != "FTE Demand Based" and any(len(v.get("_queues") or {}) > 1 for v in slots.values())
     if ctx.ptype == "FTE Demand Based":
         fw_spec = ["Productive FTE Demand (#)", "Total FTE Demand (#)", "Planned Shrinkage %"]
         req = metrics.get("Total FTE Demand (#)", {})
@@ -3841,15 +3760,14 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
         prod_req = metrics.get("Agents Required (#)", {})
         erlang_a_on = any("_patience" in v for v in slots.values())
         if multi_queue:
-            return _interval_view_multi(ctx, day, ids, slots, metrics, scheduled, shr, fw_spec, upper_spec, up,
-                                        prod_req, gross_dem, dem)
-        if scheduled is not None:
+            _multi_queue_rows(slots, metrics, scheduled, shr, upper_spec, up)
+        elif scheduled is not None:
             up["Projected Service Level"] = {
                 # Outbound: agents dialling unconnected attempts cannot answer connected ones (RB7-13).
                 i: _erlang_at(max(scheduled.get(i, 0.0) * (1 - shr) - v.get("_dial_agents", 0.0), 0.0), v["_traffic"], v["_aht"],
                               v["_sl_seconds"])[0] * 100
                 for i, v in slots.items() if "_traffic" in v and "_patience" not in v}
-        if erlang_a_on:
+        if erlang_a_on and not multi_queue:
             # Erlang A: the abandon rate at the required staffing, and (with a schedule) the
             # service level and abandon rate the scheduled agents give.
             up[ABANDON_REQ_ROW] = metrics.get(ABANDON_REQ_ROW, {})
@@ -3879,6 +3797,11 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
     fw_rows = _grid(fw_spec, metrics, ids)
     upper_rows = _grid(upper_spec, up, ids)
     empty = {k: _grid(TABLE_SPEC[k], {}, ids) for k in TABLE_SPEC}
+    multi_meta = {}
+    if multi_queue:
+        multi_meta = {"queue_metrics": "per_channel",
+                      "queue_note": ("Several channels: service level and occupancy combine the channels' own queues "
+                                     "(weighted by contacts and agents); abandon rates are per channel.")}
     return {
         "grain": "interval",
         "upper": upper_rows,
@@ -3890,13 +3813,13 @@ def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None
                  # scheduled agents (supply) for comparison.
                  "requirement_source": (("interval_fte_demand" if ctx.ptype == "FTE Demand Based" else "interval_volume")
                                         if slots else None),
+                 **multi_meta,
                  "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
     }
 
 
-def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, metrics: dict, scheduled: dict | None,
-                         shr: float, fw_spec: list[str], upper_spec: list[str], up: dict, prod_req: dict,
-                         gross_dem: Demand | None, dem: Demand) -> dict:
+def _multi_queue_rows(slots: dict, metrics: dict, scheduled: dict | None, shr: float, upper_spec: list[str],
+                      up: dict) -> None:
     """Interval view of a plan with several queued channels (R4-9). Each channel keeps its
     own queue: SL at Required Staffing and Projected Service Level are the channels'
     service levels weighted by their contacts, Occupancy is answered workload over all
@@ -3935,8 +3858,8 @@ def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, me
                 num += q["contacts"] * sl_v
             if contacts > 0:
                 proj_sl[i] = num / contacts * 100
-    metrics = {**metrics, "Occupancy": occ}
-    up = {**up, "SL at Required Staffing": sl_req}
+    metrics["Occupancy"] = occ
+    up["SL at Required Staffing"] = sl_req
     if scheduled is not None:
         up["Projected Service Level"] = proj_sl
     for ch in sorted(ab_req):
@@ -3947,34 +3870,6 @@ def _interval_view_multi(ctx: Ctx, day: dt.date, ids: list[str], slots: dict, me
         name = f"{ABANDON_ROW} — {ch}"
         up[name] = proj_ab[ch]
         upper_spec.append(name)
-    if gross_dem is not None:
-        cut_row = "Deflected Volume (#)"
-        fw_spec.insert(1, cut_row)
-        # The gross grid is spread like the net one, so both compare slot by slot (RB10-4).
-        _m = lambda s: int(s[:2]) * 60 + int(s[3:5])  # noqa: E731
-        grid = (_m(ids[1]) - _m(ids[0])) if len(ids) > 1 else 24 * 60
-        g_slots = _spread_coarse_queues(_add_day_queues(ctx, gross_dem, day), grid)
-        up[FTE_SAVED_ROW] = {i: (g_slots.get(i, {}).get("FTE Required (#)", 0.0) - slots.get(i, {}).get("FTE Required (#)", 0.0))
-                             for i in set(g_slots) | set(slots)}
-        upper_spec.insert(1, FTE_SAVED_ROW)
-    if scheduled is not None:
-        up["Scheduled Agents (#)"] = scheduled
-        up["Scheduled Productive Agents (#)"] = {i: v * (1 - shr) for i, v in scheduled.items()}
-        up["FTE Over/Under (#)"] = {i: (scheduled.get(i, 0.0) * (1 - shr) - (prod_req.get(i) or 0.0)) for i in ids
-                                    if i in prod_req or scheduled.get(i)}
-    empty = {k: _grid(TABLE_SPEC[k], {}, ids) for k in TABLE_SPEC}
-    return {
-        "grain": "interval",
-        "upper": _grid(upper_spec, up, ids),
-        "tables": {"fw": _grid(fw_spec, metrics, ids), **empty},
-        "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "interval_date": day.isoformat(),
-                 "has_interval_demand": bool(slots), "has_schedule": scheduled is not None, "plan_type": ctx.ptype,
-                 "requirement_source": "interval_volume" if slots else None,
-                 "queue_metrics": "per_channel",
-                 "queue_note": ("Several channels: service level and occupancy combine the channels' own queues "
-                                "(weighted by contacts and agents); abandon rates are per channel."),
-                 "interval_days": sorted(d.isoformat() for d, v in dem.interval.items() if v)},
-    }
 
 
 def _scheduled_agents(ctx: Ctx, day: dt.date, ids: list[str], ivl_min: int) -> dict[str, float] | None:
