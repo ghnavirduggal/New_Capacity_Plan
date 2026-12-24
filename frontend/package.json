@@ -5,20 +5,17 @@
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3000",
     "build": "next build",
-    "start": "next start -p 3000",
+    "start": "next start -H 127.0.0.1 -p 3000",
     "test": "node --experimental-strip-types --test scripts/test-proxy-guard.mjs scripts/test-ux.mjs && node scripts/run-tz-tests.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/fraunces": "^5.3.1",
     "@fontsource-variable/inter": "^5.3.1",
     "@fontsource-variable/space-grotesk": "^5.3.1",
-    "clsx": "^2.1.1",
     "echarts": "^6.1.0",
     "next": "^16.5.1",
     "oidc-client-ts": "^3.5.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "tabularjs": "^1.0.1"
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@types/node": "^20.12.7",

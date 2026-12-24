@@ -18,8 +18,7 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
-_here = Path(__file__).resolve()
-MIGRATIONS = next((p for p in (_here.parents[2] / "db" / "migrations", Path("/db/migrations")) if p.is_dir()), Path("/db/migrations"))
+MIGRATIONS = Path(__file__).resolve().parents[2] / "db" / "migrations"   # /db/migrations in the image
 
 
 def main() -> None:

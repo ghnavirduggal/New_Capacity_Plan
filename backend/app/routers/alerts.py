@@ -28,11 +28,11 @@ from psycopg.types.json import Jsonb
 from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
-from ..calc.util import monday, to_date, to_float
+from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
+from ..calc.util import demand_runs_out, monday, to_date, to_float
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
-from .insights import _filtered_plans
+from .insights import _filtered_plans, _list
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -43,14 +43,12 @@ REQ = ("FTE Required @ Forecast Volume", "FTE Required (#)", "Headcount Required
 
 def thresholds_for(db: Db, plan: dict | None, cache: dict | None = None) -> dict[str, float]:
     """Alert thresholds effective today for a plan's scope (or organisation-wide)."""
-    keys = ["global"] if plan is None else settings_scope_keys(
-        plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-        (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = ["global"] if plan is None else plan_settings_keys(plan)
     ck = "|".join(keys)
     if cache is not None and ck in cache:
         return cache[ck]
     s = make_settings_resolver(db, keys)(dt.date.today())
-    out = {k: float(to_float(s.get(k), v) or v) for k, v in DEFAULTS.items()}
+    out = {k: float(to_float(s.get(k), v)) for k, v in DEFAULTS.items()}
     if cache is not None:
         cache[ck] = out
     return out
@@ -85,10 +83,10 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         flow = dataflow_for(db, p, inp)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
         if p["plan_type"] == "FTE Demand Based":
-            dem_to = to_date(dem.get("to")) if dem.get("to") else None
+            dem_to = to_date(dem.get("covered_to"))
             if not dem.get("rows"):
                 alerts.append(_alert("stale_demand", "red", p, f"{p['plan_name']}: no FTE demand uploaded", "none"))
-            elif dem_to and dem_to < today + dt.timedelta(weeks=4):
+            elif demand_runs_out(dem_to, to_date(p["end_week"]), today):
                 alerts.append(_alert("stale_demand", "amber", p, f"{p['plan_name']}: FTE demand runs out on {dem_to.isoformat()}", dem_to))
         shr_to = to_date(shr.get("to")) if shr.get("to") else None
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=int(t["alert_stale_days"]))):
@@ -115,8 +113,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         # Projected supply against Budgeted FTE, as the alert says (review RB6-8): the
         # "FTE Over/Under vs Budgeted" row of a Volume plan compares the budget REQUIREMENT
         # (budget volume x AHT), so supply equal to the budget used to show as 75% above.
-        supply = _row(res["upper"], "Projected Supply HC")
-        pcts = [((supply[w] - budget[w]) / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in supply]
+        pcts = [((sup[w] - budget[w]) / budget[w] * 100.0, w) for w in weeks if budget.get(w) and w in sup]
         if pcts:
             pct, wk = max(pcts, key=lambda x: abs(x[0]))
             if abs(pct) > t["alert_budget_variance_pct"]:
@@ -158,7 +155,7 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
     snoozed alert."""
     from ..dq import latest_status
 
-    want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
+    want = name_set(_list(f.get("ba")))
     out = []
     for d in latest_status(db):
         if d["status"] == "ok":
@@ -230,8 +227,9 @@ def snooze(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     if not aid or ":" not in aid:
         raise HTTPException(422, "id is required")
     try:
-        days = int(payload.get("days") or 7)
-    except (TypeError, ValueError):
+        raw = payload.get("days")
+        days = int(7 if raw is None else raw)
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "days must be a whole number") from None
     if not 1 <= days <= 90:
         raise HTTPException(422, "days must be between 1 and 90")

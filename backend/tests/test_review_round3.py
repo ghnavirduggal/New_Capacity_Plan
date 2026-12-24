@@ -15,7 +15,6 @@ import jwt
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from psycopg.rows import dict_row
 
 from app.config import Settings
 from app.db import create_pool
@@ -23,6 +22,7 @@ from app.main import create_app
 from tests.fakes import FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, MON, new_plan
+from tests.test_review3_ux import su
 from tests.feed_helpers import run_now
 
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
@@ -30,7 +30,7 @@ SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, ne
 
 def tok(sub, roles, tid="org-a", **extra):
     now = int(time.time())
-    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 6 * 3600, "roles": roles,
               "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}
     claims.update(extra)
     claims = {k: v for k, v in claims.items() if v is not None}
@@ -66,12 +66,6 @@ def env(admin_dsn):
     smtp.close()
 
 
-def su(env, sql, params=()):
-    with psycopg.connect(env.su, row_factory=dict_row) as conn:
-        cur = conn.execute(sql, params)
-        return cur.fetchall() if cur.description else None
-
-
 # ---------------------------------------------------------------------------- RA-8: raw previews follow business areas
 
 def test_raw_previews_only_return_readable_business_areas(env):
@@ -98,7 +92,7 @@ def test_raw_previews_only_return_readable_business_areas(env):
     assert [w["avg_active_fte"] for w in r.json()["weekly"]] == [5]             # Retail agents only
     # No scope: only readable roster rows are counted.
     r = c.post("/api/forecast/attrition/raw", headers=BOB, json={"rows": leaver})
-    assert r.status_code == 200 and all((w.get("avg_active_fte") or 0) <= 5 for w in r.json()["weekly"])
+    assert r.status_code == 200 and [w["avg_active_fte"] for w in r.json()["weekly"]] == [5]
 
 
 # ---------------------------------------------------------------------------- RA-13: allow-list masking for viewers/recruiters
@@ -108,8 +102,8 @@ HR_COLUMNS = ["Employee Number", "Emp No", "Staff Number", "Payroll ID", "Person
 SAFE = {"Language": "French", "Site": "Glasgow", "Hire Date": "2026-01-05", "FTE": 1, "Role": "Agent"}
 
 
-def _hr_row(i=0):
-    row = {"Business Area": "Retail", "BRID": f"B10{i}", "Name": "Jo Doe", **{c: f"secret-{c}-{i}" for c in HR_COLUMNS}, **SAFE,
+def _hr_row():
+    row = {"Business Area": "Retail", "BRID": "B100", "Name": "Jo Doe", **{c: f"secret-{c}-0" for c in HR_COLUMNS}, **SAFE,
            MON: "09:00-17:00"}
     return row
 
@@ -145,8 +139,7 @@ def test_viewers_and_recruiters_only_see_allow_listed_columns(env):
     r = c.post("/api/planning/plan/export", headers=BOB, json={"plan_id": pid})
     assert r.status_code == 200, r.text
     wb = load_workbook(io.BytesIO(r.content))
-    emp = wb["EMP"] if "EMP" in wb.sheetnames else next(ws for ws in wb.worksheets if "emp" in ws.title.lower())
-    cells = [str(c_.value) for row in emp.iter_rows() for c_ in row if c_.value is not None]
+    cells = [str(c_.value) for row in wb["EMP"].iter_rows() for c_ in row if c_.value is not None]
     assert not [v for v in cells if "secret-" in v]
     assert "Glasgow" in cells
 
@@ -159,6 +152,7 @@ def test_viewers_and_recruiters_only_see_allow_listed_columns(env):
 
 def test_tenant_admin_can_add_visible_columns(env):
     c = env.c
+    assert c.post("/api/forecast/roster", headers=DAVE, json={"wide": [_hr_row()]}).status_code == 200
     assert c.get("/api/settings/viewer-columns", headers=BOB).json()["can_edit"] is False
     assert c.post("/api/settings/viewer-columns", headers=BOB, json={"columns": ["Team"]}).status_code == 403
     assert c.post("/api/settings/viewer-columns", headers=ALICE, json={"columns": ["Team"]}).status_code == 403
@@ -340,6 +334,9 @@ def test_colleague_names_never_fall_back_to_email_and_renames_are_marked(env):
         assert "j.smith@corp.example" not in json.dumps(hist)
         names = c.post("/api/users/display", headers=who, json={"keys": [st["history"][0]["actor_id"]]}).json()
         assert "@" not in json.dumps(names)
+        # One key that only looks like an id used to refuse the whole call, hiding every name.
+        mixed = c.post("/api/users/display", headers=who, json={"keys": [st["history"][0]["actor_id"], "-" * 36]})
+        assert mixed.status_code == 200 and mixed.json() == names
         plan = c.get(f"/api/planning/plan?plan_id={pid}", headers=who).json()["plan"]
         assert "@" not in plan["owner"] and "@" not in plan["created_by"]
     # History stores the user id.

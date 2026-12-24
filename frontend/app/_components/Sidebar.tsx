@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import clsx from "clsx";
 import Icon, { type IconName } from "./Icon";
 
 const navItems: { href: string; label: string; icon: IconName }[] = [
@@ -24,7 +23,7 @@ export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean;
       {/* One left-anchored logo: the eagle sits hard-left and never moves; as the
           rail widens the clip reveals the "Barclays" wordmark, so it reads as the
           word sliding out of the eagle. (logo2.png = eagle + wordmark, eagle on
-          the far left; logo1.png = eagle only, used for the favicon.) */}
+          the far left; icon.png = eagle only, used for the favicon.) */}
       <div className="brand" aria-label="Barclays">
         <img src="/assets/logo2.png" alt="Barclays" className="brand-logo" />
       </div>
@@ -33,7 +32,7 @@ export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean;
           <Link
             key={item.href}
             href={item.href}
-            className={clsx("nav-item", pathname === item.href && "active")}
+            className={`nav-item${pathname === item.href ? " active" : ""}`}
             title={item.label}
             aria-current={pathname === item.href ? "page" : undefined}
             onClick={onNavigate}

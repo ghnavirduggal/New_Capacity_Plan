@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..api_route import GuardedRoute
-from ..scope import name_key
+from ..scope import name_key, scope_norm
 from ..calc import deflection as dfl
 from ..calc import engine
 from ..calc.cache import cached_compute as compute
@@ -28,7 +28,7 @@ from ..calc.loader import load_inputs
 from ..calc.util import monday, plan_channels, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_PLANNER, require_role
-from ..store import check_dataset_write, ds_put, get_plan, norm_key, text
+from ..store import check_dataset_write, ds_put, get_plan, text
 from .cost import can_see_costs
 
 router = APIRouter(route_class=GuardedRoute)
@@ -40,7 +40,7 @@ def _rows_by_ba(db: Db) -> dict[str, tuple[str, list[dict]]]:
     out: dict[str, tuple[str, list[dict]]] = {}
     for row in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = %s ORDER BY scope_key", (dfl.KIND,)):
         rows = row["rows"] if isinstance(row["rows"], list) else []
-        out[norm_key(row["scope_key"])] = (row["scope_key"], [r for r in rows if isinstance(r, dict)])
+        out[scope_norm(row["scope_key"])] = (row["scope_key"], [r for r in rows if isinstance(r, dict)])
     return out
 
 
@@ -70,7 +70,7 @@ def _can_write(db: Db, ba: str) -> bool:
 @router.get("/api/deflection/initiatives")
 def list_initiatives(business_area: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     by_ba = _rows_by_ba(db)
-    want = norm_key(business_area) if business_area else None
+    want = scope_norm(business_area) if business_area else None
     items: list[dict] = []
     bas: list[dict] = []
     for nk, (key, rows) in sorted(by_ba.items()):
@@ -99,7 +99,7 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     sent_version = raw.get("version") if isinstance(raw, dict) else None
     _lock(db)
     by_ba = _rows_by_ba(db)
-    nk = norm_key(init["business_area"])
+    nk = scope_norm(init["business_area"])
     key, rows = by_ba.get(nk, (init["business_area"], []))
     check_dataset_write(db, dfl.KIND, key)
     init["business_area"] = key
@@ -115,6 +115,10 @@ def save_initiative(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
             check_dataset_write(db, dfl.KIND, other_key)
             _store(db, other_key, [r for r in other_rows if r.get("id") != init["id"]])
         break
+    if before is None and sent_version not in (None, ""):
+        # Storing it would bring a deleted initiative back into every matching plan.
+        raise HTTPException(409, "This initiative was deleted or moved by someone else since you opened it. "
+                                 "Reload the list; to keep it, add it again as a new initiative.")
     kept = [r for r in rows if r.get("id") != init["id"]]
     if len(kept) >= dfl.MAX_INITIATIVES_PER_BA:
         raise HTTPException(422, f"At most {dfl.MAX_INITIATIVES_PER_BA} initiatives per business area.")
@@ -159,17 +163,13 @@ def preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         raise HTTPException(422, "; ".join(errors)[:800])
     start = monday(to_date(init["start_date"]))
     weeks = int(min(max(to_float(payload.get("weeks"), 0) or (init["ramp_weeks"] + 6), 4), 156))
-    try:
-        curve = dfl.weekly_curve([init], start - dt.timedelta(weeks=1), weeks + 1)
-    except OverflowError as e:   # dates are bounded by validate(); never a 500
-        raise HTTPException(422, "Dates out of range.") from e
     vol = max(to_float(payload.get("volume"), 0.0) or 0.0, 0.0)
     pts = []
-    for c in curve:
+    for i in range(-1, weeks):   # from the week before the start
         # Weekly average of the daily rate over Monday-Friday (as a 5-day week is spread).
-        d0 = dt.date.fromisoformat(c["week"])
-        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=i)) for i in range(5)) / 5.0
-        pt = {"week": c["week"], "pct": round(avg * 100, 3)}
+        d0 = start + dt.timedelta(weeks=i)
+        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=k)) for k in range(5)) / 5.0
+        pt = {"week": d0.isoformat(), "pct": round(avg * 100, 3)}
         if vol:
             pt["deflected"] = round(vol * avg, 2)
             pt["shifted"] = round(vol * avg * (init["shift_pct"] or 0.0) / 100.0, 2)
@@ -196,17 +196,17 @@ def plan_deflection(plan_id: int, db: Db = Depends(get_db, scope="function")) ->
     inputs = load_inputs(db, plan, with_cost=show_cost)
     today = engine.TODAY()
     this_week, horizon = monday(today), monday(today) + dt.timedelta(weeks=52)
-    applies = [i for i in inputs.deflection if i.get("channel") in plan_channels(plan.get("channel"))
-               or i.get("shift_channel") in plan_channels(plan.get("channel"))]
+    channels = plan_channels(plan.get("channel"))
+    applies = [i for i in inputs.deflection if i.get("channel") in channels or i.get("shift_channel") in channels]
     out: dict[str, Any] = {"active": bool(applies), "cost_visible": show_cost, "from": this_week.isoformat(),
                            "to": (horizon - dt.timedelta(days=1)).isoformat(), "initiatives": []}
     for i in applies:
         out["initiatives"].append({
             "id": i.get("id"), "name": i.get("name"), "channel": i.get("channel"), "target_pct": i.get("target_pct"),
             "start_date": i.get("start_date"), "end_date": i.get("end_date"),
-            "role": "deflects" if i.get("channel") in plan_channels(plan.get("channel")) else "shifts in",
+            "role": "deflects" if i.get("channel") in channels else "shifts in",
             "shift_channel": i.get("shift_channel"), "shift_pct": i.get("shift_pct"),
-            "rate_today_pct": round(dfl.rate_on(i, max(today, this_week)) * 100, 2)})
+            "rate_today_pct": round(dfl.rate_on(i, today) * 100, 2)})
     if not applies:
         return out
     res = compute(inputs, "week")

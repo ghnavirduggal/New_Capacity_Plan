@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -50,7 +51,11 @@ const MISSING_BA_FIX: Record<string, string> = {
   attrition_weekly: "Fix them on the Shrinkage page, Attrition tab: upload the file again with every row's business area.",
 };
 
-export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeMode: ScopeMode; scope: Scope; scopePayload: Record<string, unknown> }) {
+export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcountSaved }: {
+  scopeMode: ScopeMode; scope: Scope; scopePayload: Record<string, unknown>;
+  /** The Scope pickers come from the headcount file. */
+  onHeadcountSaved: () => void;
+}) {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [item, setItem] = useState<ItemKey>("volume");
@@ -66,6 +71,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   const [grain, setGrain] = useState<"interval" | "day" | "week" | "month">("week");
   const [defaultShrink, setDefaultShrink] = useState(30);
   const [mode, setMode] = useState<"replace" | "append">("replace");
+  const [question, setQuestion] = useState<{ title: string; body: string; lines: string[]; confirmLabel: string } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [preview, setPreview] = useState<Array<Record<string, any>>>([]);
   const [fileName, setFileName] = useState("");
@@ -76,6 +82,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
   }, []);
   useEffect(() => { void loadDqStatus(); }, [loadDqStatus]);
   const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean; total?: number } | null>(null);
+  const [saves, setSaves] = useState(0);        // a save reloads what is shown as saved
 
   const meta = ITEMS.find((i) => i.key === item)!;
   const channel = scope.channel;
@@ -94,46 +101,60 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     catch { setMissingBa([]); }
   }, [isTenantAdmin]);
   useEffect(() => { void loadMissingBa(); }, [loadMissingBa]);
-  const readOnly = Boolean(me) && !canWrite && !(meta.needsHier && !hierReady);
-  const blocked = (meta.needsHier && !hierReady) || readOnly;
+  // Holidays can be saved for any scope, but it must be complete (B13-8: an incomplete one showed the global list).
+  const scopeReady = item === "holidays"
+    ? scopeMode === "global" || (scopeMode === "location" ? Boolean(scope.location) : hierReady)
+    : !meta.needsHier || hierReady;
+  const readOnly = Boolean(me) && !canWrite && scopeReady;
+  const blocked = !scopeReady || readOnly;
+  const hier = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
   const scopeKey = [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter((x, i) => i < 3 || x).join("|");
   const scopeLabel = scopeMode === "hier" ? [scope.businessArea, scope.subBusinessArea, channel, scope.site].filter(Boolean).join(" › ")
     : scopeMode === "location" ? `Location ${scope.location}` : "Global";
 
   useEffect(() => {
-    // Billable figures share dates with volume: default to updating rows, not replacing them.
-    setMode(item === "billable" ? "append" : "replace");
+    // Billable figures share dates with volume, and a budget file is often one more month: start on Append.
+    setMode(item === "billable" || item === "budget" ? "append" : "replace");
   }, [item]);
   useEffect(() => {
     setRows([]); setPreview([]); setFileName(""); setDq(null);
+  }, [item, scopeKey, scopeMode, scope.location]);
+  useEffect(() => {
     if (item === "fte_demand" && grain === "interval" && isBo) setGrain("week");
-  }, [item, scopeKey, isBo, grain]);
+  }, [item, isBo, grain]);
 
-  const loadCurrent = useCallback(async () => {
-    setCurrent(null);
-    try {
+  useEffect(() => {
+    // Only the latest item and scope may fill the panel: a late reply put one scope's holidays,
+    // with a working Save, under another (B13-7).
+    let active = true;
+    const load = async (): Promise<typeof current> => {
       if (item === "fte_demand" && hierReady) {
         const q = new URLSearchParams({ ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
         const r = await apiGet<{ rows: any[]; grain?: string }>(`/api/demand/rows?${q}`);
-        setCurrent({ rows: r.rows ?? [], grain: r.grain });
-      } else if (item === "budget" && hierReady) {
-        const q = new URLSearchParams({ ba: scope.businessArea, subba: scope.subBusinessArea, channel, site: scope.site });
-        setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/budget?${q}`)).rows ?? [] });
-      } else if (item === "holidays") {
-        const q = new URLSearchParams({ scope_type: scopeMode, location: scope.location, ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
-        setCurrent({ rows: (await apiGet<{ rows: any[] }>(`/api/forecast/holidays?${q}`)).rows ?? [] });
-      } else if (item === "headcount") {
-        const r = await apiGet<{ rows: any[]; pii_hidden?: boolean }>("/api/forecast/headcount?rows=50");
-        setCurrent({ rows: r.rows ?? [], piiHidden: Boolean(r.pii_hidden) });
-      } else if (item === "shift") {
-        const r = await apiGet<{ wide: any[]; total?: number; pii_hidden?: boolean }>("/api/forecast/roster");
-        setCurrent({ rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden), total: r.total });
+        return { rows: r.rows ?? [], grain: r.grain };
       }
-    } catch {
-      setCurrent(null);
-    }
-  }, [item, hierReady, scope, channel, scopeMode]);
-  useEffect(() => { void loadCurrent(); }, [loadCurrent]);
+      if (item === "budget" && hierReady) {
+        const q = new URLSearchParams({ ba: scope.businessArea, subba: scope.subBusinessArea, channel, site: scope.site });
+        return { rows: (await apiGet<{ rows: any[] }>(`/api/forecast/budget?${q}`)).rows ?? [] };
+      }
+      if (item === "holidays" && scopeReady) {
+        const q = new URLSearchParams({ scope_type: scopeMode, location: scope.location, ba: scope.businessArea, sba: scope.subBusinessArea, channel, site: scope.site });
+        return { rows: (await apiGet<{ rows: any[] }>(`/api/forecast/holidays?${q}`)).rows ?? [] };
+      }
+      if (item === "headcount") {
+        const r = await apiGet<{ rows: any[]; total?: number; pii_hidden?: boolean }>("/api/forecast/headcount?rows=50");
+        return { rows: r.rows ?? [], piiHidden: Boolean(r.pii_hidden), total: r.total };
+      }
+      if (item === "shift") {
+        const r = await apiGet<{ wide: any[]; total?: number; pii_hidden?: boolean }>("/api/forecast/roster");
+        return { rows: r.wide ?? [], piiHidden: Boolean(r.pii_hidden), total: r.total };
+      }
+      return null;
+    };
+    setCurrent(null);
+    load().then((next) => { if (active) setCurrent(next); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [item, hierReady, scopeReady, scope, channel, scopeMode, saves]);
 
   const template = async () => {
     try {
@@ -183,11 +204,9 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         setPreview(parsed.slice(0, 200));
       }
       const dqKind = item === "volume" || item === "billable" ? `volume_${series}` : item === "shift" ? "roster" : item;
-      if (["volume_forecast", "volume_actual", "volume_tactical", "fte_demand", "budget", "headcount", "roster"].includes(dqKind)
-          && (!meta.needsHier || hierReady)) {
-        const scopeBody = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
+      if (item !== "holidays" && scopeReady) {
         try {
-          const r = await apiPost<DqResult>("/api/dq/check", { kind: dqKind, scope: scopeBody, rows: parsed });
+          const r = await apiPost<DqResult>("/api/dq/check", { kind: dqKind, scope: hier, rows: parsed });
           setDq({ title: "Data-quality check of this file (nothing saved yet)", result: r });
         } catch { setDq(null); }
       }
@@ -199,25 +218,48 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     }
   };
 
+  const supportsMode = item !== "holidays";
+  /** Asks first when the save deletes stored rows or the file has volumes that look mistyped. */
+  const askThenSave = () => {
+    const found = (dq?.result.issues ?? []).find((i) => i.check === "huge");
+    const huge = found?.details ?? [];
+    const more = (found?.count ?? 0) - huge.length;
+    // Saved volume is not loaded on this page, so replacing it always asks.
+    const replaces = supportsMode && mode === "replace" && (current === null || current.rows.length > 0);
+    if (!huge.length && !replaces) {
+      void save();
+      return;
+    }
+    const what = item === "volume" || item === "billable" ? `${series} volume, AHT and billable figures` : `${meta.label.replace(" (optional)", "").toLowerCase()} data`;
+    setQuestion({
+      title: huge.length ? "Check these volumes" : `Replace all ${meta.label.replace(" (optional)", "").toLowerCase()} data?`,
+      body: [
+        huge.length ? "These rows have a very large volume, which can be a mistyped figure. Save them anyway, or cancel and check the file." : "",
+        replaces ? `You are about to replace the entire existing ${what} of ${meta.needsHier ? scopeLabel : "the whole organisation"}. Everything saved there that is not in this file is deleted.` : ""
+      ].filter(Boolean).join(" "),
+      lines: more > 0 ? [...huge, `and ${more} more`] : huge,
+      confirmLabel: huge.length ? "Save anyway" : "Replace all"
+    });
+  };
+
   const save = async () => {
     if (!rows.length) return;
     setLoading(true);
     try {
       let res: any = null;
-      const hier = { business_area: scope.businessArea, sub_business_area: scope.subBusinessArea, channel, site: scope.site };
       if (item === "volume" || item === "billable") {
         res = await apiPost("/api/uploads/timeseries", { kind: `${CH_KIND[channel] ?? "voice"}_${series}`, scope_key: scopeKey, mode, rows });
       } else if (item === "fte_demand") {
         res = await apiPost("/api/demand", { scope: hier, rows, default_shrinkage_pct: defaultShrink, mode });
       } else if (item === "budget") {
-        res = await apiPost("/api/forecast/budget", { scope: hier, rows });
+        res = await apiPost("/api/forecast/budget", { scope: hier, rows, mode });
       } else if (item === "holidays") {
         res = await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
       } else if (item === "shift") {
-        res = await apiPost("/api/forecast/roster", { wide: rows });
+        res = await apiPost("/api/forecast/roster", { wide: rows, mode });
       } else if (item === "headcount") {
-        res = await apiPost("/api/forecast/headcount", { rows });
-        window.dispatchEvent(new Event("cap:settings-updated"));
+        res = await apiPost("/api/forecast/headcount", { rows, mode });
+        onHeadcountSaved();
       }
       if (res?.data_quality) {
         setDq({ title: "Saved. Data-quality result of this load", result: res.data_quality });
@@ -228,7 +270,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       const savedCount = Array.isArray(res?.rows) && item === "holidays" ? res.rows.length : rows.length;
       notify(res?.data_quality?.status === "warning" ? "warning" : "success", `${meta.label} saved for ${meta.needsHier || item === "holidays" ? scopeLabel : "the organisation"} (${savedCount} rows).`);
       setRows([]); setPreview([]); setFileName("");
-      await loadCurrent();
+      setSaves((n) => n + 1);
     } catch (e: any) {
       if (e?.detail?.data_quality) {
         setDq({ title: "Not saved: the file failed the data-quality check", result: e.detail.data_quality });
@@ -254,7 +296,6 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     return { periods, total: periods.map((p) => by.get(p)!.t), prod: periods.map((p) => by.get(p)!.p) };
   }, [item, current]);
 
-  const supportsMode = item === "volume" || item === "billable" || item === "fte_demand";
   const setHolidayClosed = (index: number, closed: boolean) => {
     setCurrent((cur) => (cur ? { ...cur, rows: cur.rows.map((r, i) => (i === index ? { ...r, closed } : r)) } : cur));
   };
@@ -264,7 +305,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
     try {
       await apiPost("/api/forecast/holidays", { scope: scopePayload, rows: current.rows });
       notify("success", `Holidays saved for ${scopeLabel}.`);
-      await loadCurrent();
+      setSaves((n) => n + 1);
     } catch (e: any) {
       notify("error", e?.message || "Could not save holidays.");
     } finally {
@@ -288,6 +329,11 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
           </ul>
         </div>
       ) : null}
+      {question ? (
+        <ConfirmDialog title={question.title} body={question.body} lines={question.lines} confirmLabel={question.confirmLabel}
+          cancelLabel={question.lines.length ? "Cancel and check the file" : "Cancel"}
+          onCancel={() => setQuestion(null)} onConfirm={() => { setQuestion(null); void save(); }} />
+      ) : null}
     <div className="uploads">
       <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
         {ITEMS.map((i) => (
@@ -302,7 +348,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
       <div className="uploads-panel">
         <div className="uploads-scope">
           Saving to: <strong>{meta.needsHier || item === "holidays" ? scopeLabel : "Organisation (all scopes)"}</strong>
-          {blocked && !readOnly ? <span className="uploads-warn"> — choose Business Area, Sub Business Area and Channel in <a href="#settings-scope">Scope</a> first.</span> : null}
+          {blocked && !readOnly ? <span className="uploads-warn"> — choose {item === "holidays" && scopeMode === "location" ? "a location" : "Business Area, Sub Business Area and Channel"} in <a href="#settings-scope">Scope</a> first.</span> : null}
           {readOnly ? (
             <p className="uploads-warn settings-readonly-note" role="note">
               {orgWide ? TENANT_ADMIN_NOTE : `Read only: uploading for ${scope.businessArea} needs planner rights in that business area.`}
@@ -319,13 +365,14 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
           ) : null}
           {item === "billable" || item === "volume" ? (
           <p className="forecast-muted hub-hint">
-            Volume and billable figures for the same dates are kept together: “Add / update rows” changes only the columns in your file;
-            “Replace existing” clears this scope&apos;s {series} series first.
+            Volume and billable figures for the same dates are kept together: “Append” changes only the columns in your file;
+            “Replace” clears this scope&apos;s {series} series first.
           </p>
         ) : null}
         {item === "shift" ? (
           <p className="forecast-muted hub-hint">
-            Saving replaces the whole schedule for the organisation. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
+            “Append” adds the file&apos;s people and dates to the saved schedule, matched by BRID: dates in the file replace the same
+            dates, every other date and person stays. “Replace” deletes the whole saved schedule of the organisation first. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
             counts as supply). Only needed if you look at the interval view of voice/chat plans or upload attrition from raw files.
           </p>
         ) : null}
@@ -346,7 +393,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
           {supportsMode ? (
             <label className="hub-filter"><span>When saving</span>
               <select className="select" aria-label="When saving" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
-                <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
+                <option value="replace">Replace (deletes existing data)</option><option value="append">Append (add or update rows)</option>
               </select>
             </label>
           ) : null}
@@ -355,7 +402,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         <ol className="uploads-steps">
           <li>
             <span>Download the template</span>
-            <button type="button" className="btn btn-light" onClick={() => void template()} disabled={item !== "headcount" && item !== "holidays" && blocked && item !== "fte_demand"}>
+            <button type="button" className="btn btn-light" onClick={() => void template()} disabled={blocked && !["headcount", "holidays", "fte_demand"].includes(item)}>
               Download template
             </button>
           </li>
@@ -363,13 +410,13 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
             <span>Upload your file (CSV or Excel)</span>
             <label className={`btn btn-light hub-upload${blocked ? " disabled" : ""}`} aria-disabled={blocked}>
               {fileName || "Choose file"}
-              <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden" disabled={blocked}
+              <input type="file" accept=".csv,.xlsx" className="visually-hidden" disabled={blocked}
                 onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void onFile(f); }} />
             </label>
           </li>
           <li>
             <span>Check the preview, then save</span>
-            <button type="button" className="btn btn-primary" disabled={!rows.length || blocked} onClick={() => void save()}>
+            <button type="button" className="btn btn-primary" disabled={!rows.length || blocked} onClick={askThenSave}>
               Save {meta.label}
             </button>
           </li>
@@ -405,7 +452,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
         {current ? (
           <div style={{ marginTop: 16 }}>
             <div className="echart-title">
-              Currently saved: {current.total ?? current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{item === "headcount" && current.rows.length === 50 ? " (first 50 shown)" : ""}{current.total !== undefined && current.total > current.rows.length ? ` (first ${current.rows.length} shown)` : ""}
+              Currently saved: {current.total ?? current.rows.length} rows{current.grain ? ` (${current.grain})` : ""}{current.total !== undefined && current.total > current.rows.length ? ` (first ${current.rows.length} shown)` : ""}
             </div>
             {current.piiHidden ? (
               <p className="forecast-muted settings-readonly-note" role="note">
@@ -430,7 +477,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
                         <td>{String(h.name ?? "")}</td>
                         <td>
                           <select className="select" aria-label={`Centre on ${h.date}${h.name ? ` (${h.name})` : ""}`}
-                            value={h.closed === false ? "open" : "closed"} disabled={readOnly}
+                            value={h.closed === false ? "open" : "closed"} disabled={blocked}
                             onChange={(e) => setHolidayClosed(i, e.target.value === "closed")}>
                             <option value="closed">Closed (paid, not available)</option>
                             <option value="open">Open (only blocks leave)</option>
@@ -440,7 +487,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload }: { scopeM
                     ))}
                   </tbody>
                 </table>
-                <button type="button" className="btn btn-primary" disabled={readOnly} onClick={() => void saveHolidayFlags()}>
+                <button type="button" className="btn btn-primary" disabled={blocked} onClick={() => void saveHolidayFlags()}>
                   Save closed / open
                 </button>
               </div>

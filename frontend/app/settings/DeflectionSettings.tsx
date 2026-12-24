@@ -5,6 +5,7 @@ import ConfirmDialog from "../_components/ConfirmDialog";
 import Modal from "../_components/Modal";
 import { useToast } from "../_components/ToastProvider";
 import { ApiError, apiGet, apiPost } from "../../lib/api";
+import { localMondayIso } from "../../lib/dates";
 import { useMe } from "../../lib/me";
 
 /**
@@ -40,14 +41,8 @@ type Initiative = {
 
 type Point = { week: string; pct: number; deflected?: number; shifted?: number };
 
-function mondayIso(d = new Date()) {
-  const x = new Date(d);
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7) + 7);
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-}
-
 const blank = (ba = ""): Initiative => ({
-  name: "", business_area: ba, sub_business_area: "", site: "", channel: "Voice", start_date: mondayIso(), end_date: null,
+  name: "", business_area: ba, sub_business_area: "", site: "", channel: "Voice", start_date: localMondayIso(new Date(), 1), end_date: null,
   target_pct: 15, ramp_weeks: 8, ramp_shape: "linear", note: "", shift_channel: "", shift_pct: "", shift_aht_sec: ""
 });
 
@@ -93,7 +88,8 @@ export default function DeflectionSettings() {
   const { notify } = useToast();
   const { me, canPlanIn } = useMe();
   const [items, setItems] = useState<Initiative[]>([]);
-  const [ask, setAsk] = useState<{ title: string; body: string; label: string; run: () => Promise<void> } | null>(null);
+  // Deleting asks first, opening on Cancel, never the browser's confirm (Enter = OK there), RC11-9.
+  const [askDelete, setAskDelete] = useState<Initiative | null>(null);
   const [plansBa, setPlansBa] = useState<string[]>([]);
   const [scopes, setScopes] = useState<{ sba: string[]; site: string[] }>({ sba: [], site: [] });
   const [filter, setFilter] = useState("");
@@ -133,14 +129,15 @@ export default function DeflectionSettings() {
   // Ramp preview (server maths, so it matches the plan), debounced while typing.
   useEffect(() => {
     if (!edit) return;
+    let active = true;
     const t = setTimeout(() => {
       apiPost<{ points: Point[] }>("/api/deflection/preview", {
         initiative: { ...edit, shift_aht_sec: edit.shift_aht_sec || null }, volume: 10000
       })
-        .then((r) => setPoints(r.points ?? []))
-        .catch(() => setPoints([]));
+        .then((r) => { if (active) setPoints(r.points ?? []); })
+        .catch(() => { if (active) setPoints([]); });
     }, 300);
-    return () => clearTimeout(t);
+    return () => { active = false; clearTimeout(t); };
   }, [edit]);
 
   const save = async () => {
@@ -162,30 +159,24 @@ export default function DeflectionSettings() {
     }
   };
 
-  // A confirmation that opens on Cancel, never the browser's confirm (Enter = OK there), RC11-9.
   const remove = async (i: Initiative) => {
-    if (!i.id) return;
-    setAsk({
-      title: "Delete initiative?", body: `Delete '${i.name}'? Plans in ${i.business_area} will stop using it.`, label: "Delete",
-      run: async () => {
-        try {
-          await apiPost("/api/deflection/initiatives/delete", { id: i.id, version: i.version });
-          notify("success", `Deleted '${i.name}'.`);
-          await load();
-        } catch (e) {
-          notify("error", errText(e));
-        }
-      }
-    });
+    try {
+      await apiPost("/api/deflection/initiatives/delete", { id: i.id, version: i.version });
+      notify("success", `Deleted '${i.name}'.`);
+      await load();
+    } catch (e) {
+      notify("error", errText(e));
+    }
   };
 
   const set = <K extends keyof Initiative>(k: K, v: Initiative[K]) => setEdit((prev) => (prev ? { ...prev, [k]: v } : prev));
 
   return (
     <div>
-      {ask ? (
-        <ConfirmDialog title={ask.title} body={ask.body} confirmLabel={ask.label}
-          onCancel={() => setAsk(null)} onConfirm={() => { const run = ask.run; setAsk(null); void run(); }} />
+      {askDelete ? (
+        <ConfirmDialog title="Delete initiative?" body={`Delete '${askDelete.name}'? Plans in ${askDelete.business_area} will stop using it.`}
+          confirmLabel="Delete" onCancel={() => setAskDelete(null)}
+          onConfirm={() => { const i = askDelete; setAskDelete(null); void remove(i); }} />
       ) : null}
       <p className="forecast-muted" style={{ marginTop: 0 }}>
         A chatbot, IVR self-service or web form removes a share of a channel&apos;s forecast from its start date, ramping up to
@@ -235,9 +226,9 @@ export default function DeflectionSettings() {
                 <td style={{ whiteSpace: "nowrap" }}>
                   {i.can_edit ? (
                     <>
-                      <button type="button" className="btn btn-light" onClick={() => { setErrors([]); setEdit({ ...i }); }}
+                      <button type="button" className="btn btn-light" onClick={() => { setErrors([]); setPoints([]); setEdit({ ...i }); }}
                         aria-label={`Edit ${i.name}`}>Edit</button>{" "}
-                      <button type="button" className="btn btn-light" onClick={() => void remove(i)} aria-label={`Delete ${i.name}`}>
+                      <button type="button" className="btn btn-light" onClick={() => setAskDelete(i)} aria-label={`Delete ${i.name}`}>
                         Delete
                       </button>
                     </>
@@ -282,7 +273,10 @@ export default function DeflectionSettings() {
               <input className="input" list="defl-site" value={edit.site} onChange={(e) => set("site", e.target.value)} />
             </label>
             <label>Channel deflected
-              <select className="input" value={edit.channel} onChange={(e) => set("channel", e.target.value)}>
+              <select className="input" value={edit.channel} onChange={(e) => {
+                const channel = e.target.value;      // contacts cannot shift to the channel they leave
+                setEdit((p) => (p ? { ...p, channel, shift_channel: p.shift_channel === channel ? "" : p.shift_channel } : p));
+              }}>
                 {CHANNELS.map((c) => <option key={c} value={c}>{c}</option>)}
               </select>
             </label>

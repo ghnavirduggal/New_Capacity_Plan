@@ -15,7 +15,9 @@ import datetime as dt
 
 import pytest
 
+from app.routers import optimiser
 from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
+from tests.test_optimiser_site import COSTS, MON, _plan
 
 psycopg = pytest.importorskip("psycopg")
 
@@ -24,23 +26,7 @@ PLANNER = as_("opt-planner", ["capacity.planner@OptBA"])
 OTHER_PLANNER = as_("opt-other", ["capacity.planner@ElseBA", "capacity.viewer@OptBA"])
 VIEWER = as_("opt-viewer", ["capacity.viewer@OptBA"])
 RECRUITER = as_("opt-hr", ["capacity.recruiter@OptBA"])
-TODAY = dt.date.today()
-MON = TODAY - dt.timedelta(days=TODAY.weekday()) + dt.timedelta(weeks=1)
-END = MON + dt.timedelta(weeks=11)
-COSTS = {"reporting_currency": "GBP", "annual_cost_per_fte": 52000, "cost_per_hire": 1000, "agency_cost_per_hour": 30,
-         "overtime_premium": 1.5, "max_overtime_pct": 10}
-
-
-def _plan(c, name, roster):
-    body = {"business_area": "OptBA", "sub_business_area": "Claims", "channels": ["Back Office"], "plan_name": name,
-            "plan_type": "FTE Demand Based", "start_week": MON.isoformat(), "end_week": END.isoformat(), "location": "UK",
-            "site": "Leeds", "is_current": True, "ft_weekly_hours": 40, "pt_weekly_hours": 20}
-    r = c.post("/api/planning/plan", json=body, headers=ADMIN)
-    assert r.status_code == 200, r.text
-    pid = r.json()["id"]
-    rows = [{"brid": f"{name}-{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(roster)]
-    assert c.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": pid, "name": "emp", "rows": rows}).status_code == 200
-    return pid
+HIRING_ONLY = {"overtime": False, "agency": False, "lending": False}
 
 
 @pytest.fixture(scope="module")
@@ -49,31 +35,12 @@ def plans(client):  # noqa: F811
         "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": COSTS})
     assert ok.status_code == 200, ok.text
     # Nesting weeks for new classes come from Settings (RB12-8: 0 is honoured); 2 here, so
-    # classes the optimiser places start producing after this plan's 12 weeks.
+    # classes the optimiser places start producing after 4 + 2 weeks.
     nest = client.post("/api/forecast/settings", headers=ADMIN, json={
         "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": {"nesting_weeks": 2}})
     assert nest.status_code == 200, nest.text
-    # Two plans in one sub business area and channel: one demand upload serves both.
-    d = client.post("/api/demand", headers=PLANNER, json={
-        "scope": {"business_area": "OptBA", "sub_business_area": "Claims", "channel": "Back Office", "site": "Leeds"},
-        "rows": [{"week": (MON + dt.timedelta(weeks=k)).isoformat(), "productive_fte": 14} for k in range(12)],
-        "default_shrinkage_pct": 30})
-    assert d.status_code == 200, d.text
-    a = _plan(client, "Opt A", 10)
-    # A second current plan for the same scope demotes the first unless they differ: put B in
-    # its own sub business area with its own demand.
-    d = client.post("/api/demand", headers=PLANNER, json={
-        "scope": {"business_area": "OptBA", "sub_business_area": "Motor", "channel": "Back Office", "site": "Leeds"},
-        "rows": [{"week": (MON + dt.timedelta(weeks=k)).isoformat(), "productive_fte": 14} for k in range(12)],
-        "default_shrinkage_pct": 30})
-    assert d.status_code == 200, d.text
-    body = {"business_area": "OptBA", "sub_business_area": "Motor", "channels": ["Back Office"], "plan_name": "Opt B",
-            "plan_type": "FTE Demand Based", "start_week": MON.isoformat(), "end_week": END.isoformat(), "location": "UK",
-            "site": "Leeds", "is_current": True, "ft_weekly_hours": 40, "pt_weekly_hours": 20}
-    b = client.post("/api/planning/plan", json=body, headers=ADMIN).json()["id"]
-    rows = [{"brid": f"B-{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(30)]
-    assert client.post("/api/planning/plan/table", headers=PLANNER, json={"plan_id": b, "name": "emp", "rows": rows}).status_code == 200
-    return {"a": a, "b": b}
+    # Own sub business areas: a second current plan in one scope would demote the first.
+    return {"a": _plan(client, "OptBA", "Claims", "Leeds", "Opt A", 10), "b": _plan(client, "OptBA", "Motor", "Leeds", "Opt B", 30)}
 
 
 def run(c, headers, **kw):
@@ -90,6 +57,8 @@ def test_only_planners_and_admins_of_the_ba_may_run_it(client, plans):  # noqa: 
 @pytest.mark.parametrize("body,reason", [
     ({"business_area": ""}, "business_area"),
     ({"business_area": "OptBA", "coverage_pct": 30}, "coverage_pct"),
+    ({"business_area": "OptBA", "coverage_pct": "abc"}, "coverage_pct"),       # used to run at 100%
+    ({"business_area": "OptBA", "time_limit_s": "abc"}, "time_limit_s"),       # used to run for 5 s
     ({"business_area": "OptBA", "levers": {"magic": True}}, "Unknown levers"),
     ({"business_area": "OptBA", "unmet": {"mode": "priced"}}, "penalty_per_fte_week"),
     ({"business_area": "OptBA", "unmet": {"mode": "ignore"}}, "unmet.mode"),
@@ -148,12 +117,14 @@ def test_lending_and_the_cheapest_mix(client, plans):  # noqa: F811
 def test_hiring_lever_respects_lead_time(client, plans):  # noqa: F811
     out = run(client, PLANNER).json()
     assert out["status"] == "ok" and out["summary"]["unmet_fte_weeks"] == 0
-    for p in out["plans"]:
-        for c in p["classes"]:
-            # 4 training + 2 nesting weeks: no class can help before its production week.
-            assert c["production_week"] >= (MON + dt.timedelta(weeks=5)).isoformat()
     assert out["solver"]["status"] in ("optimal", "time_limit")
     assert out["summary"]["total_cost"] <= out["comparison"]["plan_by_plan_cost"] + 1
+    # Agency is cheaper over 12 weeks, so only a hiring-only run places classes (B21-1).
+    out = run(client, PLANNER, levers=HIRING_ONLY).json()
+    a = next(p for p in out["plans"] if p["plan_id"] == plans["a"])
+    # 4 training + 2 nesting weeks: no class can help before its production week.
+    assert a["classes"] and all(c["production_week"] == (dt.date.fromisoformat(c["start_week"]) + dt.timedelta(weeks=6)).isoformat()
+                                for c in a["classes"]), a["classes"]
 
 
 def overtime(c, pid, week):
@@ -324,7 +295,7 @@ def test_apply_names_the_plan_and_the_class_limit(client, plans):  # noqa: F811
     assert "Opt A" in detail and MON.isoformat() in detail and "1,000" in detail and "classes[" not in detail
 
 
-def test_run_sizes_classes_within_the_shared_limit(client, plans):  # noqa: F811
+def test_run_sizes_classes_within_the_shared_limit(client, plans, monkeypatch):  # noqa: F811
     # RC7-3: with no Hiring limits configured the optimiser still caps a class at the size Apply
     # accepts, and splits a bigger need into several classes.
     from app.calc.supply_model import MAX_CLASS_SIZE
@@ -333,5 +304,48 @@ def test_run_sizes_classes_within_the_shared_limit(client, plans):  # noqa: F811
     assert r.status_code == 200, r.text
     for p in r.json()["plans"]:
         assert p["levers"]["max_class_size"] == MAX_CLASS_SIZE
-        for c in p.get("classes") or []:
-            assert max(c["class_sizes"]) <= MAX_CLASS_SIZE
+    monkeypatch.setattr(optimiser, "MAX_CLASS_SIZE", 4)
+    out = run(client, PLANNER, levers=HIRING_ONLY).json()
+    a = next(p for p in out["plans"] if p["plan_id"] == plans["a"])
+    sizes = [n for c in a["classes"] for n in c["class_sizes"]]
+    assert sum(sizes) > 4 and max(sizes) <= 4, a["classes"]
+
+
+def test_apply_refuses_malformed_lists_and_repeated_weeks(client, plans):  # noqa: F811
+    a, week = plans["a"], MON.isoformat()
+    _run_id, ver = _versions(client)
+
+    def refused(**item):
+        r = client.post("/api/planning/optimiser/apply", headers=PLANNER, json={
+            "business_area": "OptBA", "apply_overtime": True, "plans": [{"plan_id": a, "version": ver[a], **item}]})
+        assert r.status_code == 422, r.text
+        return r.json()["detail"]
+
+    for bad in (5, True, "x", {"week": week}):          # 5 and true were a 500
+        assert "classes must be a list" in refused(classes=bad)
+        assert "overtime must be a list" in refused(overtime=bad)
+    # The same week twice: only the last value used to be written (7 of 17 hours).
+    assert f"{week} is listed twice" in refused(overtime=[{"week": week, "hours": 10}, {"week": week, "hours": 7}])
+    assert overtime(client, a, week) == pytest.approx(0)
+
+
+def test_no_agency_rate_leaves_agency_out(client, plans):  # noqa: F811
+    # RD9-5: a captive operation sets no agency rate. Every run was a 500; now agency is not a
+    # lever and no unmet reason mentions it. With hiring off some weeks stay unmet.
+    def save(costs):
+        r = client.post("/api/cost/settings", headers=ADMIN, json={
+            "scope": {"scope_type": "global"}, "effective_date": "2020-01-06", "settings": costs, "replace": True})
+        assert r.status_code == 200, r.text
+
+    save({k: v for k, v in COSTS.items() if k != "agency_cost_per_hour"})
+    try:
+        r = run(client, PLANNER, levers={"hiring": False})
+    finally:
+        save(COSTS)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["status"] == "ok" and out["agency_offered"] is False and out["levers"]["agency"] is False
+    assert out["summary"]["unmet_fte_weeks"] > 0 and out["unmet"]
+    for u in out["unmet"]:
+        assert "hiring switched off" in u["binding"] and "agency" not in str(u["binding"]).lower()
+    assert run(client, PLANNER, levers={"hiring": False}).json()["agency_offered"] is True

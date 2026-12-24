@@ -130,7 +130,7 @@ def test_outbound_only_on_the_erlang_model():
     assert row(erl, SL_ROWS[2])[iso(MON)] == pytest.approx(44.96 - 97.0, abs=0.01)
 
 
-def test_rollup_weights_sl_and_asa_by_required_fte_instead_of_adding():
+def test_rollup_of_two_identical_plans_keeps_sl_and_asa():
     from app.routers.planning import combine_plan_results
 
     ts = {"voice_forecast": [{"date": iso(MON), "volume": 384, "aht_sec": 300, "_grain": "day"}]}

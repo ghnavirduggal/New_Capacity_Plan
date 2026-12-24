@@ -20,3 +20,5 @@ dist/
 
 # TLS certificate and key for the nginx pilot front door
 deploy/certs/
+*.pem
+*.key

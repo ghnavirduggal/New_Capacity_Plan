@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import BarChart from "../_components/BarChart";
 import LineChart from "../_components/LineChart";
 import { apiGet, apiPost } from "../../lib/api";
@@ -210,7 +210,16 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
 
   const setBand = (i: number, patch: Partial<Band>) => set("tenure_attrition_bands", bands.map((b, idx) => (idx === i ? { ...b, ...patch } : b)));
 
+  // Suggestions belong to one team: those of the scope just left are cleared, and a late reply is dropped (B13-25).
+  const suggestRun = useRef(0);
+  useEffect(() => {
+    suggestRun.current += 1;
+    setSuggest(null);
+    setSuggestMsg("");
+  }, [scopePayload]);
   const loadSuggestions = async () => {
+    const run = ++suggestRun.current;
+    setSuggest(null);
     if (!scopePayload.business_area) {
       setSuggestMsg("Choose a business area scope (Business Area › Sub BA › Channel) to get suggestions from its plan rosters.");
       return;
@@ -222,10 +231,11 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
     if (scopePayload.site) q.set("site", scopePayload.site);
     try {
       const res = await apiGet<Suggestion>(`/api/forecast/settings/tenure-suggestions?${q.toString()}`);
+      if (run !== suggestRun.current) return;
       setSuggest(res);
       setSuggestMsg(res.note || "");
     } catch (e: any) {
-      setSuggestMsg(e?.message || "Could not load suggestions.");
+      if (run === suggestRun.current) setSuggestMsg(e?.message || "Could not load suggestions.");
     }
   };
 
@@ -375,17 +385,17 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       </p>
       <div className="grid grid-2">
         {([
-          ["hiring_max_trainees", "Trainer capacity: trainees at once", 1],
-          ["hiring_max_concurrent_classes", "Trainer capacity: classes in training at once", 1],
-          ["hiring_classroom_seats", "Classroom seats", 1],
-          ["hiring_max_class_size", "Maximum class size", 1],
-          ["hiring_min_class_size", "Minimum class size", 1],
-          ["hiring_min_weeks_between_starts", "Minimum weeks between class starts", 1],
-          ["hiring_recruiting_lead_weeks", "Recruiting lead time (weeks from requisition to class start)", 1]
-        ] as Array<[string, string, number]>).map(([key, label, step]) => (
+          ["hiring_max_trainees", "Trainer capacity: trainees at once"],
+          ["hiring_max_concurrent_classes", "Trainer capacity: classes in training at once"],
+          ["hiring_classroom_seats", "Classroom seats"],
+          ["hiring_max_class_size", "Maximum class size"],
+          ["hiring_min_class_size", "Minimum class size"],
+          ["hiring_min_weeks_between_starts", "Minimum weeks between class starts"],
+          ["hiring_recruiting_lead_weeks", "Recruiting lead time (weeks from requisition to class start)"]
+        ] as const).map(([key, label]) => (
           <div key={key}>
             <label className="label" htmlFor={`sup-${key}`}>{label}{marker?.(key)}</label>
-            <input id={`sup-${key}`} className="input" type="number" min={0} step={step} placeholder="no limit" value={show(value[key])}
+            <input id={`sup-${key}`} className="input" type="number" min={0} step={1} placeholder="no limit" value={show(value[key])}
               disabled={readOnly} onChange={(e) => set(key, numOrNull(e.target.value))} />
           </div>
         ))}
@@ -467,14 +477,12 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
         </div>
       </div>
       <div style={{ marginTop: 10 }}>
-        <div>
-          <div className="label">Training and meetings{marker?.("training_events")}</div>
-          <RangeTable caption="Training events" readOnly={readOnly} addLabel="Add training event"
-            rows={(value.training_events as Range[]) ?? []} onChange={(r) => set("training_events", r)}
-            columns={[{ key: "label", label: "Event", type: "text" }, { key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" },
-              { key: "hours_per_week", label: "Hours / FTE / week", type: "number", step: 0.5, min: 0, max: 80 },
-              { key: "share_pct", label: "% of agents", type: "number", step: 5, min: 0, max: 100 }]} />
-        </div>
+        <div className="label">Training and meetings{marker?.("training_events")}</div>
+        <RangeTable caption="Training events" readOnly={readOnly} addLabel="Add training event"
+          rows={(value.training_events as Range[]) ?? []} onChange={(r) => set("training_events", r)}
+          columns={[{ key: "label", label: "Event", type: "text" }, { key: "start", label: "From", type: "date" }, { key: "end", label: "To", type: "date" },
+            { key: "hours_per_week", label: "Hours / FTE / week", type: "number", step: 0.5, min: 0, max: 80 },
+            { key: "share_pct", label: "% of agents", type: "number", step: 5, min: 0, max: 100 }]} />
       </div>
       {preview?.errors?.length ? (
         <ul className="sup-warn" role="alert">

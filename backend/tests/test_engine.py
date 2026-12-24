@@ -90,7 +90,7 @@ def test_interval_voice_demand_rolls_up_and_shows_interval_view():
     day = compute(inputs(p, demand_rows=rows), grain="day")
     assert row(day, "upper", "Productive FTE Required (#)")[iso(W0)] == pytest.approx(10 / 8)
     ivl = compute(inputs(p, demand_rows=rows), grain="interval", interval_date=iso(W0))
-    assert ivl["meta"]["demand_grain"] == "interval" if "demand_grain" in ivl["meta"] else True
+    assert ivl["meta"]["demand_grain"] == "interval"
     assert row(ivl, "fw", "Productive FTE Demand (#)")["09:00"] == pytest.approx(10)
     assert row(ivl, "upper", "FTE Required (#)")["09:30"] == pytest.approx(10 / 0.7, abs=0.01)
 
@@ -99,8 +99,8 @@ def test_monthly_demand():
     res = compute(inputs(plan(weeks=8), demand_rows=[{"month": "2030-01-01", "productive_fte": 10}]), grain="month")
     assert res["meta"]["demand_grain"] == "month"
     jan = "2030-01-01"
-    # Hours = 10 × 40 × 52/12; only Jan working days inside the plan span count.
-    assert row(res, "upper", "Productive FTE Required (#)")[jan] > 0
+    # 10 FTE x January's own paid hours / the same hours = 10.
+    assert row(res, "upper", "Productive FTE Required (#)")[jan] == pytest.approx(10)
 
 
 def test_whatif_volume_and_shrinkage_dials():
@@ -269,7 +269,8 @@ def test_fte_demand_whatif_flat_and_percent_and_aht():
     aht = compute(inputs(plan(), demand_rows=rows), whatif={"aht_delta": 20})
     assert row(aht, "upper", "FTE Required (#)")[iso(W0)] == pytest.approx(24)
     month = compute(inputs(plan(), demand_rows=rows), grain="month", whatif={"fte_delta": 5})
-    assert month["upper"]  # month view still computes with the delta
+    # January: 20 FTE x 40 h over the 19 plan days x 8 h of January, + the flat 5.
+    assert row(month, "upper", "FTE Required (#)")["2030-01-01"] == pytest.approx(20 * 40 / (19 * 8) + 5, abs=0.01)
 
 
 def test_back_office_uses_its_own_default_sut():
@@ -316,9 +317,8 @@ def test_whatif_applies_only_from_the_current_week(monkeypatch):
     assert req[iso(W1)] == pytest.approx(2000 * 360 / 3600 / 0.85 / 0.6 / 40, abs=0.01)   # 30% + 10 points
 
 
-def test_attrition_applies_between_today_and_a_future_plan_start(monkeypatch):
+def test_attrition_applies_between_today_and_a_future_plan_start():
     """R-8: a plan starting 26 weeks out starts from the roster eroded by 26 weeks of attrition."""
-    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
     start = dt.date(2030, 7, 1)
     p = plan(start_week=iso(start), end_week=iso(start + dt.timedelta(weeks=3)))
     res = compute(inputs(p, settings={"planned_attrition_annual_pct": 52}, roster=ROSTER10))
@@ -416,6 +416,20 @@ def test_schedule_counts_overnight_and_partial_shifts():
     assert row(first, "upper", "Scheduled Agents (#)")["22:00"] == 1
 
 
+@pytest.mark.parametrize("entry,span", [
+    ("09:00-17:00", (540, 1020)), ("22:00-06:00", (1320, 1800)),
+    ("9:00 AM-5:00 PM", (540, 1020)), ("10:00 PM - 6:00 AM", (1320, 1800)),     # were read as 20 hours, and 10:00 to 06:00
+    # One side does not say AM or PM: the half that makes a shift of 12 hours at most.
+    ("1:00-5:00 PM", (780, 1020)), ("9:00-5:00 PM", (540, 1020)), ("12:00-5:00 PM", (720, 1020)),
+    ("5:00-5:00 PM", (300, 1020)), ("1:00-5:00 AM", (60, 300)),
+    ("9:00 AM-5:00", (540, 1020)), ("10:00 PM-6:00", (1320, 1800)), ("10:00-6:00 AM", (1320, 1800)),      # 20 h, 8 h, not counted
+    ("6:00 AM-18:30", (360, 1110)), ("13:00-5:00 PM", (780, 1020)), ("22:00-6:00 AM", (1320, 1800)),
+    ("12:00-8:00 AM", (0, 480)), ("8:00 PM-12:00", (1200, 1440)), ("8:00 AM-12:00", (480, 720)),
+])
+def test_shift_times_in_12_hour_form(entry, span):
+    assert engine._shift_minutes({"entry": entry}) == span
+
+
 def test_actual_hc_in_progress_period_is_average_so_far(monkeypatch):
     """Decision R-7: Actual Agent HC / BvA Actual FTE for the week or month in progress average
     over the days elapsed so far, not over the whole period."""
@@ -431,7 +445,7 @@ def test_actual_hc_in_progress_period_is_average_so_far(monkeypatch):
     assert row(res, "hc", "Actual Agent HC (#)")[iso(W1)] is None   # future weeks have no actuals
 
 
-def test_day_and_week_use_the_plans_weekly_hours(monkeypatch):
+def test_day_and_week_use_the_plans_weekly_hours():
     """Decision R-11: paid hours per FTE per day = plan FT weekly hours / working days, whatever
     Settings 'hours per FTE' says, so day and week views agree."""
     rows = [{"week": iso(W0), "total_fte": 10}]

@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Modal from "./Modal";
 import EChart from "./EChart";
 import { useGlobalLoader } from "./GlobalLoader";
 import { useToast } from "./ToastProvider";
+import LoadingOrRetry from "../settings/LoadingOrRetry";
 import type { HubFilters } from "./HubFilterBar";
 import { apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
@@ -42,28 +44,34 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
   const { notify } = useToast();
   const [data, setData] = useState<Cadence | null>(null);
   const [edits, setEdits] = useState<Record<string, Partial<ClassRow>>>({});
+  const [failed, setFailed] = useState(false);
+  const [version, setVersion] = useState(0);   // +1 loads again (after a save, or Try again)
   const [ragFilter, setRagFilter] = useState<string>("");
 
-  const load = useCallback(async () => {
+  useEffect(() => {
+    let live = true;   // an older answer never replaces a newer one, or what was typed since
     setLoading(true);
-    try {
-      setData(await apiPost<Cadence>("/api/hiring/cadence", filters));
-      setEdits({});
-    } catch (e: any) {
-      notify("error", e?.message || "Could not load hiring cadence.");
-    } finally {
-      setLoading(false);
-    }
-  }, [filters, notify, setLoading]);
-  useEffect(() => { void load(); }, [load]);
+    setFailed(false);
+    apiPost<Cadence>("/api/hiring/cadence", filters)
+      .then((d) => { if (live) { setData(d); setEdits({}); } })
+      .catch((e) => {
+        if (!live) return;
+        setData(null);   // not the previous filters' figures
+        setFailed(true);
+        notify("error", e?.message || "Could not load hiring cadence.");
+      })
+      .finally(() => { if (live) setLoading(false); });
+    return () => { live = false; setLoading(false); };
+  }, [filters, version, notify, setLoading]);
 
-  const save = async (rows: Array<Record<string, unknown>>) => {
+  const [uploaded, setUploaded] = useState<Array<Record<string, unknown>> | null>(null);   // read, not saved yet
+  const save = async (rows: Array<Record<string, unknown>>, mode: "append" | "replace" = "append") => {
     if (!rows.length) return;
     setLoading(true);
     try {
-      const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows });
+      const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows, mode });
       notify("success", `Saved hiring results for ${res.rows} class${res.rows === 1 ? "" : "es"}.`);
-      await load();
+      setVersion((v) => v + 1);
     } catch (e: any) {
       notify("error", e?.message || "Could not save hiring results.");
     } finally {
@@ -84,7 +92,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
         notify("error", "No rows with plan_id and class_reference were found. Start from the template.");
         return;
       }
-      await save(clean);
+      setUploaded(clean);
     } catch (e: any) {
       notify("error", e?.message || "Could not read the file.");
     }
@@ -134,7 +142,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
     };
   }, [data]);
 
-  if (!data) return <div className="forecast-muted">Loading hiring cadence…</div>;
+  if (!data) return <LoadingOrRetry failed={failed} onRetry={() => setVersion((v) => v + 1)} />;
   const k = data.kpis;
   const tiles = [
     { label: "Planned hires", value: fmt(k.planned_hires), hint: "Graduates in plan classes starting in the window" },
@@ -142,7 +150,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
     { label: "In pipeline", value: fmt(k.in_pipeline), hint: "Accepted offers for classes not started yet" },
     { label: "Joined", value: fmt(k.joined) },
     { label: "Recruitment achievement", value: k.achievement_pct === null ? "—" : `${fmt(k.achievement_pct, 1)}%`,
-      hint: "Joined ÷ planned, classes already started", tone: k.achievement_pct !== null && k.achievement_pct < data.alerts.alert_achievement_pct ? "neg" : "pos" },
+      hint: "Joined ÷ planned, classes already started", tone: k.achievement_pct === null ? "" : k.achievement_pct < data.alerts.alert_achievement_pct ? "neg" : "pos" },
     { label: "Classes at risk", value: `${k.classes_at_risk} / ${k.classes}`, tone: k.classes_at_risk ? "neg" : "" }
   ];
   const rows = ragFilter ? data.classes.filter((c) => c.rag === ragFilter) : data.classes;
@@ -153,6 +161,23 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
 
   return (
     <div className="hiring">
+      {uploaded ? (
+        <Modal className="ws-modal ws-modal-sm" role="alertdialog" onClose={() => setUploaded(null)}>
+          <div className="ws-modal-header"><h3>Save uploaded hiring results</h3></div>
+          <div className="ws-modal-body">
+            <p style={{ margin: 0 }}>
+              The file has {uploaded.length} class{uploaded.length === 1 ? "" : "es"}. <strong>Append</strong> adds or updates these classes and
+              keeps every other saved result. <strong>Replace</strong> first deletes the entire existing hiring results of the{" "}
+              {new Set(uploaded.map((r) => String(r.plan_id))).size} plan(s) in the file, also for classes the file does not name.
+            </p>
+          </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-light" data-autofocus onClick={() => setUploaded(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" onClick={() => { setUploaded(null); void save(uploaded, "replace"); }}>Replace</button>
+            <button type="button" className="btn btn-primary" onClick={() => { setUploaded(null); void save(uploaded, "append"); }}>Append</button>
+          </div>
+        </Modal>
+      ) : null}
       <div className="rollup-tiles hiring-tiles">
         {tiles.map((t) => (
           <div key={t.label} className={`rollup-tile ${t.tone ?? ""}`} title={t.hint}>
@@ -188,7 +213,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
                 {Object.entries(RAG_LABEL).filter(([r]) => r !== "n/a").map(([r, l]) => <option key={r} value={r}>{l}</option>)}
               </select>
             </label>
-            <button type="button" className="btn btn-light" onClick={() => downloadCsv("hiring_results_template.csv", data.classes.map((c) => ({
+            <button type="button" className="btn btn-light" onClick={() => downloadCsv("hiring_results_template.csv", data.classes.filter((c) => !data.can_edit || c.can_edit !== false).map((c) => ({
               plan_id: c.plan_id, plan_name: c.plan_name, site: c.site, class_reference: c.class_reference, training_start: c.training_start,
               planned: c.planned, requisitions: c.requisitions ?? "", offers: c.offers ?? "", offers_accepted: c.offers_accepted ?? "",
               joined: c.joined ?? "", early_dropouts: c.early_dropouts ?? "", join_date: c.join_date ?? "", notes: c.notes
@@ -197,7 +222,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
               <>
                 <label className="btn btn-light hub-upload">
                   Upload results
-                  <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden"
+                  <input type="file" accept=".csv,.xlsx" className="visually-hidden"
                     onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void upload(f); }} />
                 </label>
                 <button type="button" className="btn btn-primary" disabled={!dirty} onClick={() => void saveEdits()}>

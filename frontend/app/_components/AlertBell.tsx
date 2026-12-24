@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "./Icon";
+import { useToast } from "./ToastProvider";
 import { apiPost } from "../../lib/api";
 import { singleFlight } from "../../lib/single-flight";
 
@@ -22,6 +23,8 @@ export default function AlertBell() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const { notify } = useToast();
   const retries = useRef(0);
 
   const load = useCallback(async (force = false) => {
@@ -64,21 +67,29 @@ export default function AlertBell() {
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => { if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (wrap.current?.contains(document.activeElement)) button.current?.focus();   // the panel goes; focus must not
+      setOpen(false);
+    };
     document.addEventListener("mousedown", onDoc);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onDoc); document.removeEventListener("keydown", onKey); };
   }, [open]);
 
   const snooze = async (a: Alert) => {
-    await apiPost("/api/alerts/snooze", { id: a.id, sig: a.sig, days: 7 }).catch(() => undefined);
-    window.dispatchEvent(new Event("cap:alerts-changed"));
+    try {
+      await apiPost("/api/alerts/snooze", { id: a.id, sig: a.sig, days: 7 });
+      window.dispatchEvent(new Event("cap:alerts-changed"));
+    } catch (e: any) {
+      notify("error", e?.message || "Could not snooze the alert.");
+    }
   };
 
   const n = summary?.count ?? 0;
   return (
     <div className="alert-bell" ref={wrap}>
-      <button type="button" className={`alert-bell-btn${summary?.red ? " has-red" : ""}`} aria-haspopup="true" aria-expanded={open}
+      <button ref={button} type="button" className={`alert-bell-btn${summary?.red ? " has-red" : ""}`} aria-haspopup="dialog" aria-expanded={open}
         aria-label={summary ? `Alerts: ${n} active${summary.red ? `, ${summary.red} need action` : ""}` : "Alerts"}
         onClick={() => { setOpen((o) => !o); if (!summary) void load(true); }}>
         <Icon name="alert" size={18} />

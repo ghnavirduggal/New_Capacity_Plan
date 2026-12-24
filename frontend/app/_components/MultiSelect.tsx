@@ -13,12 +13,15 @@ type MultiSelectProps = {
   onChange: (next: string[]) => void;
   placeholder?: string;
   className?: string;
+  /** Field name for screen readers (the visible caption is a separate element). */
+  label?: string;
   disabled?: boolean;
 };
 
-export default function MultiSelect({ options, values, onChange, placeholder, className, disabled }: MultiSelectProps) {
+export default function MultiSelect({ options, values, onChange, placeholder, className, label, disabled }: MultiSelectProps) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   const labelsByValue = useMemo(() => new Map(options.map((opt) => [opt.value, opt.label])), [options]);
   const selectedLabels = useMemo(
@@ -53,12 +56,21 @@ export default function MultiSelect({ options, values, onChange, placeholder, cl
   };
 
   return (
-    <div ref={ref} className={`multi-select ${className ?? ""}`.trim()}>
+    <div ref={ref} className={`multi-select ${className ?? ""}`.trim()} onKeyDown={(event) => {
+      if (event.key !== "Escape" || !open) return;
+      event.preventDefault();
+      event.stopPropagation();   // closes the list, not the dialog around it
+      setOpen(false);
+      buttonRef.current?.focus();
+    }}>
       <button
+        ref={buttonRef}
         type="button"
         className={`multi-select-button${open ? " open" : ""}`}
         onClick={() => setOpen((prev) => !prev)}
         disabled={disabled}
+        aria-expanded={open}
+        aria-label={label ? `${label}: ${displayText}` : undefined}
       >
         <span className={selectedLabels.length ? "multi-select-value" : "multi-select-placeholder"}>
           {displayText}

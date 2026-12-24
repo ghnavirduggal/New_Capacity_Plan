@@ -316,9 +316,118 @@ def test_billable_upload_keeps_volume_for_same_dates(client):  # noqa: F811
     bill = [{"date": WEEKS[0], "billable_hours": 400}]
     assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "replace", "rows": vol}).status_code == 200
     assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "append", "rows": bill}).status_code == 200
-    pid = plan(client, "FlowS", "Cards", "Back Office", "Leeds")
+    pid = plan(client, "FlowS", "Cards", "Back Office", "Leeds", ptype="Volume Based")
     src = client.get("/api/planning/plan/debug", headers=BOSS, params={"plan_id": pid}).json()["sources"]
     assert src["volume_aht"]["bo_forecast"] == 1
-    from app.db import Db  # noqa: F401  (row content checked via the preview below)
-    prev = client.post("/api/uploads/timeseries/preview", headers=BOSS, json={"kind": "bo_forecast", "rows": bill}).json()["rows"][0]
-    assert "items" not in prev and prev["billable_hours"] == 400
+    fw = compute(client, pid)["tables"]["fw"]
+    assert metric(fw, "Forecast")[WEEKS[0]] == 1000 and metric(fw, "Forecast AHT/SUT")[WEEKS[0]] == 300
+
+
+# --------------------------------------------------------------------------- Leaver files (attrition)
+
+def ago(n):
+    return (TODAY - dt.timedelta(weeks=n)).isoformat()
+
+
+def leaver(brid, left, **extra):
+    return {"BRID": brid, "Hire Date": ago(50), "Termination Date": ago(left), **extra}
+
+
+def save_leavers(c, sc, rows, mode="replace", **more):
+    return c.post("/api/forecast/attrition/raw", headers=BOSS, json={"scope": sc, "rows": rows, "save": True, "mode": mode, **more})
+
+
+def attrition_history(c, sc):
+    q = {"ba": sc["business_area"], "sba": sc["sub_business_area"], "channel": sc["channel"], "site": sc["site"]}
+    weekly = c.get("/api/forecast/attrition", headers=BOSS, params=q)
+    tenure = c.get("/api/forecast/settings/tenure-suggestions", headers=BOSS, params=q)
+    assert weekly.status_code == tenure.status_code == 200, weekly.text + tenure.text
+    return [(r["week"], r["leavers_fte"]) for r in weekly.json()["rows"]], tenure.json()["leavers"]
+
+
+UNREADABLE = [{"BRID": "A", "Leave dt": ago(10)}]          # the leaving-date column is not recognised
+
+
+def test_unreadable_leaver_file_does_not_wipe_the_history(client):  # noqa: F811
+    sc = scope("LeaveA", "Cards", "Voice", "Leeds")
+    assert save_leavers(client, sc, [leaver("A", 10), leaver("B", 6)]).status_code == 200
+    before = attrition_history(client, sc)
+    assert len(before[0]) == 2 and before[1] == 2
+    for rows in ([], UNREADABLE):
+        r = save_leavers(client, sc, rows)
+        assert r.status_code == 422 and "Existing data was kept" in r.text, r.text
+        # The page sends the weekly rows as a second call: refused too, as the history is still there.
+        r = client.post("/api/forecast/attrition", headers=BOSS, json={"scope": sc, "rows": [], "mode": "replace"})
+        assert r.status_code == 422, r.text
+        assert attrition_history(client, sc) == before
+    assert save_leavers(client, sc, [], allow_empty=True).status_code == 200      # cleared on purpose
+    assert attrition_history(client, sc) == ([], 0)
+
+
+def test_appended_leaver_file_keeps_the_stored_leavers(client):  # noqa: F811
+    sc = scope("LeaveB", "Cards", "Voice", "Leeds")
+    assert save_leavers(client, sc, [leaver("A", 10), leaver("B", 6)]).status_code == 200
+    assert save_leavers(client, sc, [leaver("C", 3)], "append").status_code == 200
+    weekly, tenure = attrition_history(client, sc)
+    assert len(weekly) == 3 and tenure == 3                      # tenure suggestions used to see only "C"
+    # A week in the new file replaces that week, in the weekly rows and in the leavers behind them.
+    assert save_leavers(client, sc, [leaver("C", 3), leaver("D", 3)], "append").status_code == 200
+    weekly, tenure = attrition_history(client, sc)
+    assert [n for _w, n in weekly] == [1, 1, 2] and tenure == 4
+    # A file with no readable leaving date is refused and loses nothing.
+    assert save_leavers(client, sc, UNREADABLE, "append").status_code == 422
+    assert attrition_history(client, sc) == (weekly, 4)
+
+
+def test_replace_keeps_the_weeks_the_file_does_not_name(client):  # noqa: F811
+    """Owner decision: past weeks stay for an audit, whatever the mode."""
+    sc = scope("LeaveK", "Cards", "Voice", "Leeds")
+    assert save_leavers(client, sc, [leaver("A", 10), leaver("B", 6)]).status_code == 200
+    assert save_leavers(client, sc, [leaver("C", 6), leaver("D", 6), leaver("E", 2)], "replace").status_code == 200
+    weekly, tenure = attrition_history(client, sc)
+    assert [n for _w, n in weekly] == [1, 2, 1] and tenure == 4            # A; C and D instead of B; E
+    r = client.post("/api/forecast/attrition", headers=BOSS, json={
+        "scope": sc, "mode": "replace", "rows": [{"week": weekly[0][0], "program": "leavek", "leavers_fte": 9}]})
+    assert r.status_code == 200, r.text
+    assert [n for _w, n in attrition_history(client, sc)[0]] == [9, 2, 1]  # same area in another spelling: replaced
+
+
+def test_tenure_suggestions_count_each_leaver_of_the_scope_once(client):  # noqa: F811
+    pid = plan(client, "LeaveC", "Cards", "Back Office", "Leeds")
+    r = client.post("/api/planning/plan/table", headers=BOSS, json={"plan_id": pid, "name": "emp", "rows": [
+        {"brid": "X1", "role": "Agent", "hire_date": ago(50), "terminate_date": ago(5)}]})
+    assert r.status_code == 200, r.text
+
+    def leavers(rows, **q):
+        r = save_leavers(client, {}, [{"Business Area": "LeaveC", **x} for x in rows])     # organisation-wide file
+        assert r.status_code == 200, r.text
+        r = client.get("/api/forecast/settings/tenure-suggestions", headers=BOSS, params={"ba": "LeaveC", **q})
+        assert r.status_code == 200, r.text
+        return r.json()["leavers"]
+
+    full = {"sba": "Cards", "channel": "Back Office", "site": "Leeds"}
+    for other in ({"Sub Business Area": "Loans"}, {"Channel": "Voice"}, {"Site": "Pune"}):
+        assert leavers([leaver("Y", 5, **other)], **full) == 1, other        # only the roster's own leaver
+        assert leavers([leaver("Y", 5, **other)]) == 2, other                # the whole business area: both
+    assert leavers([leaver("Y", 5, **{"Sub Business Area": "cards", "LOB": "BO"})], **full) == 2
+    assert leavers([leaver("Y", 5)], **full) == 2                            # names no sub-area: counts for all of them
+    # The same person in the file and on the roster left once.
+    assert leavers([leaver(" x1 ", 5)], **full) == 1
+    # A file row that could not be used (no hire date) does not hide the roster's leaver.
+    assert leavers([{"BRID": "X1", "Termination Date": ago(5)}], **full) == 1
+
+
+# --------------------------------------------------------------------------- Clearing uploads
+
+def test_volume_upload_can_be_cleared_on_purpose(client):  # noqa: F811
+    def send(rows, **more):
+        return client.post("/api/uploads/timeseries", headers=BOSS, json={
+            "kind": "voice_forecast", "scope_key": "ClearA|Cards|Voice", "rows": rows, "mode": "replace", **more})
+
+    assert send([{"date": WEEKS[0], "volume": 10, "aht_sec": 300}]).status_code == 200
+    r = send([])
+    assert r.status_code == 422 and "allow_empty" in r.text
+    r = send([], mode="append", allow_empty=True)
+    assert r.status_code == 200 and r.json()["total"] == 1       # nothing to add: the stored rows stay
+    r = send([], allow_empty=True)
+    assert r.status_code == 200 and r.json()["total"] == 0, r.text

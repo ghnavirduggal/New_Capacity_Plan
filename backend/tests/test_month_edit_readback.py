@@ -26,6 +26,7 @@ def _inputs(ov=None):
 
 
 def _type_month(table, metric, typed, start_ov=None):
+    """The overrides after typing these month values on top of ``start_ov``."""
     inp = _inputs(start_ov)
     ctx = engine.Ctx(inp, None)
     cal = grain_edit.Calendar(weeks=list(ctx.span.weeks), workdays=ctx.workdays(), closed=set(ctx.closed))
@@ -35,6 +36,10 @@ def _type_month(table, metric, typed, start_ov=None):
                                     book_on_monday=(table, metric) in grain_edit.BOOK_ON_MONDAY)
     ov = {k: dict(v) for k, v in (start_ov or {}).items()}
     ov.setdefault(table, {}).setdefault(metric, {}).update({w.isoformat(): v for w, v in res.items()})
+    return ov
+
+
+def _month_row(table, metric, ov):
     month = compute(_inputs(ov), grain="month")
     return next(r for r in month["tables"][table] if r["metric"] == metric)
 
@@ -43,21 +48,14 @@ def _type_month(table, metric, typed, start_ov=None):
                                                   ("attr", "Planned Attrition HC (#)", 4.6),
                                                   ("attr", "Planned Attrition %", 4.6)])
 def test_month_typed_alone_reads_back_and_april_does_not_move(table, metric, value):
-    m = _type_month(table, metric, {MAR: value})
+    m = _month_row(table, metric, _type_month(table, metric, {MAR: value}))
     assert m["2027-03-01"] == pytest.approx(value, abs=0.01)       # was 218.0 / 4.26
     assert m["2027-04-01"] == pytest.approx(0.0, abs=0.01)         # was 12.0 / 0.34
 
 
 def test_overtime_in_april_typed_alone_keeps_march():
-    first = _type_month("fw", "Overtime Hours (#)", {MAR: 230.0})
-    assert first["2027-03-01"] == pytest.approx(230.0, abs=0.01)
-    ov = {"fw": {"Overtime Hours (#)": {}}}
     # Type March, store it, then type April on top: March stays 230.
-    inp = _inputs()
-    ctx = engine.Ctx(inp, None)
-    cal = grain_edit.Calendar(weeks=list(ctx.span.weeks), workdays=ctx.workdays(), closed=set(ctx.closed))
-    mar = grain_edit.month_to_weeks(grain_edit.COUNT, cal, {MAR: 230.0}, {w: 0.0 for w in cal.weeks})
-    ov["fw"]["Overtime Hours (#)"] = {w.isoformat(): v for w, v in mar.items()}
-    both = _type_month("fw", "Overtime Hours (#)", {APR: 50.0}, ov)
+    row = ("fw", "Overtime Hours (#)")
+    both = _month_row(*row, _type_month(*row, {APR: 50.0}, _type_month(*row, {MAR: 230.0})))
     assert both["2027-03-01"] == pytest.approx(230.0, abs=0.01)
     assert both["2027-04-01"] == pytest.approx(50.0, abs=0.01)

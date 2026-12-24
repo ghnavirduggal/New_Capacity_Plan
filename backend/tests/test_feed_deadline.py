@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from app import feeds
+from app import feeds, notify
 from app.config import Settings
 
 APP = Path(__file__).resolve().parents[1] / "app"
@@ -88,6 +88,24 @@ def test_a_call_can_ask_for_a_shorter_deadline():
         with pytest.raises(feeds.FetchError, match="too slow"):
             feeds.http_request(f"http://127.0.0.1:{srv.port}/f.csv", _settings(), total_seconds=0.5)
         assert time.monotonic() - t0 < 2.0
+    finally:
+        srv.close()
+
+
+def test_a_redirecting_teams_webhook_is_not_counted_as_delivered():
+    """A 3xx answer means nothing reached Teams, so the message must stay retryable."""
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def answer():
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/x\r\nContent-Length: 0\r\n\r\n")
+
+    threading.Thread(target=answer, daemon=True).start()
+    try:
+        with pytest.raises(notify.DeliveryError, match="HTTP 302"):
+            notify.send_teams(_settings(teams_allowed_hosts=["127.0.0.1"]), f"http://127.0.0.1:{srv.getsockname()[1]}/hook", "s", "b", "")
     finally:
         srv.close()
 

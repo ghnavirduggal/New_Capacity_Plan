@@ -14,7 +14,7 @@ from decimal import Decimal, getcontext
 import pytest
 
 from app.erlang import (
-    MAX_AGENTS,
+    MAX_WALK,
     average_speed_of_answer,
     erlang_a,
     erlang_c,
@@ -184,7 +184,7 @@ def test_monotone_in_agents(a, aht, patience, t):
 
 def test_large_centre_is_stable_and_fast():
     start = time.perf_counter()
-    for n, a in ((1000, 950.0), (1000, 1100.0), (5000, 4900.0), (MAX_AGENTS, 9800.0)):
+    for n, a in ((1000, 950.0), (1000, 1100.0), (5000, 4900.0), (MAX_WALK, 9800.0)):
         r = erlang_a(n, a, 300.0, 120.0, 20.0)
         for v in (r.service_level, r.prob_abandon, r.prob_wait, r.occupancy, r.asa_seconds):
             assert math.isfinite(v) and v >= 0
@@ -195,6 +195,45 @@ def test_large_centre_is_stable_and_fast():
     # Very long patience at scale (the Erlang C limit) stays finite and close to Erlang C.
     r = erlang_a(1030, 1000.0, 300.0, 1e9, 20.0)
     assert r.service_level == pytest.approx(service_level(1030, 1000.0, 300.0, 20.0), abs=1e-4)
+
+
+@pytest.mark.parametrize("a", [300.0, 3000.0, 9900.0])
+@pytest.mark.parametrize("extra", [-100, -5, 0, 5, 60, 400])
+def test_the_large_team_method_gives_the_walked_figures(monkeypatch, a, extra):
+    """Spec 0005: above MAX_WALK agents the same formulas are read from the incomplete gamma function."""
+    from app import erlang
+
+    n = int(a) + extra
+    b = erlang._erlang_b(a, n)
+    assert erlang._erlang_b_large(a, n) == pytest.approx(b, rel=1e-9)
+    walked = erlang._erlang_a_core(n, a, 300.0, 120.0, 20.0, b)
+    monkeypatch.setattr(erlang, "MAX_WALK", 20)
+    large = erlang._erlang_a_core(n, a, 300.0, 120.0, 20.0, b)
+    for f in ("service_level", "prob_abandon", "prob_wait", "asa_seconds"):
+        assert getattr(large, f) == pytest.approx(getattr(walked, f), rel=1e-5, abs=1e-6), f
+
+
+@pytest.mark.parametrize("calls", [5000, 20000, 58000])
+def test_large_teams_need_the_same_agents_as_the_walk(monkeypatch, calls):
+    from app import erlang
+
+    walked = required_agents(calls, 300, 1800, 0.8, 20, 1.0)
+    monkeypatch.setattr(erlang, "MAX_WALK", 10)
+    assert required_agents(calls, 300, 1800, 0.8, 20, 1.0).agents == walked.agents
+
+
+def test_any_finite_volume_is_sized_quickly():
+    start = time.perf_counter()
+    for calls in (6.1e4, 1e6, 1e8, 1e10, 1e60):
+        for occ in (0.85, 1.0):
+            r = required_agents(calls, 300, 1800, 0.8, 20, occ)
+            q = required_agents_a(calls, 300, 1800, 0.8, 20, 120, max_abandon=0.05, max_occupancy=occ, with_asa=False)
+            assert r.agents >= r.traffic and r.service_level >= 0.8 and r.occupancy <= occ + 1e-9
+            assert q.agents <= r.agents and q.service_level >= 0.8 and q.prob_abandon <= 0.05
+    # One agent fewer misses the target.
+    r = required_agents(1e6, 300, 1800, 0.8, 20, 1.0)
+    assert service_level(r.agents - 1, r.traffic, 300, 20) < 0.8 <= r.service_level
+    assert time.perf_counter() - start < 2.0
 
 
 def test_edge_cases():
@@ -267,3 +306,13 @@ def test_asa_can_be_skipped_without_changing_anything_else():
     assert (lite.service_level, lite.prob_abandon, lite.occupancy) == (full.service_level, full.prob_abandon, full.occupancy)
     r = required_agents_a(1200, 300, 3600, 0.8, 20, 120, with_asa=False)
     assert math.isnan(r.asa_seconds) and r.agents == required_agents_a(1200, 300, 3600, 0.8, 20, 120).agents
+
+
+def test_erlang_b_tables_are_capped():
+    # One table per traffic, kept for the life of the process: at most about 1,000 (B03-15).
+    from app import erlang
+    erlang._B_LISTS.clear()
+    for k in range(1500):
+        erlang._erlang_b(1 + k / 1000, 3)
+    assert len(erlang._B_LISTS) <= 1025
+    assert erlang._erlang_b(2.0, 2) == pytest.approx(0.4)      # B(2 erlangs, 2) = 2 / (1 + 2 + 2)

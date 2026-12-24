@@ -22,6 +22,7 @@ from hypothesis import strategies as st
 
 from app.calc import engine, grain_edit
 from app.calc.engine import PlanInputs, compute, validate_general_settings
+from app.erlang import TooManyAgents
 from app.routers.planning import combine_plan_results
 
 settings.register_profile("ci", derandomize=True, max_examples=25, deadline=None,
@@ -46,7 +47,7 @@ def _plan(start=START, weeks=9, channel="Back Office", ptype="FTE Demand Based")
 
 def _row(res, table, metric):
     rows = res["upper"] if table == "upper" else res["tables"][table]
-    return next((r for r in rows if r["metric"] == metric), {})
+    return next(r for r in rows if r["metric"] == metric)        # a renamed row fails, not {} (B21-9)
 
 
 def _vals(row):
@@ -155,13 +156,15 @@ accepted = st.fixed_dictionaries({
 })
 
 
-@settings(max_examples=15)
 @given(s=accepted, vol=st.integers(min_value=0, max_value=20000))
 def test_accepted_settings_never_give_a_negative_or_infinite_requirement(s, vol):
     assert validate_general_settings(s) == []
     plan = _plan(channel="Voice", ptype="Volume Based", weeks=2)
     days = [START + dt.timedelta(days=i) for i in range(14)]
     ts = {"voice_forecast": [{"date": iso(d), "volume": vol, "aht_sec": 300, "_grain": "day"} for d in days]}
-    res = compute(PlanInputs(plan=plan, settings_for=lambda d: s, timeseries=ts))
+    try:
+        res = compute(PlanInputs(plan=plan, settings_for=lambda d: s, timeseries=ts))
+    except TooManyAgents:
+        return      # over 10,000 agents at once: refused with a reason (B21-10)
     for v in _vals(_row(res, "upper", "FTE Required @ Forecast Volume")).values():
         assert math.isfinite(v) and v >= 0

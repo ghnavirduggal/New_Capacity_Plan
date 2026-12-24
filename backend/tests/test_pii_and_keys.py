@@ -60,6 +60,7 @@ def test_deactivating_a_key_creator_reports_and_flags_the_keys(env):
     d = env.c.post("/api/admin/users/deactivate", headers=TADMIN, json={"id": uid})
     assert d.status_code == 200, d.text
     assert [k["name"] for k in d.json()["active_api_keys"]] == ["etl nightly"]
+    assert make_key(env, ["fte_demand"], ["Retail"], name="creator active").status_code == 200
     keys = {k["name"]: k for k in env.c.get("/api/integrations/keys", headers=TADMIN).json()["keys"]}
     assert keys["etl nightly"]["creator_inactive"] is True and keys["etl nightly"]["status"] == "active"
-    assert keys.get("default expiry", {}).get("creator_inactive") in (False, None)
+    assert keys["creator active"]["creator_inactive"] is False

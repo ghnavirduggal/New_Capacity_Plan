@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useToast } from "../_components/ToastProvider";
+import LoadingOrRetry from "./LoadingOrRetry";
 import { apiGet, apiPost } from "../../lib/api";
 
 /** Settings › My notifications: e-mail / Teams per event, immediate or daily digest, quiet hours. Everything starts off. */
@@ -29,18 +30,29 @@ export default function NotificationPrefs() {
   const [hook, setHook] = useState("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
+  const loadMessages = useCallback(async () => {
+    try {
+      setMessages((await apiGet<{ messages: Message[] }>("/api/notifications/outbox?limit=10")).messages);
+    } catch (e: any) {
+      notify("error", e?.message || "Could not load your recent messages.");
+    }
+  }, [notify]);
   const load = useCallback(async () => {
+    setFailed(false);
     try {
       const r = await apiGet<PrefsResponse>("/api/notifications/prefs");
       setData(r); setPrefs(r.prefs);
-      setMessages((await apiGet<{ messages: Message[] }>("/api/notifications/outbox?limit=10")).messages);
     } catch (e: any) {
+      setFailed(true);
       notify("error", e?.message || "Could not load your notification settings.");
+      return;
     }
-  }, [notify]);
+    await loadMessages();
+  }, [loadMessages, notify]);
   useEffect(() => { void load(); }, [load]);
-  if (!data || !prefs) return <p className="forecast-muted">Loading…</p>;
+  if (!data || !prefs) return <LoadingOrRetry failed={failed} onRetry={() => void load()} />;
 
   const toggle = (ev: string, ch: "email" | "teams") =>
     setPrefs({ ...prefs, events: { ...prefs.events, [ev]: { ...prefs.events[ev], [ch]: !prefs.events[ev][ch] } } });
@@ -65,7 +77,7 @@ export default function NotificationPrefs() {
       notify(r.queued ? (why ? "warning" : "success") : "warning",
         r.queued ? `Test message queued; it arrives within a minute.${why ? ` Not sent: ${why}` : ""}`
           : why || "Save your settings first.");
-      await load();
+      await loadMessages();      // not the settings: that dropped choices not saved yet (B13-22)
     } catch (e: any) {
       notify("error", e?.message || "Could not queue a test message.");
     }

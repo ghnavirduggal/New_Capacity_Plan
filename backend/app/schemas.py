@@ -143,4 +143,6 @@ class SampleForecastRequest(RequestModel):
     def _hours(self) -> "SampleForecastRequest":
         if self.close_hour <= self.open_hour:
             raise ValueError("close_hour must be after open_hour")
+        if (date.max - self.start_date).days < self.days:
+            raise ValueError("start_date is too late")
         return self

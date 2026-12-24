@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
 import { fmtMoney } from "../../lib/money";
@@ -36,6 +36,8 @@ type GapResult = {
   gap_fte_weeks?: number;
   weeks_short?: number;
   options?: GapOption[];
+  /** Weeks with no salary price: the nearest priced week's is used. */
+  salary_filled_weeks?: string[];
   cheapest_per_fte_week?: string | null;
   /** False when no agency rate is set (a captive operation): agency is not offered. */
   agency_offered?: boolean;
@@ -49,6 +51,12 @@ function fmtWeek(iso?: string) {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
 }
 
+/** "the week of 4 Jan 2027", or the first and last of several with their count. */
+export function filledWeeks(weeks: string[]) {
+  return weeks.length === 1 ? `the week of ${fmtWeek(weeks[0])}`
+    : `${weeks.length} weeks between ${fmtWeek(weeks[0])} and ${fmtWeek(weeks[weeks.length - 1])}`;
+}
+
 export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
   // Filled from the first answer: 4 training weeks and the plan's Settings nesting weeks
   // (0 included; RB12-8: the dialog always sent 2).
@@ -59,7 +67,6 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<GapResult | null>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
 
   const run = async (training: number | null = tw, nesting: number | null = nw) => {
     setBusy(true);
@@ -79,14 +86,13 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
     }
   };
   useEffect(() => {
-    closeRef.current?.focus();
     void run(null, null);     // the plan's own defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId]);
 
   const cur = res?.currency || "GBP";
   const rep = res?.reporting_currency || cur;
-  const options = useMemo(() => res?.options ?? [], [res]);
+  const options = res?.options ?? [];
   const rows: Array<[string, (o: GapOption) => ReactNode]> = [
     [`Cost (${cur})`, (o) => (o.available ? fmtMoney(o.cost, cur) : "—")],
     ...(rep !== cur ? [[`Cost (${rep})`, (o: GapOption) => (o.available ? fmtMoney(o.cost_reporting, rep) : "—")] as [string, (o: GapOption) => ReactNode]] : []),
@@ -103,7 +109,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
     <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
           <h3 id="gap-title">Close the gap: hiring vs overtime{res?.agency_offered ? " vs agency" : ""}</h3>
-          <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
+          <button type="button" className="btn btn-light closeOptions" data-autofocus aria-label="Close" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />
               <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2" />
@@ -119,11 +125,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
           <div className="hub-actions" style={{ marginBottom: 10, alignItems: "flex-end" }}>
             <label>
               <span className="label">Training weeks</span>
-              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" disabled={busy} onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <label>
               <span className="label">Nesting weeks</span>
-              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" disabled={busy} onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
               {busy ? "Comparing…" : "Compare"}
@@ -137,6 +143,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
                 Shortfall from the week of {fmtWeek(res.from_week)}: <strong>{res.gap_fte_weeks?.toLocaleString()} FTE-weeks</strong> across{" "}
                 <strong>{res.weeks_short}</strong> week{res.weeks_short === 1 ? "" : "s"}.
               </p>
+              {res.salary_filled_weeks?.length ? (
+                <p className="forecast-muted" style={{ margin: "0 0 8px" }}>
+                  No salary cost is set for {filledWeeks(res.salary_filled_weeks)}: the nearest priced week&apos;s cost is used (Settings › Cost).
+                </p>
+              ) : null}
               <div className="pcmp-scroll" tabIndex={0} aria-label="Cost of closing the gap by option">
                 <table className="table pcmp-table">
                   <thead>

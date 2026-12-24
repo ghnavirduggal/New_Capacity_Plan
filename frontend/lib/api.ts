@@ -5,7 +5,6 @@
  * header and a request ID for tracing; cookies are never sent.
  */
 import { accessToken, ensureSignedIn, forgetSession } from "./auth";
-import { logChange } from "./activity";
 import { plainErrorText } from "./error-text";
 import { createGate, retryDelayMs } from "./request-gate";
 
@@ -61,10 +60,6 @@ async function errorInfo(res: Response, fallback: string): Promise<{ message: st
   }
 }
 
-async function errorMessage(res: Response, fallback: string): Promise<string> {
-  return (await errorInfo(res, fallback)).message;
-}
-
 // At most 3 requests of this tab in progress at once, under the server's 4 per user (RA12-6).
 const gate = createGate(3);
 
@@ -93,17 +88,19 @@ async function send(path: string, init: RequestInit): Promise<Response> {
   return res;
 }
 
+async function throwIfFailed(res: Response, method: string, path: string): Promise<void> {
+  if (res.ok) return;
+  const generic = res.status === 403 ? "You do not have permission to do that." : `${method} ${path} failed (${res.status})`;
+  const info = await errorInfo(res, generic);
+  // A 403 keeps the API's explanation when it gives one (e.g. "Only a tenant administrator can ...").
+  const bare403 = typeof info.detail !== "string" || /^(insufficient permissions|forbidden|not authenticated)/i.test(info.message);
+  const msg = res.status === 403 && bare403 ? generic : info.message;
+  const rid = res.headers.get("X-Request-ID");
+  throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid, info.detail);
+}
+
 async function handle<T>(res: Response, method: string, path: string): Promise<T> {
-  if (!res.ok) {
-    const generic = res.status === 403 ? "You do not have permission to do that." : `${method} ${path} failed (${res.status})`;
-    const info = await errorInfo(res, generic);
-    // A 403 keeps the API's explanation when it gives one (e.g. "Only a tenant administrator can ...").
-    const bare403 = typeof info.detail !== "string" || /^(insufficient permissions|forbidden|not authenticated)/i.test(info.message);
-    const msg = res.status === 403 && bare403 ? generic : info.message;
-    const rid = res.headers.get("X-Request-ID");
-    throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid, info.detail);
-  }
-  if (method !== "GET" && shouldLogChange(path)) logChange(`Saved ${path.replace("/api/", "")}`, path);
+  await throwIfFailed(res, method, path);
   if (method !== "GET" && typeof window !== "undefined") {
     // Lets a page refresh state the server may have changed as a side effect
     // (e.g. a plan edit sends an approved plan back to Draft).
@@ -133,7 +130,7 @@ export async function apiPostRaw(path: string, body: any): Promise<Response> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body ?? {})
   });
-  if (!res.ok) throw new ApiError(res.status, await errorMessage(res, `POST ${path} failed (${res.status})`), res.headers.get("X-Request-ID"));
+  await throwIfFailed(res, "POST", path);
   return res;
 }
 
@@ -148,14 +145,4 @@ export async function apiPatch<T>(path: string, body: any): Promise<T> {
 
 export async function apiPostForm<T>(path: string, formData: FormData): Promise<T> {
   return handle<T>(await send(path, { method: "POST", body: formData }), "POST", path);
-}
-
-/** Kept for compatibility with existing callers; sessions live in memory only. */
-export function clearAuthToken(): void {
-  forgetSession();
-}
-
-function shouldLogChange(path: string) {
-  const lower = path.toLowerCase();
-  return ["/uploads", "/settings", "/shrinkage", "/attrition", "/demand"].some((k) => lower.includes(k));
 }

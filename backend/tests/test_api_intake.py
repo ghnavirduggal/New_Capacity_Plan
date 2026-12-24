@@ -17,6 +17,19 @@ from tests.test_security_round3 import MB, _drive, _secured
 BOMB = b"[" + b"{}," * (JSON_NODE_BUDGET + 10) + b"{}]"     # ~1.5 MB of empty objects
 
 
+def _no_parse(monkeypatch):
+    def boom(*_a, **_k):
+        raise AssertionError("this body must not be parsed")
+    monkeypatch.setattr(api_route, "parse_json", boom)
+
+
+def _routes(rs):
+    """Every route, including those inside included routers."""
+    for r in rs:
+        orig = getattr(r, "original_router", None)
+        yield from (_routes(orig.routes) if orig is not None else [r])
+
+
 # ---------------------------------------------------------------------------- RA7-5: sign in before the body
 
 @pytest.mark.parametrize("token", [None, "not.a.token"])
@@ -48,9 +61,7 @@ def test_routes_without_sign_in_stay_open():
 
 
 def test_json_node_budget_refuses_before_parsing(monkeypatch):
-    def boom(*_a, **_k):
-        raise AssertionError("a body over the node budget must not be parsed")
-    monkeypatch.setattr(api_route, "parse_json", boom)
+    _no_parse(monkeypatch)
     c = _secured(max_body_bytes=30 * MB)
     r = c.post("/api/forecast/dataset", content=BOMB, headers={"Content-Type": "application/json", **auth(make_token())})
     assert r.status_code == 413 and "too many items" in r.json()["detail"]
@@ -88,12 +99,7 @@ def test_small_routes_take_at_most_1_mb():
 
 def test_every_route_reads_json_through_the_guard():
     app = _secured().app
-
-    def routes(rs):
-        for r in rs:
-            orig = getattr(r, "original_router", None)
-            yield from (routes(orig.routes) if orig is not None else [r])
-    body_routes = [r for r in routes(app.routes) if isinstance(r, APIRoute) and r.body_field is not None]
+    body_routes = [r for r in _routes(app.routes) if isinstance(r, APIRoute) and r.body_field is not None]
     assert body_routes and all(isinstance(r, GuardedRoute) for r in body_routes), \
         [r.path for r in body_routes if not isinstance(r, GuardedRoute)]
     paths = {r.path for r in body_routes}
@@ -122,12 +128,6 @@ def test_signed_in_traffic_from_one_address_has_a_backstop():
 
 # ---------------------------------------------------------------------------- Round 8: RA8-1, RA8-2, RA8-3, RA8-7
 
-def _no_parse(monkeypatch):
-    def boom(*_a, **_k):
-        raise AssertionError("this body must not be parsed")
-    monkeypatch.setattr(api_route, "parse_json", boom)
-
-
 def test_scalar_flood_is_refused_before_parsing(monkeypatch):
     """25 MB of short strings counted as 2 nodes and parsed into ~300 MB (RA8-2): values count now."""
     monkeypatch.setattr(api_route, "JSON_VALUE_BUDGET", 10_000)
@@ -150,13 +150,8 @@ def test_routes_default_to_2_mb():
 
 def test_every_large_route_exists_and_is_a_data_upload():
     app = _secured().app
-
-    def routes(rs):
-        for r in rs:
-            orig = getattr(r, "original_router", None)
-            yield from (routes(orig.routes) if orig is not None else [r])
     # A route that reads its raw body (the API-key push: CSV, xlsx or JSON) counts as an upload too.
-    paths = {r.path for r in routes(app.routes) if isinstance(r, APIRoute)
+    paths = {r.path for r in _routes(app.routes) if isinstance(r, APIRoute)
              and (r.body_field is not None or r.path == "/api/feeds/push/{kind}")}
     assert api_route.LARGE_BODY_PATHS <= paths, sorted(api_route.LARGE_BODY_PATHS - paths)
     assert not (api_route.LARGE_BODY_PATHS & SMALL_BODY_PATHS)

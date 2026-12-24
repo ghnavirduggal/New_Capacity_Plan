@@ -4,7 +4,7 @@ import { AUTH_DISABLED_REMOTE_MESSAGE, isLoopbackHost } from "./lib/proxy-guard"
 /**
  * Per-request Content-Security-Policy with a nonce, so only scripts emitted by
  * Next.js itself can run (no inline/injected scripts). API calls are proxied
- * through rewrites and are excluded here; the API sets its own headers.
+ * by the /api route handler and are excluded here; the API sets its own headers.
  */
 export function proxy(request: NextRequest) {
   if (process.env.NEXT_PUBLIC_AUTH_DISABLED === "true" && !isLoopbackHost(request.headers.get("host"))) {

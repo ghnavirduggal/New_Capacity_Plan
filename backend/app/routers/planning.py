@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import dq, notify
 from .. import feeds as feeds_mod
-from ..access import access, mask_row, tenant_visible_columns
+from ..access import access, mask_row, planner_areas, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
@@ -38,16 +38,17 @@ from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
-from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
+from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
+from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
-from ..scope import name_key, same_name, same_scope, scope_norm, sql_name
+from ..scope import SCOPE_FIELDS, name_key, name_set, same_name, same_scope, scope_norm, sql_name
 from ..store import (
     append_table_row,
     save_snapshot_table,
@@ -55,12 +56,10 @@ from ..store import (
     COLLEAGUE,
     people,
     person,
-    PLAN_COLUMNS,
     PLAN_TYPES,
     as_rows,
     clean,
     line,
-    delete_tables,
     ds_get,
     ds_put,
     ds_scopes,
@@ -69,7 +68,6 @@ from ..store import (
     list_plans,
     load_table,
     name_text,
-    plans_out,
     save_table,
     text,
     user_names,
@@ -87,15 +85,15 @@ def _pid(payload: dict) -> int:
     pid = payload.get("plan_id") or payload.get("id")
     try:
         return int(pid)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HTTPException(422, "plan_id is required") from None
 
 
-def _suffix(grain: str, interval_date: str | None) -> str:
+def _suffix(grain: str, interval_date: str | None, plan: dict) -> str:
     if grain in ("", "week"):
         return ""
     if grain == "interval":
-        d = to_date(interval_date) or dt.date.today()
+        d = to_date(interval_date) or engine.Span.of(plan).days[0]   # the day the engine shows
         return f"_interval_{d.isoformat()}"
     return f"_{grain}"
 
@@ -163,10 +161,10 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     """Bring the stale cards the Workspace shows as updating up to date (RC9-11), at most 20 per
     call. A card whose inputs did not change is only re-stamped; one whose inputs changed is
     recalculated. Each plan is committed on its own (RA10-6), so a colleague opening a plan
-    never waits for the rest of the batch. Plans the caller cannot write and History plans are
-    skipped and returned as such (RC10-1)."""
+    never waits for the rest of the batch. Plans the caller cannot write, History plans and plans
+    needing more agents than the calculation allows are skipped and returned as such (RC10-1)."""
     ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
-    started = _now()
+    started = _now(db)
     done: list[int] = []
     skipped: list[int] = []
     for pid in ids:
@@ -183,7 +181,11 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
         if meta_at is not None and meta_at >= started:
             done.append(int(pid))
             continue
-        current_snapshot(db, plan, "upper", restamp=True)
+        try:
+            current_snapshot(db, plan, "upper", restamp=True)
+        except TooManyAgents:       # opening the plan says why; the other cards still refresh (B21-10)
+            skipped.append(int(pid))
+            continue
         db.commit_and_release()
         done.append(int(pid))
     return {"refreshed": len(done), "refreshed_ids": done, "skipped": skipped}
@@ -253,19 +255,26 @@ def business_areas(status: str | None = "current", db: Db = Depends(get_db, scop
     costs the caller may see (planners and admins: the cost optimiser's list)."""
     bas = sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})
     if for_ == "costs":
-        from .cost import can_see_costs
-
         bas = [b for b in bas if can_see_costs(db, b)]
+    else:       # the caller's own areas too: an empty one is where the first plan is made (spec 0006)
+        known = name_set(bas)
+        bas = sorted([*bas, *(b for b in planner_areas(db.principal) if name_key(b) not in known)])
     return {"business_areas": bas}
+
+
+_SAME_SCOPE_SQL = " AND ".join(f"{sql_name(f)}=%s" for f in SCOPE_FIELDS)   # with _scope_params
+
+
+def _scope_params(scope: tuple) -> tuple:
+    return tuple(name_key(v) for v in scope)
 
 
 def _demote_current(db: Db, scope: tuple, keep_id: int | None = None) -> None:
     """Same scope can't have two current plans: demote the other one(s) to history."""
     db.run(
         "UPDATE app.plans SET status='history', is_current=false WHERE deleted_at IS NULL AND status='current'"
-        f" AND {sql_name('business_area')}=%s AND {sql_name('sub_business_area')}=%s AND {sql_name('channel')}=%s"
-        f" AND {sql_name('location')}=%s AND {sql_name('site')}=%s AND id IS DISTINCT FROM %s",  # nosec B608 - fixed columns
-        (*(name_key(v) for v in scope), keep_id),
+        f" AND {_SAME_SCOPE_SQL} AND id IS DISTINCT FROM %s",  # nosec B608 - fixed columns
+        (*_scope_params(scope), keep_id),
     )
 
 
@@ -306,9 +315,8 @@ def _confirm_demote(db: Db, data: dict, scope: tuple, keep_id: int | None = None
     the request carries confirm_demote=true."""
     rows = db.all(
         "SELECT id, plan_name, created_by FROM app.plans WHERE deleted_at IS NULL AND status='current'"
-        " AND lower(business_area)=lower(%s) AND lower(sub_business_area)=lower(%s) AND lower(channel)=lower(%s)"
-        " AND lower(location)=lower(%s) AND lower(site)=lower(%s) AND id IS DISTINCT FROM %s ORDER BY id",
-        (*scope, keep_id),
+        f" AND {_SAME_SCOPE_SQL} AND id IS DISTINCT FROM %s ORDER BY id",  # nosec B608 - fixed columns
+        (*_scope_params(scope), keep_id),
     )
     if not rows or data.get("confirm_demote") is True:
         return
@@ -350,6 +358,21 @@ def _known_spelling(db: Db, field: str, value: str) -> str:
         if v and same_name(v, value):
             return " ".join(str(v).split())
     return value
+
+
+def _refuse_name_in_use(db: Db, ba: str, name: str, own_id: int | None = None) -> None:
+    """Plan names are unique among a business area's active plans (current and alternatives),
+    compared like every scope name; the answer suggests a free one. Plans that already share a
+    name keep it."""
+    used = {name_key(r["plan_name"]) for r in db.all(
+        "SELECT plan_name FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft')"  # guard: active plans
+        f" AND {sql_name('business_area')}=%s AND id IS DISTINCT FROM %s", (name_key(ba), own_id))}  # nosec B608 - fixed column
+    if name_key(name) not in used:
+        return
+    stem, n = re.sub(r" \(\d+\)$", "", name)[:190], 2
+    while name_key(f"{stem} ({n})") in used:
+        n += 1
+    raise HTTPException(409, f"A plan named '{name}' already exists in {ba}. Choose another name, for example '{stem} ({n})'.")
 
 
 @router.post("/api/planning/plan")
@@ -403,6 +426,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
         existing = get_plan(db, data["id"])
         _require_write(db, int(existing["id"]))
         before = _definition(existing)
+        if name_key(name) != name_key(existing["plan_name"]) or name_key(ba) != name_key(existing["business_area"]):
+            _refuse_name_in_use(db, ba, name, existing["id"])
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
             _confirm_demote(db, data, values[:5], existing["id"])
@@ -421,16 +446,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
             _reopen_if_signed_off(db, pid, "plan details")
     else:
         # Same scope can't have two current plans: demote the old one to history.
-        dup = db.one(
-            # Names are unique among active plans (current and alternatives) of a scope,
-            # compared like every scope name (app.scope).
-            "SELECT id FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft')"  # guard: active plans
-            f" AND {sql_name('business_area')}=%s AND {sql_name('sub_business_area')}=%s AND {sql_name('channel')}=%s"
-            f" AND {sql_name('location')}=%s AND {sql_name('site')}=%s AND {sql_name('plan_name')}=%s",  # nosec B608
-            tuple(name_key(v) for v in (values[0], values[1], values[2], values[3], values[4], name)),
-        )
-        if dup:
-            raise HTTPException(409, "A plan with this name already exists for the same scope")
+        _refuse_name_in_use(db, ba, name)
         if is_current:
             _confirm_demote(db, data, values[:5])
             _demote_current(db, values[:5])
@@ -492,6 +508,7 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
     if not name:
         raise HTTPException(422, "name is required")
     src = get_plan(db, pid)
+    _refuse_name_in_use(db, src["business_area"], name)
     new_id = db.one(
         "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
         " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta, created_by)"
@@ -507,6 +524,10 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         " WHERE plan_id=%s AND name NOT IN ('approval', 'whatif')",
         (new_id, src["id"]),
     )
+    # Recorded joiners count in the plan's supply, so the copy starts with the same figures.
+    db.run("INSERT INTO app.hiring_actuals (plan_id, class_reference, requisitions, offers, offers_accepted, joined,"
+           " early_dropouts, join_date, notes) SELECT %s, class_reference, requisitions, offers, offers_accepted, joined,"
+           " early_dropouts, join_date, notes FROM app.hiring_actuals WHERE plan_id=%s", (new_id, src["id"]))
     db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
     return {"status": "created", "id": new_id}
 
@@ -517,6 +538,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     weeks = int(to_float(payload.get("weeks"), 0) or 0)
     if not 1 <= weeks <= 104:
         raise HTTPException(422, "weeks must be between 1 and 104")
+    _lock_plan(db, pid)         # two at once: the second adds to the first's end week
     plan = get_plan(db, pid)
     _require_write(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)
@@ -531,6 +553,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
 @router.post("/api/planning/plan/segment")
 def set_segment(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
+    _lock_plan(db, pid)
     old = get_plan(db, pid)
     seg = text(payload.get("segment"), 120)
     _require_write(db, pid)
@@ -583,6 +606,7 @@ def set_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
 @router.post("/api/planning/plan/dimensions")
 def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
+    _lock_plan(db, pid)
     plan = get_plan(db, pid)
     incoming = payload.get("dimensions")
     if not isinstance(incoming, dict):
@@ -694,6 +718,8 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function"
         from ..domain import current_classes
 
         rows = current_classes(rows, lambda: _plan_class_nesting(db, plan))
+    if name == "scenarios":
+        rows = _scenarios_out(db, rows)
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
     extra_out = {"version": table_version(db, plan_id, name)[0]} if name in NON_GRAIN else {}
@@ -762,10 +788,8 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                 num = _grid_number(metric, val)
             except AmbiguousNumber as e:
                 raise grain_edit.GrainEditError(f"{e} ({metric}, {period.isoformat()})") from None
-            if num is None:
-                if grain != "week":
-                    raise grain_edit.GrainEditError("A value can only be cleared at week grain")
-                num = None
+            if num is None and grain != "week":
+                raise grain_edit.GrainEditError("A value can only be cleared at week grain")
             if num is not None and num < 0:
                 raise grain_edit.GrainEditError(_negative(metric, period.isoformat(), num))
             typed.setdefault(metric, {})[period] = num
@@ -784,9 +808,8 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                 in_month = None
                 if kind == grain_edit.COUNT:
                     # The part of each week inside each month as the plan's day view has it.
-                    day_res = day if day is not None else compute(inputs, grain="day")
-                    day = day_res
-                    row_dd = next((r for r in day_res["tables"].get(base, []) if r.get("metric") == metric), {})
+                    day = day or compute(inputs, grain="day")
+                    row_dd = next((r for r in day["tables"].get(base, []) if r.get("metric") == metric), {})
                     in_month = {}
                     for d in cal.days:
                         v = to_float(row_dd.get(d.isoformat()))
@@ -839,10 +862,10 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
                 new = _grid_number(str(metric), val)   # RC9-8
             except AmbiguousNumber as e:
                 raise HTTPException(422, f"{e} ({metric}, {col})") from None
-            if new is None and str(val if val is not None else "").strip() == "":
+            if new is None:
                 if (ov.get(metric) or {}).get(col) is not None:
                     out[(metric, col)] = None
-            elif new is not None:
+            else:
                 old = to_float((computed.get(metric) or {}).get(col))
                 if old is None or abs(new - old) > 1e-9 or (ov.get(metric) or {}).get(col) is not None:
                     if new < 0:
@@ -904,6 +927,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             rows = as_rows(payload.get("rows"), 50000)
             _check_week_rows(plan, rows)
             cells = _row_cells(db, pid, base, rows)
+        _lock_plan(db, pid)
         before = load_table(db, pid, f"input_{base}")
         changes = _apply_overrides(db, pid, base, cells)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
@@ -919,41 +943,37 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         # the server (review RA6-2: a planner could replace colleagues' notes here).
         raise HTTPException(422, f"The {TABLE_NOUNS[name]} can only be added to (append), not replaced.")
     rows = as_rows(payload.get("rows"), 50000)
-    if name in NON_GRAIN:
+    if name in NON_GRAIN:   # emp or nh_classes: the append-only lists were refused above
+        _lock_plan(db, pid)
         if "base_version" in payload:
             _check_table_version(db, pid, name, payload.get("base_version"))
-        if name in ("emp", "nh_classes") and not rows and not payload.get("allow_empty") and load_table(db, pid, name):
+        before = load_table(db, pid, name)
+        if not rows and not payload.get("allow_empty") and before:
             raise HTTPException(422, "Nothing to save: there are no rows. The existing list was kept.")
-        if name in ("emp", "nh_classes"):
-            # An uploaded roster's dates in one order for the whole file, as every other upload
-            # (RB11-10: "03/04/2030" was 3 April but "03/14/2030" 14 March in the same file).
-            dates = localize_dates(rows, dq.date_order(db))
-            if dates["conflict"]:
-                raise HTTPException(422, "Dates in this roster are written both day-first and month-first: "
-                                         "write them as yyyy-mm-dd.")
+        # An uploaded roster's dates in one order for the whole file, as every other upload
+        # (RB11-10: "03/04/2030" was 3 April but "03/14/2030" 14 March in the same file).
+        dates = localize_dates(rows, dq.date_order(db))
+        if dates["conflict"]:
+            raise HTTPException(422, "Dates in this roster are written both day-first and month-first: "
+                                     "write them as yyyy-mm-dd.")
         if name == "nh_classes":
             from ..domain import mark_classes
 
-            rows = mark_classes(rows, lambda: _plan_class_nesting(db, plan), load_table(db, pid, name))
-        before = load_table(db, pid, name) if name in ("emp", "nh_classes") else None
+            rows = mark_classes(rows, lambda: _plan_class_nesting(db, plan), before)
         save_table(db, pid, name, rows)
-        if name in ("emp", "nh_classes") and (load_table(db, pid, name) or []) != (before or []):
+        if (load_table(db, pid, name) or []) != (before or []):
             _reopen_if_signed_off(db, pid, "roster" if name == "emp" else "new hire classes")
-        if name in ("emp", "nh_classes"):
-            _log_rows(db, pid, name, before, rows)
+        _log_rows(db, pid, name, before, rows)
         out = {"status": "saved", "rows": len(rows), "version": table_version(db, pid, name)[0]}
         if name == "emp":
-            keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                                       (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+            keys = plan_settings_keys(plan)
             mapping = role_rules.mapping_at(make_settings_resolver(db, keys), to_date(plan.get("start_week")), dt.date.today())
             out["warnings"] = roster_warnings(rows, mapping)
         return out
-    elif base in GRID_KEYS or base == "upper":
-        # Calculated snapshots (other grains, calculation-only grids) are written by
-        # /detail/compute only; a posted snapshot is never stored (RC-5).
-        pass
-    else:
+    if base not in GRID_KEYS and base != "upper":
         raise HTTPException(422, "Unknown table")
+    # Calculated snapshots (other grains, calculation-only grids) are written by
+    # /detail/compute only; a posted snapshot is never stored (RC-5).
     return {"status": "saved", "rows": len(rows)}
 
 
@@ -1101,8 +1121,10 @@ def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, start
     save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
 
 
-def _now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+def _now(db: Db) -> dt.datetime:
+    """The database's clock: snapshot times are compared with the updated_at it stamps, and the
+    app server's clock may be ahead (a card then missed the uploads made just after it)."""
+    return db.one("SELECT clock_timestamp() AS at")["at"]
 
 
 def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> list:
@@ -1115,7 +1137,7 @@ def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> li
     stored = load_table(db, pid, name)
     if plan.get("status") == "history":
         return stored if isinstance(stored, list) else []
-    started = _now()
+    started = _now(db)
     key = _snapshot_key(db, plan)
     meta = load_table(db, pid, "snapshot_meta")
     if key and isinstance(meta, dict) and meta.get("key") == key and isinstance(stored, list) and stored:
@@ -1145,6 +1167,13 @@ def _can_write_plan(db: Db, pid: int) -> bool:
     return bool(row and row["ok"])
 
 
+def _lock_plan(db: Db, pid: int) -> None:
+    """Serialise changes that read a plan's list and write it back whole: the second waits, then
+    reads the first's list (READ COMMITTED). Waits for the optimiser's Apply too, which locks the
+    plan row. NO KEY: inserts that only refer to the plan (activity, tables) do not wait."""
+    db.one("SELECT id FROM app.plans WHERE id = %s FOR NO KEY UPDATE", (pid,))
+
+
 def _stored_whatif(db: Db, pid: int) -> dict | None:
     """The caller's own applied what-if for this plan (decision R-18: a personal view)."""
     row = db.one("SELECT overrides FROM app.plan_whatif WHERE plan_id=%s AND user_id=app.current_user_id()", (pid,))
@@ -1167,7 +1196,7 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     plan = get_plan(db, pid)
     grain = _norm_grain(payload.get("grain"))
     interval_date = payload.get("interval_date")
-    suffix = _suffix(grain, interval_date)
+    suffix = _suffix(grain, interval_date, plan)
     if plan["status"] == "history":
         tables = {k: load_table(db, pid, f"{k}{suffix}") for k in GRID_KEYS}
         upper = load_table(db, pid, f"upper{suffix}")
@@ -1183,7 +1212,7 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
     # The snapshot key is taken BEFORE the run: an input that changes meanwhile then makes the
     # saved snapshot stale (recalculated on the next read), never wrongly "fresh".
-    started = _now()
+    started = _now(db)
     key_before = _snapshot_key(db, plan) if suffix == "" else None
     result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     # A week snapshot whose key still matches is current: opening the plan writes nothing and
@@ -1225,11 +1254,9 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
     """plan_dataflow for a plan whose inputs are already loaded (the alert bell loads them
     once for both this and the calculation; it used to load them twice per plan)."""
     from ..calc.engine import shrinkage_rows_for
-    from ..calc.loader import settings_scope_keys
-    from ..calc.util import plan_channels
+    from ..calc.util import days_in_month, month_start, plan_channels
 
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     settings_scopes = []
     for k in keys:
         versions = ds_get(db, "settings", k)
@@ -1240,6 +1267,14 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         dates = sorted(str(r.get(f)) for r in rows for f in fields if r.get(f))
         return {"rows": len(rows), "from": dates[0] if dates else None, "to": dates[-1] if dates else None}
 
+    def last_day(r: dict) -> dt.date | None:
+        """The last day a demand row covers, by its own grain."""
+        d = to_date(r.get("date"))
+        if d and r.get("_grain") == "month":
+            return month_start(d) + dt.timedelta(days=days_in_month(d) - 1)
+        return d + dt.timedelta(days=6) if d and r.get("_grain") == "week" else d
+
+    covered = max(filter(None, map(last_day, inp.demand_rows)), default=None)
     shr = shrinkage_rows_for(plan, plan_channels(plan.get("channel")), inp.shrinkage_weekly)
     return {
         "plan": {k: plan.get(k) for k in ("id", "plan_name", "plan_type", "business_area", "sub_business_area", "channel", "location", "site",
@@ -1247,6 +1282,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         "sources": {
             "settings": {"page": "Settings", "scopes": settings_scopes or [{"scope": "built-in defaults", "versions": []}]},
             "fte_demand": {"page": "Settings › Data uploads (FTE demand)", **span(inp.demand_rows, "date"),
+                           "covered_to": covered.isoformat() if covered else None,
                            # Each channel's upload has its own grain (RB8-6): list them all.
                            "grain": ", ".join(sorted({f"{r.get('channel') or 'all'}: {r.get('_grain')}"
                                                       for r in inp.demand_rows if r.get("_grain")})) or None},
@@ -1345,10 +1381,14 @@ def _with_people(db: Db, entries: list[dict], id_key: str, name_key: str, show_e
     return out
 
 
+def _scenarios_out(db: Db, rows: list[dict]) -> list[dict]:
+    return _with_people(db, rows, "created_by_id", "created_by")
+
+
 @router.get("/api/planning/plan/scenarios")
 def list_scenarios(plan_id: int, db: Db = Depends(get_db, scope="function")) -> dict:
     get_plan(db, plan_id)
-    return {"scenarios": _with_people(db, _scenarios(db, plan_id), "created_by_id", "created_by")}
+    return {"scenarios": _scenarios_out(db, _scenarios(db, plan_id))}
 
 
 @router.post("/api/planning/plan/scenarios")
@@ -1358,13 +1398,15 @@ def save_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     name = name_text(payload.get("name"), max_len=120)
     if not name:
         raise HTTPException(422, "name is required")
+    _lock_plan(db, pid)
     rows = [s for s in _scenarios(db, pid) if s.get("name") != name]
     rows.append({"scenario_id": uuid.uuid4().hex[:12], "name": name, "note": text(payload.get("note"), 500),
                  "overrides": _clean_whatif(payload.get("overrides")), "created_by": _actor_name(db), "created_by_id": db.user_id,
                  "updated_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")})
-    save_table(db, pid, "scenarios", rows[-50:])
+    rows = rows[-50:]
+    save_table(db, pid, "scenarios", rows)
     db.activity(f"saved scenario '{name}'", "scenario", pid, {"name": name})
-    return {"status": "saved", "scenarios": rows}
+    return {"status": "saved", "scenarios": _scenarios_out(db, rows)}
 
 
 @router.post("/api/planning/plan/scenarios/delete")
@@ -1372,12 +1414,14 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     pid = _pid(payload)
     get_plan(db, pid)
     sid = str(payload.get("scenario_id") or "")
-    gone = [s for s in _scenarios(db, pid) if s.get("scenario_id") == sid]
-    rows = [s for s in _scenarios(db, pid) if s.get("scenario_id") != sid]
+    _lock_plan(db, pid)
+    before = _scenarios(db, pid)
+    gone = [s for s in before if s.get("scenario_id") == sid]
+    rows = [s for s in before if s.get("scenario_id") != sid]
     save_table(db, pid, "scenarios", rows)
     if gone:
         db.activity(f"deleted scenario '{text(gone[0].get('name'), 120)}'", "scenario", pid, {"name": gone[0].get("name")})
-    return {"status": "deleted", "scenarios": rows}
+    return {"status": "deleted", "scenarios": _scenarios_out(db, rows)}
 
 
 @router.post("/api/planning/plan/scenarios/apply")
@@ -1401,7 +1445,7 @@ def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     if ids is not None and (not isinstance(ids, list) or len(ids) > 4):
         raise HTTPException(422, "Compare at most 4 scenarios at a time")
     order = [str(i) for i in (ids or [])]
-    saved = {s.get("scenario_id"): s for s in _scenarios(db, pid)}
+    saved = {s.get("scenario_id"): s for s in _scenarios_out(db, _scenarios(db, pid))}
     chosen = [saved[i] for i in order if i in saved] if ids else list(saved.values())[:4]
     show_cost = can_see_costs(db, plan["business_area"])
     inputs = load_inputs(db, plan, with_cost=show_cost)
@@ -1495,7 +1539,6 @@ def _risk_band(payload: dict, db: Db) -> dict:
     base_all = _series(base_upper, REQ_METRICS)
     # Current and future weeks only (review RB5-10): the demand what-if applies from this
     # week on, and past weeks can no longer be staffed (as Monte Carlo and close-the-gap).
-    # A plan wholly in the past keeps all its weeks.
     this_w = monday(engine.TODAY()).isoformat()
     live = [w for w in base_all if w >= this_w]
     if not live:
@@ -1505,7 +1548,7 @@ def _risk_band(payload: dict, db: Db) -> dict:
         return {"status": "no_data", "reason": "This plan has no current or future weeks to staff.",
                 "cv": cv, "cv_source": src, "percentiles": [], "past_plan": True}
     keep = set(live)
-    from_week = min(keep) if keep else None
+    from_week = min(keep)
     base = {w: v for w, v in base_all.items() if w in keep}
     z = {"p50": 0.5, "p75": 0.75, "p90": 0.90, "p95": 0.95}
     out = []
@@ -1521,7 +1564,7 @@ def _risk_band(payload: dict, db: Db) -> dict:
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
     bvals = list(base.values())
     return {"status": "ok", "cv": cv, "cv_source": src, "percentiles": out, "from_week": from_week, "past_plan": False,
-            "baseline_avg": round(sum(bvals) / len(bvals), 2) if bvals else None, "baseline_peak": round(max(bvals), 2) if bvals else None}
+            "baseline_avg": round(sum(bvals) / len(bvals), 2), "baseline_peak": round(max(bvals), 2)}
 
 
 def _sigma(cv: float) -> float:
@@ -1797,9 +1840,6 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     if p is not None and not isinstance(p, dict):
         raise HTTPException(422, "params must be an object")
     p = p or {}
-    if p is not None and not isinstance(p, dict):
-        raise HTTPException(422, "params must be an object")
-    p = p or {}
     today = engine.TODAY()
     today_w = monday(today)
     s_now = {**engine.DEFAULT_SETTINGS, **(inputs.settings_for(today_w) or {})}
@@ -2034,10 +2074,12 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
 
 
-def _next_class_ref(classes: list[dict], pid: int) -> str:
+def _next_class_ref(db: Db, classes: list[dict], pid: int) -> str:
+    """A reference no class of the plan has, nor one with recorded hiring results: those outlive
+    a removed class, and a new class under its reference would take them over."""
     n = len(classes) + 1
-    refs = {str(c.get("class_reference")) for c in classes}
-    while f"NH-{pid}-{n:03d}" in refs:
+    refs = {str(c.get("class_reference") or "").strip().lower() for c in [*classes, *hiring_actuals_for(db, [pid])]}
+    while f"nh-{pid}-{n:03d}" in refs:
         n += 1
     return f"NH-{pid}-{n:03d}"
 
@@ -2046,8 +2088,7 @@ def _plan_class_defaults(db: Db, plan: dict) -> tuple[int, int]:
     """Training and nesting weeks for a plan's new classes when none are given: 4, and the
     plan's Settings nesting weeks (0 included, RB12-8). Shared by the hiring solver's Apply
     and the optimiser."""
-    keys = settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    keys = plan_settings_keys(plan)
     s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(monday(engine.TODAY())) or {})}
     return class_phase_defaults(s_now)
 
@@ -2056,32 +2097,31 @@ def _plan_class_defaults(db: Db, plan: dict) -> tuple[int, int]:
 def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
+    _require_write(db, pid)
     tw_d, nw_d = _plan_class_defaults(db, plan)
     tw = int(min(max(to_float(payload.get("training_weeks"), tw_d) or 0, 0), 52))
     nw = int(min(max(to_float(payload.get("nesting_weeks"), nw_d) or 0, 0), 52))
+    _lock_plan(db, pid)
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
-    n_before = len(classes)
     before = copy.deepcopy(classes)
     from ..domain import auto_dates
 
     for c in list_param(payload, "classes", (dict,))[:100]:
-        if not isinstance(c, dict):
-            continue
         start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
         grads = int(to_float(c.get("grads_needed"), 0) or 0)
         if not start or grads <= 0:
             continue
-        classes.append(auto_dates({"class_reference": _next_class_ref(classes, pid), "source_system_id": "hiring-solver",
+        classes.append(auto_dates({"class_reference": _next_class_ref(db, classes, pid), "source_system_id": "hiring-solver",
                                    "emp_type": "full-time", "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent",
                                    "grads_needed": grads, "billable_hc": 0, "training_weeks": tw, "nesting_weeks": nw,
                                    "induction_start": "", "training_start": start.isoformat(), "training_end": "",
                                    "nesting_start": "", "nesting_end": "", "production_start": "",
                                    "created_by": _actor_name(db), "created_by_id": db.user_id,
                                    "created_ts": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}))
-    save_table(db, pid, "nh_classes", classes)
-    db.activity("applied hiring plan", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
-    if len(classes) != n_before:
+    if len(classes) != len(before):
+        save_table(db, pid, "nh_classes", classes)
+        db.activity("applied hiring plan", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
         _reopen_if_signed_off(db, pid, "hiring plan applied")
     return {"status": "saved", "rows": classes}
 
@@ -2116,6 +2156,7 @@ def save_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
     plan = get_plan(db, pid)
     from ..domain import normalize_new_hire
 
+    _lock_plan(db, pid)
     rows = normalize_new_hire(as_rows(payload.get("rows"), 1000), nesting_for=_plan_class_nesting(db, plan),
                               stored=load_table(db, pid, "nh_classes"))
     before = load_table(db, pid, "nh_classes")
@@ -2137,9 +2178,10 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
         raise HTTPException(422, "training_start is required")
     from ..domain import normalize_new_hire
 
+    _lock_plan(db, pid)
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
-    row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(classes, pid)}],
+    row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(db, classes, pid)}],
                              nesting_for=_plan_class_nesting(db, plan))[0]
     row["created_by"], row["created_by_id"] = _actor_name(db), db.user_id
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -2155,7 +2197,9 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
 def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     get_plan(db, pid)
+    _require_write(db, pid)
     refs = {str(v).strip().lower() for v in list_param(payload, "class_refs", (str, int)) if str(v).strip()}
+    _lock_plan(db, pid)
     classes = load_table(db, pid, "nh_classes")
     classes = classes if isinstance(classes, list) else []
     changed = False
@@ -2164,10 +2208,9 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
         if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed":
             c["status"] = "confirmed"
             changed = True
-    save_table(db, pid, "nh_classes", classes)
-    if refs:
-        db.activity("confirmed new hire class", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
     if changed:
+        save_table(db, pid, "nh_classes", classes)
+        db.activity("confirmed new hire class", "newhire", pid, {"diff": row_changes(before, classes, "classes")})
         _reopen_if_signed_off(db, pid, "confirmed new hire class")
     return {"status": "saved", "rows": classes}
 
@@ -2246,12 +2289,13 @@ def get_approval(plan_id: int, db: Db = Depends(get_db, scope="function")) -> di
 def post_approval(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
+    _lock_plan(db, pid)
     st = _approval(db, pid)
     action = str(payload.get("action") or "")
+    if action in ("approve", "reject") and st.get("status") == "submitted" and st.get("submitted_by") == db.user_id:
+        raise HTTPException(403, "You cannot approve or reject a plan you submitted (separation of duties)")
     if action not in _actions(st, db, plan):
         raise HTTPException(403 if action in ("approve", "reject", "reopen") else 409, f"Action '{action}' is not allowed now")
-    if action in ("approve", "reject") and st.get("submitted_by") == db.user_id:
-        raise HTTPException(403, "You cannot approve or reject a plan you submitted (separation of duties)")
     entry_from = st.get("status", "draft")
     new_status = TRANSITIONS[entry_from][action]
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -2356,39 +2400,76 @@ def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
             "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
 
+def left_out(plan: dict, exc: Exception) -> dict:
+    """A plan a total could not include, for the page to name (B21-10; also the optimiser)."""
+    return {"plan_id": plan["id"], "plan_name": plan["plan_name"],
+            "excluded": str(exc) if isinstance(exc, TooManyAgents) else "The plan could not be calculated."}
+
+
+def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = False) -> tuple[list[dict], list[list[dict]], list[dict]]:
+    """Each plan at the given grains, for a roll-up: (plans counted, their results per grain,
+    plans left out). One plan that cannot be calculated (TooManyAgents: a volume that is no number) used to fail the
+    whole business area; it is left out and named with the reason, as the optimiser does
+    (B21-10). Any other error still fails the request."""
+    used: list[dict] = []
+    results: list[list[dict]] = [[] for _ in grains]
+    excluded: list[dict] = []
+    for p in plans:
+        inputs = load_inputs(db, p, with_cost=with_cost)
+        try:
+            res = [compute(inputs, g) for g in grains]
+        except TooManyAgents as exc:
+            excluded.append(left_out(p, exc))
+            continue
+        used.append(p)
+        for out, r in zip(results, res):
+            out.append(r)
+    return used, results, excluded
+
+
 def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None,
-              weight_levels: bool = True) -> list[dict]:
+              weight_levels: bool = True, excluded: list[dict] | None = None) -> list[dict]:
     """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing).
 
     At month (and longer) grain a plan's FTE is its average over the days IT covers, so the
     rows' FTE fields are weighted by those days over the days any listed plan covers (RB11-6):
     summing the rows of a period gives the combined level (Σ FTE × days / days covered), not
     a full month for a plan that covers four days of it. ``weight_levels=False`` keeps each
-    plan's own level (rebalancing moves FTE between plans)."""
+    plan's own level (rebalancing moves FTE between plans). Plans that cannot be calculated are
+    left out, and listed in ``excluded`` when given (B21-10)."""
     out = []
     for p in plans:
         try:
             res = compute(load_inputs(db, p), grain)
         except (Busy, TooMany):
             raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
-        except Exception:  # a broken plan must not take the dashboard down
+        except Exception as exc:  # a broken plan must not take the dashboard down
             log.warning("portfolio: plan %s could not be computed", p.get("id"), exc_info=True)
+            if excluded is not None:
+                excluded.append(left_out(p, exc))
             continue
         req = _series(res["upper"], REQ_METRICS)
         sup = _series(res["upper"], ("Projected Supply HC",))
         saved = _series(res["upper"], (engine.FTE_SAVED_ROW,))
         prod = _series(res["upper"], ("Productive FTE Required (#)", "Billable FTE Required (#)"))
         fw = {r["metric"]: r for r in res["tables"]["fw"]}
+        # Completed weeks as they really went (spec 0006); None for the week in progress and later.
+        real = next((r for r in res["upper"] if r["metric"] == "FTE Over/Under vs Actual"), {})
         for period in res["meta"]["periods"]:
             d = to_date(period)
             if (start and d and d < start) or (end and d and d > end):
                 continue
             vol = fw.get("Forecast", {}).get(period) or 0.0
             aht = fw.get("Forecast AHT/SUT", {}).get(period)
+            over = real.get(period)
             out.append({"plan_id": p["id"], "plan_name": p["plan_name"], "ba": p["business_area"], "sba": p["sub_business_area"],
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
                         "productive_fte": prod.get(period), "volume": vol, "aht": aht,
+                        "actual": None if over is None else {
+                            "required_fte": sup.get(period, 0.0) - over, "volume": fw.get("Actual Volume", {}).get(period) or 0.0,
+                            "aht": fw.get("Actual AHT/SUT", {}).get(period),
+                            "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
@@ -2397,6 +2478,13 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
 
 
 _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
+
+
+def _day_weights(rows: list[dict]) -> list[float]:
+    """Each row's days covered over the days any of the rows covers (rows of one period)."""
+    spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rows]
+    union = _union_days(spans)
+    return [((b - a).days + 1) / union if union else 1.0 for a, b in spans]
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2410,10 +2498,7 @@ def _weight_levels(rows: list[dict]) -> None:
             # A period with a row of unknown coverage is left whole: weighting only some rows
             # would mix weighted and unweighted levels (review on #126), as combine_plan_results does.
             continue
-        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
-        union = _union_days(spans)
-        for r, (a, b) in zip(rs, spans):
-            w = ((b - a).days + 1) / union if union else 1.0
+        for r, w in zip(rs, _day_weights(rs)):
             r["level_weight"] = round(w, 6)
             r["own"] = {f: r[f] for f in _LEVEL_FIELDS if isinstance(r.get(f), (int, float))}
             for f in _LEVEL_FIELDS:
@@ -2436,10 +2521,7 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
         if not all("own" in r for r in rs):
             out += [dict(r) for r in rs]
             continue
-        spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rs]
-        union = _union_days(spans)
-        for r, (a, b) in zip(rs, spans):
-            w = ((b - a).days + 1) / union if union else 1.0
+        for r, w in zip(rs, _day_weights(rs)):
             out.append({**r, **{f: v * w for f, v in r["own"].items()}, "level_weight": round(w, 6)})
     return out
 
@@ -2573,20 +2655,30 @@ def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period:
     return num / union if union else sum(v for _, v in vals)
 
 
+def _weighted_mean(pairs: list[tuple[float, float]]) -> float:
+    """Mean of (value, weight) pairs; the plain mean when the weights sum to 0."""
+    den = sum(w for _, w in pairs)
+    return round(sum(v * w for v, w in pairs) / den if den else sum(v for v, _ in pairs) / len(pairs), 2)
+
+
+def _contacts(fw: dict[str, dict], period: str) -> float:
+    src = next((fw[c] for c in CONTACT_ROWS if c in fw), {})
+    return to_float(src.get(period), 0.0) or 0.0
+
+
 def combine_plan_results(results: list[dict]) -> dict:
     """Combine computed plans: sum counts, volume-weight AHT, contact-weight service
     measures, FTE-weight other rates."""
     def rows_of(res: dict, table: str) -> list[dict]:
         return res["upper"] if table == "upper" else res["tables"].get(table, [])
 
-    weights: list[dict[str, float]] = []
-    for res in results:
-        req = _series(res["upper"], REQ_METRICS)
-        weights.append(req)
+    weights = [_series(res["upper"], REQ_METRICS) for res in results]
     # The days each plan covers per period (engine meta), when every plan reports them.
     covered = [(res.get("meta") or {}).get("period_days") for res in results]
     covered = covered if covered and all(isinstance(c, dict) for c in covered) else None
     tables = sorted({t for res in results for t in res["tables"]})
+    fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
+    all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
     out: dict[str, list[dict]] = {}
     for table in ["upper", *tables]:
         order: list[str] = []
@@ -2595,9 +2687,7 @@ def combine_plan_results(results: list[dict]) -> dict:
                 if r["metric"] not in order:
                     order.append(r["metric"])
         lookup = [{r["metric"]: r for r in rows_of(res, table)} for res in results]
-        fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
         combined = []
-        all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
         for m in order:
             kind = _combine_kind(table, m)
             flow = m in FLOW_METRICS
@@ -2617,58 +2707,48 @@ def combine_plan_results(results: list[dict]) -> dict:
                     row[p] = round(sum(v for _, v in vals), 2)
                 elif kind == "aht":
                     vol_m = AHT_VOLUME[m]
-                    num = den = 0.0
-                    for i, v in vals:
-                        w = to_float((fw_lookup[i].get(vol_m) or lookup[i].get(vol_m) or {}).get(p), 0.0) or 0.0
-                        num += v * w
-                        den += w
-                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
-                elif kind == "contacts":
-                    num = den = 0.0
-                    for i, v in vals:
-                        src = next((fw_lookup[i][c] for c in CONTACT_ROWS if c in fw_lookup[i]), {})
-                        w = to_float(src.get(p), 0.0) or 0.0
-                        num += v * w
-                        den += w
-                    if not den:   # no contacts recorded: fall back to the FTE weights
-                        num = sum(v * (weights[i].get(p, 0.0) or 0.0) for i, v in vals)
-                        den = sum(weights[i].get(p, 0.0) or 0.0 for i, _v in vals)
-                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+                    row[p] = _weighted_mean([(v, to_float((fw_lookup[i].get(vol_m) or lookup[i].get(vol_m) or {}).get(p), 0.0) or 0.0)
+                                             for i, v in vals])
                 elif kind == "ratio_of_sums":
                     a_m, b_m = RATIO_OF_SUMS[m]
                     a = sum(to_float((lookup[i].get(a_m) or {}).get(p), 0.0) or 0.0 for i in range(len(results)))
                     b = sum(to_float((lookup[i].get(b_m) or {}).get(p), 0.0) or 0.0 for i in range(len(results)))
                     row[p] = round(a / b * 100, 2) if b else None
                 else:
-                    num = den = 0.0
-                    for i, v in vals:
-                        w = weights[i].get(p, 0.0) or 0.0
-                        num += v * w
-                        den += w
-                    row[p] = round(num / den, 2) if den else round(sum(v for _, v in vals) / len(vals), 2)
+                    fte = [(v, weights[i].get(p, 0.0)) for i, v in vals]
+                    if kind == "contacts":
+                        contacts = [(v, _contacts(fw_lookup[i], p)) for i, v in vals]
+                        fte = contacts if sum(w for _, w in contacts) else fte   # no contacts recorded: the FTE weights
+                    row[p] = _weighted_mean(fte)
             combined.append(row)
         out[table] = combined
     _people_rates(results, out)
     upper = out.pop("upper")
-    _add_canonical_totals(results, upper)
-    return {"upper": upper, "tables": out}
+    _add_canonical_totals(results, upper, covered)
+    # Periods in which any plan's "vs Actual" figure uses a planned one (spec 0006).
+    used: dict[str, set[str]] = {}
+    for res in results:
+        for p, names in ((res.get("meta") or {}).get("planned_used") or {}).items():
+            used.setdefault(p, set()).update(names)
+    return {"upper": upper, "tables": out, "planned_used": {p: sorted(n) for p, n in sorted(used.items())}}
 
 
-def _add_canonical_totals(results: list[dict], upper: list[dict]) -> None:
+def _add_canonical_totals(results: list[dict], upper: list[dict], covered: list[dict] | None) -> None:
     """Plans of different types report the requirement under different names (e.g.
     "FTE Required @ Forecast Volume" vs "FTE Required (#)"). When a roll-up mixes
-    them, "FTE Required (#)" and "FTE Over/Under (#)" carry the total across all plans."""
+    them, "FTE Required (#)" and "FTE Over/Under (#)" carry the total across all plans, over
+    the days covered like every other level (RB11-6)."""
     def first(res: dict, metrics: tuple[str, ...]) -> str | None:
         return next((m for m in metrics if any(r.get("metric") == m for r in res["upper"])), None)
 
     if len({first(res, REQ_METRICS) for res in results} - {None}) < 2:
         return
     for name, metrics in (("FTE Required (#)", REQ_METRICS), ("FTE Over/Under (#)", OVER_METRICS)):
-        total: dict[str, float] = {}
-        for res in results:
-            for k, v in _series(res["upper"], metrics).items():
-                total[k] = total.get(k, 0.0) + v
-        row = {"metric": name, **{k: round(total[k], 2) for k in sorted(total)}}
+        series = [_series(res["upper"], metrics) for res in results]
+        row: dict[str, Any] = {"metric": name}
+        for p in sorted({p for s in series for p in s}):
+            vals = [(i, s[p]) for i, s in enumerate(series) if p in s]
+            row[p] = round(level_over_union(vals, covered, p) if covered else sum(v for _, v in vals), 2)
         idx = next((i for i, r in enumerate(upper) if r.get("metric") == name), None)
         if idx is None:
             upper.insert(0, row)
@@ -2710,13 +2790,13 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db, scope="
                        if p.get("status") == "draft" and p["id"] != plan["id"]
                        and all(name_key(p.get(k)) == v for k, v in want.items()))
     show_cost = can_see_costs_for(db, peers)
-    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in peers]
+    peers, (results,), excluded = compute_plans(db, peers, grain, with_cost=show_cost)
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, peers)
     return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
                                         "value": " / ".join(str(plan.get(k) or "") for k in keys),
-                                        "alternatives_excluded": alternatives,
+                                        "alternatives_excluded": alternatives, "excluded": excluded,
                                         "replaces_plan": ({"id": replaced["id"], "plan_name": replaced["plan_name"]}
                                                           if replaced else None),
                                         "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
@@ -2729,20 +2809,23 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     if not ba:
         raise HTTPException(422, "business_area is required")
     grain = _norm_grain(payload.get("grain"))
-    status = str(payload.get("status_filter") or "current")
+    status = payload.get("status_filter") or "current"
+    if not isinstance(status, str) or status.strip().lower() not in ("current", "history"):
+        raise HTTPException(422, "status_filter must be 'current' or 'history'")
     plans = list_plans(db, ba=ba, status=status)
     # Save-As alternatives never add into a roll-up (RB6-10); say how many were left out.
     alternatives = (sum(1 for p in list_plans(db, ba=ba, status="active") if p.get("status") == "draft")
                     if status.strip().lower() == "current" else 0)
     if not plans:
         return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain, "plans": 0,
-                                            "alternatives_excluded": alternatives}}
+                                            "alternatives_excluded": alternatives, "excluded": []}}
     show_cost = can_see_costs_for(db, plans)
-    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in plans]
+    plans, (results,), excluded = compute_plans(db, plans, grain, with_cost=show_cost)
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, plans)
-    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives}}
+    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives,
+                                        "excluded": excluded}}
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
@@ -2784,8 +2867,7 @@ def lending_groups(db: Db, plans: list[dict], cross_site: bool = False) -> dict[
     today_w = monday(engine.TODAY())
     out: dict[Any, str] = {}
     for p in plans:
-        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
-                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        keys = plan_settings_keys(p)
         s_now = make_settings_resolver(db, keys)(today_w) or {}
         out[p["id"]] = lending_group(p, s_now, cross_site)[0]
     return out
@@ -2806,7 +2888,7 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     post-rebalance shortfall are averages over the periods of the weekly figures (peaks too).
     """
     balance = _scope_balance(rows, n_periods)
-    eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85) or 0.85, 0.0), 1.0)
+    eff = min(max(to_float(policy.get("cross_skill_efficiency_pct"), 0.85), 0.0), 1.0)
     max_lend = min(max(to_float(policy.get("max_lend_pct"), 0.6) or 0.0, 0.0), 1.0)
     locked = {scope_norm(x) for x in policy.get("lock_critical_teams") or [] if str(x).strip()}
     by_period: dict[str, list[dict]] = {}
@@ -2850,8 +2932,8 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                       "lend_fte": round(m["lend"] / n, 2), "effective_fte": round(m["lend"] * eff / n, 2),
                       "peak_lend_fte": round(m["peak"], 2), "weeks": m["weeks"],
                       "same_ba": d["ba"] == rcv["ba"], "same_channel": d["ch"] == rcv["ch"]})
-    req = sum(b["required_fte"] for b in balance)
-    sup = sum(b["supply_fte"] for b in balance)
+    req = sum(r["required_fte"] for r in rows) / n
+    sup = sum(r["supply_fte"] for r in rows) / n
     short = sum(short_w) / n
     saved = sum(saved_w) / n
     post = [s_ - v for s_, v in zip(short_w, saved_w)]
@@ -3041,38 +3123,3 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     fname = f"plan_{pid}.xlsx"
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": content_disposition(fname)})
-
-
-# Silence unused-import warnings for helpers kept for API parity.
-_ = (copy, engine, PLAN_COLUMNS, plans_out, delete_tables, ds_put)
-
-
-@router.post("/api/planning/calc/consolidated")
-def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    """Per-channel weekly/monthly capacity for a scope (plan-detail 'capacity' tables).
-
-    Each value is a JSON string ``{"data": [...]}`` to match the page's parser.
-    """
-    import json
-
-    from ..calc.util import channel_kind, plan_channels
-
-    scope = payload.get("scope") or {}
-    if not isinstance(scope, dict):
-        raise HTTPException(422, "scope must be an object")
-    plans = list_plans(db, text(scope.get("business_area")) or None, text(scope.get("sub_business_area")) or None,
-                       text(scope.get("channel")) or None, None, text(scope.get("site")) or None, "current")
-    out: dict[str, list[dict]] = {}
-    for p in plans[:20]:
-        inputs = load_inputs(db, p)
-        for grain, key in (("week", "week"), ("month", "month")):
-            res = compute(inputs, grain)
-            req = _series(res["upper"], REQ_METRICS)
-            cap = _series(res["upper"], ("Projected Handling Capacity (#)", "Projected Supply HC"))
-            sl = _series(res["upper"], ("Projected Service Level",))
-            for ch in plan_channels(p["channel"]):
-                bucket = out.setdefault(f"{channel_kind(ch)}_{key}", [])
-                for period in res["meta"]["periods"]:
-                    bucket.append({key: period, "program": p["plan_name"], "fte_req": round(req.get(period, 0.0), 2),
-                                   "phc": round(cap.get(period, 0.0), 2), "service_level": round(sl.get(period, 0.0), 2)})
-    return {"status": "ready", "job": {"plans": len(plans)}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}

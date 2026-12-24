@@ -22,12 +22,15 @@ def _today(monkeypatch):
     monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2029, 12, 1))
 
 
+def _plan_record(start):
+    return {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+
+
 def _plan(start):
-    p = {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
-         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
     weeks = [start + dt.timedelta(weeks=i) for i in range((END - start).days // 7 + 1)]
     s = {"bo_shrinkage_pct": 0.0, "shrinkage_pct": 0.0, "hours_per_fte": 8}
-    return compute(PlanInputs(plan=p, settings_for=lambda d: s,
+    return compute(PlanInputs(plan=_plan_record(start), settings_for=lambda d: s,
                               demand_rows=[{"week": iso(w), "productive_fte": 10} for w in weeks]), grain="month")
 
 
@@ -44,18 +47,28 @@ def test_month_level_is_averaged_over_the_days_covered():
     assert _upper(both, "FTE Required (#)")["2030-02-01"] == pytest.approx(20)                         # same days: a sum
 
 
+def test_mixed_plan_types_average_the_total_over_the_days_covered_too():
+    """The total requirement of plans that name it differently was still a plain sum (21.76)."""
+    fte = _plan(A0)
+    vol = compute(PlanInputs(plan={**_plan_record(B0), "plan_type": "Volume Based"},
+                             settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "shrinkage_pct": 0.0, "hours_per_fte": 8},
+                             timeseries={"bo_forecast": [{"date": iso(B0 + dt.timedelta(weeks=i)), "volume": 4000, "sut_sec": 360}
+                                                         for i in range(5)]}), grain="month")
+    jan = "2030-01-01"
+    a, b = _upper(fte, "FTE Required (#)")[jan], _upper(vol, "FTE Required @ Forecast Volume")[jan]
+    assert a > 0 and b > 0
+    both = combine_plan_results([fte, vol])
+    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((a * 25 + b * 4) / 25, abs=0.02)
+    assert _upper(both, "FTE Over/Under (#)")[jan] == pytest.approx(-(a * 25 + b * 4) / 25, abs=0.02)   # no supply
+
+
 def test_week_grain_is_still_a_plain_sum():
-    a = compute(PlanInputs(plan={**_plan_record(A0)}, settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
+    a = compute(PlanInputs(plan=_plan_record(A0), settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
                            demand_rows=[{"week": iso(A0 + dt.timedelta(weeks=i)), "productive_fte": 10} for i in range(8)]))
-    b = compute(PlanInputs(plan={**_plan_record(B0)}, settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
+    b = compute(PlanInputs(plan=_plan_record(B0), settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
                            demand_rows=[{"week": iso(B0 + dt.timedelta(weeks=i)), "productive_fte": 10} for i in range(5)]))
     both = combine_plan_results([a, b])
     assert _upper(both, "FTE Required (#)")[iso(B0)] == pytest.approx(20)
-
-
-def _plan_record(start):
-    return {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
 
 
 def test_portfolio_rows_are_weighted_so_period_sums_are_levels():
@@ -84,3 +97,12 @@ def test_billable_training_hours_add_up_at_month_grain():
                 "upper": [{"metric": "Training", "2030-01-01": hours}], "tables": {}}
     both = combine_plan_results([res(A0, 100.0), res(B0, 40.0)])
     assert _upper(both, "Training")["2030-01-01"] == pytest.approx(140.0)
+
+
+def test_month_tl_ratio_is_the_average_of_its_days():
+    """The month showed the 1st's ratio, even when the 1st was before the plan's own first day."""
+    def ratio(cut):
+        res = compute(PlanInputs(plan=_plan_record(A0), settings_for=lambda d: {"tl_agent_ratio": 10 if d < cut else 20}), "month")
+        return next(r for r in res["tables"]["ratio"] if r["metric"] == "Planned TL/Agent Ratio")["2030-01-01"]
+    assert ratio(A0) == pytest.approx(20)
+    assert ratio(dt.date(2030, 1, 21)) == pytest.approx((10 * 14 + 20 * 11) / 25)      # 7-20 January, then 21-31

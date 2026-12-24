@@ -134,6 +134,9 @@ def test_dry_run_and_save_agree_on_a_mixed_order_file(client):  # noqa: F811
     scope = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
     pv = client.post("/api/dq/check", headers=ALICE, json={"kind": "volume_forecast", "scope": scope, "rows": rows}).json()
     assert pv["status"] == "blocked" and any(i["check"] == "date_order" for i in pv["issues"]), pv
+    saved = client.post("/api/uploads/timeseries", headers=ALICE,
+                        json={"kind": "voice_forecast", "scope_key": "Retail|Cards|Voice", "rows": rows})
+    assert saved.status_code == 422 and "both day-first and month-first" in saved.text
 
 
 def test_plan_roster_dates_are_read_in_one_order(client):  # noqa: F811
@@ -155,3 +158,21 @@ def test_two_headers_for_the_same_day_are_refused(client):  # noqa: F811
     # One of the two blank in every row: merged, nothing lost.
     ok = [{"BRID": "P1", "04/01/2030": "09:00-17:00", "2030-01-04": ""}]
     assert not localize_dates(ok, headers=True).get("same_day")
+
+
+def test_12_hour_intervals_are_stored_at_their_own_time(client):  # noqa: F811
+    """B03-10/11: "1:30 PM" was stored as 01:30, and AM and PM rows clashed as duplicates."""
+    def send(*intervals):
+        body = {"kind": "voice_forecast", "scope_key": "Retail|B03times|Voice", "mode": "replace",
+                "rows": [{"date": "2027-01-05", "interval": i, "volume": 10 + n, "aht": 300} for n, i in enumerate(intervals)]}
+        return client.post("/api/uploads/timeseries", headers=ALICE, json=body), \
+            client.post("/api/uploads/timeseries/preview", headers=ALICE, json=body)
+
+    saved, prev = send("1:30 AM", "1:30 PM", "2:00 PM")
+    assert saved.status_code == 200, saved.text
+    assert [r["interval"] for r in prev.json()["rows"]] == ["01:30", "13:30", "14:00"]
+    for ok in ("08:00-08:30", "09:00 GMT"):
+        assert send(ok)[0].status_code == 200
+    for bad in ("2027-01-05 25:99", 0.9999, "1:00-1:30 PM"):
+        r = send(bad)[0]
+        assert r.status_code == 422 and "is not a time" in r.text, (bad, r.text)

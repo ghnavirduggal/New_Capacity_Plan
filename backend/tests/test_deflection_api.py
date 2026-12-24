@@ -171,6 +171,7 @@ def test_preview_curve(client):  # noqa: F811
     assert pts["2030-03-25"]["pct"] == 0
     assert pts["2030-04-01"]["deflected"] == pytest.approx(300 * 10 / 56, abs=0.01)
     assert pts["2030-05-27"]["pct"] == pytest.approx(15)
+    assert len(pts) == 15 and max(pts) == "2030-07-01"      # the week before the start, then ramp + 6 weeks
     assert client.post("/api/deflection/preview", headers=VIEWER, json={"initiative": {"channel": "Voice"}}).status_code == 422
 
 
@@ -217,3 +218,27 @@ def test_concurrent_saves_keep_both_and_stale_edits_get_409(client, plans):  # n
     assert r.status_code == 409
     for i in mine.values():
         assert client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": i["id"]}).status_code == 200
+
+
+def test_editing_a_deleted_initiative_does_not_bring_it_back(client, plans):  # noqa: F811
+    r = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**BOT, "name": "Gone soon"}})
+    assert r.status_code == 200, r.text
+    init = r.json()["initiative"]
+    assert client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": init["id"]}).status_code == 200
+    r = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**init, "target_pct": 30}})
+    assert r.status_code == 409 and "deleted or moved" in r.text
+    listed = client.get("/api/deflection/initiatives", headers=PLANNER, params={"business_area": "DeflBA"}).json()["initiatives"]
+    assert init["id"] not in {i["id"] for i in listed}
+
+
+def test_initiatives_show_in_the_history_of_the_plans_they_feed(client, plans):  # noqa: F811
+    for name, sba in (("History bot", "Cards"), ("Loans bot", "Loans"), ("What-if area bot, no what-if", "")):
+        r = client.post("/api/deflection/initiatives", headers=PLANNER, json={"initiative": {**BOT, "name": name, "sub_business_area": sba}})
+        assert r.status_code == 200, r.text
+        assert client.post("/api/deflection/initiatives/delete", headers=PLANNER, json={"id": r.json()["initiative"]["id"]}).status_code == 200
+    h = client.get("/api/planning/plan/history", headers=VIEWER, params={"plan_id": plans["voice"], "type": "data"})
+    assert h.status_code == 200, h.text
+    seen = {e["summary"]: e["details"] for e in h.json()["entries"]}
+    for name in ("History bot", "What-if area bot, no what-if"):
+        assert seen[f"added deflection initiative '{name}'"] == seen[f"deleted deflection initiative '{name}'"] == ["Scope: DeflBA"]
+    assert not any("Loans bot" in s for s in seen)              # another sub business area: does not feed this plan

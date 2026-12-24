@@ -21,10 +21,11 @@ CT = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-type
       '</Types>')
 
 
-def _book(shared_xml: bytes, part: str = "xl/sharedStrings.xml", declare: bool = True) -> bytes:
+def _book(shared_xml: bytes, part: str = "xl/sharedStrings.xml") -> bytes:
+    """A stub workbook; part="" declares the usual shared-strings part but leaves it out."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("[Content_Types].xml", CT.format(ss="xl/s.dat" if not declare else part))
+        zf.writestr("[Content_Types].xml", CT.format(ss=part or "xl/sharedStrings.xml"))
         zf.writestr("xl/workbook.xml", "<workbook/>")
         zf.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
         if part:
@@ -81,7 +82,10 @@ def test_tags_that_only_look_like_si_are_not_counted(monkeypatch):
 
 
 def test_declared_shared_strings_part_missing_is_refused():
-    assert _code(_book(b"", part="", declare=True))[0] == 422
+    # The check itself: openpyxl also refuses this stub, with the same 422.
+    with pytest.raises(HTTPException) as e:
+        fileparse._check_xlsx_parts(zipfile.ZipFile(io.BytesIO(_book(b"", part=""))))
+    assert e.value.status_code == 422
 
 
 def test_large_undeclared_part_is_refused(monkeypatch):
@@ -143,3 +147,47 @@ def test_api_key_push_is_one_parse_at_a_time(env, monkeypatch):
     res = env.c.post(f"/api/feeds/push/fte_demand?format=csv&{q}", headers={"X-API-Key": secret, "Content-Type": "text/csv"},
                      content=b"week,productive_fte\n2030-01-07,5\n")
     assert res.status_code == 429, res.text
+
+
+# ------------------------------------------------------------------ files that cannot be read
+
+def test_corrupt_part_is_not_a_valid_workbook():
+    """A styles part with a corrupt deflate stream or an encrypted flag was a 500."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", CT.format(ss="xl/sharedStrings.xml"))
+        zf.writestr("xl/workbook.xml", "<workbook/>")
+        zf.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
+        zf.writestr("xl/sharedStrings.xml", "<sst/>")
+        zf.writestr("xl/styles.xml", "<styleSheet>" + "x" * 500 + "</styleSheet>")
+    data = buf.getvalue()
+    at = data.index(b"xl/styles.xml") + len(b"xl/styles.xml")
+    assert _code(data[:at] + b"\xff" * 8 + data[at + 8:]) == (422, "Not a valid .xlsx file")
+    entry = data.rindex(b"PK\x01\x02", 0, data.rindex(b"xl/styles.xml"))
+    encrypted = data[:entry + 8] + b"\x01" + data[entry + 9:]
+    assert _code(encrypted) == (422, "Not a valid .xlsx file")
+
+
+def _csv(data: bytes):
+    return fileparse.parse_table(data, "csv")
+
+
+def test_csv_line_ends():
+    want = [{"week": "2030-01-07", "fte": "5"}, {"week": "2030-01-14", "fte": "6"}]
+    for end in (b"\n", b"\r\n", b"\r"):
+        assert _csv(end.join([b"week,fte", b"2030-01-07,5", b"2030-01-14,6", b""])) == want
+    # A semicolon file with CR line ends: the delimiter comes from its header line only.
+    assert _csv(b"a;b\r1,2,3,4;5\r") == [{"a": "1,2,3,4", "b": "5"}]
+    assert _csv(b'name,ba\n"John\nSmith",Retail\n') == [{"name": "John\nSmith", "ba": "Retail"}]
+
+
+@pytest.mark.parametrize("data, says", [
+    # Never split into two rows: headcount has no other check that would notice.
+    (b"brid,name,ba\nB1,John\rSmith,Retail\n", "could not be read near line"),
+    (b"a,b\n1," + b"x" * 140_000 + b"\n", "could not be read near line"),
+    (b"date,volume\n2030-01-07,5,\n", "Line 2 has more cells than the header line."),
+])
+def test_unreadable_csv_is_a_clear_422(data, says):
+    with pytest.raises(HTTPException) as e:
+        _csv(data)
+    assert e.value.status_code == 422 and says in e.value.detail and "Smith" not in e.value.detail

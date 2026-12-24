@@ -1,11 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { localMondayIso as mondayIso } from "../../lib/dates";
 import { useMe } from "../../lib/me";
-import { fmtMoney } from "../../lib/money";
+import { costSummary, scopeCurrency, scopeMoney } from "../../lib/money";
 
 /**
  * Settings › Cost: what an FTE costs, so a plan can be shown in money.
@@ -20,7 +21,7 @@ import { fmtMoney } from "../../lib/money";
 
 type ScopeType = "global" | "site" | "ba" | "ba_site";
 type Version = { effective_date: string; settings: Record<string, any> };
-type ScopeRow = { scope_key: string; scope_type: ScopeType; ba: string; site: string; versions: number; latest: Version | null; can_edit: boolean };
+type ScopeRow = { scope_key: string; scope_type: ScopeType; ba: string; site: string; versions: number; latest: Version | null; can_edit: boolean; not_used?: boolean };
 
 const SCOPE_LABEL: Record<ScopeType, string> = {
   global: "Organisation-wide", site: "Site", ba: "Business area", ba_site: "Business area at a site"
@@ -50,12 +51,6 @@ const EMPTY: Form = {
 const NUM_KEYS = ["annual_cost_per_fte", "overtime_hourly_rate", "overtime_premium", "max_overtime_pct", "cost_per_hire",
   "agency_cost_per_hour", "agency_cost_per_week", "agency_lead_weeks"] as const;
 
-function mondayIso(d = new Date()) {
-  const x = new Date(d);
-  x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-  return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-}
-
 function toForm(s: Record<string, any> | undefined): Form {
   const f: Form = { ...EMPTY, fx: [] };
   if (!s) return f;
@@ -82,6 +77,8 @@ export default function CostSettings() {
   const [eff, setEff] = useState(mondayIso());
   const [form, setForm] = useState<Form>(EMPTY);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const scopeRun = useRef(0);           // moves on when the scope changes, also while saving
   // Removing a version asks first, opening on Cancel (RC11-9: it was one click).
   const [askRemove, setAskRemove] = useState<string | null>(null);
   const [askReplace, setAskReplace] = useState<string | null>(null);
@@ -107,11 +104,17 @@ export default function CostSettings() {
   const needsSite = scopeType === "site" || scopeType === "ba_site";
   const scopeReady = (!needsBa || ba.trim()) && (!needsSite || site.trim());
 
+  const payloadScope = useMemo(
+    () => ({ scope_type: scopeType, ba: needsBa ? ba.trim() : "", site: needsSite ? site.trim() : "" }),
+    [ba, needsBa, needsSite, scopeType, site]);
   useEffect(() => {
-    if (!canSeeAny || !scopeReady) { setVersions([]); setCanEdit(false); return; }
+    scopeRun.current += 1;
+    setVersions([]);
+    if (!canSeeAny || !scopeReady) { setCanEdit(false); setLoading(false); return; }
     let active = true;
-    const q = new URLSearchParams({ scope_type: scopeType, ba: needsBa ? ba.trim() : "", site: needsSite ? site.trim() : "" });
-    apiGet<{ versions: Version[]; can_edit: boolean }>(`/api/cost/settings?${q}`)
+    // The form still holds the scope just left: nothing is saved or removed until this one loads (B13-3).
+    setLoading(true);
+    apiGet<{ versions: Version[]; can_edit: boolean }>(`/api/cost/settings?${new URLSearchParams(payloadScope)}`)
       .then((r) => {
         if (!active) return;
         const vs = r.versions ?? [];
@@ -123,18 +126,19 @@ export default function CostSettings() {
         // version's date, so "change and Save" silently replaced that past version). Only the
         // Edit button on a row opens an old date.
         setEff(mondayIso());
+        setLoading(false);
       })
       .catch((e: any) => {
         if (!active) return;
         setVersions([]);
         setCanEdit(false);
         setForm(EMPTY);
+        setLoading(false);
         notify("error", e?.message || "Could not load cost settings.");
       });
     return () => { active = false; };
-  }, [ba, canSeeAny, needsBa, needsSite, notify, scopeReady, scopeType, site]);
+  }, [canSeeAny, notify, payloadScope, scopeReady]);
 
-  const payloadScope = { scope_type: scopeType, ba: needsBa ? ba.trim() : "", site: needsSite ? site.trim() : "" };
   const save = async (replace = false) => {
     if (!replace && versions.some((v) => v.effective_date === eff)) {
       setAskReplace(eff);
@@ -149,26 +153,28 @@ export default function CostSettings() {
       const fx = form.fx.filter((r) => r.code.trim() && r.rate.trim());
       if (fx.length) settings.fx_rates = Object.fromEntries(fx.map((r) => [r.code.trim().toUpperCase(), Number(r.rate)]));
     }
+    const run = scopeRun.current;
     setBusy(true);
     try {
       const r = await apiPost<{ versions: Version[] }>("/api/cost/settings", { scope: payloadScope, effective_date: eff, settings, replace });
-      setVersions(r.versions ?? []);
+      if (run === scopeRun.current) setVersions(r.versions ?? []);
       loadScopes();
       notify("success", `Cost settings saved (effective ${eff}).`);
     } catch (e: any) {
       // Someone saved a version on this date since the page loaded: ask, as for a known one
-      // (review on #141).
-      if (e?.status === 409 && !replace) { setAskReplace(eff); return; }
+      // (review on #141). Not once another scope is chosen: "Replace" would save to that one.
+      if (run === scopeRun.current && e?.status === 409 && !replace) { setAskReplace(eff); return; }
       notify("error", e?.message || "Could not save cost settings.");
     } finally {
       setBusy(false);
     }
   };
   const removeVersion = async (date: string) => {
+    const run = scopeRun.current;
     setBusy(true);
     try {
       const r = await apiPost<{ versions: Version[] }>("/api/cost/settings/delete", { scope: payloadScope, effective_date: date });
-      setVersions(r.versions ?? []);
+      if (run === scopeRun.current) setVersions(r.versions ?? []);
       loadScopes();
       notify("success", `Removed the version effective ${date}.`);
     } catch (e: any) {
@@ -187,7 +193,7 @@ export default function CostSettings() {
   if (me && !canSeeAny) {
     return <p className="forecast-muted settings-readonly-note" role="note">Costs are visible to planners and admins only.</p>;
   }
-  const cur = form.currency || form.reporting_currency || "GBP";
+  const cur = scopeCurrency(form, scopeType);
   const field = (key: (typeof NUM_KEYS)[number], label: string, hint: string, opts: { step?: number; min?: number; max?: number } = {}) => (
     <label key={key}>
       <span className="label">{label}<span className="forecast-muted"> · {hint}</span></span>
@@ -242,7 +248,7 @@ export default function CostSettings() {
           <input className="input" type="date" value={eff} onChange={(e) => setEff(e.target.value)} />
         </label>
       </div>
-      {scopeReady && !canEdit && me ? (
+      {scopeReady && !loading && !canEdit && me ? (
         <p className="forecast-muted settings-readonly-note" role="note">
           {scopeType === "global" || scopeType === "site"
             ? "Read only: organisation-wide and site costs, the reporting currency and conversion rates are set by a system administrator."
@@ -251,7 +257,7 @@ export default function CostSettings() {
       ) : null}
 
       {scopeReady ? (
-        <fieldset disabled={!canEdit || busy} style={{ border: 0, padding: 0, margin: "12px 0 0" }}>
+        <fieldset disabled={!canEdit || busy || loading} style={{ border: 0, padding: 0, margin: "12px 0 0" }}>
           <legend className="sr-only">Cost figures for {SCOPE_LABEL[scopeType]}</legend>
           <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
             <label>
@@ -281,7 +287,7 @@ export default function CostSettings() {
           </div>
           {preview ? (
             <p className="forecast-muted" style={{ margin: "8px 0 0" }}>
-              = {fmtMoney(preview.weekly, cur, 2)} a week, {fmtMoney(preview.daily, cur, 2)} a calendar day per FTE (annual ÷ 52, ÷ 364).
+              = {scopeMoney(preview.weekly, cur, 2)} a week, {scopeMoney(preview.daily, cur, 2)} a calendar day per FTE{cur ? "" : " in the inherited currency"} (annual ÷ 52, ÷ 364).
               Trainees and nesting agents are paid this rate too (Hiring cost).
             </p>
           ) : null}
@@ -340,7 +346,7 @@ export default function CostSettings() {
                 {[...versions].reverse().map((v) => (
                   <tr key={v.effective_date}>
                     <td>{v.effective_date}</td>
-                    <td className="forecast-muted">{summarise(v.settings)}</td>
+                    <td className="forecast-muted">{costSummary(v.settings, scopeType)}</td>
                     <td>
                       <button type="button" className="btn btn-light" onClick={() => { setEff(v.effective_date); setForm(toForm(v.settings)); }}>Edit</button>{" "}
                       {canEdit ? <button type="button" className="btn btn-light" disabled={busy} aria-label={`Remove version effective ${v.effective_date}`}
@@ -365,9 +371,10 @@ export default function CostSettings() {
                   <button type="button" className="link-button" onClick={() => { setScopeType(s.scope_type); setBa(s.ba); setSite(s.site); }}>
                     {SCOPE_LABEL[s.scope_type]}{s.ba ? ` · ${s.ba}` : ""}{s.site ? ` · ${s.site}` : ""}
                   </button>
+                  {s.not_used ? <div className="field-problem">Duplicate, not used: a newer row for this scope is saved as another spelling.</div> : null}
                 </td>
                 <td>{s.latest?.effective_date ?? "—"}</td>
-                <td className="forecast-muted">{s.latest ? summarise(s.latest.settings) : "—"}</td>
+                <td className="forecast-muted">{s.latest ? costSummary(s.latest.settings, s.scope_type) : "—"}</td>
                 <td>{s.can_edit ? "Yes" : "No"}</td>
               </tr>
             ))}
@@ -377,20 +384,4 @@ export default function CostSettings() {
       </div>
     </div>
   );
-}
-
-function summarise(s: Record<string, any>): string {
-  const cur = s.currency || s.reporting_currency || "";
-  const parts: string[] = [];
-  if (s.currency) parts.push(s.currency);
-  if (s.annual_cost_per_fte !== undefined) parts.push(`${fmtMoney(s.annual_cost_per_fte, cur || "GBP")}/FTE/yr`);
-  if (s.overtime_hourly_rate !== undefined) parts.push(`OT ${fmtMoney(s.overtime_hourly_rate, cur || "GBP", 2)}/h`);
-  if (s.overtime_premium !== undefined) parts.push(`OT ×${s.overtime_premium}`);
-  if (s.max_overtime_pct !== undefined) parts.push(`OT cap ${s.max_overtime_pct}%`);
-  if (s.cost_per_hire !== undefined) parts.push(`hire ${fmtMoney(s.cost_per_hire, cur || "GBP")}`);
-  if (s.agency_cost_per_hour !== undefined) parts.push(`agency ${fmtMoney(s.agency_cost_per_hour, cur || "GBP", 2)}/h`);
-  if (s.agency_cost_per_week !== undefined) parts.push(`agency ${fmtMoney(s.agency_cost_per_week, cur || "GBP")}/wk`);
-  if (s.reporting_currency) parts.push(`reporting ${s.reporting_currency}`);
-  if (s.fx_rates && Object.keys(s.fx_rates).length) parts.push(Object.entries(s.fx_rates).map(([c, r]) => `1 ${c} = ${r}`).join(", "));
-  return parts.join(" · ") || "(empty)";
 }

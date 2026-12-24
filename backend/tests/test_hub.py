@@ -6,10 +6,9 @@ import datetime as dt
 
 import pytest
 
-from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
-from tests.test_flows import WEEKS, W0, LAST_DAY, agents, demand, plan
+from tests.test_api_db import client  # noqa: F401  (module-scoped fixture)
+from tests.test_flows import BOSS, WEEKS, W0, LAST_DAY, agents, demand, plan
 
-BOSS = as_("flow-admin", ["capacity.admin"], tid="org-b")
 F = {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "HubBA", "grain": "W"}
 
 
@@ -122,10 +121,53 @@ def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # no
 
 def test_plan_type_choices_are_faceted(client, hub_plans):  # noqa: F811
     """RC10-5: Plan type offered every type, so one no matching plan had showed 0 FTE as data."""
-    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "HubBA"})
-    assert r.status_code == 200, r.text
-    types = r.json()["plan_types"]
-    assert types and set(types) <= {"Volume Based", "Billable Hours Based", "FTE Based", "FTE Based Billable Transaction",
-                                    "FTE Demand Based"}
-    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "No such area"})
-    assert r.json()["plan_types"] == []
+    def types(**q):
+        r = client.get("/api/forecast/ops/options", headers=BOSS, params=q)
+        assert r.status_code == 200, r.text
+        return r.json()["plan_types"]
+    assert types(ba="HubBA") == ["FTE Demand Based"] and types(ba="No such area") == []
+    plan(client, "TypesBA", "Cards", "Back Office", "Leeds")
+    plan(client, "TypesBA", "Loans", "Voice", "Glasgow", ptype="Volume Based")
+    assert types(ba="TypesBA") == types(ba="TypesBA", plan_type="Volume Based") == ["FTE Demand Based", "Volume Based"]
+    for q in ({"sba": "Loans"}, {"ch": "Voice"}, {"site": "Glasgow"}):
+        assert types(ba="TypesBA", **q) == ["Volume Based"], q
+
+
+def test_demand_runs_out_on_the_last_day_it_covers(client):  # noqa: F811
+    # The start of the last row is not the end of the demand: a month runs to its last day, a week to Sunday.
+    today = dt.date.today()
+    month = today.replace(day=1)
+    monday = today - dt.timedelta(days=today.weekday())
+    month_end = (month + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    # Two days: a file whose only date is a Monday is read as weekly.
+    days = [{"date": (today - dt.timedelta(days=i)).isoformat()} for i in (1, 0)]
+    for ba, rows, last in (("RunsOutM", [{"month": month.isoformat()}], month_end),
+                           ("RunsOutW", [{"week": monday.isoformat()}], monday + dt.timedelta(days=6)),
+                           ("RunsOutD", days, today)):
+        plan(client, ba, "Cards", "Back Office", "Leeds")
+        demand(client, ba, "Cards", "Back Office", "Leeds", [{**r, "total_fte": 5} for r in rows])
+        if last >= today + dt.timedelta(weeks=4):
+            continue                  # early in a month its last day is over 4 weeks away
+        d = hub(client, "freshness", ba=ba)
+        texts = [a["text"] for a in d["alerts"] if a["kind"] == "stale_demand"]
+        assert len(texts) == 1 and texts[0].endswith(f"runs out on {last.isoformat()}"), (ba, texts)
+        assert [p["status"] for p in d["plans"]] == ["stale"]
+
+
+def test_filters_take_names_with_commas(client):  # noqa: F811
+    """B15-V1: a name may contain a comma, so a filter string is one name; it was split, and
+    "Cards, UK" matched no plan while "Leeds, North" also matched "Leeds"."""
+    plan(client, "Comma, UK", "Loans, B", "Voice", "Leeds, North")
+    plan(client, "Comma, UK", "Cards", "Voice, Chat", "Leeds")
+
+    def sites(**q):
+        return sorted(p["site"] for p in hub(client, "capacity", **{"ba": "Comma, UK", **q})["plans"])
+    assert sites() == ["Leeds", "Leeds, North"]
+    assert sites(site="Leeds, North") == sites(sba="Loans, B") == ["Leeds, North"]
+    assert sites(site="Leeds") == ["Leeds"]
+    # Several names are sent as a list; LOBs, whose names have no commas, also as "Voice, Chat".
+    assert sites(site=["Leeds", "Leeds, North"]) == sites(ba=["Comma, UK"]) == ["Leeds", "Leeds, North"]
+    assert sites(ch="Voice, Email") == sites(ch=["Voice"]) == ["Leeds", "Leeds, North"]
+    assert sites(ch="Chat") == ["Leeds"]
+    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "Comma, UK"})
+    assert r.json()["sites"] == ["Leeds", "Leeds, North"] and r.json()["channels"] == ["Chat", "Voice"]

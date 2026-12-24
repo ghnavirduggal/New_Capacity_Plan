@@ -191,17 +191,16 @@ def test_large_interval_plan_is_fast():
     res = compute(PlanInputs(plan=plan(weeks=4), settings_for=lambda d: s, timeseries=ts,
                              roster=[{"brid": f"E{i}", "role": "Agent"} for i in range(4000)]), "week")
     assert time.perf_counter() - t < 20
-    assert all(v is None or 0 <= v <= 100 for k, v in row(res, AB_ROWS[0]).items() if k != "metric")
-    assert erlang_mod.MAX_AGENTS == 10_000
+    assert all(0 < v <= 100 for k, v in row(res, AB_ROWS[0]).items() if k != "metric")
+    assert erlang_mod.MAX_WALK == 10_000
 
 
-def test_erlang_a_costs_at_most_about_twice_erlang_c():
+def test_erlang_a_costs_at_most_four_times_erlang_c():
     # R4-7 perf budget: 26 weeks of 24 half-hours a day with no two intervals alike (cold
-    # caches). Erlang A used to take ~10x Erlang C (ASA integrals computed and thrown away);
-    # measured 2.2-2.4x after the fix (two queue evaluations per interval are the floor of an
-    # exact search). Erlang C itself then became faster (RA5-1: incremental Erlang B), which
-    # moved the same Erlang A time to 2.5-3.5x of it; Erlang A's own time did not change
-    # (~0.3 s here). The budget is 4x: it still catches a return to the old ~10x.
+    # caches). CPU time of this thread, best of 7 interleaved runs of each model: a busy
+    # machine moves a wall-clock ratio far more. Measured: 3.1-3.4x now; 4.4-4.8x without the
+    # memoised evaluations, 10-11x with the unused ASA integrals back, 15-16x with the
+    # search as it was before R4-7. Erlang C got faster since (RA5-1), hence not "about 2x".
     import time
 
     ts = {"voice_forecast": [{"date": iso(MON + dt.timedelta(days=k)), "interval": f"{8 + j // 2:02d}:{30 * (j % 2):02d}",
@@ -210,22 +209,19 @@ def test_erlang_a_costs_at_most_about_twice_erlang_c():
     c_set = {"shrinkage_pct": 0.3, "occupancy_cap_voice": 0.85, "interval_minutes": 30}
     a_set = {**c_set, "queue_model_voice": "erlang_a", "patience_sec_voice": 120, "max_abandon_rate_voice": 0.05}
 
-    def timed(s):
-        best = float("inf")
-        for _ in range(2):
-            cache.clear()
-            erlang_mod._erlang_a_cached.cache_clear()
-            erlang_mod._required_agents_a.cache_clear()
-            erlang_mod._B_LISTS.clear()
-            erlang_mod._LAST_ANSWER.clear()
-            t = time.perf_counter()
-            compute(PlanInputs(plan=plan(weeks=26), settings_for=lambda d: s, timeseries=ts), "week")
-            best = min(best, time.perf_counter() - t)
-        return best
+    def cpu(s):
+        cache.clear()
+        erlang_mod._erlang_a_cached.cache_clear()
+        erlang_mod._required_agents_a.cache_clear()
+        erlang_mod._B_LISTS.clear()
+        erlang_mod._LAST_ANSWER.clear()
+        t = time.thread_time()
+        compute(PlanInputs(plan=plan(weeks=26), settings_for=lambda d: s, timeseries=ts), "week")
+        return time.thread_time() - t
 
-    tc, ta = timed(c_set), timed(a_set)
+    pairs = [(cpu(c_set), cpu(a_set)) for _ in range(7)]
+    tc, ta = (min(x) for x in zip(*pairs))
     assert ta <= 4.0 * tc, (ta, tc)
-
 
 
 def test_multi_channel_interval_view_keeps_each_channels_queue():
@@ -279,3 +275,16 @@ def test_multi_channel_interval_view_keeps_each_channels_queue():
                 erlang_mod.service_level(int(c_n) + 1, c_traffic, 400, 20), c_n)
     assert s_up["Projected Service Level"] == pytest.approx((50 * v_sl + 20 * c_sl) / 70 * 100, abs=0.006)
     assert s_up["Projected Abandon % — Voice"] == pytest.approx(v_ab * 100, abs=0.006)
+
+
+def test_interval_view_of_daily_volume_uses_erlang_a():
+    """A day total laid over the open day used Erlang C and had no abandon rows; the same volume
+    uploaded by interval used Erlang A."""
+    s = {**BASE, **A_VOICE}
+    by_interval = {"voice_forecast": [{"date": iso(MON), "interval": f"{h:02d}:00", "volume": 48, "aht_sec": 300} for h in range(8, 16)]}
+    sched = [{"date": iso(MON), "entry": "08:00-16:00", "brid": f"E{i}"} for i in range(5)]
+    day, ivl = (compute(PlanInputs(plan=plan(), settings_for=lambda d: s, timeseries=ts, schedule=sched), "interval",
+                        interval_date=iso(MON)) for ts in (DAILY, by_interval))
+    assert names(day) == names(ivl)
+    for metric in (SL_ROWS[0], *AB_ROWS):
+        assert row(day, metric)["09:00"] == row(ivl, metric)["09:00"] > 0

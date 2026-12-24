@@ -11,7 +11,7 @@
 import { useMemo, useRef, useState } from "react";
 import Modal from "../_components/Modal";
 import { downloadCsv } from "../../lib/csv";
-import { applyCsv, decimalPointHint, applyValues, fillValues, inputsForCsv, periodsOf, type CellCheck, type FillRule, type Row } from "../../lib/bulk-edit";
+import { applyCsv, decimalPointHint, applyValues, fillValues, inputsForCsv, misplacedPercent, periodsOf, typedNumber, type CellCheck, type FillRule, type Row } from "../../lib/bulk-edit";
 
 type Props = {
   rows: Row[];
@@ -57,25 +57,27 @@ export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableL
     setOpen(true);
   };
 
-  const num = (s: string) => (s.trim() === "" ? NaN : Number(s));
   const rule = (): FillRule | string => {
     if (kind === "copy") {
-      const sc = num(scale);
+      const sc = typedNumber(scale);
       if (!source) return "Choose the row to copy from.";
       if (!Number.isFinite(sc)) return "Enter the % of the source to use (100 = the same values).";
       return { kind: "copy", source, shift: lastYear ? LAST_YEAR(grain) : 0, scale: sc / 100 };
     }
-    const v = num(value);
+    const percent = [value, kind === "step" ? then : ""].find((s) => misplacedPercent(metric, s));
+    if (percent) return `${metric} is not measured in percent: type "${percent.trim()}" without the %.`;
+    const v = typedNumber(value);
     if (!Number.isFinite(v)) return "Enter a value.";
     if (kind === "value") return { kind, value: v };
     if (kind === "step") {
-      const t = num(then);
+      const t = typedNumber(then);
       return Number.isFinite(t) ? { kind, value: v, from: stepFrom, then: t } : "Enter the value from the change date.";
     }
-    const g = num(pct);
+    const g = typedNumber(pct);
     return Number.isFinite(g) ? { kind, value: v, pct: g } : `Enter the % change per ${PER(grain)} (e.g. 2, or -1.5).`;
   };
-  const range = periods.filter((p) => p >= (from <= to ? from : to) && p <= (from <= to ? to : from));
+  const [lo, hi] = from <= to ? [from, to] : [to, from];
+  const range = periods.filter((p) => p >= lo && p <= hi);
   const r = rule();
   const preview = typeof r === "string" ? null : applyValues(rows, metric, fillValues(range, r, rows, periods), canEdit);
 

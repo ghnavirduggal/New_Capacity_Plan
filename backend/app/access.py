@@ -29,17 +29,21 @@ from typing import Any, Iterable
 from .security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, ROLE_VIEWER, Principal
 from .scope import ba_of, canonical_columns, header_key, name_key  # noqa: F401 (re-exported)
 
+
+def is_tenant_admin(db: Any) -> bool:
+    """Whether the signed-in user is a tenant administrator (the database's rule)."""
+    row = db.one("SELECT app.is_tenant_admin() AS ok")
+    return bool(row and row["ok"])
+
+
 # Normalised column names (lower case, letters and digits only) holding personal details.
 PII_EXACT = {
     "name", "fullname", "firstname", "lastname", "surname", "employeename", "agentname", "agent", "employee",
     "employeeid", "empid", "staffid", "agentid", "teammanager", "teamleader", "teamlead", "linemanager",
     "manager", "managername", "avp", "phone", "mobile",
 }
-PII_PARTS = ("brid", "email", "fullname", "managerbrid", "manager", "mgr", "supervisor", "lead", "reportsto", "tlname",
-             "phone", "mobile", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal", "emergency",
-             "contactno", "contactnumber", "nextofkin")
-# PII_PARTS longer than a word, refused wherever they appear (the short ones, "brid",
-# "manager", "mgr", "lead", are matched as whole words: review RA6-4).
+# Parts refused wherever they appear in a header (shorter ones, "brid", "manager", "mgr",
+# "lead", are matched as whole words: review RA6-4).
 PII_PARTS_LONG = ("email", "fullname", "managerbrid", "managername", "linemanager", "supervisor", "reportsto", "tlname",
                   "teamlead", "teamleader", "address", "postcode", "zipcode", "birth", "nationalinsurance", "personal",
                   "emergency", "contactno", "contactnumber", "nextofkin", "phoneno", "phonenumber", "mobileno")
@@ -59,7 +63,8 @@ ROSTER_SAFE_FIELDS = {
     "classreference", "emptype", "businessarea", "bizarea", "subbusinessarea", "subbizarea", "program", "journey",
     "level3", "lob", "channel", "site", "location", "hiredate", "dateofjoining", "doj", "joiningdate", "trainingstart",
     "trainingend", "nestingstart", "nestingend", "productionstart", "terminatedate", "terminationdate", "exitdate",
-    "loadate", "backfromloadate", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
+    "loadate", "backfromloadate", "transferdate", "transferreturndate", "promotiondate", "promotionstopdate",
+    "oldbizarea", "oldsubbizarea", "oldlob", "oldsite", "oldclassref", "oldtrainingstart", "oldrole", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
 }
 
 
@@ -67,7 +72,7 @@ ROSTER_SAFE_FIELDS = {
 BUILT_IN_VISIBLE = [
     "Role / position", "FT/PT status and hours", "Work status and current status", "Class reference",
     "Business area, sub business area, journey, LOB, channel, program", "Site, location, country",
-    "Hire, training, nesting, production, leave-of-absence and termination dates",
+    "Hire, training, nesting, production, leave-of-absence, transfer, promotion and termination dates",
     "Weekly / contracted hours and FTE", "Skills, language and shift", "Shift schedule dates and entries",
     "Organisation levels, position, organisation unit and cost centre",
 ]
@@ -90,10 +95,6 @@ def is_visible_column(key: Any, extra: frozenset[str] | set[str] = frozenset()) 
     # The roster's real header is judged (review RA7-1), by the same rule as at save time:
     # "Lin E M Gr" saved as an extra column must not show the roster's "Line Mgr".
     return bool(k) and (k in ROSTER_SAFE_FIELDS or (k in extra and admin_column_allowed(key)))
-
-
-def is_safe_roster_field(key: Any, extra: frozenset[str] | set[str] = frozenset()) -> bool:
-    return is_visible_column(key, extra)
 
 
 def clean_extra_columns(cols: Any) -> tuple[list[str], list[str]]:
@@ -188,7 +189,7 @@ def _words(key: Any) -> list[str]:
 # The same header squashed to letters and digits (review RA7-1): one-word HR-system
 # exports ("EMPLID", "PERNR", "BADGEID", "NINUMBER") and re-spaced headers ("Lin E M Gr",
 # "Bad Ge Id") are refused by the form the read path matches on, not only by their words.
-ID_TAILS = ("id", "no", "nr", "num", "number", "ref")          # not "code": "Shift Code"
+ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
 ID_HEADS = PERSON_WORDS | ACCOUNT_WORDS | {"e", "ee", "empl", "ni", "nat", "pers", "hris", "ps", "sap", "lan", "nt",
                                            "racf", "soe", "ww", "workday", "oracle", "kronos", "nice", "verint"}
 HR_SYSTEM_KEYS = {"pernr", "emplid", "eeid", "ninumber", "wwid", "soeid", "racfid", "lanid", "ntid", "ntlogin", "adid",
@@ -324,9 +325,8 @@ GUARDED_PREV_OK = {   # guarded word -> words allowed right BEFORE it
 GUARDED_WORDS = frozenset(GUARDED_NEXT_OK) | frozenset(GUARDED_PREV_OK)
 
 
-ID_TAILS = frozenset({"name", "id", "no", "nr", "num", "number", "ref", "code", "#"})
-HOME_PLACES = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town", "postcode"})
-HOME_PLACES_ANY = HOME_PLACES | {"building"}
+HOME_PLACES_ANY = frozenset({"location", "city", "state", "region", "country", "area", "zone", "address", "town",
+                             "postcode", "building"})
 # Never a word a PERSON can own (deliberately left out: "business", "contract" and "service",
 # RA10-1: "Business Number", "Contract Number"; "escalation" and "routing", RA11-3: "Escalation
 # Number" is a person's phone, "Routing Number" a bank account). tests/test_viewer_column_words.py
@@ -386,6 +386,17 @@ class Access:
 
 def _untagged(ba: Any) -> bool:
     return name_key(ba) in ("", "all", "*")
+
+
+def planner_areas(principal: Principal) -> list[str]:
+    """The business areas the caller's own roles let them plan in, by name (organisation-wide
+    roles name none). Offered even while an area has no plans or headcount yet."""
+    out = []
+    for r in principal.roles:
+        base, _, ba = r.partition("@")
+        if ba and ba != "*" and _ROLE_RANK.get(base, 0) >= _ROLE_RANK[ROLE_PLANNER]:
+            out.append(" ".join(ba.split()))
+    return sorted(out)
 
 
 def access(principal: Principal) -> Access:

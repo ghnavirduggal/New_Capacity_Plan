@@ -286,7 +286,7 @@ def test_concurrent_first_sign_in_creates_one_user(db):
     """A new user's first page load fires parallel requests; none may fail."""
     import threading
 
-    barrier = threading.Barrier(8)
+    barrier = threading.Barrier(8, timeout=30)      # a failed connection fails the test, it does not hang it
     errors: list[Exception] = []
     ids: set[str] = set()
 
@@ -331,8 +331,7 @@ def test_business_area_datasets_need_that_business_area(db):
 def test_registry_is_tenant_admin_only(db):
     """R-21: a business-area admin cannot write the tenant-wide dimension registry."""
     with Session(db, "dave") as s:
-        s.conn.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)",
-                       (ISS, "baadmin", "org-a", "Ba Admin", "baadmin@example.test", [f"{ADMIN}@Retail"]))
+        _as_other(s, "baadmin", [f"{ADMIN}@Retail"])
         with pytest.raises(errors.InsufficientPrivilege):
             s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
 
@@ -447,6 +446,69 @@ def test_personal_whatif_migration_keeps_existing_whatifs(admin_dsn):
         assert s.one("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.plan_tables'::regclass") is True
     with Session(dsns, "bob") as s:
         assert s.q("SELECT 1 FROM app.plan_whatif") == []
+
+
+def test_activity_backfill_scopes_lines_written_before_024(admin_dsn):
+    """B10-5: 024's two backfills ran under FORCE ROW LEVEL SECURITY with no request context and
+    changed nothing, so earlier upload and "deleted plan" lines vanished for everyone but the
+    admins. 026 repeats them, and leaves every other unscoped line to the admins."""
+    from tests.pg import MIGRATIONS
+
+    dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"}, before="024")
+    for subject in PEOPLE:
+        with Session(dsns, subject) as s:
+            s.conn.commit()
+
+    def visible(subject):
+        with Session(dsns, subject) as s:
+            return {r[0] for r in s.q("SELECT payload->>'m' FROM app.activity")}
+
+    with psycopg.connect(dsns["su"], autocommit=True) as c:
+        who = {k: (t, u) for k, t, u in c.execute("SELECT idp_subject, tenant_id, id FROM app.users").fetchall()}
+
+        def plan(subject, ba):
+            return c.execute("INSERT INTO app.plans (tenant_id, business_area, plan_name, plan_type, start_week, end_week,"
+                             " created_by, deleted_at) VALUES (%s, %s, 'p', 'FTE Demand Based', '2026-01-05', '2026-03-30', %s, now())"
+                             " RETURNING id", (who[subject][0], ba, who[subject][1])).fetchone()[0]
+
+        def line(subject, action, m, **payload):
+            c.execute("INSERT INTO app.activity (tenant_id, actor_id, action, payload) VALUES (%s, %s, %s, %s)",
+                      (*who[subject], action, json.dumps({"m": m, **payload})))
+
+        line("dave", "deleted plan", "retail", plan_id=plan("dave", "Retail"))
+        line("dave", "deleted plan", "area named Global", plan_id=plan("dave", "Global"))
+        line("dave", "deleted plan", "area named like a scope", plan_id=plan("dave", "Retail|X"))
+        line("dave", "deleted plan", "bad plan id", plan_id="x1")
+        line("dave", "deleted plan", "other tenant's plan", plan_id=plan("carol", "Retail"))
+        for action in ("uploaded headcount", "saved roster", "saved new hire classes", "uploaded shrinkage"):
+            line("dave", action, action)
+        line("dave", "revoked API key", "key")
+        line("dave", "saved roster", "already admin", scope="admin")
+        line("carol", "uploaded headcount", "org-b upload")
+
+        lines = "SELECT id, payload FROM app.activity ORDER BY id"
+        c.execute("SET ROLE capacity_owner")
+        for path in sorted(MIGRATIONS.glob("0[0-9][0-9]_*.sql")):
+            if path.name >= "024":
+                c.execute(path.read_text())
+        c.execute("RESET ROLE")
+        after = c.execute(lines).fetchall()
+        c.execute("SET ROLE capacity_owner")
+        c.execute((MIGRATIONS / "026_activity_backfill.sql").read_text())    # a second run changes nothing
+        c.execute("RESET ROLE")
+        assert c.execute(lines).fetchall() == after
+        assert c.execute("SELECT bool_and(relrowsecurity AND relforcerowsecurity) FROM pg_class"
+                         " WHERE oid IN ('app.activity'::regclass, 'app.plans'::regclass)").fetchone()[0] is True
+
+    uploads = {"uploaded headcount", "saved roster", "saved new hire classes", "uploaded shrinkage"}
+    assert {p["m"]: p["scope"] for _id, p in after if "scope" in p} == {
+        "retail": "Retail", "already admin": "admin", "org-b upload": "global", **dict.fromkeys(uploads, "global")}
+    assert visible("bob") == uploads | {"retail"}      # viewer of Retail
+    with Session(dsns, None) as s:                     # viewer of Cards only: no Retail line
+        s.q("SELECT * FROM app.begin_request(%s, 'cards-only', 'org-a', '', '', %s)", (ISS, [f"{VIEW}@Cards"]))
+        assert {r[0] for r in s.q("SELECT payload->>'m' FROM app.activity")} == uploads
+    assert visible("dave") == {p["m"] for _id, p in after} - {"org-b upload"}
+    assert visible("carol") == {"org-b upload"}
 
 
 def test_deflection_initiatives_follow_business_area_rules(db):

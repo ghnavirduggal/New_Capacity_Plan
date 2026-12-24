@@ -28,6 +28,17 @@ def test_names_are_single_line():
     assert name_text("Q1\rplan") == "Q1 plan"
 
 
+def test_half_a_character_is_dropped(env):
+    """A lone surrogate (JSON "\\ud800") cannot be stored: saving a plan named with one gave a 500."""
+    assert text("a\ud800b") == "a b" and line("a\udfffb") == "a b" and text("ok \U0001f600") == "ok \U0001f600"
+    body = ('{"business_area": "Retail", "sub_business_area": "Surr", "channels": ["Voice"], "plan_name": "s\\ud800x",'
+            ' "plan_type": "FTE Demand Based", "start_week": "2027-01-04", "end_week": "2027-02-01", "location": "UK",'
+            ' "site": "S", "is_current": false}')
+    r = env.c.post("/api/planning/plan", headers={**PLANNER, "Content-Type": "application/json"}, content=body)
+    assert r.status_code == 200, r.text
+    assert su(env, "SELECT plan_name FROM app.plans WHERE id = %s", (r.json()["id"],))[0]["plan_name"] == "s x"
+
+
 def test_plan_names_and_scope_are_stored_without_control_characters(env):
     body = {"business_area": "Retail", "sub_business_area": "Ctl\rSBA", "channels": ["Back\nOffice"],
             "plan_name": "Q1\rplan\x1b", "plan_type": "FTE Demand Based", "start_week": "2027-01-04",

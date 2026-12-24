@@ -15,7 +15,6 @@ Each step is its own transaction, so a failed load still leaves its run record.
 
 from __future__ import annotations
 
-import datetime as dt
 import http.client
 import ipaddress
 import json
@@ -284,7 +283,7 @@ def http_request(url: str, settings, *, method: str = "GET", headers: dict | Non
         raise FetchError(f"The server answered HTTP {exc.code}.") from None
     except FetchError:
         raise
-    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+    except (http.client.HTTPException, OSError) as exc:
         if time.monotonic() >= deadline:
             raise _too_slow(total) from None
         reason = getattr(exc, "reason", exc)
@@ -330,7 +329,7 @@ def _pinned(u: urllib.parse.SplitResult, ips: list[str], timeout: float, method:
             if resp.status >= 400:
                 raise FetchError(f"The server answered HTTP {resp.status}.")
             return resp.status, _read_all(resp, limit, deadline, total)
-        except (ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException, OSError) as exc:
+        except (http.client.HTTPException, OSError) as exc:
             if time.monotonic() >= deadline:
                 raise _too_slow(total) from None
             last = exc  # try the next validated address
@@ -394,13 +393,13 @@ def execute_load(pool, principal: Principal, source: str, kind: str, scope: dict
 
 
 def notify_feed_failure(db: Db, feed_name: str, status: str, message: str, run_id: int, base_url: str) -> None:
-    from .notify import enqueue
+    from .notify import safe_enqueue
 
     what = "was rejected by data-quality checks" if status == "blocked" else "failed"
-    enqueue(db, "feed_failure", "*", "capacity.admin", None, "",
-            f"Data feed '{feed_name}' {what}", f"The data feed '{feed_name}' {what}: {message[:500]}\n"
-            "Nothing from this run reached the plans. Open Settings > Feeds & notifications for the run history.",
-            f"{base_url}/settings#settings-feeds", f"feed-run:{run_id}")
+    safe_enqueue(db, "feed_failure", "*", "capacity.admin", None, "",
+                 f"Data feed '{feed_name}' {what}", f"The data feed '{feed_name}' {what}: {message[:500]}\n"
+                 "Nothing from this run reached the plans. Open Admin › Feeds & API keys for the run history.",
+                 f"{base_url}/admin#settings-feeds", f"feed-run:{run_id}")
 
 
 def feed_url(feed: dict, settings, tenant_id: str) -> str:
@@ -423,7 +422,6 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
         run_id = db.one("SELECT app.feed_run_begin(%s, NULL, %s, %s, %s) AS id",
                         (feed_id, trigger, feed["kind"], ingest.target_key(feed["kind"], _scope_of(feed))))["id"]
         tenant_id = db.tenant_id
-    rows: list[dict] = []
     status, summary, errs, warns = "failed", {"rows_in": 0, "rows_loaded": 0}, [], []
     try:
         creds: dict = {}
@@ -445,15 +443,11 @@ def run_feed(pool, settings, feed_id: int, tenant_key: str, name: str, kind: str
     nxt = cron.next_run(feed["schedule_cron"], feed["every_hours"]) if feed["enabled"] else None
     with session(pool, principal, "pull") as db:
         db.run("SELECT app.feed_run_end(%s, %s, %s, %s, %s, %s, %s)",
-               (run_id, status, summary.get("rows_in", len(rows)), summary.get("rows_loaded", 0), jsonb(errs), jsonb(warns), nxt))
+               (run_id, status, summary["rows_in"], summary["rows_loaded"], jsonb(errs), jsonb(warns), nxt))
         if status in ("failed", "blocked"):
-            try:
-                with db.conn.transaction():
-                    notify_feed_failure(db, feed["name"], status, (errs[0]["message"] if errs else status), run_id, settings.app_base_url)
-            except Exception as exc:  # noqa: BLE001 - notifications never break the run record
-                log.warning("feed failure notification not queued: %s", type(exc).__name__)
-    return {"feed_id": feed_id, "run_id": run_id, "status": status, "rows_in": summary.get("rows_in", len(rows)),
-            "rows_loaded": summary.get("rows_loaded", 0), "errors": errs, "warnings": warns}
+            notify_feed_failure(db, feed["name"], status, (errs[0]["message"] if errs else status), run_id, settings.app_base_url)
+    return {"feed_id": feed_id, "run_id": run_id, "status": status, "rows_in": summary["rows_in"],
+            "rows_loaded": summary["rows_loaded"], "errors": errs, "warnings": warns}
 
 
 # A claimed pull ends within FEEDS_TOTAL_SECONDS; the lease only matters if a worker dies
@@ -525,13 +519,22 @@ def push(pool, principal: Principal, key_id: str, kind: str, scope: dict, rows: 
     with session(pool, principal, "push") as db:
         run_id = db.one("SELECT app.feed_run_begin(NULL, %s, 'push', %s, %s) AS id",
                         (key_id, kind, ingest.target_key(kind, scope)))["id"]
-    status, summary, errs, warns = execute_load(pool, principal, "push", kind, scope, rows, options)
-    with session(pool, principal, "push") as db:
-        db.run("SELECT app.feed_run_end(%s, %s, %s, %s, %s, %s, NULL)",
-               (run_id, status, len(rows), summary.get("rows_loaded", 0), jsonb(errs), jsonb(warns)))
-    return {"run_id": run_id, "status": status, "rows_in": len(rows), "rows_loaded": summary.get("rows_loaded", 0),
+
+    def close(status: str, loaded: int, errs: list, warns: list) -> None:
+        with session(pool, principal, "push") as db:
+            db.run("SELECT app.feed_run_end(%s, %s, %s, %s, %s, %s, NULL)",
+                   (run_id, status, len(rows), loaded, jsonb(errs), jsonb(warns)))
+
+    try:
+        status, summary, errs, warns = execute_load(pool, principal, "push", kind, scope, rows, options)
+    except Exception:
+        # Busy pool, database error, ...: the client keeps its own answer (503, 409, ...), and the
+        # run is closed instead of showing "running" for ever.
+        try:
+            close("failed", 0, [{"check": "internal", "message": "Unexpected error while loading."}], [])
+        except Exception as exc:  # noqa: BLE001 - best effort; the load's own error is raised
+            log.warning("push run %s not closed: %s", run_id, type(exc).__name__)
+        raise
+    close(status, summary["rows_loaded"], errs, warns)
+    return {"run_id": run_id, "status": status, "rows_in": len(rows), "rows_loaded": summary["rows_loaded"],
             "errors": errs, "warnings": warns, "data_quality": summary.get("data_quality")}
-
-
-def utcnow() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)

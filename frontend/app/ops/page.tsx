@@ -8,6 +8,8 @@ import HubFilterBar, { type HubFilters } from "../_components/HubFilterBar";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiPost } from "../../lib/api";
+import { hubDefaultRange } from "../../lib/dates";
+import { isFilterValue } from "../../lib/hub-filters";
 import { BudgetTab, CapacityTab, CostTab, FreshnessTab, MixTab } from "./tabs";
 
 /**
@@ -25,15 +27,7 @@ const VIEWS_KEY = "cap.ops.views";
 type SavedView = { name: string; tab: string; filters: HubFilters; by?: string };
 
 function defaults(): HubFilters {
-  const t = new Date();
-  const mon = new Date(t);
-  mon.setDate(t.getDate() - ((t.getDay() + 6) % 7));
-  const end = new Date(mon);
-  end.setDate(end.getDate() + 7 * 12 - 1);
-  const start = new Date(mon);
-  start.setDate(start.getDate() - 7 * 4);
-  const iso = (d: Date) => d.toISOString().slice(0, 10);
-  return { start_date: iso(start), end_date: iso(end), grain: "W" };
+  return { ...hubDefaultRange(), grain: "W" };
 }
 
 function OpsHub() {
@@ -53,6 +47,8 @@ function OpsHub() {
   const [result, setResult] = useState<{ key: string; data: any } | null>(null);
   const reqKey = JSON.stringify([tab, filters, by]);
   const data = result?.key === reqKey ? result.data : null;
+  // The same tag for a failed request, so the panel says so instead of "Loading…" for ever.
+  const [failed, setFailed] = useState<{ key: string; text: string } | null>(null);
   const [views, setViews] = useState<SavedView[]>([]);
   const [viewName, setViewName] = useState("");
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -66,7 +62,9 @@ function OpsHub() {
     if (b !== "ba") q.set("by", b);
     router.push(`/ops?${q.toString()}`, { scroll: false });
   }, [by, filters, router, tab]);
-  const pick = (k: keyof HubFilters, v: string) => go({ filters: { ...filters, [k]: v || undefined } });
+  const pick = (k: keyof HubFilters, v: string) => {
+    if (isFilterValue(k, v)) go({ filters: { ...filters, [k]: v || undefined } });
+  };
 
   useEffect(() => {
     try { setViews(JSON.parse(localStorage.getItem(VIEWS_KEY) || "[]")); } catch { setViews([]); }
@@ -79,14 +77,20 @@ function OpsHub() {
   useEffect(() => {
     if (tab === "hiring") return;
     let active = true;
-    const key = JSON.stringify([tab, filters, by]);
+    setFailed(null);
     setLoading(true);
     apiPost<{ data: any }>("/api/ops/hub", { tab, filters: { ...filters, by } })
-      .then((r) => active && setResult({ key, data: r.data }))
-      .catch((e) => active && notify("error", e?.message || "Could not load the dashboard."))
+      .then((r) => active && setResult({ key: reqKey, data: r.data }))
+      .catch((e) => {
+        if (!active) return;
+        const text = e?.message || "Could not load the dashboard.";
+        setFailed({ key: reqKey, text });
+        notify("error", text);
+      })
       .finally(() => active && setLoading(false));
-    return () => { active = false; };
-  }, [tab, filters, by, notify, setLoading]);
+    // Leaving while it loads must clear the full-page loader too; a next request sets it again.
+    return () => { active = false; setLoading(false); };
+  }, [reqKey, tab, filters, by, notify, setLoading]);
 
   const onTabKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const i = TABS.findIndex(([k]) => k === tab);
@@ -151,7 +155,7 @@ function OpsHub() {
 
         <div id="hub-panel" role="tabpanel" aria-labelledby={`hub-tab-${tab}`}>
           {tab === "hiring" ? <HiringCadence filters={filters} onFilter={pick} /> : null}
-          {tab !== "hiring" && !data ? <div className="forecast-muted">Loading…</div> : null}
+          {tab !== "hiring" && !data ? <div className="forecast-muted">{failed?.key === reqKey ? failed.text : "Loading…"}</div> : null}
           {tab === "capacity" && data?.kpis ? <CapacityTab data={data} pick={pick} /> : null}
           {tab === "attrition_shrinkage" && data?.tables ? <MixTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}
           {tab === "budget" && data?.tables ? <BudgetTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}

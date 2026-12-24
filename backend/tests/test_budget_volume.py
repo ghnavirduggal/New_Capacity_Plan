@@ -165,12 +165,10 @@ def test_typed_tactical_equals_the_same_volume_uploaded_and_follows_the_volume_d
     fc = _daily("voice_forecast", 400)
     typed = _erl((), fc, overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}})
     uploaded = _erl((), {**fc, "voice_tactical": _daily("voice_tactical", 800)["voice_tactical"]})
-    req = lambda r: r["upper"]  # noqa: E731
-    row = lambda r, m: next(x for x in req(r) if x["metric"] == m)[iso(W[0])]  # noqa: E731
-    metric = "FTE Over/Under vs Tactical"
-    assert row(typed, metric) == pytest.approx(row(uploaded, metric), abs=0.01)
+    gap = lambda res: _upper(res, "FTE Over/Under vs Tactical")[iso(W[0])]  # noqa: E731
+    assert gap(typed) == pytest.approx(gap(uploaded), abs=0.01)
     dialled = _erl((), fc, overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}}, whatif={"vol_delta": 10})
-    assert row(dialled, metric) < row(typed, metric) - 0.5          # more volume, a bigger shortfall
+    assert gap(dialled) < gap(typed) - 0.5          # more volume, a bigger shortfall
 
 
 def test_budget_on_a_deflected_channel_is_not_deflected():
@@ -234,5 +232,5 @@ def test_typing_one_tactical_week_does_not_resize_an_uploaded_tactical_week():
     plain = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ST, timeseries=ts, roster=ROSTER))
     typed = compute(PlanInputs(plan=_plan(), settings_for=lambda d: ST, timeseries=ts, roster=ROSTER,
                                overrides={"fw": {"Tactical Forecast": {iso(W[0]): 4000}}}))
-    metric = next(m["metric"] for m in plain["upper"] if m["metric"].startswith("FTE Over/Under vs Tactical"))
+    metric = "FTE Over/Under vs Tactical"
     assert _upper(typed, metric)[iso(W[1])] == pytest.approx(_upper(plain, metric)[iso(W[1])])

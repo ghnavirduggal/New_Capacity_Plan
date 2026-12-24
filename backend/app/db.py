@@ -100,13 +100,7 @@ class Db:
 
     @classmethod
     def open(cls, pool: ConnectionPool, principal: Principal, source: str = "upload") -> Db:
-        cm = pool.connection()
-        conn = cm.__enter__()
-        try:
-            user_id, tenant_id = _begin_request(conn, principal)
-        except BaseException as exc:
-            cm.__exit__(type(exc), exc, exc.__traceback__)
-            raise
+        cm, conn, user_id, tenant_id = _checkout(pool, principal)
         return cls(conn, principal, user_id, tenant_id, source, pool=pool, cm=cm)
 
     @property
@@ -117,14 +111,7 @@ class Db:
 
     def _c(self) -> Connection:
         if self._conn is None:
-            cm = self._pool.connection()
-            conn = cm.__enter__()
-            try:
-                self.user_id, self.tenant_id = _begin_request(conn, self.principal)
-            except BaseException as exc:
-                cm.__exit__(type(exc), exc, exc.__traceback__)
-                raise
-            self._cm, self._conn = cm, conn
+            self._cm, self._conn, self.user_id, self.tenant_id = _checkout(self._pool, self.principal)
         return self._conn
 
     def _exec(self, sql: str, params: tuple | dict):
@@ -226,20 +213,9 @@ def get_db(
     pool: ConnectionPool | None = request.app.state.pool
     if pool is None:
         raise HTTPException(503, "Database is not configured")
-    db = Db.open(pool, principal)
-    db.settings = request.app.state.settings
-    _register(db)
-    try:
+    with session(pool, principal) as db:
+        db.settings = request.app.state.settings
         yield db
-    except BaseException as exc:
-        # A load rejected by data-quality checks: nothing was written except the
-        # dq_results row recording the rejection, which must survive.
-        db.close(exc, keep=_keeps_record(exc))
-        raise
-    else:
-        db.close()  # commits on success
-    finally:
-        _unregister(db)
 
 
 def active_viewer(
@@ -290,6 +266,18 @@ def _begin_request(conn: Connection, principal: Principal) -> tuple[str, str]:
     return row["user_id"], row["tenant_id"]
 
 
+def _checkout(pool: ConnectionPool, principal: Principal) -> tuple[Any, Connection, str, str]:
+    """Take a pooled connection and begin the request on it (given back if that fails):
+    (the pool's context manager, connection, user id, tenant id)."""
+    cm = pool.connection()
+    conn = cm.__enter__()
+    try:
+        return (cm, conn, *_begin_request(conn, principal))
+    except BaseException as exc:
+        cm.__exit__(type(exc), exc, exc.__traceback__)
+        raise
+
+
 def begin(conn: Connection, principal: Principal, source: str = "upload") -> Db:
     """Start the request context for ``principal`` on ``conn`` (first statement of a transaction).
     The caller owns the connection, so this Db never gives it back early."""
@@ -306,6 +294,8 @@ def session(pool: ConnectionPool, principal: Principal, source: str = "upload") 
     try:
         yield db
     except BaseException as exc:
+        # A load rejected by data-quality checks: nothing was written except the
+        # dq_results row recording the rejection, which must survive.
         db.close(exc, keep=_keeps_record(exc))
         raise
     else:

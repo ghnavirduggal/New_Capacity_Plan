@@ -9,7 +9,6 @@ import os
 import time
 from types import SimpleNamespace
 
-import jwt
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
@@ -19,18 +18,12 @@ from app.config import Settings
 from app.db import create_pool
 from app.main import create_app
 from tests.pg import create_database
-from tests.test_api_db import ISSUER, KEY
+from tests.test_api_db import ISSUER, KEY, as_
 
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
 
 
-def tok(sub, roles, tid="org-a"):
-    now = int(time.time())
-    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
-              "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}
-    return {"Authorization": f"Bearer {jwt.encode(claims, KEY, algorithm='RS256', headers={'kid': 'k'})}"}
-
-
+tok = as_       # the name test_pool_cache, test_plan_edits and test_stale_save import
 DAVE = tok("ux-dave", ["capacity.admin"])
 ALICE = tok("ux-alice", ["capacity.planner@Retail"])
 BOB = tok("ux-bob", ["capacity.viewer@Retail"])

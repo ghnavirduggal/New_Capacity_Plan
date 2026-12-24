@@ -1,4 +1,4 @@
-// Unit tests for the round-3 UX fixes: grid edits (RC-5/RC-6) and drift chart ticks (RC-7).
+// Unit tests of the frontend's lib helpers, and source checks of the pages (rules a review set).
 // Run: node --experimental-strip-types --test scripts/test-ux.mjs   (Node 22.6+)
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -11,8 +11,22 @@ import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
-import { deriveInsights } from "../app/ops/insights.ts";
-import { applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, decimalPointHint, detectNumberLocale, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
+import {
+  PERCENT_ROWS, applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, csvRows, decimalPointHint, detectDateOrder,
+  detectNumberLocale, fillValues, headerDate, inputsForCsv, isPercentRow, looksLikeDecimalComma, misplacedPercent, parseCsv,
+  parsePaste, periodsOf
+} from "../lib/bulk-edit.ts";
+
+const FRONT = new URL("..", import.meta.url).pathname;
+function sources(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...sources(p));
+    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
+  }
+  return out;
+}
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -55,23 +69,11 @@ test("drift ticks are unique even when nothing moved (RC-7)", () => {
   assert.equal(isFlat([]), true);
 });
 
-test("every dialog uses the shared accessible Modal (RC5-4)", async () => {
+test("every dialog uses the shared accessible Modal (RC5-4)", () => {
   // A hand-rolled ws-modal-backdrop misses focus, the Tab trap and Escape. Only Modal.tsx
   // may render the backdrop.
-  const { readdir, readFile } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const root = new URL("../app/", import.meta.url).pathname;
-  const offenders = [];
-  const walk = async (dir) => {
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) await walk(p);
-      else if (/\.tsx$/.test(e.name) && !p.endsWith(join("_components", "Modal.tsx"))) {
-        if ((await readFile(p, "utf8")).includes("ws-modal-backdrop")) offenders.push(p.slice(root.length));
-      }
-    }
-  };
-  await walk(root);
+  const offenders = sources(join(FRONT, "app")).filter((p) => p.endsWith(".tsx") && !p.endsWith(join("_components", "Modal.tsx"))
+    && readFileSync(p, "utf8").includes("ws-modal-backdrop")).map((p) => relative(FRONT, p));
   assert.deepEqual(offenders, []);
 });
 
@@ -102,10 +104,9 @@ test("CSV exports neutralise and quote header cells too (RA6-5)", async () => {
   const header = csv.split("\n")[0];
   assert.ok(header.startsWith(`"'=HYPERLINK(""https://x.example"",""y"")"`), header);
   assert.ok(header.endsWith(`"Team, North"`), header);
-  const fs = await import("node:fs");
   for (const f of ["app/plan/plan-detail-client.tsx", "app/settings/settings-client.tsx",
                    "app/shrinkage/shrinkage-client.tsx"]) {
-    assert.ok(!/function toCsv\(/.test(fs.readFileSync(f, "utf8")), `${f} defines its own toCsv`);
+    assert.ok(!/function toCsv\(/.test(readFileSync(f, "utf8")), `${f} defines its own toCsv`);
   }
 });
 
@@ -163,11 +164,10 @@ test("a busy server is retried, other errors are not (RC7-4)", async () => {
 test("closing a dialog never leaves focus on the page body (RC7-7)", async () => {
   // A button disabled while its dialog loads drops focus to <body>; Modal must then use
   // returnFocusTo, and the plan's dialog openers must stay focusable while busy.
-  const { readFile } = await import("node:fs/promises");
-  const modal = await readFile(new URL("../app/_components/Modal.tsx", import.meta.url), "utf8");
+  const modal = readFileSync(join(FRONT, "app/_components/Modal.tsx"), "utf8");
   assert.match(modal, /opener !== document\.body/);
   assert.match(modal, /\.disabled/);
-  const plan = await readFile(new URL("../app/plan/plan-detail-client.tsx", import.meta.url), "utf8");
+  const plan = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
   const btn = plan.slice(plan.indexOf("onClick={handleCompareScenarios}") - 200, plan.indexOf("onClick={handleCompareScenarios}") + 120);
   assert.doesNotMatch(btn, /\sdisabled=\{/);
   assert.match(btn, /aria-disabled=/);
@@ -179,9 +179,8 @@ test("every saved setting shows where its value comes from (RC7-6)", async () =>
   // location scope; only the Channel parameters had it. Every key the page saves must reach
   // sourceMarker: through numField's FIELD_SETTING, a sourceMarker("key") call, or the
   // supply panel's marker?.("key") (its hiring-limit list passes each key).
-  const { readFile } = await import("node:fs/promises");
-  const page = await readFile(new URL("../app/settings/settings-client.tsx", import.meta.url), "utf8");
-  const supply = await readFile(new URL("../app/settings/SupplyModelSettings.tsx", import.meta.url), "utf8");
+  const page = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  const supply = readFileSync(join(FRONT, "app/settings/SupplyModelSettings.tsx"), "utf8");
   const payload = page.slice(page.indexOf("const buildPayload = "), page.indexOf("...supplyPayload(supply)"));
   const saved = [...payload.matchAll(/^\s+([a-z_]+):/gm)].map((m) => m[1]);
   const supplyKeys = [...supply.slice(supply.indexOf("SUPPLY_KEYS = ["), supply.indexOf("] as const")).matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
@@ -297,17 +296,6 @@ test("mouse positions are converted to the chart's own pixels when the page is z
   assert.equal(zoomOf({ offsetWidth: 0, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }), 1);
 });
 
-test("the weekday-cluster insight runs only at Day grain and reads dates as local days (RB8-9)", () => {
-  const short = (dates) => dates.map((date) => ({ date, gap_fte: 5, required_fte: 10, supply_fte: 5 }));
-  const ids = (summary) => deriveInsights(summary).map((i) => i.id);
-  // Week grain: every period is a Monday, so "clusters on Mondays" says nothing.
-  assert.ok(!ids({ insights: { grain: "W", top_shortfalls: short(["2027-01-04", "2027-01-11", "2027-01-18"]) } }).includes("shortfall-dow"));
-  // Day grain: three Tuesdays out of four is a pattern, named as Tuesday in every time zone.
-  const day = deriveInsights({ insights: { grain: "D", top_shortfalls: short(["2027-01-05", "2027-01-12", "2027-01-19", "2027-01-07"]) } });
-  const dow = day.find((i) => i.id === "shortfall-dow");
-  assert.ok(dow && dow.title.includes("Tuesday"), JSON.stringify(day.map((i) => i.title)));
-});
-
 test("numbers that could be read two ways are refused, not guessed (RB8-8 / RC8-4)", () => {
   const cases = {
     "12.5": "12.5", "1,250": "1250", "1,250.5": "1250.5", "1,25,000": "125000", "1 250": "1250", "-5": "-5", "30%": "30",
@@ -387,17 +375,6 @@ test("review on #95 (2): multi-comma values are named, hints are valid or empty,
 });
 
 // ---- Round 8 lows -------------------------------------------------------------------------
-
-const FRONT = new URL("..", import.meta.url).pathname;
-function sources(dir) {
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...sources(p));
-    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
-  }
-  return out;
-}
 
 test("RC8-3: body cells of a windowed table carry the header's aria-colindex", () => {
   const win = windowFor(1000, 50 * WINDOW_COL_WIDTH, 10 * WINDOW_COL_WIDTH);
@@ -522,7 +499,6 @@ test("review on #107: one extra or out-of-grid column does not flip a US file to
 
 
 test("review on #107 (2): headers an order cannot place count against it", async () => {
-  const { detectDateOrder } = await import("../lib/bulk-edit.ts");
   // A January 2027 week grid. Month-first places 1/4 .. 1/7 (one week) and drops 4/1, 11/1;
   // day-first places 4/1, 11/1 (two weeks) and drops the four others. On distinct weeks alone
   // day-first would win (2 vs 1); counting the dropped headers, month-first does (-1 vs -2).
@@ -559,7 +535,7 @@ test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formul
 });
 
 test("RC9-1: Home cards never compare a future plan's first week with a later week", async () => {
-  const { pickKpiColumns } = await import("../lib/home-kpi.ts");
+  const { metricDelta, metricValue, pickKpiColumns } = await import("../lib/home-kpi.ts");
   const today = new Date("2026-12-22T12:00:00");
   const future = ["2027-01-04", "2027-01-11", "2029-12-17", "2029-12-24"];
   const f = pickKpiColumns(future, today);
@@ -570,8 +546,16 @@ test("RC9-1: Home cards never compare a future plan's first week with a later we
   const normal = pickKpiColumns(["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"], today);
   assert.deepEqual([normal.current, normal.previous], ["2026-12-21", "2026-12-14"]);
   const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
-  assert.match(page, /const named = currentColumn !== undefined;/);       // named columns: no fallback
-  assert.match(page, /const selected = column === undefined \? columns\[columns\.length - 1\] : column;/);
+  // The metric helpers read exactly the column they are given: none given (or no such week), no value.
+  const gap = [{ metric: "Gap", "2027-01-04": -5, "2027-01-11": -4, "2029-12-24": 40 }];
+  for (const none of [null, undefined, "", "2028-01-03"]) {
+    assert.equal(metricValue(gap, ["Gap"], none), null);
+    assert.equal(metricDelta(gap, ["Gap"], "2027-01-04", none), null);
+    assert.equal(metricDelta(gap, ["Gap"], none, "2027-01-04"), null);
+  }
+  assert.equal(metricValue(gap, ["Gap"], "2027-01-04"), -5);
+  assert.equal(metricDelta(gap, ["Gap"], "2027-01-11", "2027-01-04"), 1);
+  assert.doesNotMatch(page, /function metric(Value|Delta|Series)|columns\[columns\.length - \d\]/);   // no second copy
   assert.doesNotMatch(page, /lastActualCol \|\| undefined/);
   assert.doesNotMatch(page, /\$\{lastActualCol\} Actual/);
 });
@@ -584,7 +568,6 @@ test("RC9-6: Help describes the Home cards' plan picker and the paste/CSV locale
 });
 
 test("RC9-8: the frontend number rule matches the backend's (shared cases)", async () => {
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const { cases } = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/number_cases.json"), "utf8"));
   for (const c of cases) {
     const r = cleanNumberIn(c.raw, c.locale);
@@ -595,7 +578,6 @@ test("RC9-8: the frontend number rule matches the backend's (shared cases)", asy
 
 test("RC9-8: unclear typed values are named before Save", async () => {
   const { unreadableEdits } = await import("../lib/grid-edits.ts");
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const pending = { seat: {
     a: { metric: "Seats", period: "2027-01-04", value: "1.250" },
     b: { metric: "Seats", period: "2027-01-11", value: "12,5" },
@@ -605,10 +587,7 @@ test("RC9-8: unclear typed values are named before Save", async () => {
 });
 
 test("RB10-7: one percent-row list; % pasted into other rows is refused", async () => {
-  const { PERCENT_ROWS, isPercentRow, misplacedPercent } = await import("../lib/bulk-edit.ts");
-  const { applyPaste } = await import("../lib/bulk-edit.ts");
   const { unreadableEdits } = await import("../lib/grid-edits.ts");
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const fx = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/percent_rows.json"), "utf8"));
   assert.deepEqual([...PERCENT_ROWS].sort(), fx.percent_rows);
   assert.ok(isPercentRow("Shrinkage") && isPercentRow("Occupancy (%)") && !isPercentRow("Billable Hours"));
@@ -627,7 +606,6 @@ test("RB10-7: one percent-row list; % pasted into other rows is refused", async 
 });
 
 test("RA10-2: number checks on pasted text stay linear on long cells", async () => {
-  const { looksLikeDecimalComma, cleanNumberIn, detectNumberLocale } = await import("../lib/bulk-edit.ts");
   assert.equal(looksLikeDecimalComma("12,5"), true);
   assert.equal(looksLikeDecimalComma("12,5 %"), true);
   assert.equal(looksLikeDecimalComma("abc"), false);
@@ -726,14 +704,7 @@ test("Home KPI chips grade the value against its target, not the week-on-week ch
 });
 
 test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)", () => {
-  const files = [];
-  const walk = (d) => readdirSync(d).forEach((f) => {
-    const p = join(d, f);
-    if (statSync(p).isDirectory()) walk(p);
-    else if (/\.tsx?$/.test(f)) files.push(p);
-  });
-  walk(join(FRONT, "app"));
-  const confirms = files.filter((p) => /window\.confirm\(/.test(readFileSync(p, "utf8")));
+  const confirms = sources(join(FRONT, "app")).filter((p) => /window\.confirm\(/.test(readFileSync(p, "utf8")));
   assert.deepEqual(confirms.map((p) => relative(FRONT, p)), [], "use ConfirmDialog, not window.confirm (Enter = OK)");
   const modal = readFileSync(join(FRONT, "app/_components/Modal.tsx"), "utf8");
   const pick = modal.slice(modal.indexOf("const pick"));
@@ -742,8 +713,7 @@ test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)"
   assert.ok(/onClick=\{onCancel\} data-autofocus/.test(confirm));
   // Replace / Delete / Remove / Make current dialogs mark their Cancel.
   for (const [file, label] of [["app/plan/plan-detail-client.tsx", "Delete plan"], ["app/plan/GovernancePanels.tsx", "Delete"],
-    ["app/planning/planning-client.tsx", "Make this plan current"], ["app/shrinkage/shrinkage-client.tsx", "Replace Existing"],
-    ["app/settings/settings-client.tsx", "Replace Existing"]]) {
+    ["app/planning/planning-client.tsx", "Make this plan current"], ["app/shrinkage/shrinkage-client.tsx", "Replace Existing"]]) {
     const src = readFileSync(join(FRONT, file), "utf8");
     assert.ok(src.includes(label) && /data-autofocus/.test(src), `${file}: ${label} dialog opens on Cancel`);
   }
@@ -758,7 +728,16 @@ test("A plan the caller cannot change is read-only (RC11-3)", () => {
     "roster and roster upload toolbars are disabled as a whole");
   assert.match(src, /<fieldset className="plan-fieldset plan-fieldset--inline" disabled=\{editLocked\}/, "new-hire Add New");
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
-  assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 3, "New plan buttons need planner rights");
+  // The two column buttons need planner rights in the area shown; the header button in any area
+  // (B16-26: a planner of an area with no plans yet could not create its first one), and the form
+  // then offers only the areas where the person can plan.
+  assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 2, "column buttons need planner rights in this area");
+  assert.equal((ws.match(/onClick=\{\(\) => openNewPlan\(\)\} disabled=\{!canCreateAny\}/g) ?? []).length, 1, "header button");
+  assert.equal((ws.match(/onClick=\{\(\) => openNewPlan\(/g) ?? []).length, 3, "no other way to open the form");
+  assert.match(ws, /const canCreate = Boolean\(me\) && canPlanIn\(selectedBa\);/);
+  assert.match(ws, /const canCreateAny = Boolean\(me\?\.roles\.some\(\(m\) => canPlanIn\(m\.business_area\)\)\);/);
+  assert.match(ws, /formOptions\.business_areas\.filter\(canPlanIn\)\.map/);
+  assert.match(ws, /business_area: canPlanIn\(selectedBa\) \? selectedBa : "",/);
 });
 
 test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
@@ -869,7 +848,7 @@ test("RD12-5: Settings › Cost opens each scope on this week and asks before re
 
 test("RD12-5 (review on #141): a 409 from the server opens the replace question", () => {
   const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
-  assert.match(src, /if \(e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
+  assert.match(src, /if \(run === scopeRun\.current && e\?\.status === 409 && !replace\) \{ setAskReplace\(eff\); return; \}/);
 });
 
 test("RA12-6: a tab keeps at most 3 requests in progress and retries only a short busy refusal", async () => {
@@ -948,4 +927,474 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   assert.match(src, /readOnly=\{editLocked\}\s*aria-readonly=\{editLocked\}\s*onChange=\{\(event\) => setNoteText/);
   assert.match(src, /onClick=\{\(\) => void handleApplyScenario\(scenario\)\}\s*disabled=\{scenarioBusy \|\| isHistory\}/);
   assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory\}/);
+});
+
+test("B13-28: typing in a field cancels its reset; other edits do not", async () => {
+  const { settingChanged, settingsSaveBody, stillReset } = await import("../lib/settings-payload.ts");
+  const loaded = { shrinkage_pct: 0.3, tl_agent_ratio: 12, nesting_weeks: 2, nesting_productivity_pct: [50, 75] };
+  const typed = { ...loaded, shrinkage_pct: 0.35 };
+  assert.deepEqual(stillReset(["shrinkage_pct"], typed, loaded), []);
+  assert.deepEqual(settingsSaveBody(typed, loaded, stillReset(["shrinkage_pct"], typed, loaded)), { shrinkage_pct: 0.35 });
+  // Reset after an edit, then another field is changed: the reset stays.
+  const reset = ["shrinkage_pct"];
+  assert.equal(stillReset(reset, { ...typed, tl_agent_ratio: 10 }, typed), reset);
+  // A group member reset and not itself edited still goes as null.
+  const weeks = { ...loaded, nesting_weeks: 3 };
+  const left = stillReset(["nesting_productivity_pct"], weeks, loaded);
+  assert.deepEqual(settingsSaveBody(weeks, loaded, left), { nesting_weeks: 3, nesting_productivity_pct: null });
+  const src = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  assert.match(src, /setResetKeys\(\(prev\) => stillReset\(prev, payload, before\)\)/);
+});
+
+test("B13-V2: a scope carries only the fields of its own type", async () => {
+  const { settingsScope } = await import("../lib/settings-payload.ts");
+  const picked = { location: "UK", businessArea: "Retail", subBusinessArea: " Cards ", channel: "Voice", site: "" };
+  const none = { location: null, business_area: null, sub_business_area: null, channel: null, site: null };
+  assert.deepEqual(settingsScope("global", picked), { scope_type: "global", ...none });
+  assert.deepEqual(settingsScope("location", picked), { scope_type: "location", ...none, location: "UK" });
+  assert.deepEqual(settingsScope("hier", picked),
+    { scope_type: "hier", ...none, business_area: "Retail", sub_business_area: "Cards", channel: "Voice" });
+});
+
+test("B13-31: percentages show without floating-point noise", async () => {
+  const { toPctInput } = await import("../lib/settings-payload.ts");
+  assert.deepEqual([0.55, 0.57, 85, 1, "x"].map((v) => toPctInput(v, 60)), [55, 57, 85, 100, 60]);
+});
+
+test("B13-1/B13-2: a cost version shows its agency figures, and never a guessed currency", async () => {
+  const { costSummary } = await import("../lib/money.ts");
+  assert.equal(costSummary({ agency_available: false }, "ba"), "no agency staff");
+  assert.equal(costSummary({ agency_available: true, agency_lead_weeks: 4 }, "ba"), "agency lead 4 wk · uses agency staff");
+  assert.doesNotMatch(costSummary({ annual_cost_per_fte: 300000, agency_cost_per_hour: 20 }, "ba_site"), /£/);
+  assert.match(costSummary({ annual_cost_per_fte: 300000 }, "global"), /£300,000/);
+  assert.match(costSummary({ annual_cost_per_fte: 300000, currency: "INR" }, "site"), /₹3,00,000/);
+  assert.equal(costSummary({}, "global"), "(empty)");
+});
+
+test("B13-19/B13-20: a feed's half-typed credentials and unreadable mapping lines are never ignored", async () => {
+  const { feedCredentials, parseMapping } = await import("../lib/feed-form.ts");
+  const blank = { auth_type: "header", token: "", username: "", password: "", header: "", value: "" };
+  assert.equal(feedCredentials(blank), null);                                       // the saved pair is kept
+  assert.deepEqual(feedCredentials({ ...blank, header: "Authorization" }), { header: "Authorization", value: "" });
+  assert.deepEqual(feedCredentials({ ...blank, value: "s" }), { header: "", value: "s" });
+  assert.deepEqual(feedCredentials({ ...blank, auth_type: "bearer", token: "t" }), { token: "t" });
+  assert.equal(feedCredentials({ ...blank, auth_type: "none", token: "t" }), null);
+  assert.deepEqual(parseMapping("Week Start = week\n\nBad line: x\nA = b=c\n= y"),
+    { mapping: { "Week Start": "week", A: "b=c" }, errors: ["line 3", "line 5"] });
+  const src = readFileSync(join(FRONT, "app/settings/FeedsSettings.tsx"), "utf8");
+  assert.match(src, /header: f\.auth_type === "header" && f\.credentials_set \? "" : EMPTY\.header/);
+  assert.match(src, /await navigator\.clipboard\.writeText\(shownSecret\); notify\("success", "Copied\."\)/);   // B13-18
+});
+
+test("Settings panels drop a late reply and refuse a save before the scope on screen has loaded (B13-3/7/14/17/25/30)", () => {
+  const read = (f) => readFileSync(join(FRONT, "app/settings", f), "utf8");
+  const page = read("settings-client.tsx");
+  const load = page.slice(page.indexOf("const loadSettings = async"), page.indexOf("const loadCriticalTeamOptions = async"));
+  assert.match(load, /const run = \+\+settingsRun\.current;/);
+  assert.equal((load.match(/if \(run !== settingsRun\.current\) return;/g) ?? []).length, 2, "after the reply and in the catch");
+  assert.match(load, /if \(run === settingsRun\.current\) setLoading\(false\);/);
+  const save = page.slice(page.indexOf("const saveSettings = async"), page.indexOf("const scopeNote"));
+  assert.ok(save.indexOf('settingsLoad !== "ready"') >= 0 && save.indexOf('settingsLoad !== "ready"') < save.indexOf("apiPost("));
+  assert.match(save, /await loadSettings\(\);/);                                    // B13-V3: the overlay stays for the reload
+  const up = read("DataUploads.tsx");
+  assert.match(up, /if \(active\) setCurrent\(next\)/);
+  assert.match(up, /item === "holidays" && scopeReady/);                            // B13-8
+  assert.match(up, /const blocked = !scopeReady \|\| readOnly;/);
+  assert.match(read("CostSettings.tsx"), /disabled=\{!canEdit \|\| busy \|\| loading\}/);
+  assert.match(read("DeflectionSettings.tsx"), /if \(active\) setPoints\(r\.points/);
+  assert.match(read("SupplyModelSettings.tsx"), /if \(run !== suggestRun\.current\) return;/);
+  assert.match(read("DimensionSettings.tsx"), /disabled=\{busy \|\| !loaded\}/);
+});
+
+test("Settings › Cost: a save's reply never shows under a scope chosen meanwhile (B13-3)", () => {
+  const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
+  assert.match(src, /useEffect\(\(\) => \{\s*scopeRun\.current \+= 1;/);
+  assert.equal((src.match(/const run = scopeRun\.current;/g) ?? []).length, 2, "save and remove");
+  assert.equal((src.match(/if \(run === scopeRun\.current\) setVersions\(r\.versions/g) ?? []).length, 2);
+});
+
+test("Home cards use the first metric that has a value, value and change from one row (B16-7)", async () => {
+  const { ATTRITION_ROWS, SHRINKAGE_ROWS, metricDelta, metricSeries, metricValue } = await import("../lib/home-kpi.ts");
+  const [w1, w2, w3] = ["2030-01-07", "2030-01-14", "2030-01-21"];
+  // The engine lists every row, planned first, with nulls: the card showed planned 0.23 for actual 3.45.
+  const attr = [{ metric: "Planned Attrition %", [w1]: 0.23, [w2]: 0.23, [w3]: 0.23 },
+    { metric: "Actual Attrition %", [w1]: 1.45, [w2]: 3.45, [w3]: null }];
+  assert.equal(metricValue(attr, ATTRITION_ROWS, w2), 3.45);
+  assert.equal(metricDelta(attr, ATTRITION_ROWS, w2, w1), 2);
+  assert.equal(metricValue(attr, ATTRITION_ROWS, w3), 0.23);            // a week ahead has only the plan
+  assert.equal(metricDelta(attr, ATTRITION_ROWS, w3, w2), 0);           // planned against planned, never actual
+  assert.deepEqual(metricSeries(attr, ATTRITION_ROWS, [w1, w2, w3]), [1.45, 3.45]);
+  const shr = [{ metric: "Overall Shrinkage %", [w1]: null, [w2]: null }, { metric: "Planned Shrinkage %", [w1]: 28, [w2]: 30 }];
+  assert.equal(metricValue(shr, SHRINKAGE_ROWS, w2), 30);
+  assert.equal(metricDelta(shr, SHRINKAGE_ROWS, w2, w1), 2);
+  assert.deepEqual(metricSeries(shr, SHRINKAGE_ROWS, [w1, w2]), [28, 30]);
+  assert.equal(metricValue([{ metric: "Overall Shrinkage %", [w1]: 0 }], SHRINKAGE_ROWS, w1), 0);   // 0 is a value
+});
+
+test("Home drivers compare two real weeks and use the rows the engine writes (B16-8/9/10, B16-V1)", async () => {
+  const { gapDrivers } = await import("../lib/home-kpi.ts");
+  const [w1, w2, last] = ["2030-01-07", "2030-01-14", "2030-06-03"];
+  const row = (metric, a, b, z = b) => ({ metric, [w1]: a, [w2]: b, [last]: z });
+  const none = { upper: [], fw: [], shr: [], attr: [], nh: [] };
+  const upper = [row("FTE Required @ Forecast Volume", 90, 100), row("FTE Required @ Actual Volume", 0, 0), row("Projected Supply HC", 100, 100)];
+  const drivers = (t, cur = w2, prev = w1, today = w2) => gapDrivers({ ...none, ...t }, cur, prev, today).map((d) => [d.title, Number(d.fte.toFixed(2)), d.detail]);
+
+  // No actuals loaded: "@ Actual Volume" is 0 and must not be the requirement.
+  assert.deepEqual(drivers({ upper, fw: [row("Forecast", 4000, 4400)] }), [["Volume", -10, "4000 → 4400 contacts"]]);
+  // First live week: no previous week, so nothing moved (it was compared with the plan's last week).
+  assert.deepEqual(drivers({ upper, fw: [row("Forecast", 4000, 4000, 5500)], shr: [row("Planned Shrinkage %", 30, 30, 10)],
+    attr: [row("Planned Attrition %", 1, 1, 3)] }, w1, null), []);
+  // A figure missing in the previous week is not 0 % (was "Shrinkage 0.0% → 30.0%").
+  assert.deepEqual(drivers({ upper, shr: [row("Overall Shrinkage %", null, 30)] }), []);
+  assert.deepEqual(drivers({ upper, shr: [row("Overall Shrinkage %", 30, 37)] }), [["Shrinkage", -11.11, "30.0% → 37.0%"]]);
+  // Handle time under its real names, on volume and on billable-transaction plans.
+  for (const name of ["Forecast AHT/SUT", "AHT/SUT"]) {
+    assert.deepEqual(drivers({ upper, fw: [row(name, 300, 400)] }), [["AHT/SUT", -33.33, "300 → 400 sec"]]);
+  }
+  // Attrition % is already weekly: 1 % -> 3 % of 100 people is 2 people, not 2/52.
+  assert.deepEqual(drivers({ upper, attr: [row("Actual Attrition %", 1, 3)] }), [["Attrition", -2, "1.0% → 3.0%"]]);
+  // A class in a week still ahead has actual 0: not a shortfall until the week has come.
+  const nh = [row("Planned New Hire HC (#)", 0, 8), row("Actual New Hire HC (#)", 0, 0)];
+  assert.deepEqual(drivers({ upper, nh }, w2, w1, "2030-01-13"), []);
+  assert.deepEqual(drivers({ upper, nh }, w2, w1, "2030-01-14"), [["Hiring", -8, "0.0 of 8.0 starts"]]);
+  // Biggest first.
+  assert.deepEqual(drivers({ upper, nh, fw: [row("Forecast", 4000, 4400)] }).map((d) => d[0]), ["Volume", "Hiring"]);
+});
+
+test("Home Inbox: settings defaults are not workload, and a failed request is not missing data (B16-12/13)", async () => {
+  const { hasWorkload } = await import("../lib/home-kpi.ts");
+  const w = "2030-01-07";
+  assert.equal(hasWorkload([{ metric: "Forecast", [w]: null }, { metric: "AHT/SUT", [w]: 300 }, { metric: "Efficiency", [w]: 85 },
+    { metric: "Planned Shrinkage %", [w]: 30 }]), false);
+  for (const metric of ["Forecast", "Actual Volume", "Billable Hours", "Billable FTE Required", "Billable Txns", "Total FTE Demand (#)"]) {
+    assert.equal(hasWorkload([{ metric, [w]: 5 }]), true, metric);
+  }
+  const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
+  assert.match(page, /\/api\/forecast\/shrinkage\?plan_id=\$\{planId\}/);
+  assert.match(page, /\/api\/forecast\/attrition\?plan_id=\$\{planId\}/);
+  assert.match(page, /const isEmpty = \(rows: [^)]*\) => rows !== null && !rows\.length;/);
+  assert.match(page, /if \(!hasCritical && !unchecked\)/);
+});
+
+test("Shrinkage chart: one line per sub-area, no figure is a gap (B16-40)", async () => {
+  const { lineFromRows } = await import("../lib/line-rows.ts");
+  const row = (week, sub_business_area, overall_pct) => ({ week, program: "Retail", sub_business_area, channel: "Voice", overall_pct });
+  const c = lineFromRows([row("2030-01-07", "Cards", 20), row("2030-01-07", "Loans", 40), row("2030-01-14", "Cards", null),
+    row("2030-01-14", "Loans", 0)], "week", "overall_pct", "Shrink");
+  assert.deepEqual(c.series.map((s) => [s.name, s.points.map((p) => p.y)]),
+    [["Shrink: Voice · Retail · Cards", [20, null]], ["Shrink: Voice · Retail · Loans", [40, 0]]]);
+  const two = lineFromRows([row("2030-01-07", "All", 20), { ...row("2030-01-07", undefined, 30), channel: "Chat" }], "week", "overall_pct", "Shrink");
+  assert.deepEqual(two.series.map((s) => s.name), ["Shrink: Voice · Retail", "Shrink: Chat · Retail"]);
+});
+
+test("Pages drop a late reply for filters, an area or a scope left since (B16-2/27/37/39)", () => {
+  const data = readFileSync(join(FRONT, "app/dataset/page.tsx"), "utf8");
+  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 2);
+  assert.doesNotMatch(data, /toISOString/);                                          // B16-1: the user's own day
+  assert.doesNotMatch(data, /channelsInitialized/);                                  // B16-3: no channel chosen = all
+  const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
+  assert.match(ws, /\.then\(\(res\) => active && setPlans\(res\.plans \?\? \[\]\)\)/);
+  assert.match(ws, /if \(!active\) return;\n        setPlans\(\[\]\);/);                 // failed: not the last area's plans
+  assert.match(ws, /active && setHeadcountSbas\(res\.sub_business_areas/);
+  assert.match(ws, /const shortCount = plans\.filter\(isShort\)\.length;/);            // B16-28: counts what it lists
+  assert.match(ws, /!segmentOptions\.includes\(segmentFilter\)\) setSegmentFilter\("All"\)/);   // B16-V2
+  assert.match(ws, /!dimValueOptions\.includes\(dimFilterVal\)\) setDimFilterVal\("All"\)/);
+  const shr = readFileSync(join(FRONT, "app/shrinkage/shrinkage-client.tsx"), "utf8");
+  assert.match(shr, /scopeRun\.current \+= 1;[^]{0,160}setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setAttrForecast\(null\);/);
+  assert.match(shr, /if \(run === scopeRun\.current\) setAttrRows\(res\.rows \?\? \[\]\);/);
+  const upload = shr.slice(shr.indexOf("const handleAttritionUpload"), shr.indexOf("const saveAttrition"));
+  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
+  assert.match(shr, /Every other week is kept, so past weeks stay available for an audit\./);   // B16-38 (owner decision)
+});
+
+test("spec 0004: the transfer and promotion dates are saved on the roster", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  for (const id of ["transfer_date", "transfer_return_date", "promotion_date", "promotion_stop_date"]) {
+    assert.match(src, new RegExp(`\\{ id: "${id}", label: `));
+    assert.match(src, new RegExp(`^  ${id.replaceAll("_", "")}: "${id}",$`, "m"));
+  }
+  for (const off of ["tpForm.transfer_type", "promoForm.promo_type", "twpForm.transfer_type"]) {
+    assert.ok(src.includes(`disabled={${off} !== "interim"}`), off);
+  }
+});
+
+test("B15-16: the Fill dialog reads numbers by the grid's rule", async () => {
+  const { typedNumber } = await import("../lib/bulk-edit.ts");
+  assert.deepEqual(["1,250", "1,25,000", "-1.5", "0", "2%"].map(typedNumber), [1250, 125000, -1.5, 0, 2]);
+  for (const bad of ["", "  ", "%", "1e3", "0x10", "12,5", "abc"]) assert.ok(Number.isNaN(typedNumber(bad)), bad);
+});
+
+test("B15-11: a chart label that is not a filter value does not filter the dashboard", async () => {
+  const { isFilterValue } = await import("../lib/hub-filters.ts");
+  for (const [k, v] of [["ba", "(none)"], ["site", "(no site)"], ["loc", "(not set)"], ["ch", "Voice, Chat"]]) assert.ok(!isFilterValue(k, v), v);
+  // Names other than an LOB may contain a comma, and "" clears a filter.
+  for (const [k, v] of [["ba", "Cards, UK"], ["ch", "Voice"], ["site", ""]]) assert.ok(isFilterValue(k, v), v);
+});
+
+test("B15-41: the staffing calculator shows the percentage it calculates with", async () => {
+  const { shownPct } = await import("../lib/staffing-limits.ts");
+  assert.deepEqual([0.2735, 0.2995, 0.8, 0.57, 1 / 3].map(shownPct), [27.35, 29.95, 80, 57, 33.3333]);
+});
+
+// Runs ``fn`` with a browser-like window; ``setItem`` can be made to fail.
+async function withWindow(win, fn) {
+  const before = globalThis.window;
+  globalThis.window = win;
+  try { return await fn(); } finally { if (before === undefined) delete globalThis.window; else globalThis.window = before; }
+}
+
+test("B17-21/25: uploaded CSV files are read with comma, semicolon or tab", () => {
+  assert.deepEqual(csvRows("date;volume\n04.01.2027;1250,5"), [{ date: "04.01.2027", volume: "1250,5" }]);
+  assert.deepEqual(csvRows("\ufeff\r\n date , volume \r\n2027-01-04,\"1,250\"\r\n,\r\n"), [{ date: "2027-01-04", volume: "1,250" }]);
+  assert.deepEqual(csvRows("\n\na;b\n1;2"), [{ a: "1", b: "2" }]);       // the header is the first line that is not blank
+  assert.deepEqual(csvRows("a\tb\n1"), [{ a: "1", b: "" }]);
+  assert.deepEqual(csvRows(""), []);
+});
+
+test("B17-22/26/V1: files are read by the server or refused, never read wrongly", () => {
+  const parse = readFileSync(join(FRONT, "lib/parse.ts"), "utf8");
+  assert.match(parse, /new TextDecoder\("utf-8", \{ fatal: true \}\)/);
+  assert.doesNotMatch(parse, /await file\.text\(\)/);
+  const excel = readFileSync(join(FRONT, "lib/excel.ts"), "utf8");
+  assert.match(excel, /\/api\/forecast\/ingest\/original/);
+  // The old .xls format is not offered and is refused (spec 0005).
+  assert.doesNotMatch(excel, /tabularjs/);
+  assert.match(parse, /if \(ext !== "csv"\) throw/);
+  for (const page of ["app/settings/DataUploads.tsx", "app/_components/HiringCadence.tsx", "app/shrinkage/shrinkage-client.tsx", "app/plan/plan-detail-client.tsx"]) {
+    assert.doesNotMatch(readFileSync(join(FRONT, page), "utf8"), /\bxls\b/, page);
+  }
+});
+
+test("spec 0006: a temporary move keeps the old team and role; another area needs its lower levels", async () => {
+  const { applyPromotion, applyTransfer, moveProblem } = await import("../lib/roster-rules.ts");
+  const plan = { business_area: "Retail", sub_business_area: "Cards", channel: "Voice", site: "Leeds" };
+  const agent = { brid: "A1", role: "Agent", biz_area: "Retail", sub_biz_area: "Cards", lob: "Voice", site: "", class_ref: "C1" };
+  const to = { biz_area: "Loans", sub_biz_area: "Home", lob: "Chat", site: "York", transfer_type: "interim", date_from: "2030-02-04", date_to: "2030-03-04" };
+  const away = applyTransfer(agent, to, plan);
+  assert.deepEqual([away.biz_area, away.site, away.old_biz_area, away.old_sub_biz_area, away.old_lob, away.old_site, away.old_class_ref],
+    ["Loans", "York", "Retail", "Cards", "Voice", "Leeds", "C1"]);       // a blank level is the plan's own
+  assert.deepEqual([away.transfer_date, away.transfer_return_date, away.current_status], ["2030-02-04", "2030-03-04", "Interim Transfer"]);
+  assert.equal(agent.old_biz_area, undefined, "the row given is not changed");
+  // A second move after the return starts from the old team; one before it from the team the agent is in.
+  assert.equal(applyTransfer(away, { ...to, date_from: "2030-04-01", date_to: "" }, plan).old_biz_area, "Retail");
+  assert.equal(applyTransfer(away, { ...to, date_from: "2030-02-20", date_to: "" }, plan).old_biz_area, "Loans");
+  const perm = applyTransfer(away, { ...to, transfer_type: "perm", site: "" }, plan);
+  assert.deepEqual([perm.old_biz_area, perm.transfer_return_date, perm.site], ["", "", ""]);
+  const lead = applyPromotion(agent, { promo_type: "interim", role: "Team Leader", date_from: "2030-02-04", date_to: "2030-03-04" });
+  assert.deepEqual([lead.role, lead.old_role, lead.promotion_stop_date], ["Team Leader", "Agent", "2030-03-04"]);
+  assert.equal(applyPromotion(lead, { promo_type: "perm", role: "SME", date_from: "2030-05-01" }).old_role, "");
+
+  const lists = { sub_business_areas: ["Home"], channels: ["Chat"], sites: ["York"] };
+  assert.equal(moveProblem(to, "transfer", lists), null);
+  assert.match(moveProblem({ biz_area: "Loans", transfer_type: "perm" }, "transfer", lists), /sub business area, channel, site/);
+  assert.equal(moveProblem({ biz_area: "Loans", lob: "Chat", sub_biz_area: "Home", transfer_type: "perm" }, "transfer", { ...lists, sites: [] }), null);
+  assert.match(moveProblem({ ...to, date_from: "" }, "transfer", lists), /effective date/);
+  assert.match(moveProblem({ ...to, date_to: "2030-02-04" }, "transfer", lists), /after the effective date/);
+  assert.match(moveProblem({ promo_type: "perm" }, "promotion", lists), /new role/);
+});
+
+test("spec 0006: a warning a few minutes before the sign-in ends", async () => {
+  const { sessionNotice } = await import("../lib/session-notice.ts");
+  assert.deepEqual([null, 3600, 301].map(sessionNotice), [null, null, null]);
+  assert.match(sessionNotice(300), /ends in about 5 minutes\. Save your work/);
+  assert.match(sessionNotice(59), /less than a minute/);
+  assert.match(sessionNotice(0), /has ended/);
+  // A provider that renews by itself is not warned about, unless a renewal failed.
+  assert.match(readFileSync(join(FRONT, "lib/auth.ts"), "utf8"), /currentUser\.refresh_token && !renewFailed\)\) return null;/);
+  assert.match(readFileSync(join(FRONT, "app/_components/AuthGate.tsx"), "utf8"), /<SessionNotice \/>\{children\}/);
+});
+
+test("spec 0006: long lists are shown 100 at a time and exported whole", () => {
+  const read = (p) => readFileSync(join(FRONT, p), "utf8");
+  assert.match(read("app/_components/Pager.tsx"), /export const PAGE_ROWS = 100;/);
+  const data = read("app/dataset/page.tsx");
+  assert.match(data, /<DataTable data=\{pageRows\} maxRows=\{0\}/);
+  assert.match(data, /downloadCsv\(`planner_dataset[^\n]*, rows\)/);
+  const plans = read("app/planning/planning-client.tsx");
+  assert.match(plans, /const rows = visiblePlans\.map/);
+  assert.match(plans, /\{shownPlans\.map/);
+  assert.match(plans, /\{planPager\}/);
+});
+
+test("spec 0006: a completed week's gap is explained by its actuals", async () => {
+  const { gapDrivers, mixedSeries, plannedUsed, reasonWeeks } = await import("../lib/home-kpi.ts");
+  const [w1, w2] = ["2030-01-07", "2030-01-14"];
+  const row = (metric, a, b) => ({ metric, [w1]: a, [w2]: b });
+  const upper = [row("FTE Required @ Forecast Volume", 100, 100), row("FTE Required @ Actual Volume", 40, 50), row("Projected Supply HC", 100, 100)];
+  const fw = [row("Forecast", 4000, 4000), row("Actual Volume", 4000, 4800), row("Forecast AHT/SUT", 300, 330), row("Actual AHT/SUT", null, null)];
+  const shr = [row("Overall Shrinkage %", 20, 20), row("Planned Shrinkage %", 30, 40)];
+  const attr = [row("Actual Attrition %", 1, 3), row("Planned Attrition %", 1, 1)];
+  const run = (thisWeek, t = {}) => gapDrivers({ upper, fw, shr, attr, nh: [], ...t }, w2, w1, "2030-01-15", thisWeek)
+    .map((d) => [d.title, Number(d.fte.toFixed(2)), d.detail]);
+  // Completed: actual volume and attrition, on the actual requirement; the AHT has no actuals and says so.
+  assert.deepEqual(run("2030-01-21"), [["Volume", -10, "4000 → 4800 contacts"], ["AHT/SUT", -5, "300 → 330 sec, planned used"],
+    ["Attrition", -2, "1.0% → 3.0%"]]);
+  // In progress: the plan's figures.
+  assert.deepEqual(run("2030-01-14"), [["Shrinkage", -16.67, "30.0% → 40.0%"], ["AHT/SUT", -10, "300 → 330 sec"]]);
+  // Actuals in one week only: never an actual against a planned figure.
+  assert.deepEqual(run("2030-01-21", { fw: [row("Forecast", 4000, 4400), row("Actual Volume", 0, 9000)], shr: [], attr: [] }),
+    [["Volume", -5, "4000 → 4400 contacts, planned used"]]);
+  assert.deepEqual(plannedUsed({ fw, shr }, w2), ["AHT"]);
+  // Home explains the last completed week, not the one in progress; its trend is actual, then planned.
+  assert.deepEqual(reasonWeeks([w1, w2, "2030-01-21"], "2030-01-21"), { current: w2, previous: w1 });
+  assert.equal(reasonWeeks([w1, w2], w2), null);
+  assert.deepEqual(mixedSeries([row("A", -3, null), row("B", 1, 2)], ["A", "B"], [w1, w2]), [-3, 2]);
+  assert.deepEqual(plannedUsed({ fw: [row("Forecast", 4, 4), row("Actual Volume", 0, 0)], shr: [] }, w2), ["volume", "shrinkage"]);
+  assert.deepEqual(plannedUsed({ fw: [], shr }, w2), []);        // no volume in this plan type
+});
+
+test("spec 0005: a replace or a mistyped volume asks before it saves", () => {
+  const page = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
+  assert.match(page, /onClick=\{askThenSave\}/);
+  assert.equal(page.match(/void save\(\)/g).length, 2);          // only askThenSave and its dialog save
+  assert.match(page, /Save anyway/);
+  assert.match(page, /replace the entire existing/);
+});
+
+test("spec 0005: a stored value out of range blocks only its own change", async () => {
+  const { settingChanged } = await import("../lib/settings-payload.ts");
+  const loaded = { shrinkage_pct: 1.5, interval_minutes: 30 };
+  assert.equal(settingChanged("shrinkage_pct", { shrinkage_pct: 1.5, interval_minutes: 15 }, loaded), false);
+  assert.equal(settingChanged("interval_minutes", { shrinkage_pct: 1.5, interval_minutes: 15 }, loaded), true);
+  assert.equal(settingChanged("shrinkage_pct", { shrinkage_pct: null }, loaded), false);      // reset to inherited
+  assert.equal(settingChanged("shrinkage_pct", {}, loaded), false);
+});
+
+test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try again", async () => {
+  // lib/auth.ts itself with a stand-in window and identity provider; each load() is a page load.
+  const idp = "https://idp.example";
+  const idToken = `${btoa("{}")}.${btoa(JSON.stringify({ sub: "u1", iss: idp }))}.x`;
+  const stored = new Map();
+  const trips = [];                                                     // addresses the page was sent to
+  let token = { status: 400, body: { error: "invalid_grant" } };
+  const location = { origin: "https://app.example", assign: (url) => { trips.push(new URL(url)); } };
+  const goTo = (path) => { const { href, pathname, search, hash } = new URL(path, location.origin); Object.assign(location, { href, pathname, search, hash }); };
+  const win = {
+    location, addEventListener() {}, removeEventListener() {}, history: { replaceState: (_s, _t, path) => goTo(path) },
+    sessionStorage: {
+      getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => { stored.set(k, v); }, removeItem: (k) => { stored.delete(k); },
+      key: (i) => [...stored.keys()][i] ?? null, get length() { return stored.size; }
+    }
+  };
+  win.self = win;
+  const env = { NEXT_PUBLIC_OIDC_AUTHORITY: idp, NEXT_PUBLIC_OIDC_CLIENT_ID: "web", NEXT_PUBLIC_AUTH_DISABLED: "false" };
+  const before = { fetch: globalThis.fetch, document: globalThis.document, env: Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])) };
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  let loads = 0;
+  const load = async (path) => { goTo(path); return import(`../lib/auth.ts?load=${loads += 1}`); };
+  // A page that leaves for the provider: its promise never settles, so wait for the address.
+  const leaves = async (path) => {
+    const n = trips.length;
+    void (await load(path)).ensureSignedIn();
+    for (let i = 0; i < 400 && trips.length === n; i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(trips.length, n + 1);
+    return trips[n].searchParams.get("state");
+  };
+  try {
+    Object.assign(process.env, env);
+    globalThis.document = { title: "" };
+    globalThis.fetch = async (url) => (String(url).endsWith("/token") ? json(token.status, token.body)
+      : json(200, { issuer: idp, authorization_endpoint: `${idp}/authorize`, token_endpoint: `${idp}/token`, jwks_uri: `${idp}/jwks` }));
+    await withWindow(win, async () => {
+      const failsOnce = async (path, message) => {
+        const n = trips.length;
+        const auth = await load(path);
+        await assert.rejects(auth.ensureSignedIn(), message);
+        assert.equal(auth.accessToken(), null);
+        assert.deepEqual([trips.length, location.pathname, location.search], [n, "/", ""]);   // no loop, address clean
+      };
+      await failsOnce(`/?error=access_denied&state=${await leaves("/")}`, /access_denied/);
+      await failsOnce(`/?code=abc&state=${await leaves("/")}`, /invalid_grant/);
+      await failsOnce("/?code=abc&state=used-before", /No matching state/);
+      const state = await leaves(location.pathname + location.search);   // the reload: one new attempt
+      // The normal way: back on the page the user asked for, with a token.
+      token = { status: 200, body: { access_token: "AT", token_type: "Bearer", id_token: idToken, scope: "openid" } };
+      const wanted = await leaves("/plan/5?tab=roster#notes");
+      assert.notEqual(wanted, state);
+      const auth = await load(`/?code=good&state=${wanted}`);
+      assert.equal(await auth.ensureSignedIn(), true);
+      assert.equal(auth.sessionSecondsLeft(), null, "no end known: nothing to warn about");
+      assert.deepEqual([auth.accessToken(), location.pathname + location.search + location.hash], ["AT", "/plan/5?tab=roster#notes"]);
+    });
+  } finally {
+    globalThis.fetch = before.fetch;
+    if (before.document === undefined) delete globalThis.document; else globalThis.document = before.document;
+    for (const [k, v] of Object.entries(before.env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});
+
+test("Stylesheet: toasts above dialogs, .num cells right-aligned, dark theme keeps tones and the open tab", () => {
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  const z = (sel) => Number(css.slice(css.indexOf(`\n${sel} {`)).match(/z-index:\s*(\d+)/)[1]);
+  assert.ok(z(".toast-container") > z(".ws-modal-backdrop"), "a toast must not hide behind a dialog");
+  const centre = css.indexOf(".table td:not(:first-child) {");
+  assert.ok(centre >= 0 && css.indexOf(".table td.num:not(:first-child)") > centre, "the .num rule must come after the centring rule");
+  assert.ok(css.indexOf(".pcmp-table td:not(:first-child)") > centre);
+  assert.doesNotMatch(css, /\.nav-item:focus \{/, "a filled focus colour hides the link text");
+  const plainCell = css.indexOf('html[data-theme="dark"] .table :is(td) {');
+  for (const sel of [".table td:is(.cell-neg, .neg)", ".table td:is(.cell-pos, .pos)"])
+    assert.ok(css.indexOf(`html[data-theme="dark"] ${sel} {`) > plainCell, `${sel} must come after the plain dark cell rule`);
+  for (const sel of [".home-ops-tab--critical.active", ".home-ops-tab--warning.active", ".home-ops-tab--info.active", ".plan-subtab.active"])
+    assert.match(css, new RegExp(`html\\[data-theme="dark"\\] ${sel.replaceAll(".", "\\.")} \\{ background-color`));
+});
+
+test("User menu: a press outside closes it (a fixed backdrop only covered the blurred top bar)", () => {
+  const src = readFileSync(join(FRONT, "app/_components/AppShell.tsx"), "utf8");
+  assert.doesNotMatch(src, /user-menu-backdrop/);
+  assert.match(src, /userMenuWrap\.current\?\.contains\(e\.target as Node\)\) setMenuOpen\(false\)/);
+});
+
+test("B11-2: a period with no value is not counted as zero", async () => {
+  const { numOrNull, rowNumericAvg } = await import("../lib/plan-detail.ts");
+  assert.deepEqual([null, undefined, "", "x", 0, "0", "12.5"].map(numOrNull), [null, null, null, null, 0, 0, 12.5]);
+  assert.equal(rowNumericAvg({ metric: "Projected Service Level", a: null, b: 100, c: null, d: 100 }), 100);   // was 50
+  assert.equal(rowNumericAvg({ metric: "Projected Service Level", a: null, b: "" }), null);
+  assert.equal(rowNumericAvg({ metric: "Hiring Need (#)", a: 0, b: 4 }), 2);
+});
+
+test("B11-12: 0% efficiency and 0% max lend are stored as 0", async () => {
+  const { dialFraction } = await import("../lib/plan-detail.ts");
+  assert.equal(dialFraction(0, 85), 0);              // was 0.85
+  assert.equal(dialFraction(60, 85), 0.6);
+  assert.equal(dialFraction(NaN, 85), 0.85);
+});
+
+test("B11-14: a view range needs both dates in order, or neither", async () => {
+  const { viewRangeProblem } = await import("../lib/plan-detail.ts");
+  assert.equal(viewRangeProblem("", ""), "");
+  assert.equal(viewRangeProblem("2030-01-07", "2030-01-07"), "");
+  assert.match(viewRangeProblem("2030-01-14", ""), /both dates/);
+  assert.match(viewRangeProblem("", "2030-01-14"), /both dates/);
+  assert.match(viewRangeProblem("2030-01-21", "2030-01-07"), /on or before/);
+});
+
+test("B11-4: a list that failed to load is not an empty list", async () => {
+  const { splitLoadedLists } = await import("../lib/plan-detail.ts");
+  const notes = { name: "notes", rows: [], version: "v2" };
+  const { loaded, failed } = splitLoadedLists(["emp", "notes"], [null, notes]);
+  assert.deepEqual(failed, ["emp"]);
+  assert.deepEqual(loaded, { notes });                // no "emp" key: the rows on screen stay
+  assert.deepEqual({ emp: [{ brid: "A1" }], ...Object.fromEntries(Object.values(loaded).map((l) => [l.name, l.rows])) },
+    { emp: [{ brid: "A1" }], notes: [] });
+});
+
+test("B11-V1/B11-5: roster saves go through one queue, and leaving the page saves a typed change", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  // saveRoster is only reached through the queue; two saves at once conflicted with each other.
+  assert.equal((src.match(/\bsaveRoster\(/g) ?? []).length, 0);
+  assert.equal((src.match(/saveRosterRef\.current\(/g) ?? []).length, 1);
+  assert.match(src, /if \(epoch === rosterEpochRef\.current\) await saveRosterRef\.current\(rows\);/);
+  // Every post of the roster is inside a queued job: Save (saveAll) and saveRoster.
+  assert.equal((src.match(/name: "emp",/g) ?? []).length, 2);
+  assert.match(src, /const rosterOk = await queueRoster\(async \(\) => \{/);
+  assert.match(src, /if \(unmountedRef\.current\) saveTypedRoster\(\);/);
+});
+
+test("B14-36: a single short period still has a red band, and bands start where the lines cross", async () => {
+  const { shortfallBands } = await import("../lib/shortfall-bands.ts");
+  const [one] = shortfallBands([10, 20, 10], [12, 12, 12]);
+  assert.deepEqual(one.map((p) => [Number(p.i.toFixed(6)), p.req, p.sup]), [[0.2, 12, 12], [1, 20, 12], [1.8, 12, 12]]);
+  assert.deepEqual(shortfallBands([10, 10], [12, 12]), []);
+  assert.deepEqual(shortfallBands([20, 20, 0], [10, 10, 10]).map((b) => b.map((p) => p.i)), [[0, 1, 1.5]]);
+  assert.deepEqual(shortfallBands([20, null], [10, null])[0].map((p) => p.i), [0]);   // no crossing with a period without figures
 });

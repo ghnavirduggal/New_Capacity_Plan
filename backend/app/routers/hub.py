@@ -21,11 +21,11 @@ from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.periods import flow_in_range, forward_start, partial_buckets
-from ..calc.util import monday, to_date
+from ..calc.util import demand_runs_out, monday, to_date
 from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
-from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _rows, level_grain, ops_summary
+from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _list, _rows, level_grain, ops_summary
 from .planning import combine_plan_results, group_levels, plan_dataflow
 
 router = APIRouter(route_class=GuardedRoute)
@@ -66,8 +66,9 @@ def _avg(series: dict[str, Any]) -> float | None:
     return round(sum(vals) / len(vals), 2) if vals else None
 
 
-def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], by_dim: str, metrics: dict[str, tuple[str, str]]) -> dict:
+def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], metrics: dict[str, tuple[str, str]]) -> dict:
     """Combine plans for some grid tables, overall and per business area / sub BA / LOB / site."""
+    by_dim = f.get("by") if f.get("by") in ("ba", "sba", "ch", "site") else "ba"
     lo, hi = _dates(f)
     grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
     plans = _filtered_plans(db, f)
@@ -135,14 +136,14 @@ def capacity_tab(db: Db, f: dict) -> dict:
 
 
 def attrition_shrinkage_tab(db: Db, f: dict) -> dict:
-    return _combined_tab(db, f, ("shr", "attr"), str(f.get("by") or "ba") if f.get("by") in ("ba", "sba", "ch", "site") else "ba", {
+    return _combined_tab(db, f, ("shr", "attr"), {
         "overall_shrinkage_pct": ("shr", "Overall Shrinkage %"), "planned_shrinkage_pct": ("shr", "Planned Shrinkage %"),
         "actual_attrition_pct": ("attr", "Actual Attrition %"), "planned_attrition_pct": ("attr", "Planned Attrition %"),
     })
 
 
 def budget_tab(db: Db, f: dict) -> dict:
-    return _combined_tab(db, f, ("bva",), str(f.get("by") or "ba") if f.get("by") in ("ba", "sba", "ch", "site") else "ba", {
+    return _combined_tab(db, f, ("bva",), {
         "budgeted_fte": ("bva", "Budgeted FTE (#)"), "actual_fte": ("bva", "Actual FTE (#)"), "variance": ("bva", "Variance (#)"),
     })
 
@@ -206,23 +207,24 @@ def freshness_tab(db: Db, f: dict) -> dict:
     from .alerts import compute_alerts, split_snoozed, thresholds_for
 
     today = dt.date.today()
-    stale_days = int(thresholds_for(db, None)["alert_stale_days"])
+    cache: dict = {}
     plans = _filtered_plans(db, f)
     rows = []
     for p in plans:
         flow = plan_dataflow(p["id"], db)["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
-        dem_to = to_date(dem.get("to")) if dem.get("to") else None
+        dem_to = to_date(dem.get("covered_to"))
         shr_to = to_date(shr.get("to")) if shr.get("to") else None
         needs_demand = p["plan_type"] == "FTE Demand Based"
         row = {"plan_id": p["id"], "plan_name": p["plan_name"], "business_area": p["business_area"], "plan_type": p["plan_type"],
                "demand_rows": dem.get("rows", 0), "demand_to": dem.get("to"), "budget_to": flow["budget"].get("to"),
                "shrinkage_to": shr.get("to"), "attrition_to": flow["attrition"].get("to"), "roster": flow["roster"]["rows"],
                "classes": flow["new_hire_classes"]["rows"], "settings": ", ".join(s["scope"] for s in flow["settings"]["scopes"])}
+        stale_days = int(thresholds_for(db, p, cache)["alert_stale_days"])   # the plan's own, as its alert uses
         status = "ok"
         if needs_demand and not dem.get("rows"):
             status = "missing"
-        elif needs_demand and dem_to and dem_to < today + dt.timedelta(weeks=4):
+        elif needs_demand and demand_runs_out(dem_to, to_date(p["end_week"]), today):
             status = "stale"
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=stale_days)):
             status = "stale" if status == "ok" else status
@@ -231,7 +233,7 @@ def freshness_tab(db: Db, f: dict) -> dict:
     active, snoozed = split_snoozed(db, compute_alerts(db, f))
     from ..dq import latest_status
 
-    want = name_set(f.get("ba")) if isinstance(f.get("ba"), list) else set()
+    want = name_set(_list(f.get("ba")))
     quality = [d for d in latest_status(db) if not want or is_org_wide_key(d["scope_key"])
                or name_key(d["scope_key"].split("|", 1)[0]) in want]
     return {"plans": rows, "alerts": active, "snoozed": snoozed, "thresholds": thresholds_for(db, None), "data_quality": quality}

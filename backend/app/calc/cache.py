@@ -207,40 +207,34 @@ _reads = _FairSlots(READ_CONCURRENCY)
 
 
 @contextmanager
-def heavy_read() -> Iterator[None]:
-    """Run a heavy read in the fair read lane, without holding a pooled connection while it
-    waits (the request's read-only connection is given back first; the next query takes one)."""
+def _slot(lane: _FairSlots, queue: int) -> Iterator[None]:
+    """A turn in a fair lane, without holding a pooled connection while it waits (the request's
+    read-only connection is given back first; the next query takes one)."""
     _release_connection()
     who = _caller() or "|worker"
     try:
-        ok = _reads.acquire(who, WAIT_SECONDS, 4 * READ_CONCURRENCY)
+        if not lane.acquire(who, WAIT_SECONDS, queue):
+            raise Busy()
     except Busy:
         stats["busy"] += 1     # a full queue counts too (review on #137)
         raise
-    if not ok:
-        stats["busy"] += 1
-        raise Busy()
     try:
         yield
     finally:
-        _reads.release(who)
+        lane.release(who)
+
+
+@contextmanager
+def heavy_read() -> Iterator[None]:
+    """Run a heavy read in the fair read lane, without holding a pooled connection while it
+    waits (the request's read-only connection is given back first; the next query takes one)."""
+    with _slot(_reads, 4 * READ_CONCURRENCY):
+        yield
 
 
 def _run(inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None) -> dict:
-    _release_connection()
-    who = _caller() or "|worker"
-    try:
-        ok = _fair.acquire(who, WAIT_SECONDS, QUEUE)
-    except Busy:
-        stats["busy"] += 1
-        raise
-    if not ok:
-        stats["busy"] += 1
-        raise Busy()
-    try:
+    with _slot(_fair, QUEUE):
         return engine.compute(inputs, grain=grain, whatif=whatif, interval_date=interval_date)
-    finally:
-        _fair.release(who)
 
 
 def settings_fingerprint(keys: list[str], versions: dict) -> str:
@@ -307,22 +301,10 @@ def cached_compute(inputs: engine.PlanInputs, grain: str = "week", whatif: dict 
         # The leader failed or is slow: compute it here, as any other calculation.
     try:
         with _admitted():
-            return _miss(key, inputs, grain, whatif, interval_date, leader, event)
-    except TooMany:
-        if leader:   # let anyone waiting on this key compute it themselves
-            with _lock:
-                _inflight.pop(key, None)
-            event.set()
-        raise
-
-
-def _miss(key: str, inputs: engine.PlanInputs, grain: str, whatif: dict | None, interval_date: str | None,
-          leader: bool, event: threading.Event) -> dict:
-    stats["misses"] += 1
-    try:
-        result = _run(inputs, grain, whatif, interval_date)
-        _put(key, plain_copy(result))
-        return result
+            stats["misses"] += 1
+            result = _run(inputs, grain, whatif, interval_date)
+            _put(key, plain_copy(result))
+            return result
     finally:
         if leader:
             with _lock:

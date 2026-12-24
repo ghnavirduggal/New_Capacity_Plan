@@ -33,8 +33,7 @@ export function toCsv(rows: Array<Record<string, any>>, columnsOverride?: string
     columnsOverride?.length
       ? columnsOverride
       : Array.from(rows.reduce<Set<string>>((set, row) => { Object.keys(row || {}).forEach((k) => set.add(k)); return set; }, new Set()));
-  const escape = csvField;
-  return [columns.map(escape).join(","), ...rows.map((row) => columns.map((c) => escape(row?.[c])).join(","))].join("\n");
+  return [columns.map(csvField).join(","), ...rows.map((row) => columns.map((c) => csvField(row?.[c])).join(","))].join("\n");
 }
 
 export function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
@@ -47,35 +46,4 @@ export function downloadCsv(filename: string, rows: Array<Record<string, any>>, 
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
-}
-
-/** Minimal RFC-4180 parser (comma or tab delimited, quoted fields). */
-export function parseCsv(text: string): Record<string, any>[] {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") || "";
-  const delimiter = (firstLine.match(/\t/g) || []).length > (firstLine.match(/,/g) || []).length ? "\t" : ",";
-  const rows: string[][] = [];
-  let cur = "";
-  let row: string[] = [];
-  let quoted = false;
-  const src = text.replace(/^\ufeff/, "");
-  for (let i = 0; i < src.length; i += 1) {
-    const ch = src[i];
-    if (ch === '"') {
-      if (quoted && src[i + 1] === '"') { cur += '"'; i += 1; } else { quoted = !quoted; }
-    } else if (ch === delimiter && !quoted) {
-      row.push(cur); cur = "";
-    } else if ((ch === "\n" || ch === "\r") && !quoted) {
-      if (ch === "\r" && src[i + 1] === "\n") i += 1;
-      row.push(cur); cur = "";
-      if (row.some((c) => c.trim() !== "")) rows.push(row);
-      row = [];
-    } else {
-      cur += ch;
-    }
-  }
-  row.push(cur);
-  if (row.some((c) => c.trim() !== "")) rows.push(row);
-  if (!rows.length) return [];
-  const header = rows[0].map((h) => h.trim());
-  return rows.slice(1).map((r) => Object.fromEntries(header.map((h, idx) => [h, (r[idx] ?? "").trim()])));
 }

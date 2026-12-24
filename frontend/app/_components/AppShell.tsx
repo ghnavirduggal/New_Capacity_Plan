@@ -8,8 +8,7 @@ import { usePathname } from "next/navigation";
 import Sidebar from "./Sidebar";
 import AlertBell from "./AlertBell";
 import Icon from "./Icon";
-import { logPageVisit } from "../../lib/activity";
-import { apiGet, apiPatch } from "../../lib/api";
+import { apiPatch } from "../../lib/api";
 import { signOut as oidcSignOut } from "../../lib/auth";
 import { resizePhoto } from "../../lib/image";
 import { getTheme, setTheme, applyTheme, type ThemeChoice } from "../../lib/theme";
@@ -17,17 +16,16 @@ import { watchAccessibleNames } from "../../lib/a11y";
 import { currentUser, forgetCurrentUser, useMe } from "../../lib/me";
 
 interface AppShellProps {
-  title?: string;
   crumbs?: string;
   crumbIcon?: ReactNode;
-  userLabel?: string;
   crumbLinks?: Record<string, string>;
   children: ReactNode;
 }
 
-export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLinks, children }: AppShellProps) {
-  const crumbText = crumbs ?? title ?? "";
-  const crumbParts = crumbText
+const initialsOf = (name: string) => name.split(/\s+/).map((s) => s[0]?.toUpperCase() || "").slice(0, 2).join("");
+
+export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children }: AppShellProps) {
+  const crumbParts = crumbs
     .split("/")
     .map((part) => part.trim())
     .filter(Boolean);
@@ -38,24 +36,31 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   // Full /api/user payload so the profile panel can show org details that were
   // populated at onboarding (business area, role, location, manager, …).
   const [userInfo, setUserInfo] = useState<Record<string, any>>({});
-  // Client-side profile overrides (display name + photo). There is no
-  // user-update backend, so edits persist in localStorage keyed by email.
+  // The profile dialog's edit buffer (name and photo), saved with PATCH /api/user.
   const [localPhoto, setLocalPhoto] = useState<string>("");
   const [localName, setLocalName] = useState<string>("");
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const { isTenantAdmin } = useMe();
   const userButtonRef = useRef<HTMLButtonElement>(null);
+  const userMenuWrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => { if (!userMenuWrap.current?.contains(e.target as Node)) setMenuOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [menuOpen]);
   const [theme, setThemeState] = useState<ThemeChoice>("light");
   useEffect(() => {
-    const t = getTheme();
-    setThemeState(t);
-    if (t !== "system") return;
+    setThemeState(getTheme());
+  }, []);
+  useEffect(() => {
+    if (theme !== "system") return;
     // Follow OS changes while "System" is selected.
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     const onChange = () => applyTheme("system");
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, []);
+  }, [theme]);
   useEffect(() => watchAccessibleNames(), []);
   const chooseTheme = (t: ThemeChoice) => {
     setTheme(t);
@@ -88,15 +93,6 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   }, [drawerOpen]);
 
   useEffect(() => {
-    const label = title || crumbText || pathname;
-    logPageVisit(pathname, label || "Page");
-  }, [pathname, title, crumbText]);
-
-  useEffect(() => {
-    if (userLabel) {
-      setResolvedUser(userLabel);
-      return;
-    }
     let active = true;
     currentUser()
       .then((data) => {
@@ -117,7 +113,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
     return () => {
       active = false;
     };
-  }, [userLabel]);
+  }, []);
 
   const [profileSaving, setProfileSaving] = useState<boolean>(false);
   const [profileError, setProfileError] = useState<string>("");
@@ -127,19 +123,14 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   };
   
   const effectiveName = resolvedUser || "system";
-  const effectivePhoto = resolvedPhoto;
-  const initials = (effectiveName || "S").split(/\s+/).map(s => s[0]?.toUpperCase() || "").slice(0, 2).join("");
-  // Preview avatar inside the profile modal uses the in-progress edit buffer.
-  const previewPhoto = localPhoto;
-  const previewInitials = ((localName || effectiveName) || "S").split(/\s+/).map(s => s[0]?.toUpperCase() || "").slice(0, 2).join("");
 
   // Org details captured at onboarding, shown read-only in the profile panel.
   const orgFields: Array<{ label: string; value: string }> = [
-    { label: "Business Area", value: userInfo.business_area || userInfo.vertical || "" },
-    { label: "Sub Business Area", value: userInfo.sub_business_area || userInfo.sub_ba || "" },
-    { label: "Role", value: userInfo.role || userInfo.title || userInfo.designation || "" },
-    { label: "Manager", value: userInfo.manager || userInfo.reports_to || "" },
-    { label: "Location", value: userInfo.location || userInfo.site || userInfo.country || "" }
+    { label: "Business Area", value: userInfo.business_area },
+    { label: "Sub Business Area", value: userInfo.sub_business_area },
+    { label: "Role", value: userInfo.role },
+    { label: "Manager", value: userInfo.manager },
+    { label: "Location", value: userInfo.location }
   ].filter((f) => String(f.value || "").trim());
 
   const onPickPhoto = async (file?: File | null) => {
@@ -184,7 +175,6 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
 
   const signOut = () => {
     setMenuOpen(false);
-    if (typeof window === "undefined") return;
     try {
       window.sessionStorage.clear();
     } catch {
@@ -214,44 +204,11 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
                 ) : (
                   <div className="crumbs-links">
                     {crumbParts.map((part, idx) => {
-                      const isFirst = idx === 0;
-                      const isLast = idx === crumbParts.length - 1;
-                      const key = `${part}-${idx}`;
-                      if (isFirst) {
-                        return (
-                          <span key={key}>
-                            <Link className="crumbs-link" href="/">
-                              {part}
-                            </Link>
-                            {!isLast ? " / " : null}
-                          </span>
-                        );
-                      }
-                      const mappedLink = crumbLinks?.[part];
-                      if (mappedLink) {
-                        return (
-                          <span key={key}>
-                            <Link className="crumbs-link" href={mappedLink}>
-                              {part}
-                            </Link>
-                            {!isLast ? " / " : null}
-                          </span>
-                        );
-                      }
-                      if (part.toLowerCase() === "planning workspace") {
-                        return (
-                          <span key={key}>
-                            <Link className="crumbs-link" href="/planning">
-                              {part}
-                            </Link>
-                            {!isLast ? " / " : null}
-                          </span>
-                        );
-                      }
+                      const href = idx === 0 ? "/" : crumbLinks?.[part] || (part.toLowerCase() === "planning workspace" ? "/planning" : "");
                       return (
-                        <span key={key} className="crumbs-label">
-                          {part}
-                          {!isLast ? " / " : null}
+                        <span key={`${part}-${idx}`} className={href ? undefined : "crumbs-label"}>
+                          {href ? <Link className="crumbs-link" href={href}>{part}</Link> : part}
+                          {idx < crumbParts.length - 1 ? " / " : null}
                         </span>
                       );
                     })}
@@ -261,7 +218,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </div>
           </div>
           <AlertBell />
-          <div className="topbar-user-wrap" onKeyDown={(event) => {
+          <div className="topbar-user-wrap" ref={userMenuWrap} onKeyDown={(event) => {
             // Escape closes the user menu and returns to its button (review RC6-6).
             if (event.key === "Escape" && menuOpen) {
               event.stopPropagation();
@@ -278,10 +235,10 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
               aria-expanded={menuOpen}
               aria-controls="user-menu"
             >
-              {effectivePhoto ? (
-                <img src={effectivePhoto} alt={effectiveName} className="avatar" referrerPolicy="no-referrer" />
+              {resolvedPhoto ? (
+                <img src={resolvedPhoto} alt={effectiveName} className="avatar" referrerPolicy="no-referrer" />
               ) : (
-                <div className="avatar avatar-fallback">{initials}</div>
+                <div className="avatar avatar-fallback">{initialsOf(effectiveName)}</div>
               )}
               <div className="user-meta">
                 <div className="user-name">{effectiveName}</div>
@@ -293,7 +250,6 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </button>
             {menuOpen ? (
               <>
-                <div className="user-menu-backdrop" onClick={() => setMenuOpen(false)} />
                 {/* A plain list of actions (no role="menu": that promises arrow-key navigation). */}
                 <div className="user-menu" id="user-menu">
                   <button type="button" className="user-menu-item" onClick={openProfile} autoFocus>
@@ -339,10 +295,10 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </div>
             <div className="ws-modal-body">
               <div className="profile-photo-row">
-                {previewPhoto ? (
-                  <img src={previewPhoto} alt={localName || effectiveName} className="profile-photo" />
+                {localPhoto ? (
+                  <img src={localPhoto} alt={localName || effectiveName} className="profile-photo" />
                 ) : (
-                  <div className="profile-photo profile-photo--fallback">{previewInitials}</div>
+                  <div className="profile-photo profile-photo--fallback">{initialsOf(localName || effectiveName)}</div>
                 )}
                 <div className="profile-photo-actions">
                   <label className="btn btn-light">
@@ -420,9 +376,6 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
         .user-meta {display: flex; flex-direction: column; line-height: 1.1; }
         .user-name {font-weight: 600; }
         .user-email {font-size: 0.8rem; opacity: 0.75; }
-        @media (min-width: 640px) {
-          .user-meta {display: flex; }
-        }
       `}</style>
     </div>
   );

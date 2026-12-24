@@ -53,7 +53,7 @@ def clean_scope(kind: str, scope: Any) -> dict:
     out = {k: text(s.get(k) or s.get(alt)) for k, alt in (("business_area", "ba"), ("sub_business_area", "sba"),
                                                          ("channel", "lob"), ("site", "site"))}
     if out["channel"]:
-        out["channel"] = canon_channel(out["channel"]) or out["channel"]
+        out["channel"] = canon_channel(out["channel"])
     fk = KINDS[kind]
     if fk.scope == "hier" and not (out["business_area"] and out["sub_business_area"] and out["channel"]):
         raise HTTPException(422, "scope needs business_area, sub_business_area and channel for this kind")
@@ -74,8 +74,6 @@ def target_ba(kind: str, scope: dict) -> str | None:
     """Business area a load writes to, or None for organisation-wide data."""
     fk = KINDS[kind]
     if fk.scope == "org":
-        return None
-    if fk.scope == "ba_optional" and not scope.get("business_area"):
         return None
     return scope.get("business_area") or None
 
@@ -118,7 +116,10 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
     from .routers import data, hiring
 
     opts = options or {}
-    mode = "append" if str(opts.get("mode") or "").lower() == "append" else "replace"
+    # Budget and hiring results are only replaced when asked: that deletes what the file leaves out.
+    mode = str(opts.get("mode") or "").lower()
+    if mode not in ("append", "replace"):
+        mode = "append" if kind in ("budget", "hiring_results") else "replace"
     hier = {k: scope.get(k, "") for k in ("business_area", "sub_business_area", "channel", "site")}
     if kind.startswith("volume_"):
         series = kind.split("_", 1)[1]
@@ -130,23 +131,23 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
                                 "default_shrinkage_pct": opts.get("default_shrinkage_pct")}, db, None)
         loaded = res["count"]
     elif kind == "budget":
-        res = data.save_budget({"scope": hier, "rows": rows}, db, None)
+        res = data.save_budget({"scope": hier, "rows": rows, "mode": mode}, db, None)
         loaded = res["rows"]
     elif kind == "attrition":
         res = data.save_attrition({"scope": hier if scope.get("business_area") else None, "rows": rows, "mode": mode}, db, None)
         loaded = res["count"]
     elif kind == "shrinkage":
-        res = data.save_shrinkage({"rows": rows}, db, None)
+        res = data.save_shrinkage({"rows": rows, "mode": mode}, db, None)
         loaded = res["count"]
     elif kind == "headcount":
-        res = data.save_headcount({"rows": rows}, db, None)
+        res = data.save_headcount({"rows": rows, "mode": mode}, db, None)
         loaded = res["saved"]["rows"]
     elif kind == "roster":
-        res = data.save_roster({"wide": rows}, db, None)
+        res = data.save_roster({"wide": rows, "mode": mode}, db, None)
         loaded = res["counts"]["wide"]
     elif kind == "new_hire":
         if mode == "append":
-            res = data.ingest_new_hires({"rows": rows}, db, None)
+            res = data.append_new_hires({"rows": rows}, db)
             loaded = len(rows)
         else:
             res = data.save_new_hires({"rows": rows}, db, None)
@@ -159,7 +160,7 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
             for r in rows:
                 if name_key(get_plan(db, r.get("plan_id"))["business_area"]) != ba:
                     raise HTTPException(403, f"Plan {str(r.get('plan_id'))[:20]} is not in business area '{scope['business_area'][:60]}'.")
-        res = hiring.save_actuals({"rows": rows}, db, None)
+        res = hiring.save_actuals({"rows": rows, "mode": mode}, db, None)
         loaded = res["rows"]
     else:  # pragma: no cover - guarded by clean_scope
         raise HTTPException(422, "Unknown dataset kind")

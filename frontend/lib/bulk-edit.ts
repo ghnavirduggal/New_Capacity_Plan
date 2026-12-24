@@ -110,6 +110,9 @@ export function parsePaste(text: string): string[][] {
   return lines.map((l) => l.split("\t").map((c) => c.trim()));
 }
 
+/** A value without its spaces, apostrophes and trailing "%". */
+const compact = (raw: string) => String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+
 /**
  * A typed or pasted number, as text, or null when it is not one.
  *
@@ -119,7 +122,7 @@ export function parsePaste(text: string): string[][] {
  * (RB8-8 / RC8-4). Hex and exponent forms ("0x10", "1e3") are refused too.
  */
 export function cleanNumber(raw: string): string | null {
-  const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+  const t = compact(raw);
   if (t === "") return "";
   if (!/^[+-]?[\d.,]+$/.test(t)) return null;
   const sign = /^[+-]/.test(t) ? t[0] : "";
@@ -130,6 +133,12 @@ export function cleanNumber(raw: string): string | null {
   if (whole.includes(",") && !/^[1-9]\d{0,2}(,\d{3})+$/.test(whole) && !/^[1-9]\d?(,\d{2})+,\d{3}$/.test(whole)) return null;
   const n = Number(`${sign}${whole.replace(/,/g, "") || "0"}${rest.length ? `.${rest[0]}` : ""}`);
   return Number.isFinite(n) ? String(n) : null;
+}
+
+/** A number typed in the Fill dialog, by the same rule; NaN when blank or not a number. */
+export function typedNumber(raw: string): number {
+  const c = cleanNumber(raw);
+  return c ? Number(c) : NaN;
 }
 
 /**
@@ -143,7 +152,7 @@ export function detectNumberLocale(cells: string[], hints: { delimiter?: string;
   let comma = hints.delimiter === ";" || (hints.headers ?? []).some((h) => /^\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})$/.test(String(h).trim()));
   let point = false;
   for (const raw of cells) {
-    const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+    const t = compact(raw);
     if (/^[+-]?\d+,(\d{1,2}|\d{4,})$/.test(t) || /^[+-]?0,\d+$/.test(t) || /^[+-]?\d{1,3}(\.\d{3})+,\d+$/.test(t)) comma = true;
     if (/^[+-]?\d+\.(\d{1,2}|\d{4,})$/.test(t) || /^[+-]?0\.\d+$/.test(t) || /^[+-]?\d{1,3}(,\d{3})+\.\d+$/.test(t)) point = true;
   }
@@ -164,7 +173,7 @@ function commaNumber(t: string): string | null {
  * marks a value refused because it could be read two ways and the block does not settle it.
  */
 export function cleanNumberIn(raw: string, locale: NumberLocale | "mixed" | null): { value: string | null; ambiguous: boolean } {
-  const t = String(raw).replace(/[\s\u00a0\u202f']/g, "").replace(/%$/, "");
+  const t = compact(raw);
   if (t === "") return { value: "", ambiguous: false };
   if (locale === "comma") {
     const v = commaNumber(t);
@@ -261,7 +270,7 @@ export function inputsForCsv(rows: Row[], inputMetrics: Set<string>): { rows: Ro
 
 /** The separator a CSV file uses: comma, semicolon (continental Excel) or tab, from its header line. */
 export function sniffDelimiter(text: string): string {
-  const first = (text.replace(/^\uFEFF/, "").split(/\r?\n/, 1)[0] ?? "").replace(/"[^"]*"/g, "");
+  const first = (text.replace(/^\uFEFF/, "").split(/\r?\n/).find((l) => l.trim() !== "") ?? "").replace(/"[^"]*"/g, "");
   const counts: Array<[string, number]> = [[",", 0], [";", 0], ["\t", 0]];
   for (const c of counts) c[1] = first.split(c[0]).length - 1;
   counts.sort((a, b) => b[1] - a[1]);
@@ -290,6 +299,13 @@ export function parseCsv(text: string, delimiter: string = sniffDelimiter(text))
   return out.filter((r) => r.some((c) => c.trim() !== ""));
 }
 
+/** A CSV file as row objects: the header line gives the keys; names and values are trimmed. */
+export function csvRows(text: string): Record<string, string>[] {
+  const [header = [], ...rows] = parseCsv(text);
+  const keys = header.map((h) => h.trim());
+  return rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
+}
+
 export type CsvResult = ApplyResult & {
   unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[];
   /** Columns left out because an earlier column already stands for the same grid period. */
@@ -305,6 +321,8 @@ const iso = (y: number, m: number, d: number) => {
     ? dt.toISOString().slice(0, 10) : null;
 };
 
+const NUMERIC_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/;
+
 /**
  * A column header as an ISO date, the way the server reads upload dates (app/calc/util.to_date):
  * ISO, then day/month/year (UK first), then month/day/year, "4-Jan-2027", and Excel date serials.
@@ -319,7 +337,7 @@ function headerDates(h: string): string[] {
   const t = String(h).trim();
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t) || /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(t);
   if (m) return [iso(+m[1], +m[2], +m[3])].filter(Boolean) as string[];
-  m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/.exec(t);
+  m = NUMERIC_DATE.exec(t);
   if (m) {
     const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     return [...new Set([iso(y, +m[2], +m[1]), iso(y, +m[1], +m[2])].filter(Boolean) as string[])];
@@ -339,12 +357,11 @@ function legacyHeaderDate(t: string): string | null {
 }
 
 type DateOrder = "dm" | "md";
-const NUMERIC_DATE = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})$/;
 
 /** A header's readings, the file's date order first. */
 function readingsIn(header: string, order: DateOrder | null): string[] {
-  const r = headerDates(header);
-  return order === "md" && r.length === 2 && NUMERIC_DATE.test(String(header).trim()) ? [r[1], r[0]] : r;
+  const r = headerDates(header);                              // two readings: a numeric date
+  return order === "md" && r.length === 2 ? [r[1], r[0]] : r;
 }
 
 /** The grid period a header stands for: the same day, or the week (Monday) or month it falls in. */

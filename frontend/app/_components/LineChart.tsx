@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { localPoint } from "../../lib/zoom";
+import { useMemo, useState, type MouseEvent } from "react";
+import { formatValue, getTipPosition, type Tip } from "../../lib/chart-tip";
 
 type ChartPoint = { x: string; y: number | null };
 type ChartSeries = { name: string; points: ChartPoint[]; color?: string };
@@ -15,13 +15,7 @@ type LineChartProps = {
 
 const COLORS = ["#2563eb", "#f97316", "#16a34a", "#dc2626", "#7c3aed", "#0ea5e9"];
 
-function formatValue(value: number) {
-  if (!Number.isFinite(value)) return "0";
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function buildPath(points: ChartPoint[], xMap: Map<string, number>, height: number, padding: number, minY: number, maxY: number) {
-  const span = maxY - minY || 1;
+function buildPath(points: ChartPoint[], xMap: Map<string, number>, toY: (val: number) => number) {
   let path = "";
   let started = false;
   points.forEach((pt) => {
@@ -31,7 +25,7 @@ function buildPath(points: ChartPoint[], xMap: Map<string, number>, height: numb
     }
     const x = xMap.get(pt.x);
     if (x === undefined) return;
-    const y = padding + ((maxY - pt.y) / span) * (height - padding * 2);
+    const y = toY(pt.y);
     if (!started) {
       path += `M ${x} ${y}`;
       started = true;
@@ -42,47 +36,11 @@ function buildPath(points: ChartPoint[], xMap: Map<string, number>, height: numb
   return path;
 }
 
-type Tip = { x: number; y: number; content: ReactNode } | null;
-
-const TIP_OFFSET = 12;
-const TIP_MAX_WIDTH = 260;
-const TIP_ESTIMATED_HEIGHT = 90;
-const TIP_EDGE_GAP = 8;
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), Math.max(min, max));
-}
-
-function getTipPosition(e: MouseEvent<SVGElement>) {
-  const chartEl = e.currentTarget.closest(".forecast-chart");
-  if (!chartEl) return { x: TIP_EDGE_GAP, y: TIP_EDGE_GAP };
-  // In the chart's own CSS pixels: the page is zoomed, so screen pixels differ (lib/zoom).
-  const { x: localX, y: localY, ...rect } = localPoint(chartEl, e.clientX, e.clientY);
-  const preferredX = localX + TIP_OFFSET;
-  const preferredY = localY + TIP_OFFSET;
-  const x =
-    preferredX + TIP_MAX_WIDTH > rect.width - TIP_EDGE_GAP
-      ? localX - TIP_MAX_WIDTH - TIP_OFFSET
-      : preferredX;
-  const y =
-    preferredY + TIP_ESTIMATED_HEIGHT > rect.height - TIP_EDGE_GAP
-      ? localY - TIP_ESTIMATED_HEIGHT - TIP_OFFSET
-      : preferredY;
-
-  return {
-    x: clamp(x, TIP_EDGE_GAP, rect.width - TIP_MAX_WIDTH - TIP_EDGE_GAP),
-    y: clamp(y, TIP_EDGE_GAP, rect.height - TIP_ESTIMATED_HEIGHT - TIP_EDGE_GAP),
-  };
-}
-
 export default function LineChart({ data, height = 260, className }: LineChartProps) {
   const [tip, setTip] = useState<Tip>(null);
   const chart = useMemo(() => {
     if (!data || !data.series?.length) return null;
-    const allVals = data.series.flatMap((series) =>
-      series.points.map((pt) => (pt.y === null || pt.y === undefined ? null : pt.y))
-    );
-    const numericVals = allVals.filter((val): val is number => typeof val === "number" && Number.isFinite(val));
+    const numericVals = data.series.flatMap((series) => series.points.map((pt) => pt.y)).filter((val): val is number => typeof val === "number" && Number.isFinite(val));
     const minY = numericVals.length ? Math.min(...numericVals) : 0;
     const maxY = numericVals.length ? Math.max(...numericVals) : 1;
     return { minY, maxY };
@@ -118,7 +76,7 @@ export default function LineChart({ data, height = 260, className }: LineChartPr
         )}
         {data.series.map((series, idx) => {
           const color = series.color || COLORS[idx % COLORS.length];
-          const path = buildPath(series.points, xMap, height, padding, chart.minY, chart.maxY);
+          const path = buildPath(series.points, xMap, toY);
           let lastVal: number | null = null;
           return (
             <g key={series.name}>

@@ -20,31 +20,33 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Upl
 from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
-from ..access import access, access_for, canonical_columns, visible_rows
+from ..access import access, access_for, canonical_columns, planner_areas, visible_rows
 from ..api_route import GuardedRoute
 from ..calc import roles as role_rules
-from ..calc.engine import QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
+from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
+                           validate_queue_settings)
 from ..calc.cache import heavy_read
-from ..calc.supply_model import class_phase_defaults
-from ..calc.loader import (holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
-                           settings_scope_keys, settings_versions)
+from ..calc.loader import (attrition_rows_for, channel_label_variants, holiday_closed, make_settings_resolver, plan_settings_keys,
+                           resolver_from_versions, settings_provenance, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
     TENURE_KEY,
     band_for,
     calendar_configured,
+    class_phase_defaults,
     leave_year,
     parse_bands,
     suggest_band_rates,
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, to_date, to_float
+from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
 from ..db import Db, active_viewer, get_db
+from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
-from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, same_name
-from ..store import as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
+from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, row_in_scope, same_name
+from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, get_plan, list_plans, load_table, scope_key, text
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -53,7 +55,7 @@ planner = require_role(ROLE_PLANNER)
 SCOPE_TYPES = ("global", "location", "hier", "hierarchy")
 
 
-def _scope_from_payload(scope: Any) -> tuple[str, dict]:
+def _scope_from_payload(scope: Any) -> str:
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
     stype = str(scope.get("scope_type") or "global").lower()
@@ -67,12 +69,12 @@ def _scope_from_payload(scope: Any) -> tuple[str, dict]:
     if stype == "location":
         if not loc:
             raise HTTPException(422, "location is required for a location scope")
-        return f"location|{loc}", scope
+        return f"location|{loc}"
     if stype in ("hier", "hierarchy"):
         if not (ba and sba and ch):
             raise HTTPException(422, "business area, sub business area and channel are required")
-        return (f"{ba}|{sba}|{ch}|{site}" if site else f"{ba}|{sba}|{ch}"), scope
-    return "global", scope
+        return f"{ba}|{sba}|{ch}|{site}" if site else f"{ba}|{sba}|{ch}"
+    return "global"
 
 
 def _query_scope_key(scope_type: str, location: str | None, ba: str | None, sba: str | None, channel: str | None, site: str | None) -> list[str]:
@@ -167,7 +169,7 @@ ALLOWED_SETTINGS = {
 
 @router.post("/api/forecast/settings")
 def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    key, scope = _scope_from_payload(payload.get("scope") or {})
+    key = _scope_from_payload(payload.get("scope") or {})
     body = payload.get("settings")
     if not isinstance(body, dict):
         raise HTTPException(422, "settings must be an object")
@@ -179,23 +181,32 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     # Settings apply per week (the engine reads them on Mondays), so an effective date is
     # snapped to the Monday of its week: a Tuesday date would otherwise leave the current
     # week on the old settings (review RB-17).
-    eff = monday(to_date(payload.get("effective_date")) or dt.date.today())
+    raw_eff = payload.get("effective_date")
+    eff = to_date(raw_eff) if raw_eff else dt.date.today()
+    if eff is None:
+        raise HTTPException(422, "effective_date must be a date (YYYY-MM-DD)")
+    eff = monday(eff)
     stored = ds_get(db, "settings", key)
     # Merge over the version in force for this scope on that date (review RC5-10): keys not
     # sent keep their value, a key sent as null is cleared (then inherited from a broader
     # scope or the default). A partial body used to wipe every other setting of the scope.
-    in_force = [v for v in stored if str(v.get("effective_date")) <= eff.isoformat() and isinstance(v.get("settings"), dict)]
-    base = dict(max(in_force, key=lambda v: str(v.get("effective_date")))["settings"]) if in_force else {}
+    dated = sorted((v for v in stored if isinstance(v.get("settings"), dict)), key=lambda v: str(v.get("effective_date")))
+    in_force = [v for v in dated if str(v.get("effective_date")) <= eff.isoformat()]
+    if not in_force and key == "global":
+        in_force = dated[:1]     # the first organisation-wide version covers earlier dates too (resolver_from_versions)
+    base = in_force[-1]["settings"] if in_force else {}
     merged = {**base, **{k: v for k, v in body.items() if v is not None}}
     for k, v in body.items():
         if v is None:
             merged.pop(k, None)
     # Checked as a whole, so related limits (e.g. min and max class size) stay consistent.
-    problems = validate_supply_settings(merged) + validate_queue_settings(merged)
-    # Ranges of the values sent now (RC6-5); a value stored before these checks keeps
-    # working (the engine clamps it) until someone changes it.
-    problems += validate_general_settings({k: v for k, v in body.items() if v is not None})
-    problems += role_rules.validate_role_mapping(body.get("role_mapping"))
+    # A value stored before these checks keeps working (the engine clamps it) and never stops
+    # another change: only what is new or changed in this save is refused.
+    changed = {k: v for k, v in body.items() if v is not None and v != base.get(k)}
+    old, new = (validate_supply_settings(s) + validate_queue_settings(s) for s in (base, changed))
+    problems = [p for p in validate_supply_settings(merged) + validate_queue_settings(merged) if p in new or p not in old]
+    problems += validate_general_settings(changed)
+    problems += role_rules.validate_role_mapping(changed.get("role_mapping"), base.get("role_mapping"))
     grp = merged.get("cross_skill_group")
     if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
         problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
@@ -214,8 +225,6 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
 def settings_rules() -> dict:
     """The allowed range of every ordinary setting, as Settings saves check it: the form
     reads these, so the page and the API cannot disagree (one source of truth)."""
-    from ..calc.engine import GENERAL_SETTING_RULES
-
     out = {}
     for key, (lo, hi, kind, what) in GENERAL_SETTING_RULES.items():
         if kind == "choice":
@@ -231,7 +240,7 @@ def settings_rules() -> dict:
 def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Remove one effective-dated version of a scope's settings (RC5-10); the version
     before it applies again from that date."""
-    key, _scope = _scope_from_payload(payload.get("scope") or {})
+    key = _scope_from_payload(payload.get("scope") or {})
     eff = to_date(payload.get("effective_date"))
     if not eff:
         raise HTTPException(422, "effective_date is required")
@@ -331,7 +340,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     active: list[dt.date] = []
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     if pre_production_weeks is None:
-        keys = settings_scope_keys("", ba or "", sba or "", channel or "", site or "") if ba else ["global"]
+        keys = settings_scope_keys("", ba or "", sba or "", channel or "", site or "")
         tw, nw = class_phase_defaults(make_settings_resolver(db, keys)(today))
         pre_production_weeks = float(tw + nw)      # Settings nesting, 0 included (RB12-8)
     pre = dt.timedelta(weeks=pre_production_weeks)
@@ -345,15 +354,25 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
         raw = ds_get(db, "attrition_raw", "global")  # guard: scope-filtered
     # Tenant-wide leaver files: only rows of business areas the caller can read, and of this BA.
     raw, _ = visible_rows(raw, access(db.principal), BA_FIELDS["attrition_raw"], mask=False)
+    wanted = {"business_area": ba, "sub_business_area": sba, "site": site}
+    channels = [v for c in plan_channels(channel) for v in channel_label_variants(c)]
+
+    def person_id(row: dict) -> str:
+        return str(pick(row, *ROSTER_KEYS) or "").strip().casefold()
+    from_file: set[str] = set()
     for row in raw:
         # Data uploaded for a business area is used only for that business area (RB7-1): rows of
-        # the organisation-wide file that name another business area, or none, are skipped.
-        if ba and from_org_file and not same_name(ba_of(row, BA_FIELDS["attrition_raw"])[0], ba):
+        # the organisation-wide file that name another business area, or none, are skipped. So are
+        # rows naming another sub business area, channel or site than the one asked for.
+        if ba and from_org_file and not row_in_scope(
+                wanted, ba_of(row, BA_FIELDS["attrition_raw"])[0], pick(row, "sub business area") if sba else None,
+                pick(row, "channel", "lob") if channel else None, pick(row, "site"), channels=channels):
             continue
         end = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
         hire = to_date(pick(row, "hire date", "hire_date", "date of joining", "doj", "joining date", "start date"))
         prod = to_date(pick(row, "production start", "production_start", "production date"))
         if end and hire and since <= end <= today and hire <= end:
+            from_file.add(person_id(row))
             if in_production(hire, end, prod):
                 leavers.append((hire, end))
             else:
@@ -361,8 +380,7 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     plans = list_plans(db, ba, sba, channel, None, site, "current") if ba else []
     for p in plans[:200]:
         emp = load_table(db, int(p["id"]), "emp")
-        keys = settings_scope_keys(p.get("location", ""), p.get("business_area", ""), p.get("sub_business_area", ""),
-                                   (p.get("channel") or "").split(",")[0].strip(), p.get("site", ""))
+        keys = plan_settings_keys(p)
         classify = role_rules.classifier_at(make_settings_resolver(db, keys), to_date(p.get("start_week")), today)
         for row in emp if isinstance(emp, list) else []:
             # Agents only, by the shared role rule (RB11-3: "manager" and "team lead" substrings).
@@ -374,7 +392,8 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
             if not hire:
                 continue
             if end and end <= today:
-                if end >= since and hire <= end:
+                who = person_id(row)      # one leaving, whether the file or the roster (or both) has it
+                if end >= since and hire <= end and not (who and who in from_file):
                     if in_production(hire, end, prod):
                         leavers.append((hire, end))
                     else:
@@ -445,7 +464,7 @@ def _holiday_closed_flag(r: dict) -> bool:
 
 @router.post("/api/forecast/holidays")
 def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
-    key, _scope = _scope_from_payload(payload.get("scope") or {})
+    key = _scope_from_payload(payload.get("scope") or {})
     rows = []
     # One date order for the whole file (RB11-10: a US "07/04/2030" was saved as 7 April).
     source = _localized(as_rows(payload.get("rows"), 5000), db)
@@ -460,6 +479,7 @@ def save_holidays(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
                          "closed": _holiday_closed_flag(r)})
     _refuse_empty_replace(db, "holidays", key, rows, payload)
     ds_put(db, "holidays", key, rows)
+    db.activity("updated holidays", "settings", payload={"scope": key, "rows": len(rows)})
     return {"status": "saved", "rows": rows}
 
 
@@ -481,14 +501,15 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     raw = as_rows(payload.get("rows"))
     if not raw:
         _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
-    gate = dq.start(db, f"ts_{kind}", key, raw)
+    gate = dq.start(db, f"ts_{kind}", key, raw) if raw else None
     # The clock change's repeated hour (the only repeat the gate lets through) is one slot (RB11-2).
-    rows = domain.sum_repeated_intervals(domain.normalize_timeseries(kind, raw))
-    existing = ds_get(db, f"ts_{kind}", key) if mode == "append" else []
-    merged = domain.merge_timeseries(existing, rows)
+    rows = domain.sum_repeated_intervals(domain.normalize_timeseries(kind, raw)) if raw else []
+    if gate and mode == "append":
+        gate.issues += dq.covered_issues(rows, ds_get(db, f"ts_{kind}", key))
     # Outliers are judged against everything already saved for this scope, even on replace.
-    history = domain.merge_timeseries(ds_get(db, f"ts_{kind}", key), rows) if mode != "append" else merged
-    quality = gate.finish(rows, history)
+    history = domain.merge_timeseries(ds_get(db, f"ts_{kind}", key), rows)
+    merged = history if mode == "append" else domain.merge_timeseries([], rows)
+    quality = gate.finish(rows, history) if gate else None
     ds_put(db, f"ts_{kind}", key, merged, {"mode": mode})
     db.activity(f"uploaded {kind.replace('_', ' ')}", "timeseries", payload={"scope": key, "rows": len(rows)})
     return {"status": "saved", "rows": len(rows), "total": len(merged), "scope_key": key, "data_quality": quality}
@@ -497,7 +518,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 @router.post("/api/uploads/timeseries/preview")
 def preview_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Planners only, like the upload it previews (RA10-2: viewers never save uploads)."""
-    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), _localized(as_rows(payload.get("rows")), db))
+    raw = _localized(as_rows(payload.get("rows")), db)
+    dq._handling_times(dq.spec_for("ts_forecast"), raw)      # "05:30" and "AHT (min)" as the save reads them (B17-V3)
+    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), raw)
     return {"rows": rows[:200], "count": len(rows)}
 
 
@@ -526,11 +549,14 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "budget", key, raw) if raw else None
     rows = domain.normalize_budget(raw)
-    existing = ds_get(db, "budget", key)
-    merged = domain.merge_rows(existing, rows, ("week",))
+    # Only an asked-for replace deletes the weeks the file does not name.
+    replace = str(payload.get("mode") or "").lower() == "replace"
+    if replace:
+        _refuse_empty_replace(db, "budget", key, rows, payload)
+    merged = rows if replace else domain.merge_rows(ds_get(db, "budget", key), rows, ("week",))
     quality = gate.finish(rows, merged) if gate else None
     ds_put(db, "budget", key, merged)
-    db.activity("updated budget", "budget", payload={"scope": key, "rows": len(rows)})
+    db.activity("replaced budget" if replace else "updated budget", "budget", payload={"scope": key, "rows": len(rows)})
     return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
@@ -547,18 +573,25 @@ def get_headcount(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, 
         acc = access_for(db)
         db.release()
         visible, hidden = visible_rows(stored, acc, HEADCOUNT_BA_FIELDS)
-    return {"status": "ok", "rows": visible[:rows], "pii_hidden": hidden}
+    return {"status": "ok", "rows": visible[:rows], "total": len(visible), "pii_hidden": hidden}
 
 
 @router.post("/api/forecast/headcount")
 def save_headcount(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     # One spelling for the columns read by name (RA11-4: "Business area" made every row untagged).
     rows = canonical_columns(as_rows(payload.get("rows")), HEADCOUNT_HEADERS)
-    _refuse_empty_replace(db, "headcount", "global", rows, payload)
+    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
+    combined = rows
+    if mode == "append":
+        with heavy_read():      # the whole file, decoded in the fair read lane (RA12-6)
+            combined = domain.merge_headcount(ds_get(db, "headcount", "global"), rows)
+    if len(combined) > MAX_ROWS:
+        raise HTTPException(413, f"The headcount file would have too many rows (max {MAX_ROWS:,}).")
+    _refuse_empty_replace(db, "headcount", "global", combined, payload)
     if rows:
-        dq.start(db, "headcount", "global", rows).finish(rows)
-    ds_put(db, "headcount", "global", rows)
-    ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(rows))
+        dq.start(db, "headcount", "global", rows).finish(rows, combined)
+    ds_put(db, "headcount", "global", combined)
+    ds_put(db, "hierarchy", "global", domain.hierarchy_from_headcount(combined))
     db.activity("uploaded headcount", "headcount", payload={"rows": len(rows), "scope": "global"})
     return {"status": "saved", "rows": rows[:50], "saved": {"rows": len(rows)}, "data_quality": db.dq_last}
 
@@ -603,7 +636,9 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
         return sorted((max(c.items(), key=lambda kv: (kv[1], kv[0]))[0] for c in counts.values()), key=str.casefold)
     channels = uniq(in_sba, "channel") or ["Voice", "Back Office", "Chat", "Outbound", "Blended", "MessageUs"]
     return {
-        "business_areas": uniq(h, "ba"),
+        # The caller's own areas too, even with no headcount or plans yet (spec 0006); a spelling
+        # already in use wins.
+        "business_areas": uniq([*h, *({"ba": b} for b in planner_areas(db.principal) if not any(same_name(r["ba"], b) for r in h))], "ba"),
         "sub_business_areas": uniq(in_ba, "sba") if ba else [],
         "locations": uniq(in_ba, "location"),
         "sites": uniq(in_loc, "site") if ba else [],
@@ -642,27 +677,34 @@ def get_roster(rows: int = Query(50, ge=1, le=500), db: Db = Depends(get_db, sco
 @router.post("/api/forecast/roster")
 def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     wide = canonical_columns(as_rows(payload.get("wide"), 20000), domain.ROSTER_ID_COLS)
-    long = canonical_columns(as_rows(payload.get("long")), domain.ROSTER_ID_COLS)
     # The cap holds whether the long form is sent or built here (review on #108); checked first,
     # before any heavier work.
-    if len(long) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
+    if len(as_rows(payload.get("long"))) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
         raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
                                  "Split it by site or business area and upload each part.")
-    _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
+    append = str(payload.get("mode") or "").lower() == "append"
+    if not append:
+        _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
     # The gate reads the file's dates (values AND the day-column headers) in one order BEFORE
     # the long form is built from them (RB11-10: a US schedule's 01/02..01/12 landed on the 1st
     # of February to December).
     gate = dq.start(db, "roster_wide", "global", wide) if wide else None
-    if wide:
-        # Always from the checked schedule: a long form sent by the browser skipped the date-order
-        # check, and the two stored copies could disagree (review on #123).
-        long = domain.roster_wide_to_long(wide)
+    combined = wide
+    if append:
+        with heavy_read():      # the whole schedule, decoded in the fair read lane (RA12-6)
+            combined = domain.merge_roster(ds_get(db, "roster_wide", "global"), wide)
+    if append and domain.roster_long_count(combined) > MAX_ROSTER_LONG_ROWS:
+        raise HTTPException(413, f"With this file the schedule would have more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
+                                 "Choose Replace to start again from this file.")
+    # Always from the checked schedule: a long form sent by the browser skipped every check, and
+    # the two stored copies could disagree (review on #123).
+    long = domain.roster_wide_to_long(combined)
     if gate:
-        gate.finish(wide)
-    ds_put(db, "roster_wide", "global", wide)
+        gate.finish(wide, combined)
+    ds_put(db, "roster_wide", "global", combined)
     ds_put(db, "roster_long", "global", long)
-    db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long), "scope": "global"})
-    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
+    db.activity("saved roster", "roster", payload={"wide": len(combined), "long": len(long), "scope": "global"})
+    return {"status": "saved", "counts": {"wide": len(combined), "long": len(long)}, "data_quality": db.dq_last}
 
 
 # The long form of a saved roster is stored whole; above this it is refused (RA9-7: one body
@@ -699,16 +741,14 @@ def get_new_hires(db: Db = Depends(get_db, scope="function")) -> dict:
 
 
 def _class_nesting(db: Db):
-    """Settings nesting weeks for an organisation-wide class without its own: its business
-    area's Settings at its training start (promised on #134)."""
-    resolvers: dict[str, Any] = {}
+    """Settings nesting weeks for an organisation-wide class without its own: the
+    organisation's Settings at its training start (a class names no sub business area or
+    channel, and Settings has no scope for a business area alone)."""
+    settings_at = make_settings_resolver(db, ["global"])
 
     def nesting_for(row: dict) -> float | None:
-        ba = str(row.get("business_area") or "").strip()
-        if ba not in resolvers:
-            resolvers[ba] = make_settings_resolver(db, settings_scope_keys("", ba, "", "", "") if ba else ["global"])
         start = to_date(row.get("training_start"))
-        return class_phase_defaults(resolvers[ba](start))[1] if start else None
+        return class_phase_defaults(settings_at(start))[1] if start else None
     return nesting_for
 
 
@@ -724,12 +764,11 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
-@router.post("/api/forecast/new-hire/ingest")
-def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+def append_new_hires(payload: dict, db: Db) -> dict:
+    """Add or update classes by reference (feeds and API pushes in append mode)."""
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
-    new = domain.normalize_new_hire(raw, text(payload.get("default_ba")) or None, nesting_for=_class_nesting(db),
-                                    stored=ds_get(db, "new_hire", "global"))
+    new = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db), stored=ds_get(db, "new_hire", "global"))
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
@@ -746,9 +785,11 @@ def new_hire_template(_db: Db = Depends(get_db, scope="function")) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("/api/forecast/shrinkage")
-def get_shrinkage(db: Db = Depends(get_db, scope="function")) -> dict:
+def get_shrinkage(plan_id: int | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
+    """The weekly rows the caller may read; with ``plan_id``, only those that plan uses."""
+    plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 unless the caller can read the plan
     rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)
-    return {"rows": rows}
+    return {"rows": shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows}
 
 
 @router.post("/api/forecast/shrinkage")
@@ -756,13 +797,16 @@ def save_shrinkage(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     raw = as_rows(payload.get("rows"), 50000)
     # The Weekly table sends every row back: older rows naming no business area pass unchanged
     # (RC12-4); new or edited ones need theirs.
-    gate = dq.start(db, "shrinkage_weekly", "global", raw, kept=ds_get(db, "shrinkage_weekly", "global")) if raw else None
+    stored = ds_get(db, "shrinkage_weekly", "global")
+    gate = dq.start(db, "shrinkage_weekly", "global", raw, kept=stored) if raw else None
     rows = domain.normalize_shrink_weekly(raw)
-    _refuse_empty_replace(db, "shrinkage_weekly", "global", rows, payload)
-    quality = gate.finish(rows) if gate else None
-    ds_put(db, "shrinkage_weekly", "global", rows)
+    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
+    combined = domain.replace_shrink_weeks(stored, rows) if mode == "append" else rows
+    _refuse_empty_replace(db, "shrinkage_weekly", "global", combined, payload)
+    quality = gate.finish(rows, combined) if gate else None
+    ds_put(db, "shrinkage_weekly", "global", combined)
     db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(rows), "scope": "global"})
-    return {"status": "saved", "rows": rows, "count": len(rows), "data_quality": quality}
+    return {"status": "saved", "rows": combined, "count": len(rows), "data_quality": quality}
 
 
 @router.get("/api/forecast/shrinkage/template")
@@ -788,24 +832,21 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     if ba_check and payload.get("save"):
         raise dq.DQBlocked(ba_check)
     result = domain.shrinkage_from_raw(kind, raw_rows)
+    new_rows = domain.normalize_shrink_weekly(result["weekly"])
     existing = ds_get(db, "shrinkage_weekly", "global")
     if mode == "append":
         combined = domain.merge_shrink_weekly(existing, result["weekly"])
     else:
         # Replace only the weeks/scopes this upload covers (same channel), so a
         # Voice upload never removes Back Office shrinkage and vice versa.
-        new_rows = domain.normalize_shrink_weekly(result["weekly"])
-        new_keys = {domain.shrink_key(r) for r in new_rows}
-        combined = [r for r in domain.normalize_shrink_weekly(existing) if domain.shrink_key(r) not in new_keys] + new_rows
-        combined.sort(key=domain.shrink_key)
+        combined = domain.replace_shrink_weeks(existing, new_rows)
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
-        new_weekly = domain.normalize_shrink_weekly(result["weekly"])
-        if new_weekly:
-            dq.start(db, "shrinkage_weekly", "global", new_weekly).finish(new_weekly, combined)
-        ds_put(db, f"shrinkage_raw_{'bo' if kind in ('bo', 'back office', 'backoffice') else kind if kind in ('chat', 'ob') else 'voice'}",
-               "global", result["raw"])
+        if new_rows:
+            dq.start(db, "shrinkage_weekly", "global", new_rows).finish(new_rows, combined)
+        stored_as = {"bo": "bo", "back office": "bo", "backoffice": "bo", "chat": "chat", "ob": "ob"}.get(kind, "voice")
+        ds_put(db, f"shrinkage_raw_{stored_as}", "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind, "scope": "global"})
     # The merged view includes stored rows of every business area: return only the
@@ -841,7 +882,10 @@ def _attrition_rows(db: Db, key: str) -> list[dict]:
 
 @router.get("/api/forecast/attrition")
 def get_attrition(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
-                  db: Db = Depends(get_db, scope="function")) -> dict:
+                  plan_id: int | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
+    """The rows saved for exactly this scope; with ``plan_id``, the ones that plan uses instead."""
+    if plan_id is not None:
+        return {"rows": attrition_rows_for(db, get_plan(db, plan_id))}  # 404 unless the caller can read the plan
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     return {"rows": _attrition_rows(db, key)}
 
@@ -859,13 +903,13 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "attrition_weekly", key, raw) if raw else None
     rows = domain.normalize_attrition_weekly(raw)
-    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
-    combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), rows, ("week", "program")) if mode == "append" else rows
+    # Weeks the file does not name are always kept; only an empty save with allow_empty clears.
+    combined = domain.replace_attrition_weeks(ds_get(db, "attrition_weekly", key), rows) if rows else []
     _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
     quality = gate.finish(rows, combined) if gate else None
     ds_put(db, "attrition_weekly", key, combined)
     db.activity("uploaded attrition", "attrition", payload={"rows": len(rows), "scope": key})
-    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode, "data_quality": quality}
+    return {"status": "saved", "rows": combined, "count": len(rows), "data_quality": quality}
 
 
 @router.post("/api/forecast/attrition/raw")
@@ -876,6 +920,7 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         raise HTTPException(403, f"You have no access to business area '{scope['business_area']}'.")
     # Dates read in the file's one order before leavers are booked into weeks (RB11-10).
     raw = _localized(as_rows(payload.get("rows")), db)
+    sent_rows = len(raw)
     # An organisation-wide leaver file names each row's business area, checked on the file as
     # uploaded, in the preview too (RC12-4).
     ba_check = dq.raw_business_area_check("attrition_raw", key, raw)
@@ -888,18 +933,28 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         db.release()            # no pooled connection held while it decodes (review on #137)
         roster = visible_rows(stored, acc, ROSTER_BA_FIELDS, mask=False)[0]
         weekly = domain.attrition_from_raw(raw, roster, scope)
-    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
-        combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), weekly, ("week", "program")) if mode == "append" else weekly
+        combined = domain.replace_attrition_weeks(ds_get(db, "attrition_weekly", key), weekly) if weekly else []
+        # A file whose leaving-date column is not recognised gives no weekly rows.
+        _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
         if weekly:
             dq.start(db, "attrition_weekly", key, weekly).finish(weekly, combined)
+        if weekly:
+            # As in the weekly rows, a week and business area in the new file replaces the stored one.
+            ba = (scope or {}).get("business_area") or ""
+
+            def booked(r: dict) -> tuple[str, str] | None:
+                at = domain.leaver_week(r, ba)
+                return (at[0], name_key(at[1])) if at else None
+            sent = {(r["week"], name_key(r["program"])) for r in weekly}
+            raw = [r for r in ds_get(db, "attrition_raw", key) if booked(r) not in sent] + raw
         ds_put(db, "attrition_raw", key, raw)
         ds_put(db, "attrition_weekly", key, combined)
-        db.activity("uploaded attrition", "attrition", payload={"rows": len(raw), "scope": key})
-    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
+        db.activity("uploaded attrition", "attrition", payload={"rows": sent_rows, "scope": key})
+    return {"weekly": weekly, "combined": combined, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
             "data_quality": ba_check or db.dq_last}
 
 
@@ -911,6 +966,16 @@ def _demand_key(ba: str, sba: str, channel: str, site: str = "") -> str:
     if not (ba and sba and channel):
         raise HTTPException(422, "business area, sub business area and channel are required")
     return scope_key(ba, sba, canon_channel(channel), site)
+
+
+def _default_shrink(payload: dict) -> float | None:
+    """The default shrinkage sent with a demand file, as a share (30 and 0.3 are both 30%)."""
+    v = payload.get("default_shrinkage_pct")
+    try:
+        share = None if v in (None, "") else float(v)
+    except (TypeError, ValueError):
+        raise HTTPException(422, "default_shrinkage_pct must be a number") from None
+    return share / 100.0 if share is not None and share > 1 else share
 
 
 @router.get("/api/demand")
@@ -939,17 +1004,10 @@ def save_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
         raise HTTPException(422, "scope must be an object")
     ba, sba, ch, site = (text(scope.get(k)) for k in ("business_area", "sub_business_area", "channel", "site"))
     key = _demand_key(ba, sba, ch, site)
-    default_shrink = payload.get("default_shrinkage_pct")
-    ds_ = None
-    if default_shrink not in (None, ""):
-        try:
-            ds_ = float(default_shrink)
-        except (TypeError, ValueError):
-            raise HTTPException(422, "default_shrinkage_pct must be a number") from None
-        ds_ = ds_ / 100.0 if ds_ > 1 else ds_
+    default_shrink = _default_shrink(payload)
     raw = as_rows(payload.get("rows"))
     gate = dq.start(db, "fte_demand", key, raw)
-    rows, grain = domain.normalize_demand(raw, ch, ds_)
+    rows, grain = domain.normalize_demand(raw, ch, default_shrink)
     mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     saved = ds_get(db, "fte_demand", key)
     existing = saved if mode == "append" else []
@@ -970,14 +1028,8 @@ def preview_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     if not isinstance(scope, dict):
         raise HTTPException(422, "scope must be an object")
     ch = text(scope.get("channel")) or "Voice"
-    ds_ = payload.get("default_shrinkage_pct")
-    try:
-        ds_ = None if ds_ in (None, "") else float(ds_)
-    except (TypeError, ValueError):
-        raise HTTPException(422, "default_shrinkage_pct must be a number") from None
-    if ds_ is not None and ds_ > 1:
-        ds_ /= 100.0
-    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows")), db), ch, ds_)
+    default_shrink = _default_shrink(payload)
+    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows")), db), ch, default_shrink)
     return {"rows": rows[:5000], "grain": grain, "count": len(rows)}
 
 
@@ -991,7 +1043,7 @@ def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depen
 
 
 # ---------------------------------------------------------------------------
-# Spreadsheet parsing (server-side fallback for .xlsx uploads)
+# Spreadsheet parsing (every page that takes an .xlsx file reads it here)
 # ---------------------------------------------------------------------------
 
 @router.post("/api/forecast/ingest/original")

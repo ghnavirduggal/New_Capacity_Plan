@@ -1,17 +1,18 @@
 "use client";
 
-import { toCsv as sharedToCsv } from "../../lib/csv";
-import { useEffect, useMemo, useState } from "react";
+import { downloadCsv } from "../../lib/csv";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
-import EditableTable from "../_components/EditableTable";
 import LineChart from "../_components/LineChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
-import { parseExcelFile } from "../../lib/excel";
 import { blockingText, type DqResult } from "../../lib/dq-text";
+import { localIsoDate } from "../../lib/dates";
+import { lineFromRows } from "../../lib/line-rows";
+import { parseFile } from "../../lib/parse";
 
 type RawState = {
   sourceRows: Array<Record<string, any>>;
@@ -64,7 +65,7 @@ const ATTRITION_SAMPLE_ROWS = [
     Name: "Asha Rao",
     "Supervisor BRID": "IN9999",
     "Supervisor Name": "Priyanka Menon",
-    "Termination Date": new Date().toISOString().slice(0, 10),
+    "Termination Date": localIsoDate(),
     "Business Area": "Retail Banking",
     "Sub Business Area": "Cards",
     Channel: "Voice",
@@ -93,118 +94,13 @@ const DEFAULT_ATTRITION_SCOPE_OPTIONS: AttritionScopeOptions = {
   sites: [],
 };
 
-function parseCsv(text: string): Record<string, any>[] {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") || "";
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  const delimiter = tabCount > commaCount ? "\t" : ",";
-
-  const rows: string[][] = [];
-  let current = "";
-  let row: string[] = [];
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === "\"") {
-      if (inQuotes && text[i + 1] === "\"") {
-        current += "\"";
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      row.push(current);
-      current = "";
-    } else if ((char === "\n" || char === "\r") && !inQuotes) {
-      if (char === "\r" && text[i + 1] === "\n") {
-        i += 1;
-      }
-      row.push(current);
-      if (row.some((cell) => cell.trim() !== "")) {
-        rows.push(row);
-      }
-      row = [];
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  if (current.length || row.length) {
-    row.push(current);
-    if (row.some((cell) => cell.trim() !== "")) {
-      rows.push(row);
-    }
-  }
-
-  if (!rows.length) return [];
-  const headers = rows[0].map((header) => header.trim());
-  return rows.slice(1).map((values) => {
-    const rowObj: Record<string, any> = {};
-    headers.forEach((header, idx) => {
-      rowObj[header] = (values[idx] ?? "").trim();
-    });
-    return rowObj;
-  });
-}
-
-async function parseFile(file: File): Promise<Record<string, any>[]> {
-  const ext = file.name.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls") {
-    return parseExcelFile(file);
-  }
-  const text = await file.text();
-  return parseCsv(text);
-}
-
-function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
-  const headers = columnsOverride?.length
-    ? columnsOverride
-    : Array.from(
-        rows.reduce<Set<string>>((set, row) => {
-          Object.keys(row || {}).forEach((key) => set.add(key));
-          return set;
-        }, new Set<string>())
-      );
-  if (!headers.length) return;
-  // Header cells neutralised and quoted like values (review RA6-5).
-  const csv = sharedToCsv(rows, headers);
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-function lineFromRows(rows: Array<Record<string, any>>, xKey: string, yKey: string, label: string) {
-  if (!rows.length) return null;
-  // Uploads hold one row per week for each channel / program: draw one line per
-  // group over the union of weeks, so lines never zig-zag between groups.
-  const groupOf = (row: Record<string, any>) =>
-    [row?.channel, row?.program].map((v) => String(v ?? "").trim()).filter(Boolean).join(" · ") || label;
-  const x = [...new Set(rows.map((row) => String(row?.[xKey] ?? "")))].sort();
-  const groups = new Map<string, Map<string, number>>();
-  rows.forEach((row) => {
-    const g = groupOf(row);
-    if (!groups.has(g)) groups.set(g, new Map());
-    groups.get(g)!.set(String(row?.[xKey] ?? ""), Number(row?.[yKey] ?? 0));
-  });
-  return {
-    x,
-    series: [...groups.entries()].map(([name, byX]) => ({
-      name: groups.size > 1 ? `${label}: ${name}` : label,
-      points: x.map((val) => ({ x: val, y: byX.has(val) ? byX.get(val)! : null }))
-    }))
-  };
-}
-
-function notifySettingsUpdated() {
-  if (typeof window === "undefined") return;
-  const event = new CustomEvent("settingsUpdated", {
-    detail: { source: "shrinkage" }
-  });
-  window.dispatchEvent(event);
+function scopeQuery(scope: AttritionScopeState) {
+  const query = new URLSearchParams();
+  if (scope.businessArea.trim()) query.set("ba", scope.businessArea.trim());
+  if (scope.subBusinessArea.trim()) query.set("sba", scope.subBusinessArea.trim());
+  if (scope.channel.trim()) query.set("channel", scope.channel.trim());
+  if (scope.site.trim()) query.set("site", scope.site.trim());
+  return query;
 }
 
 export default function ShrinkageClient() {
@@ -214,7 +110,6 @@ export default function ShrinkageClient() {
   const [activeShrinkTab, setActiveShrinkTab] = useState("weekly");
 
   const [weeklyRows, setWeeklyRows] = useState<Array<Record<string, any>>>([]);
-  const [weeklyMessage, setWeeklyMessage] = useState("");
   const [saveRawModalOpen, setSaveRawModalOpen] = useState(false);
   const [saveRawKind, setSaveRawKind] = useState("voice");
 
@@ -273,23 +168,21 @@ export default function ShrinkageClient() {
     }
   };
 
-  const loadAttrition = async (scope?: AttritionScopeState) => {
-    const activeScope = scope ?? attrScope;
+  // Counts the scopes chosen: a reply for an earlier one is dropped, so its rows are never shown
+  // (or saved) under the scope on screen.
+  const scopeRun = useRef(0);
+
+  const loadAttrition = async (scope: AttritionScopeState) => {
+    const run = scopeRun.current;
     setLoading(true);
     try {
-      const query = new URLSearchParams();
-      if (activeScope.businessArea.trim()) query.set("ba", activeScope.businessArea.trim());
-      if (activeScope.subBusinessArea.trim()) query.set("sba", activeScope.subBusinessArea.trim());
-      if (activeScope.channel.trim()) query.set("channel", activeScope.channel.trim());
-      if (activeScope.site.trim()) query.set("site", activeScope.site.trim());
-      const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
-        `/api/forecast/attrition${query.toString() ? `?${query.toString()}` : ""}`,
-      );
-      setAttrRows(res.rows ?? []);
+      const query = scopeQuery(scope).toString();
+      const res = await apiGet<{ rows?: Array<Record<string, any>> }>(`/api/forecast/attrition${query ? `?${query}` : ""}`);
+      if (run === scopeRun.current) setAttrRows(res.rows ?? []);
     } catch (error: any) {
-      notify("error", error?.message || "Could not load attrition data.");
+      if (run === scopeRun.current) notify("error", error?.message || "Could not load attrition data.");
     } finally {
-      setLoading(false);
+      if (run === scopeRun.current) setLoading(false);
     }
   };
 
@@ -317,8 +210,6 @@ export default function ShrinkageClient() {
 
   useEffect(() => {
     void loadShrinkage();
-    void loadAttritionScopeOptions();
-    void loadAttrition(DEFAULT_ATTRITION_SCOPE);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -330,8 +221,13 @@ export default function ShrinkageClient() {
   }, [attrScope.businessArea, attrScope.subBusinessArea]);
 
   useEffect(() => {
-    void loadAttrition(attrScope);
+    scopeRun.current += 1;
+    // The old scope's rows go at once: they stayed, and could be saved here, when the load failed.
+    setAttrRows([]);
     setAttrRawRows([]);
+    setAttrForecast(null);
+    setAttrForecastBusy(false);
+    void loadAttrition(attrScope);
     setAttrMessage("");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attrScope.businessArea, attrScope.subBusinessArea, attrScope.channel, attrScope.site]);
@@ -340,21 +236,19 @@ export default function ShrinkageClient() {
   const attrChart = useMemo(() => lineFromRows(attrRows, "week", "attrition_pct", "Attrition %"), [attrRows]);
 
   const loadAttritionForecast = async () => {
+    const run = scopeRun.current;
     setAttrForecastBusy(true);
     try {
-      const query = new URLSearchParams();
-      if (attrScope.businessArea.trim()) query.set("ba", attrScope.businessArea.trim());
-      if (attrScope.subBusinessArea.trim()) query.set("sba", attrScope.subBusinessArea.trim());
-      if (attrScope.channel.trim()) query.set("channel", attrScope.channel.trim());
-      if (attrScope.site.trim()) query.set("site", attrScope.site.trim());
+      const query = scopeQuery(attrScope);
       query.set("horizon", "12");
       const res = await apiGet<any>(`/api/forecast/attrition/forecast?${query.toString()}`);
+      if (run !== scopeRun.current) return;
       setAttrForecast(res);
       if (res?.status !== "ok") notify("warning", "Not enough attrition history to project.");
     } catch (error: any) {
-      notify("error", error?.message || "Could not project attrition.");
+      if (run === scopeRun.current) notify("error", error?.message || "Could not project attrition.");
     } finally {
-      setAttrForecastBusy(false);
+      if (run === scopeRun.current) setAttrForecastBusy(false);
     }
   };
 
@@ -450,7 +344,6 @@ export default function ShrinkageClient() {
       const label = SHRINK_LABELS[kind] || kind;
       setWeeklyRows(res.combined ?? weeklyRows);
       notify("success", `Saved ${label} shrinkage (${detailParts.join(", ")})`);
-      notifySettingsUpdated();
     } catch (error: any) {
       notify("error", error?.message || "Could not save shrinkage rows.");
     } finally {
@@ -464,7 +357,6 @@ export default function ShrinkageClient() {
       const res = await apiPost<{ rows?: any[] }>("/api/forecast/shrinkage", { rows: weeklyRows });
       setWeeklyRows(res.rows ?? weeklyRows);
       notify("success", "Saved weekly shrinkage.");
-      notifySettingsUpdated();
     } catch (error: any) {
       notify("error", error?.message || "Could not save weekly shrinkage.");
     } finally {
@@ -489,9 +381,11 @@ export default function ShrinkageClient() {
 
   const handleAttritionUpload = async (file: File | null) => {
     if (!file) return;
+    const run = scopeRun.current;
     setLoading(true);
     try {
       const sourceRows = await parseFile(file);
+      if (run !== scopeRun.current) return;
       if (!sourceRows.length) {
         setAttrMessage("Upload produced no rows.");
         return;
@@ -501,6 +395,7 @@ export default function ShrinkageClient() {
         save: false,
         scope: attrScopePayload,
       });
+      if (run !== scopeRun.current) return;
       const problem = blockingText(res.data_quality);
       setAttrRows(problem ? [] : res.weekly ?? []);
       // A file that cannot be saved is not kept for Save (RC12-4); the message says why.
@@ -513,7 +408,7 @@ export default function ShrinkageClient() {
     }
   };
 
-  const saveAttrition = async (mode: "replace" | "append" = "replace") => {
+  const saveAttrition = async () => {
     if (!attrScopeReady) {
       notify("warning", "Select Business Area, Sub Business Area, Channel and Site before saving attrition.");
       return;
@@ -522,16 +417,18 @@ export default function ShrinkageClient() {
       setAttrMessage("No attrition rows to save.");
       return;
     }
+    const run = scopeRun.current;
     setLoading(true);
     try {
       if (attrRawRows.length) {
-        await apiPost("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, mode, scope: attrScopePayload });
+        await apiPost("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, scope: attrScopePayload });
       }
-      const res = await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, mode, scope: attrScopePayload });
-      setAttrRows(res.rows ?? attrRows);
-      setAttrMessage("");
-      notify("success", `Saved attrition (${mode}).`);
-      notifySettingsUpdated();
+      const res = await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, scope: attrScopePayload });
+      if (run === scopeRun.current) {
+        setAttrRows(res.rows ?? attrRows);
+        setAttrMessage("");
+      }
+      notify("success", "Saved attrition. Weeks not in this upload were kept.");
     } catch (error: any) {
       notify("error", error?.message || "Could not save attrition rows.");
     } finally {
@@ -576,9 +473,9 @@ export default function ShrinkageClient() {
     setSaveAttritionModalOpen(true);
   };
 
-  const confirmSaveAttrition = (mode: "replace" | "append") => {
+  const confirmSaveAttrition = () => {
     setSaveAttritionModalOpen(false);
-    void saveAttrition(mode);
+    void saveAttrition();
   };
 
   return (
@@ -613,13 +510,12 @@ export default function ShrinkageClient() {
 
           {activeShrinkTab === "weekly" ? (
             <div className="shrinkage-weekly">
-              <EditableTable data={weeklyRows} onChange={setWeeklyRows} maxRows={10} />
+              <DataTable data={weeklyRows} maxRows={10} />
               <div className="shrinkage-action-row">
                 <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length || shrinkReadOnly}>
                   Save Weekly Shrinkage
                 </button>
                 {shrinkReadOnly ? <span className="forecast-muted settings-readonly-note" role="note">{TENANT_ADMIN_NOTE}</span> : null}
-                {weeklyMessage ? <span className="forecast-muted">{weeklyMessage}</span> : null}
               </div>
               <LineChart data={weeklyChart} />
             </div>
@@ -629,31 +525,21 @@ export default function ShrinkageClient() {
                 <div className="upload-box">
                   <input
                     type="file"
-                    accept=".csv,.xlsx,.xls"
+                    accept=".csv,.xlsx"
                     onChange={(event) => { const file = event.currentTarget; handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null); file.value = ""; }}
                   />
                   <button type="button" className="btn btn-primary" onClick={() => openSaveRawModal(activeShrinkTab)} disabled={shrinkReadOnly}
                     title={shrinkReadOnly ? TENANT_ADMIN_NOTE : undefined}>
                     Save {activeShrinkTab.toUpperCase()}
                   </button>
-                {["bo", "chat", "ob"].includes(activeShrinkTab) ? (
-                    <>
-                      <button type="button" className="btn btn-outline" onClick={() => downloadTemplate("voice")}>
-                        Download Alvaria Template
-                      </button>
-                      <button type="button" className="btn btn-outline" onClick={() => downloadTemplate("bo")}>
-                        Download Control IQ Template
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn-outline"
-                      onClick={() => downloadTemplate("voice")}
-                    >
-                      Download Alvaria Template
+                  <button type="button" className="btn btn-outline" onClick={() => downloadTemplate("voice")}>
+                    Download Alvaria Template
+                  </button>
+                  {activeShrinkTab !== "voice" ? (
+                    <button type="button" className="btn btn-outline" onClick={() => downloadTemplate("bo")}>
+                      Download Control IQ Template
                     </button>
-                  )}
+                  ) : null}
                 </div>
                 {activeRaw?.message ? <div className="forecast-muted">{activeRaw.message}</div> : null}
               </div>
@@ -754,7 +640,7 @@ export default function ShrinkageClient() {
             Sub Business Area, Channel, Site.
           </div>
           <div className="upload-box">
-            <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
+            <input type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
             <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal} disabled={attrReadOnly}
               title={attrReadOnly ? "Saving attrition for this business area needs planner rights there." : undefined}>
               Save Attrition
@@ -769,7 +655,7 @@ export default function ShrinkageClient() {
             </div>
           ) : null}
           {attrMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{attrMessage}</div> : null}
-          <EditableTable data={attrRows} onChange={setAttrRows} maxRows={10} />
+          <DataTable data={attrRows} maxRows={10} />
           <LineChart data={attrChart} />
 
           <div className="attr-forecast">
@@ -849,16 +735,13 @@ export default function ShrinkageClient() {
           </div>
           <div className="ws-modal-body">
             <p style={{ margin: 0 }}>
-              Scope: <strong>{attrScopeLabel}</strong>. Do you want to replace existing attrition values for the
-              same weeks, or append this upload on top?
+              Scope: <strong>{attrScopeLabel}</strong>. Weeks in this upload replace the same
+              weeks already saved. Every other week is kept, so past weeks stay available for an audit.
             </p>
           </div>
           <div className="ws-modal-footer">
-            <button type="button" className="btn btn-primary" onClick={() => confirmSaveAttrition("replace")}>
-              Replace Existing
-            </button>
-            <button type="button" className="btn btn-light" onClick={() => confirmSaveAttrition("append")}>
-              Append to Existing
+            <button type="button" className="btn btn-primary" onClick={confirmSaveAttrition}>
+              Save Attrition
             </button>
             <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)} data-autofocus>
               Cancel

@@ -12,7 +12,9 @@ import os
 import pytest
 
 from app import cron, dq
+from app.calc.util import to_hhmm
 from app.crypto import SecretsUnavailable, Vault, new_api_key, parse_api_key
+from app.domain import normalize_budget
 from app.notify import compose_digest, digest_due, merged_prefs, quiet_until, teams_payload
 
 CFG = dict(dq.DEFAULTS)
@@ -121,12 +123,8 @@ def test_clean_file_passes():
     spec = dq.spec_for("budget")
     rows = [{"week": (MON + dt.timedelta(weeks=i)).isoformat(), "budget_headcount": 40} for i in range(4)]
     assert dq.check_raw(spec, rows, CFG, TODAY) == []
-    assert dq.check_loaded(spec, dq_norm_budget(rows), dq_norm_budget(rows), CFG, TODAY) == []
-
-
-def dq_norm_budget(rows):
-    from app.domain import normalize_budget
-    return normalize_budget(rows)
+    loaded = normalize_budget(rows)
+    assert dq.check_loaded(spec, loaded, loaded, CFG, TODAY) == []
 
 
 # ---------------------------------------------------------------------------- warnings
@@ -323,3 +321,20 @@ def test_dq_date_range_allows_plan_end():
     assert not errors(dq.check_raw(spec, rows, {**CFG, "_plan_end": end}, TODAY), "date_range")
     later = [{"date": "2030-01-07", "interval": "09:00", "volume": 1, "aht_sec": 300}]
     assert errors(dq.check_raw(spec, later, {**CFG, "_plan_end": end}, TODAY), "date_range")
+
+
+@pytest.mark.parametrize("text,hhmm", [
+    # Accepted before and unchanged.
+    ("08:00", "08:00"), ("8:05", "08:05"), ("08:00:00", "08:00"), ("08:00-08:30", "08:00"), ("08:00 - 08:30", "08:00"),
+    ("09:00 GMT", "09:00"), ("2027-01-05 09:30", "09:30"), ("2027-01-05T09:00:00Z", "09:00"), (0.5, "12:00"), (0, "00:00"),
+    # 12-hour times: afternoons were stored at night hours (B03-10).
+    ("1:30 PM", "13:30"), ("01:30pm", "13:30"), ("1:30 p.m.", "13:30"), ("1:30\u202fPM", "13:30"), ("1:30:00 PM", "13:30"),
+    ("1:30 AM", "01:30"), ("12:00 AM", "00:00"), ("12:15 PM", "12:15"), ("2027-01-05 01:30 PM", "13:30"),
+    ("1:00 PM-1:30 PM", "13:00"), ("11:30 AM - 12:00 PM", "11:30"), ("13:30 PM", "13:30"), ("22:00-6:00 AM", "22:00"),
+    # No time of day, or readable two ways.
+    ("13:30 AM", None), ("1:00-1:30 PM", None), ("25:99", None), ("08:75", None), ("", None), ("noon", None),
+    # The date + time form and Excel fractions were not range-checked (B03-11).
+    ("2027-01-05 25:99", None), (0.9999, None),
+])
+def test_to_hhmm(text, hhmm):
+    assert to_hhmm(text) == hhmm

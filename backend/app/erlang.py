@@ -17,8 +17,38 @@ import math
 from dataclasses import dataclass
 from functools import lru_cache
 
-# Hard ceiling to protect the API from absurd inputs.
-MAX_AGENTS = 10_000
+# Up to here Erlang B is walked agent by agent. Larger teams use the same formulas through the
+# incomplete gamma function, whose cost does not grow with the team, so no volume is refused
+# (owner decision, docs/specs/0005).
+MAX_WALK = 10_000
+# Beyond this many agents at once the queue is lost in the rounding of the workload.
+WORKLOAD_ONLY = 1e9
+
+
+class TooManyAgents(ValueError):
+    """The workload is not a finite number. main.py answers a plan's own calculation with 422 and
+    this text; roll-ups leave the plan out and name it (B21-10)."""
+
+    def __init__(self) -> None:
+        super().__init__("The volume or the AHT is too large to be a number the plan can work with: check the forecast for a "
+                         "mistyped figure.")
+
+
+def _stirling_gap(a: float, w: float) -> float:
+    """w - a ln w + ln Gamma(a) for a large ``a``, without the cancellation of the three terms."""
+    d = (w - a) / a
+    return a * (d - math.log1p(d)) + 0.5 * math.log(2 * math.pi / a) + 1 / (12 * a)
+
+
+def _erlang_b_large(traffic: float, n: int) -> float:
+    """Erlang B(n) = Poisson pmf(n) / cdf(n) for more than MAX_WALK agents."""
+    from scipy.special import gammaincc
+
+    cdf = float(gammaincc(n + 1.0, traffic))
+    if cdf < 1e-280:
+        return 1.0 - n / traffic                  # far too few agents: the overflow is lost
+    # ln pmf = n ln a - a - ln Gamma(n) - ln n
+    return min(math.exp(-_stirling_gap(float(n), traffic) - math.log(n)) / cdf, 1.0)
 
 
 def traffic_intensity(calls: float, aht_seconds: float, interval_seconds: float) -> float:
@@ -27,7 +57,10 @@ def traffic_intensity(calls: float, aht_seconds: float, interval_seconds: float)
         raise ValueError("interval_seconds must be positive")
     if calls < 0 or aht_seconds < 0:
         raise ValueError("calls and aht_seconds must be non-negative")
-    return calls * aht_seconds / interval_seconds
+    a = calls * aht_seconds / interval_seconds
+    if math.isinf(a):
+        raise TooManyAgents()
+    return a
 
 
 @lru_cache(maxsize=65536)
@@ -42,6 +75,9 @@ def erlang_c(agents: int, traffic: float) -> float:
         return 0.0
     if agents <= traffic:
         return 1.0
+    if agents > MAX_WALK:
+        b = _erlang_b_large(traffic, agents)
+        return min(agents * b / (agents - traffic * (1 - b)), 1.0)
     b = 1.0
     for n in range(1, agents + 1):
         b = traffic * b / (n + traffic * b)
@@ -104,8 +140,8 @@ def required_agents(
 
     # Start at the smallest stable size that also respects the occupancy cap.
     n = max(min_agents, math.floor(a) + 1, math.ceil(a / max_occupancy - 1e-9))
-    if n > MAX_AGENTS:
-        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+    if n > MAX_WALK:
+        return _required_large(n, a, aht_seconds, sl_target, sl_seconds)
     # Walk up one agent at a time, advancing the Erlang B recursion by one step each time
     # (review RA5-1): the same numbers as service_level / erlang_c / average_speed_of_answer
     # (same operations in the same order), in O(n) total instead of a fresh O(n) recursion
@@ -126,10 +162,27 @@ def required_agents(
                 prob_wait=pw,
             )
         n += 1
-        if n > MAX_AGENTS:
-            break
+        if n > MAX_WALK:
+            return _required_large(n, a, aht_seconds, sl_target, sl_seconds)
         b = a * b / (n + a * b)
-    raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+
+
+def _required_large(floor_n: int, a: float, aht_seconds: float, sl_target: float, sl_seconds: float) -> StaffingResult:
+    """required_agents from ``floor_n`` (> MAX_WALK) up: gallop and bisect, as the service level
+    only rises with agents."""
+    if a > WORKLOAD_ONLY:
+        return StaffingResult(floor_n, a, 1.0, 0.0, a / floor_n, 0.0)
+    lo, hi, step = floor_n - 1, floor_n, 1
+    while service_level(hi, a, aht_seconds, sl_seconds) < sl_target:
+        lo, hi, step = hi, hi + step, step * 2
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if service_level(mid, a, aht_seconds, sl_seconds) >= sl_target:
+            hi = mid
+        else:
+            lo = mid
+    return StaffingResult(hi, a, service_level(hi, a, aht_seconds, sl_seconds),
+                          average_speed_of_answer(hi, a, aht_seconds), a / hi, erlang_c(hi, a))
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +220,7 @@ def required_agents(
 #   occupancy = a (1 - P(abandon)) / N            (only answered calls occupy agents)
 #
 # Everything is evaluated in log space (series when y < x + 1, otherwise the
-# continued fraction for the upper incomplete gamma), so 10,000 agents or very long
+# continued fraction for the upper incomplete gamma), so large teams or very long
 # patience neither overflow nor lose precision. As patience grows (theta -> 0) the
 # results tend to Erlang C. References: Palm (1943); Garnett, Mandelbaum & Reiman,
 # "Designing a call center with impatient customers" (2002); Mandelbaum & Zeltyn,
@@ -190,6 +243,12 @@ def _log_h(a: float, w: float) -> float:
     """log H(a, w) = log(e^w w^-a gamma(a, w)) for a > 0, w >= 0."""
     if w <= 0:
         return -math.log(a)
+    if a > MAX_WALK:
+        from scipy.special import gammainc
+
+        p = float(gammainc(a, w))
+        if p > 1e-280:
+            return _stirling_gap(a, w) + math.log(p)
     if w < a + 1.0:
         # Series sum_k w^k / (a)_(k+1): every ratio w/(a+k) < 1, so terms only shrink.
         term = 1.0 / a
@@ -229,7 +288,7 @@ def _log_h(a: float, w: float) -> float:
 
 def _log_sm(x: float, y: float) -> tuple[float, float]:
     """(log S, log M): S = sum_k t_k, M = sum_k k t_k with t_k = prod_{i<=k} y/(x+i)."""
-    if y < x + 1.0:
+    if y < x + 1.0 and (x <= MAX_WALK or x - y > 20 * math.sqrt(x)):
         # Direct series, both sums from the same terms (no cancellation in M).
         term, s, m, k = 1.0, 1.0, 0.0, 0
         while True:
@@ -240,6 +299,9 @@ def _log_sm(x: float, y: float) -> tuple[float, float]:
             if term * (k + 1) <= _EPS * (m if m > s else s):
                 return math.log(s), (math.log(m) if m > 0 else -math.inf)
     log_s = math.log(x) + _log_h(x, y)
+    if y <= x:                                    # large teams near balance
+        m = x - (x - y) * math.exp(log_s)
+        return log_s, (math.log(m) if m > 0 else -math.inf)
     # M = (y - x) S + x, both terms positive here (y > x).
     return log_s, _logaddexp(math.log(y - x) + log_s, math.log(x))
 
@@ -401,8 +463,6 @@ def erlang_a(agents: int, traffic: float, aht_seconds: float, patience_seconds: 
     if aht_seconds <= 0:
         raise ValueError("aht_seconds must be positive")
     n = max(int(agents), 0)
-    if n > MAX_AGENTS:
-        raise ValueError(f"agents exceeds {MAX_AGENTS}")
     return _erlang_a_cached(n, float(traffic), float(aht_seconds), float(patience_seconds),
                             max(float(target_seconds), 0.0), bool(with_asa))
 
@@ -416,10 +476,12 @@ def _erlang_b(traffic: float, n: int) -> float:
     """Erlang B(n) for ``traffic``, from a per-traffic table that only grows (tables are
     replaced, never changed in place, so concurrent calculations cannot see half-built
     ones)."""
+    if n > MAX_WALK:
+        return _erlang_b_large(traffic, n)
     t = _B_LISTS.get(traffic)
     if t is None or len(t) <= n:
         t = tuple(_erlang_b_list(traffic, max(n + 4, (len(t) * 3) // 2 if t else 0), list(t) if t else None))
-        if len(_B_LISTS) > 8192:
+        if len(_B_LISTS) > 1024:        # about 80 MB when full at 2,000 agents
             _B_LISTS.clear()
         _B_LISTS[traffic] = t
     return t[n]
@@ -485,8 +547,9 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
                 and (max_abandon is None or r.prob_abandon <= max_abandon))
 
     floor_n = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
-    if floor_n > MAX_AGENTS:
-        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+    if a > WORKLOAD_ONLY:
+        n = max(min_agents, math.ceil(a / max_occupancy))
+        return ErlangAResult(n, a, 1.0, 0.0, a / n, 0.0, 0.0)
     # First guess (it only speeds the search up; the answer is the same whatever the
     # guess): the last answer for the same targets scaled by the traffic (consecutive
     # intervals of a plan differ a little), else Erlang C's answer (closed form).
@@ -495,11 +558,8 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
     if last is not None and last[0] > 0:
         guess = int(round(last[1] * a / last[0]))
     else:
-        try:
-            guess = required_agents(calls, aht_seconds, interval_seconds, sl_target, sl_seconds, max_occupancy).agents
-        except ValueError:
-            guess = MAX_AGENTS
-    guess = min(max(guess, floor_n), MAX_AGENTS)
+        guess = required_agents(calls, aht_seconds, interval_seconds, sl_target, sl_seconds, max_occupancy).agents
+    guess = max(guess, floor_n)
     if ok(guess):
         hi, step = guess, 1
         while True:                            # hi passes: gallop down to a failing lo
@@ -513,11 +573,9 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
     else:
         lo, step = guess, 1
         while True:                            # lo fails: gallop up to a passing hi
-            hi = min(lo + step, MAX_AGENTS)
+            hi = lo + step
             if ok(hi):
                 break
-            if hi == MAX_AGENTS:
-                raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
             lo, step = hi, step * 2
     while hi - lo > 1:                         # lo fails (or is below the bound), hi passes
         mid = (lo + hi) // 2

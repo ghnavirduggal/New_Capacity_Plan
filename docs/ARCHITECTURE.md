@@ -102,7 +102,7 @@ code cannot expose another tenant's or business area's data.
 | No production source maps; `x-powered-by` off | ✅ |
 | Fonts self-hosted (`@fontsource-variable/*`); no third-party font CDN, so CSP needs no external origins | ✅ `frontend/app/layout.tsx` |
 | Theme boot script carries the per-request CSP nonce | ✅ `frontend/app/layout.tsx` |
-| WCAG 2.1 AA checked with axe-core on every page in light and dark themes (0 violations) | ✅ `frontend/lib/a11y.ts` |
+| WCAG 2.1 AA checked with axe-core on the main pages and a plan page in light and dark themes (0 violations) | ✅ `frontend/scripts/a11y.mjs` (CI job `a11y`) |
 
 ### 4.2 Edge & network
 | Control | Status |
@@ -159,7 +159,7 @@ code cannot expose another tenant's or business area's data.
 | CI: unit + API + **API-with-database RLS** tests, Bandit (medium+ fails), pip-audit, npm audit, Trivy | ✅ `.github/workflows/ci.yml` |
 | Supply chain: hash-locked Python requirements (`--require-hashes`), base and CI images pinned by digest, Actions by commit SHA, Dependabot (pip, npm, Docker, compose, Actions); CI fails on unhashed requirements, `:latest` images or tag-pinned actions | ✅ |
 | IdP: MFA, conditional access, short token lifetime, role groups with access reviews | 📋 |
-| Image signing + admission policy; Dependabot/Renovate | 📋 |
+| Image signing + admission policy | 📋 |
 | Ship request + DB audit logs to SIEM; alert on 401/403/429 spikes and RLS refusals | 📋 |
 
 ## 5. Data model & Row-Level Security
@@ -193,6 +193,9 @@ users   ─  notification_prefs (own row; encrypted Teams URL) ─< notification
 * **Plan tables** store computed grids per grain (`fw`, `fw_day`, `upper_month`, …), planner inputs
   (`input_<grid>`: only the cells a planner changed), the roster (`emp`), classes (`nh_classes`),
   notes, scenarios, what-if and approval state. All of these inherit the plan's business-area RLS.
+  A change that reads one of these lists and writes it back whole locks the plan row first
+  (`planning._lock_plan`, as the optimiser's Apply does) and reads after it, so two people saving at the same
+  moment both keep their change. Lock order: the plan row, then its table rows.
   One exception, read-only and aggregated (migration 015): `app.site_training_load` (SECURITY DEFINER, owner-only
   SELECT policy on `nh_classes` rows) returns trainees and classes in training per site and week over every
   business area of the caller's tenant, for planners only, so the optimiser does not over-book a site's trainers;
@@ -222,7 +225,8 @@ leave placement (`leave_year`, `training_hours`); demand and staffing are unchan
 specific and the more specific flag wins for a date (`loader.holiday_sets`). Baselines freeze `open_holidays` too.
 
 Coarser inputs are spread evenly over the period's working days (closed holidays excluded), so totals are
-preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
+preserved at every grain. Each day uses its finest row (`engine._finer_days`): a day, week or month
+total counts only for days no finer row covers, never on top (docs/specs/0004). The plan is computed at the grain the demand arrives in and can be viewed
 at that grain or any coarser one.
 
 **Supply** is a daily FTE built from:
@@ -230,6 +234,7 @@ at that grain or any coarser one.
 * new-hire classes moving through training → nesting (nesting productivity curve) → production,
   with training and nesting throughput (the only losses before production: attrition, flat or by
   tenure, starts at the production start; `engine.class_throughput` is shared with the hiring solver);
+* days between two phases count as the ramp-up, for roster agents and classes alike (docs/specs/0004);
 * planned attrition on future weeks (plan override, then settings annual % ÷ 52, then the uploaded
   history);
 * tactical HC overrides, which re-base the projection;
@@ -293,7 +298,8 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 
 | Where | Rule |
 |---|---|
-| Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded` |
+| Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded`. A plan is calculated whatever its volume (`app/erlang.py`: the incomplete gamma function instead of the agent-by-agent walk for large teams); the upload check `huge` (`app/dq.py`) lists volumes that would need over 10,000 agents before they are saved. A plan that still cannot be calculated is left out of roll-ups and named in `excluded` (B21-10) |
+| Completed weeks (spec 0006) | `FTE Over/Under vs Actual` and `FTE Required @ Actual Volume`: actual volume × actual AHT ÷ (1 − actual shrinkage) per channel, `engine._actual_requirement`; a missing actual is the planned figure, named in `meta.planned_used`. Weeks from the current Monday on are the plan's own requirement |
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
@@ -355,8 +361,9 @@ current plan at the site in any business area through `app.site_training_load(si
 DEFINER, `search_path` pinned, planners/admins only (42501), always the caller's tenant; returns only site, week,
 trainees and classes in training; an owner-only SELECT policy on `plan_tables` rows named `nh_classes` lets it read them).
 An optional `loan_cost_per_fte_week` prices each FTE-week lent (paid by the borrower, in the Lending line).
-Objective: lever costs + penalty × unmet (default far above any lever, so infeasible weeks are reported with their
-binding constraints; or a priced penalty per FTE-week). HiGHS runs with a time limit (default 5 s) and a 0.1% relative
+Objective: in cover-all mode two solves (spec 0005): the fewest unmet FTE-weeks, then the lowest lever cost at that
+cover, so infeasible weeks are reported with their binding constraints; with a typed price per unmet FTE-week, one solve
+of lever costs + price × unmet. HiGHS runs with a time limit (default 5 s) and a 0.1% relative cost
 gap and returns the best solution found with its gap and a note when the limit was reached; the whole run has a budget of
 the time limit + 10 s for loading, loans are indexed by receiver/donor week, at most 10 donors per receiver-week are
 considered and models above 200,000 decisions are refused (422). Run loads all inputs in one short transaction and
@@ -381,9 +388,8 @@ keeps workload ÷ occupancy for long-range capacity, RB5-7), so the requirement 
 Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pts). Outbound linear and multi-channel
 plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
 requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
-utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to a
-workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards, roll-ups and
-`/api/planning/calc/consolidated` read these rows.
+utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation) with each working day's Settings and shrinkage, so a plan staffed exactly to a
+workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards and roll-ups read these rows.
 
 **Queue model: Erlang C or Erlang A** (Voice and Chat; `app/erlang.py`). Settings keys (same effective-dated,
 scope-keyed `settings` dataset as every channel parameter, so the same write rules: tenant admins for global/location,
@@ -414,7 +420,7 @@ achievement.
 Alerts (`backend/app/routers/alerts.py`) are computed on demand from the plans the caller can read:
 shortfall above `alert_shortfall_fte` in the next 12 weeks (gross, per plan); projected supply more than
 `alert_budget_variance_pct` off budget; new-hire classes below `alert_achievement_pct`; FTE demand
-missing or running out within 4 weeks; shrinkage older than `alert_stale_days`. Thresholds resolve per
+missing, or running out within 4 weeks and before the plan's last week; shrinkage older than `alert_stale_days`. Thresholds resolve per
 plan scope like any setting (site › BA/SBA/LOB › location › global), so a team can be stricter than the
 organisation default. Snooze is per person, stored on the caller's own `app.users.profile` row (which only
 they may update); every alert carries a signature of its key numbers and comes back early when that

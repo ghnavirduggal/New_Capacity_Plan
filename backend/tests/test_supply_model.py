@@ -337,11 +337,11 @@ def test_classroom_seats_and_existing_classes_count():
 
 
 def test_concurrent_classes_limit():
-    # One class at a time: the second gap (W7, ideal start W3) overlaps the W2 class
-    # (training W2–W3), and so would W1 and W2; W0 is free.
+    # One class at a time: the second gap (W7, ideal start W3) would need another class while the
+    # W2 class trains (W2–W3), so the W2 class grows instead: no extra class (owner decision, spec 0005).
     short = [0.0] * 6 + [10.0] + [15.0] * 5
     out = run(HiringLimits(max_classes=1), short=short)
-    assert starts(out) == [(iso(W[2]), 10), (iso(W[0]), 5)]
+    assert starts(out) == [(iso(W[2]), 15)]
 
 
 def test_min_class_size_rounds_up_and_min_gap_between_starts():
@@ -392,3 +392,13 @@ def test_suggested_band_rates():
     rows = suggest_band_rates([{"from_months": 0, "to_months": 3}, {"from_months": 3, "to_months": None}], leavers, active, 52)
     assert rows[0]["suggested_weekly_pct"] == pytest.approx(4 / 52 / 12 * 100, abs=0.001)
     assert rows[1]["suggested_weekly_pct"] is None
+
+
+def test_band_basis_ignores_case_when_saved():
+    # 150% a year is allowed; "Annual" was held to the weekly limit of 100% (B03-9).
+    def errs(basis, rate=150):
+        return validate_supply_settings({"tenure_attrition_bands": [
+            {"from_months": 0, "to_months": None, "rate_pct": rate, "basis": basis}]})
+    assert errs("annual") == errs("Annual") == errs(" ANNUAL ") == []
+    assert errs("Weekly", 50) == []
+    assert errs("Weekly") and errs(None) and errs("yearly", 50)

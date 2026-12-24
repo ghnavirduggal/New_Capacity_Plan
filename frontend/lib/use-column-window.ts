@@ -45,7 +45,7 @@ export function windowStyle(win: ColumnWindow): Record<string, string> | undefin
   return win.active ? { "--win-col": `${WINDOW_COL_WIDTH}px` } : undefined;
 }
 
-type Scrollable = HTMLDivElement & { __windowCols?: string[]; __windowColWidth?: number };
+type Scrollable = HTMLDivElement & { __windowCols?: string[] };
 
 /**
  * ``keys``: the scrollable (period) column ids, in order. Returns the window to draw and a ref
@@ -68,7 +68,6 @@ export function useColumnWindow(keys: string[], outerRef?: Ref<HTMLDivElement>) 
     // Let callers that scroll to a column by key (e.g. "go to this week") find columns that
     // are not drawn right now.
     el.__windowCols = count > WINDOW_THRESHOLD ? keys : undefined;
-    el.__windowColWidth = WINDOW_COL_WIDTH;
     if (count <= WINDOW_THRESHOLD) return;
     let frame = 0;
     const read = () => {
@@ -113,7 +112,6 @@ export function scrollToColumn(wrapper: HTMLDivElement | null, key: string, head
     wrapper.scrollTo({ left: headerScrollLeft(header.offsetLeft, stickyWidth(wrapper)), behavior: "smooth" });
     return;
   }
-  const w = wrapper as Scrollable;
-  const idx = w.__windowCols?.indexOf(key) ?? -1;
-  if (idx >= 0) wrapper.scrollTo({ left: Math.max(0, idx * (w.__windowColWidth ?? WINDOW_COL_WIDTH) - 60), behavior: "smooth" });
+  const idx = (wrapper as Scrollable).__windowCols?.indexOf(key) ?? -1;
+  if (idx >= 0) wrapper.scrollTo({ left: Math.max(0, idx * WINDOW_COL_WIDTH - 60), behavior: "smooth" });
 }

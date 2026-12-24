@@ -35,8 +35,9 @@ def test_any_spelling_of_the_business_area_header_isolates_rows(client, header):
     hc = [{"BRID": "P1", "Full Name": "Pat Doe", "journey": "PiiBA"},       # headcount: "Journey", any case
           {"BRID": "S1", "Full Name": "Sam Doe", "JOURNEY": "SecretBA"}]
     assert client.post("/api/forecast/headcount", headers=DAVE, json={"rows": hc}).status_code == 200
-    rows = client.get("/api/forecast/headcount", headers=PII_PLANNER).json()["rows"]
-    assert [x["Full Name"] for x in rows] == ["Pat Doe"]
+    r = client.get("/api/forecast/headcount", headers=PII_PLANNER).json()
+    assert [x["Full Name"] for x in r["rows"]] == ["Pat Doe"]
+    assert r["total"] == 1                                         # counts only the rows this person may see (B13-10)
 
 
 def test_a_blank_spelling_does_not_hide_a_filled_one():

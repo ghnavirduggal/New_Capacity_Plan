@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { shortfallBands } from "../../lib/shortfall-bands";
 import { localPoint } from "../../lib/zoom";
 
 /**
@@ -67,6 +68,7 @@ export default function SupplyDemandChart({
   const wrapRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   const [active, setActive] = useState<number | null>(null);
+  const [spoken, setSpoken] = useState("");
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -98,22 +100,8 @@ export default function SupplyDemandChart({
   const path = (vals: Array<number | null>) =>
     vals.reduce((acc, v, i) => (v === null || !Number.isFinite(v) ? acc : `${acc}${acc && vals[i - 1] !== null ? " L" : " M"} ${x(i).toFixed(1)} ${y(v).toFixed(1)}`), "").trim();
 
-  // Shortfall band: polygons between supply (below) and required (above).
-  const bands: string[] = [];
-  let run: number[] = [];
-  const flush = () => {
-    if (run.length) {
-      const top = run.map((i) => `${x(i).toFixed(1)},${y(req[i] ?? 0).toFixed(1)}`);
-      const bottom = [...run].reverse().map((i) => `${x(i).toFixed(1)},${y(sup[i] ?? 0).toFixed(1)}`);
-      bands.push([...top, ...bottom].join(" "));
-      run = [];
-    }
-  };
-  for (let i = 0; i < n && !demandOnly; i += 1) {
-    if ((req[i] ?? 0) - (sup[i] ?? 0) > 0.01) run.push(i);
-    else flush();
-  }
-  flush();
+  const bands = demandOnly ? [] : shortfallBands(req, sup)
+    .map((pts) => [...pts, ...[...pts].reverse().map((p) => ({ ...p, req: p.sup }))].map((p) => `${x(p.i).toFixed(1)},${y(p.req).toFixed(1)}`).join(" "));
 
   const steps = [5, 4, 2].find((k) => Number.isInteger(Math.round((yMax / k) * 1e6) / 1e6)) ?? 4;
   const ticks = Array.from({ length: steps + 1 }, (_, i) => (i * yMax) / steps);
@@ -133,13 +121,22 @@ export default function SupplyDemandChart({
     const i = n === 1 ? 0 : Math.round((rel / plotW) * (n - 1));
     setActive(Math.min(Math.max(i, 0), n - 1));
   };
+  /** What a period reads out for the keyboard: its name, then each figure of the tip. */
+  const readout = (i: number): Array<[string, string]> => [
+    [`${label(periods[i], dateMode)}${dateMode === "week" ? " (week)" : ""}`, ""],
+    [reqLabel, fmt(req[i])],
+    ...(prod ? [["Productive required", fmt(prod[i])] as [string, string]] : []),
+    [supLabel, fmt(sup[i])],
+    ...(demandOnly ? [] : [["Over / under", fmt((sup[i] ?? 0) - (req[i] ?? 0))], ["Hiring need", fmt(need[i])]] as Array<[string, string]>),
+    ...(extras ?? []).map((ex): [string, string] => [ex.label, `${fmt(ex.values[i], ex.digits ?? 1)}${ex.values[i] !== null && ex.values[i] !== undefined ? ex.suffix ?? "" : ""}`])
+  ];
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
-      setActive((prev) => {
-        const cur = prev ?? 0;
-        return Math.min(Math.max(cur + (e.key === "ArrowRight" ? 1 : -1), 0), n - 1);
-      });
+      const step = e.key === "ArrowRight" ? 1 : -1;
+      const next = active === null ? (step > 0 ? 0 : n - 1) : Math.min(Math.max(active + step, 0), n - 1);
+      setActive(next);
+      setSpoken(readout(next).map(([name, value]) => (value ? `${name} ${value}` : name)).join(", "));
     } else if (e.key === "Escape") setActive(null);
   };
 
@@ -202,25 +199,17 @@ export default function SupplyDemandChart({
           ) : null}
         </svg>
         {a !== null ? (
-          <div className="sd-tip" style={{ left: tipLeft, top: PAD.top }} aria-live="polite">
-            <strong>{label(periods[a], dateMode)}{dateMode === "week" ? " (week)" : ""}</strong>
-            <div><span>{reqLabel}</span><b>{fmt(req[a])}</b></div>
-            {prod ? <div><span>Productive required</span><b>{fmt(prod[a])}</b></div> : null}
-            <div><span>{supLabel}</span><b>{fmt(sup[a])}</b></div>
-            {demandOnly ? null : (
-              <>
-                <div className={((sup[a] ?? 0) - (req[a] ?? 0)) < 0 ? "neg" : "pos"}>
-                  <span>Over / under</span><b>{fmt((sup[a] ?? 0) - (req[a] ?? 0))}</b>
-                </div>
-                <div><span>Hiring need</span><b>{fmt(need[a])}</b></div>
-              </>
-            )}
-            {(extras ?? []).map((ex) => (
-              <div key={ex.label}><span>{ex.label}</span><b>{fmt(ex.values[a], ex.digits ?? 1)}{ex.values[a] !== null && ex.values[a] !== undefined ? ex.suffix ?? "" : ""}</b></div>
-            ))}
+          <div className="sd-tip" style={{ left: tipLeft, top: PAD.top }}>
+            {readout(a).map(([name, value], i) => (i === 0 ? <strong key={name}>{name}</strong> : (
+              <div key={name} className={name === "Over / under" ? ((sup[a] ?? 0) - (req[a] ?? 0) < 0 ? "neg" : "pos") : undefined}>
+                <span>{name}</span><b>{value}</b>
+              </div>
+            )))}
           </div>
         ) : null}
       </div>
+      {/* Outside the role="img" plot, whose content screen readers skip. Filled by the arrow keys only. */}
+      <div className="visually-hidden" aria-live="polite">{spoken}</div>
     </div>
   );
 }

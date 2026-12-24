@@ -12,24 +12,13 @@ import datetime as dt
 import pytest
 
 from tests.test_api_db import DAVE, MON, client  # noqa: F401
+from tests.test_forward_rule import _plan as make_plan
 
 START = dt.date.fromisoformat(MON)
 
 
 def _plan(c, name, sba, weeks, demand, agents):
-    body = {"business_area": "OpsCap", "sub_business_area": sba, "channels": ["Back Office"], "plan_name": name,
-            "plan_type": "FTE Demand Based", "start_week": MON, "end_week": (START + dt.timedelta(weeks=weeks - 1)).isoformat(),
-            "ft_weekly_hours": 40, "is_current": True, "location": "UK", "site": "Glasgow", "confirm_demote": True}
-    r = c.post("/api/planning/plan", headers=DAVE, json=body)
-    assert r.status_code == 200, r.text
-    pid = r.json()["id"]
-    rows = [{"week": (START + dt.timedelta(weeks=i)).isoformat(), "total_fte": demand} for i in range(weeks)]
-    assert c.post("/api/demand", headers=DAVE, json={"scope": {"business_area": "OpsCap", "sub_business_area": sba,
-                                                               "channel": "Back Office", "site": "Glasgow"},
-                                                     "rows": rows, "default_shrinkage_pct": 30}).status_code == 200
-    roster = [{"brid": f"{sba}{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(agents)]
-    assert c.post("/api/planning/plan/table", headers=DAVE, json={"plan_id": pid, "name": "emp", "rows": roster}).status_code == 200
-    return pid
+    return make_plan(c, "OpsCap", sba, "Back Office", "Glasgow", lambda i: demand, agents, name, start=START, weeks=weeks)
 
 
 def _capacity(c, grain, weeks):
@@ -65,11 +54,9 @@ def test_day_grain_table_and_breakdowns_match_week(client, plans):
 
 def test_total_calls_count_only_days_in_range(monkeypatch):
     """RD9-1's rule for flows: at Week grain the whole edge weeks' calls were counted."""
-    import datetime as _dt
-
     from app.routers import insights
-    lo, hi = _dt.date(2027, 1, 6), _dt.date(2027, 1, 19)          # Wed .. Tue: 14 days
-    days = [{"date": (_dt.date(2027, 1, 4) + _dt.timedelta(days=i)).isoformat(), "ch": "Voice", "volume": 100.0,
+    lo, hi = dt.date(2027, 1, 6), dt.date(2027, 1, 19)          # Wed .. Tue: 14 days
+    days = [{"date": (dt.date(2027, 1, 4) + dt.timedelta(days=i)).isoformat(), "ch": "Voice", "volume": 100.0,
              "required_fte": 1.0, "supply_fte": 1.0, "ba": "B", "site": "S", "aht": 300} for i in range(21)]
     weeks = [{"date": d, "ch": "Voice", "volume": 700.0, "required_fte": 1.0, "supply_fte": 1.0, "ba": "B", "site": "S",
               "aht": 300} for d in ("2027-01-04", "2027-01-11", "2027-01-18")]

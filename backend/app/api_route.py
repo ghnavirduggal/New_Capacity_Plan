@@ -61,7 +61,7 @@ LARGE_BODY_PATHS = frozenset({
     "/api/uploads/timeseries", "/api/uploads/timeseries/preview", "/api/demand", "/api/demand/preview",
     "/api/dq/check", "/api/forecast/attrition", "/api/forecast/attrition/raw", "/api/forecast/budget",
     "/api/forecast/dataset", "/api/forecast/headcount", "/api/forecast/holidays", "/api/forecast/ingest/original",
-    "/api/forecast/new-hire", "/api/forecast/new-hire/ingest", "/api/forecast/roster", "/api/forecast/roster/normalize",
+    "/api/forecast/new-hire", "/api/forecast/roster", "/api/forecast/roster/normalize",
     "/api/forecast/shrinkage", "/api/forecast/shrinkage/raw", "/api/hiring/actuals", "/api/planning/plan/table",
     "/api/planning/plan/table/append", "/api/planning/plan/new-hire/classes", "/api/staffing/plan",
     "/api/staffing/upload",
@@ -210,17 +210,9 @@ class GuardedRoute(APIRoute):
             body = await request.body()          # cached on the request; FastAPI reuses it
             if not body:
                 return await handler(request)
-            who = caller_key(request)
-            if len(body) <= LARGE_BODY_THRESHOLD:
+            with hold_large_body(body, caller_key(request)):   # kept until the handler is done with the rows
                 # Starlette caches the parsed value here, so FastAPI does not parse again.
-                request._json = await anyio.to_thread.run_sync(decode_json, body)
+                request._json = await read_json(body)
                 return await handler(request)
-            # A large body keeps its slot until the handler is done with the parsed rows.
-            large_bodies.take(who)
-            try:
-                request._json = await anyio.to_thread.run_sync(decode_json, body)
-                return await handler(request)
-            finally:
-                large_bodies.give(who)
 
         return guarded

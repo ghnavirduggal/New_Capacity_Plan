@@ -70,6 +70,14 @@ def test_program_column_is_kept_on_a_new_hire_class():
     assert normalize_new_hire([{"Program": "Cards", "class_reference": "NH-2"}])[0]["business_area"] == "Cards"
 
 
+def test_blank_new_hire_rows_are_skipped():
+    """A blank row passed the business-area rule and was saved as a class with no business area."""
+    rows = [{"business_area": "Cards"}, {"business_area": "", "class_reference": " "}, {"business_area": "Cards"}]
+    out = normalize_new_hire(rows)
+    assert [r["business_area"] for r in out] == ["Cards", "Cards"]
+    assert [r["class_reference"][-3:] for r in out] == ["001", "003"]       # numbered by their place in the file
+
+
 def test_a_row_naming_two_business_areas_is_refused(client):  # noqa: F811
     r = client.post("/api/forecast/headcount", headers=DAVE,
                     json={"rows": [{"BRID": "T1", "Business Area": "Retail", "business_area": "Cards"}]})

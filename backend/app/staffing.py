@@ -5,11 +5,10 @@ from __future__ import annotations
 import csv
 import io
 import math
-from collections import Counter, OrderedDict
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
-from .erlang import MAX_AGENTS, required_agents
+from .erlang import MAX_WALK, required_agents
 from .schemas import (
     check_one_time_form,
     DailyResult,
@@ -42,7 +41,7 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
     work = 0
     for item in request.intervals:
         a = item.calls * (item.aht_seconds or s.aht_seconds) / interval_seconds
-        work += min(MAX_AGENTS, math.ceil(a / s.max_occupancy) + 1)
+        work += min(MAX_WALK, math.ceil(a / s.max_occupancy) + 1)
     if work > WORK_BUDGET:
         raise ValueError("This forecast is too large to calculate in one request "
                          f"(about {work:,} agent-intervals; the limit is {WORK_BUDGET:,}). "
@@ -100,7 +99,7 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         )
 
     # ---- daily roll-up -------------------------------------------------
-    by_day: "OrderedDict[date, list[IntervalResult]]" = OrderedDict()
+    by_day: dict[date, list[IntervalResult]] = {}
     for r in results:
         by_day.setdefault(r.start.date(), []).append(r)
 
@@ -118,7 +117,7 @@ def build_plan(request: PlanRequest) -> PlanResponse:
     ]
 
     # ---- weekly roll-up (weeks start Monday) ---------------------------
-    by_week: "OrderedDict[date, list[DailyResult]]" = OrderedDict()
+    by_week: dict[date, list[DailyResult]] = {}
     for d in daily:
         by_week.setdefault(d.date - timedelta(days=d.date.weekday()), []).append(d)
 
@@ -159,10 +158,8 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         # A missing open weekday is filled with that weekday's average from the rest of the upload
         # (weekdays and weekends differ, so a plain day-count scale would overstate).
         by_wd: dict[int, list[float]] = {}
-        covered: dict[date, set[int]] = {}
         for d in daily:
             by_wd.setdefault(d.date.weekday(), []).append(d.scheduled_hours)
-            covered.setdefault(d.date - timedelta(days=d.date.weekday()), set()).add(d.date.weekday())
         mean_wd = {wd: sum(v) / len(v) for wd, v in by_wd.items()}
 
         # Only open weekdays that fall BEFORE the first or AFTER the last uploaded date are cut off
@@ -247,7 +244,15 @@ def parse_forecast_csv(content: str) -> list[IntervalInput]:
     ``date`` and ``time`` columns, plus a ``calls`` column and optional ``aht``
     (seconds). Header names are case-insensitive; common synonyms are accepted.
     """
-    reader = csv.DictReader(io.StringIO(content.lstrip("﻿")))
+    # newline="": csv reads \r, \n and \r\n line ends itself. restval: a short row has blank cells.
+    reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff"), newline=""), restval="")
+    try:
+        return _parse_rows(reader)
+    except csv.Error as exc:
+        raise ForecastParseError(f"Line {reader.reader.line_num}: could not read the CSV ({exc})") from None
+
+
+def _parse_rows(reader: csv.DictReader) -> list[IntervalInput]:
     if not reader.fieldnames:
         raise ForecastParseError("CSV has no header row")
     headers = {h.strip().lower().replace(" ", "_"): h for h in reader.fieldnames if h}
@@ -264,15 +269,19 @@ def parse_forecast_csv(content: str) -> list[IntervalInput]:
         raise ForecastParseError("Need a 'start' column, or both 'date' and 'time' columns")
 
     out: list[IntervalInput] = []
-    for line_no, row in enumerate(reader, start=2):
+    for row in reader:
+        line_no = reader.line_num               # the file's own line: blank lines count
+        row.pop(None, None)                     # cells past the last header
         if not any((v or "").strip() for v in row.values()):
             continue
         try:
-            stamp = (
-                _parse_datetime(row[start_col])
-                if start_col
-                else _parse_datetime(f"{row[date_col].strip()} {row[time_col].strip()}")
-            )
+            if start_col:
+                stamp = _parse_datetime(row[start_col])
+            else:
+                day, time = row[date_col].strip(), row[time_col].strip()
+                if not day or not time:         # a date alone would read as midnight
+                    raise ForecastParseError("the date or time is blank")
+                stamp = _parse_datetime(f"{day} {time}")
             calls = float(row[calls_col])
             aht_raw = (row.get(aht_col) or "").strip() if aht_col else ""
             aht = float(aht_raw) if aht_raw else None

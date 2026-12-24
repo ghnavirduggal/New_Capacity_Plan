@@ -4,7 +4,7 @@ can be deleted."""
 
 from __future__ import annotations
 
-from tests.test_pool_cache import PLANNER, env  # noqa: F401 - module fixture (own database)
+from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fixture (own database)
 
 SCOPE = {"scope_type": "hier", "business_area": "Retail", "sub_business_area": "SetMerge", "channel": "Back Office"}
 Q = {"scope_type": "hier", "ba": "Retail", "sba": "SetMerge", "channel": "Back Office"}
@@ -61,3 +61,31 @@ def test_delete_a_settings_version(env):
     assert _get(c, "2027-09-14")["target_sl"] == 0.7                       # the earlier version applies again
     again = c.post("/api/forecast/settings/delete", headers=PLANNER, json={"scope": SCOPE, "effective_date": "2027-09-13"})
     assert again.status_code == 404
+
+
+def test_unreadable_effective_date_is_refused(env):
+    """It used to be saved from this week, so the change applied at once."""
+    r = _save(env.c, {"target_sl": 0.66}, "31/31/2027")
+    assert r.status_code == 422 and "effective_date" in r.text
+    assert _get(env.c, "2027-01-04").get("target_sl") != 0.66
+
+
+def test_a_global_version_before_the_first_keeps_what_was_in_force(env):
+    """The first organisation-wide version also covers earlier dates, so an earlier-dated save
+    merges over it (it used to drop every other setting for those dates)."""
+    scope = {"scope_type": "global"}
+
+    def save(settings, date):
+        r = env.c.post("/api/forecast/settings", headers=ADMIN, json={"scope": scope, "effective_date": date, "settings": settings})
+        assert r.status_code == 200, r.text
+
+    def get(date):
+        return env.c.get("/api/forecast/settings", headers=ADMIN, params={"effective_date": date}).json()["settings"]
+
+    save({"tl_agent_ratio": 13, "workdays_per_week": 6}, "2027-01-04")
+    assert get("2026-11-02")["tl_agent_ratio"] == 13
+    save({"target_sl": 0.7, "workdays_per_week": None}, "2026-11-02")
+    for date in ("2025-01-06", "2026-11-02"):
+        got = get(date)
+        assert got["tl_agent_ratio"] == 13 and got["target_sl"] == 0.7 and "workdays_per_week" not in got
+    assert get("2027-01-04") == {"tl_agent_ratio": 13, "workdays_per_week": 6}

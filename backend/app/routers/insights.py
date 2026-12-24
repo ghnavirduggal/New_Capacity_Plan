@@ -19,9 +19,11 @@ from .planning import group_levels, lending_groups, portfolio, workforce_preview
 router = APIRouter(route_class=GuardedRoute)
 
 
-def _list(v: Any) -> list[str]:
+def _list(v: Any, split: bool = False) -> list[str]:
+    """The names in a filter value: a string is one name, which may contain a comma
+    ("Cards, UK"); a list is several. ``split``: "A,B" is several too."""
     if isinstance(v, str):
-        return [x.strip() for x in v.split(",") if x.strip()]
+        v = v.split(",") if split else [v]
     if isinstance(v, list):
         return [str(x).strip() for x in v if str(x).strip()][:200]
     return []
@@ -33,38 +35,30 @@ def _filtered_plans(db: Db, f: dict) -> list[dict]:
 
 def _filtered_plans_from(plans: list[dict], f: dict) -> list[dict]:
     """The plans that match the dashboard filters (one rule for the figures and the choices)."""
-    ba, sba, ch, loc, site, ptype = (_list(f.get(k)) for k in ("ba", "sba", "ch", "loc", "site", "plan_type"))
-    low = name_set
+    bas, sbas, locs, sites, types = (name_set(_list(f.get(k))) for k in ("ba", "sba", "loc", "site", "plan_type"))
+    chs = name_set(_list(f.get("ch"), split=True))        # a plan's own channels are stored as "Voice, Chat"
     out = []
     for p in plans:
-        if ba and name_key(p["business_area"]) not in low(ba):
+        if bas and name_key(p["business_area"]) not in bas:
             continue
-        if sba and name_key(p["sub_business_area"]) not in low(sba):
+        if sbas and name_key(p["sub_business_area"]) not in sbas:
             continue
-        if ch and not (name_set(p["channel"].split(",")) & low(ch)):
+        if chs and not (name_set(p["channel"].split(",")) & chs):
             continue
-        if loc and name_key(p["location"]) not in low(loc):
+        if locs and name_key(p["location"]) not in locs:
             continue
-        if site and name_key(p["site"]) not in low(site):
+        if sites and name_key(p["site"]) not in sites:
             continue
-        if ptype and p["plan_type"].lower() not in low(ptype):
+        if types and name_key(p["plan_type"]) not in types:
             continue
         out.append(p)
     return out
 
 
 def _bucket(date: str, grain: str) -> str:
+    """The quarter ("Q") or year of a month."""
     d = to_date(date)
-    g = (grain or "D").upper()
-    if g == "W":
-        return monday(d).isoformat()
-    if g == "M":
-        return d.replace(day=1).isoformat()
-    if g == "Q":
-        return f"{d.year}-Q{(d.month - 1) // 3 + 1}"
-    if g == "Y":
-        return str(d.year)
-    return d.isoformat()
+    return f"{d.year}-Q{(d.month - 1) // 3 + 1}" if grain == "Q" else str(d.year)
 
 
 def _dates(f: dict) -> tuple[dt.date, dt.date]:
@@ -121,20 +115,9 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
         rows = _rows(db, f, ENGINE_GRAIN[grain])
     per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))     # engine period -> totals
     dims: dict[str, dict[str, dict[str, float]]] = {k: defaultdict(lambda: defaultdict(float)) for k in ("ba", "ch", "site")}
-    calls = items = 0.0
-    aht_num = aht_den = 0.0
     for r in rows:
-        p = r["date"]
-        per[p]["req"] += r["required_fte"]
-        per[p]["sup"] += r["supply_fte"]
-        vol = r["volume"] or 0.0
-        if _is_items(r["ch"]):
-            items += vol
-        else:
-            calls += vol
-        if r.get("aht") and vol:
-            aht_num += r["aht"] * vol
-            aht_den += vol
+        per[r["date"]]["req"] += r["required_fte"]
+        per[r["date"]]["sup"] += r["supply_fte"]
     # Each breakdown group is weighted over its own plans' days (decision for RB12-11).
     for r in group_levels(rows, lambda r: r["ba"]):
         dims["ba"][r["ba"]][r["date"]] += r["required_fte"]
@@ -167,19 +150,18 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     ahead_short = shortfall_stats(portfolio_shortfall(rows), ENGINE_GRAIN[grain])
     worst = ahead_short["worst"][0] if ahead_short["worst"] and not ahead_short["whole_span"] else None
     ba_labels = sorted(dims["ba"])
-    if grain != "D":
-        # Calls and items are flows: count only the days inside the range, at every grain
-        # (RD9-1's rule; whole edge weeks/months used to be counted at W/M/Q/Y).
-        lo_d, hi_d = _dates(f)
-        calls = items = 0.0
-        for r in _rows(db, f, "day"):
-            d = to_date(r["date"])
-            if d is None or not lo_d <= d <= hi_d:
-                continue
-            if _is_items(r["ch"]):
-                items += r["volume"] or 0.0
-            else:
-                calls += r["volume"] or 0.0
+    # Calls and items are flows: count only the days inside the range, at every grain
+    # (RD9-1's rule; whole edge weeks/months used to be counted at W/M/Q/Y).
+    lo_d, hi_d = _dates(f)
+    calls = items = 0.0
+    for r in (rows if grain == "D" else _rows(db, f, "day")):
+        d = to_date(r["date"])
+        if d is None or not lo_d <= d <= hi_d:
+            continue
+        if _is_items(r["ch"]):
+            items += r["volume"] or 0.0
+        else:
+            calls += r["volume"] or 0.0
     vol_by_period: dict[str, float] = defaultdict(float)
     for r in rows:
         vol_by_period[r["date"]] += r["volume"] or 0.0
@@ -196,7 +178,6 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
             "coverage_pct": round(avg_sup / avg_req * 100, 1) if avg_req else None,
             "total_calls": round(calls, 0),
             "total_items": round(items, 0),
-            "avg_aht_sec": round(aht_num / aht_den, 1) if aht_den else None,
             "peak_required": {"date": peak_r, "value": round(per[peak_r]["req"], 2)} if peak_r else {},
             "peak_supply": {"date": peak_s, "value": round(per[peak_s]["sup"], 2)} if peak_s else {},
             "worst_gap": {"date": worst[0], "value": round(worst[1], 2)} if worst else {},
@@ -265,22 +246,26 @@ def ops_summary_endpoint(payload: dict = Body(...), db: Db = Depends(get_db, sco
     return {"status": "ready", "data": ops_summary(db, payload)}
 
 
-PARTS = {"kpis": ("kpis", "insights"), "line": ("line",), "bar": ("bar",), "pie": ("pie",), "site": ("site",),
-         "waterfall": ("waterfall",), "summary": ("summary",), "workforce": ("workforce",)}
-
-
-@router.post("/api/forecast/ops/summary/part")
-def ops_summary_part(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    part = str(payload.get("part") or "")
-    if part not in PARTS:
-        raise HTTPException(422, "Unknown part")
-    full = ops_summary(db, payload)
-    return {"status": "ready", "data": {k: full[k] for k in PARTS[part]}}
+def _on_actuals(r: dict) -> dict:
+    """A portfolio row of a completed week with what really happened in place of the plan."""
+    real = r["actual"]
+    out = {**r, "required_fte": real["required_fte"], "planned_used": real["planned_used"]}
+    if "volume" not in real["planned_used"]:
+        out["volume"] = real["volume"]
+        out["aht"] = r["aht"] if "AHT" in real["planned_used"] or real["aht"] is None else real["aht"]
+    return out
 
 
 @router.post("/api/forecast/dataset")
 def dataset(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    rows = _rows(db, payload, "day")
+    """One row per plan and day. ``series``: "forecast" is the plan's own figures; "actual" the
+    completed weeks as they really went; "auto" those weeks on actuals and the rest as planned.
+    A figure with no actual is the planned one, named in ``planned_used`` (spec 0006)."""
+    series = str(payload.get("series") or "auto").strip().lower()
+    if series not in ("auto", "actual", "forecast"):
+        raise HTTPException(422, "series must be auto, actual or forecast")
+    rows = [_on_actuals(r) if r["actual"] and series != "forecast" else r
+            for r in _rows(db, payload, "day") if r["actual"] or series != "actual"]
     per_day: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     detail = []
     for r in rows:
@@ -290,6 +275,7 @@ def dataset(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         detail.append({"date": r["date"], "business_area": r["ba"], "sub_business_area": r["sba"], "channel": r["ch"],
                        "site": r["site"], "plan": r["plan_name"], "plan_type": r["plan_type"],
                        "volume": round(r["volume"] or 0.0, 2), "aht_sec": r["aht"], "total_req_fte": round(r["required_fte"], 2),
-                       "supply_fte": round(r["supply_fte"], 2), "gap_fte": round(r["required_fte"] - r["supply_fte"], 2)})
+                       "supply_fte": round(r["supply_fte"], 2), "gap_fte": round(r["required_fte"] - r["supply_fte"], 2),
+                       "planned_used": ", ".join(r.get("planned_used") or ())})
     chart = [{"date": d, **{k: round(v, 2) for k, v in vals.items()}} for d, vals in sorted(per_day.items())]
-    return {"rows": detail[:20000], "chart": chart}
+    return {"rows": detail, "chart": chart}     # every row: the page shows 100 at a time

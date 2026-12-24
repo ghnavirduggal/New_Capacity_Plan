@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiGet } from "../../lib/api";
 
 export type HubFilters = {
@@ -30,6 +30,9 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
 
   // Each list is narrowed by every other filter already chosen, so a site of another location
   // or sub business area is never offered (choosing one matched no plan and showed 0s).
+  // The options can arrive after another change (dates, grain, tab): clear against what is chosen then.
+  const latest = useRef({ value, onChange });
+  latest.current = { value, onChange };
   const facet = [value.ba, value.sba, value.ch, value.loc, value.site, value.plan_type];
   useEffect(() => {
     const q = new URLSearchParams();
@@ -44,8 +47,9 @@ export default function HubFilterBar({ value, onChange, showGrain = true }: {
         ba: o.business_areas, sba: o.sub_business_areas, ch: o.channels, loc: o.locations, site: o.sites,
         ...(o.plan_types ? { plan_type: o.plan_types } : {})       // an older API without the list clears nothing
       };
-      const stale = (Object.keys(lists) as Array<keyof HubFilters>).filter((k) => value[k] && !lists[k]!.includes(value[k] as string));
-      if (stale.length) onChange({ ...value, ...Object.fromEntries(stale.map((k) => [k, undefined])) });
+      const { value: now, onChange: change } = latest.current;
+      const stale = (Object.keys(lists) as Array<keyof HubFilters>).filter((k) => now[k] && !lists[k]!.includes(now[k] as string));
+      if (stale.length) change({ ...now, ...Object.fromEntries(stale.map((k) => [k, undefined])) });
     }).catch(() => undefined);
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps

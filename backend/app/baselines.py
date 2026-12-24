@@ -222,7 +222,9 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
 
 def _row_key(row: dict) -> tuple:
     d = to_date(pick(row, "date", "week", "month", "day", "start_date"))
-    return (d, to_hhmm(pick(row, "interval", "time", "interval_start", "start_time")))
+    # The grain too: a week's total and its Monday's own row share a date.
+    grain = str(pick(row, "_grain", "grain") or "").strip().lower()
+    return (d, to_hhmm(pick(row, "interval", "time", "interval_start", "start_time")), grain)
 
 
 def _is_aht_col(col: str) -> bool:
@@ -231,7 +233,7 @@ def _is_aht_col(col: str) -> bool:
 
 def mix_volume_aht(vol_rows: list[dict], aht_rows: list[dict]) -> list[dict]:
     """Rows with the volumes of ``vol_rows`` and the AHT/SUT of ``aht_rows`` (matched by
-    date and interval). Rows with no counterpart keep their own AHT."""
+    date, interval and grain). Rows with no counterpart keep their own AHT."""
     by_key: dict[tuple, list[dict]] = {}
     for r in aht_rows:
         if isinstance(r, dict):
@@ -298,12 +300,8 @@ def hybrid(base: PlanInputs, now: PlanInputs, switched: set[str]) -> PlanInputs:
     if on("volume") and on("aht"):
         ts = now.timeseries
     elif on("volume"):
-        ts = {k: mix_volume_aht(now.timeseries.get(k) or [], base.timeseries.get(k) or [])
-              for k in set(now.timeseries) | set(base.timeseries) if now.timeseries.get(k)}
-    elif on("aht"):  # not reached with the fixed order, kept for completeness
-        ts = {k: mix_volume_aht(base.timeseries.get(k) or [], now.timeseries.get(k) or [])
-              for k in set(now.timeseries) | set(base.timeseries) if base.timeseries.get(k)}
-    else:
+        ts = {k: mix_volume_aht(v, base.timeseries.get(k) or []) for k, v in now.timeseries.items() if v}
+    else:                               # DRIVERS switches volume before AHT, so never AHT alone
         ts = base.timeseries
     return dataclasses.replace(
         base,
@@ -451,9 +449,7 @@ def explain(totals: dict, drivers: list[dict], grain: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _row_avg(rows: list[dict], metric: str) -> float | None:
-    s = series(rows, (metric,))
-    vals = [v for v in s.values() if v is not None]
-    return round(sum(vals) / len(vals), 2) if vals else None
+    return _avg(list(series(rows, (metric,)).values()))
 
 
 def _row_sum(rows: list[dict], metric: str) -> float | None:

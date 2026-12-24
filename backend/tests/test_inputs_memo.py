@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from app.calc import cache, loader
+from app.calc.engine import PlanInputs
 from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fixture (own database)
 
 
@@ -36,18 +37,18 @@ def test_memory_is_per_request_copy_and_dropped_after_a_write(monkeypatch):
 
     def fake(db, plan, with_cost=False):
         calls["n"] += 1
-        return SimpleNamespace(rows=[1, 2, 3], n=calls["n"])
+        return PlanInputs(plan=plan, settings_for=dict, roster=[1, 2, 3], settings_fp=str(calls["n"]))
 
     monkeypatch.setattr(loader, "_load_inputs", fake)
     db = SimpleNamespace(_dirty=False)
     plan = {"id": 7, "end_week": "2027-03-29"}
     a = loader.load_inputs(db, plan)
-    a.rows.append(99)                                            # a caller changing its copy...
+    a.roster.append(99)                                          # a caller changing its copy...
     b = loader.load_inputs(db, plan)
-    assert calls["n"] == 1 and b.rows == [1, 2, 3]               # ...does not change what others get
+    assert calls["n"] == 1 and b.roster == [1, 2, 3]             # ...does not change what others get
     loader.load_inputs(db, {**plan, "end_week": "2027-04-05"})   # another plan record: its own load
     assert calls["n"] == 2
     db._dirty = True                                             # the request wrote something
     c = loader.load_inputs(db, plan)
-    assert calls["n"] == 3 and c.n == 3                          # read afresh
-    assert loader.load_inputs(SimpleNamespace(), plan).n == 4     # a plain object: never remembered
+    assert calls["n"] == 3 and c.settings_fp == "3"              # read afresh
+    assert loader.load_inputs(SimpleNamespace(), plan).settings_fp == "4"   # a plain object: never remembered

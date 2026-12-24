@@ -5,7 +5,6 @@ import { GlobalLoaderProvider } from "./_components/GlobalLoader";
 import ToastProvider from "./_components/ToastProvider";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/space-grotesk";
-import "@fontsource-variable/fraunces";
 import "./globals.css";
 
 // Applies the saved theme before first paint (no flash). Static text, allowed

@@ -68,6 +68,11 @@ export function localMondayIso(d: Date = new Date(), offsetWeeks = 0): string {
   return addDaysIso(mondayOfIso(localIsoDate(d)), offsetWeeks * 7);
 }
 
+/** The Operational Dashboard's default dates: four weeks back to the end of the twelfth week from this Monday. */
+export function hubDefaultRange(now: Date = new Date()): { start_date: string; end_date: string } {
+  return { start_date: localMondayIso(now, -4), end_date: addDaysIso(localMondayIso(now), 7 * 12 - 1) };
+}
+
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 

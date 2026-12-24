@@ -48,7 +48,8 @@ import math
 import uuid
 from typing import Any, Iterable
 
-from .util import canon_channel, to_date, to_float
+from ..scope import name_key
+from .util import canon_channel, pct_float, to_date, to_float
 
 KIND = "deflection_initiatives"
 CHANNELS = ("Voice", "Chat", "Back Office", "Outbound")
@@ -114,17 +115,13 @@ def attribute(rates: list[float]) -> list[float]:
 # Scope
 # ---------------------------------------------------------------------------
 
-def _low(v: Any) -> str:
-    return " ".join(str(v or "").split()).lower()
-
-
 def applies_to(init: dict, plan: dict) -> bool:
     """Business area must match; sub business area and site match when set (case and
     spaces ignored, like every business-area match)."""
-    if _low(init.get("business_area")) and _low(init.get("business_area")) != _low(plan.get("business_area")):
+    if name_key(init.get("business_area")) and name_key(init.get("business_area")) != name_key(plan.get("business_area")):
         return False
     for key in ("sub_business_area", "site"):
-        if _low(init.get(key)) and _low(init.get(key)) != _low(plan.get(key)):
+        if name_key(init.get(key)) and name_key(init.get(key)) != name_key(plan.get(key)):
             return False
     return True
 
@@ -144,7 +141,7 @@ def _num(raw: dict, key: str, lo: float, hi: float, errors: list[str], label: st
         if required:
             errors.append(f"{label} is required.")
         return None
-    f = to_float(v)
+    f = pct_float(v) if key in ("target_pct", "shift_pct") else to_float(v)
     if f is None or isinstance(v, bool) or not math.isfinite(f):
         errors.append(f"{label} must be a number.")
         return None
@@ -171,7 +168,7 @@ def validate(raw: Any) -> tuple[dict, list[str]]:
     if not out["name"]:
         errors.append("Name is required.")
     out["business_area"] = _text(raw.get("business_area"), 200)
-    if not out["business_area"] or _low(out["business_area"]) == "global" or "|" in out["business_area"]:
+    if not out["business_area"] or name_key(out["business_area"]) == "global" or "|" in out["business_area"]:
         errors.append("Business area is required (one business area, no '|').")
     for key in ("sub_business_area", "site"):
         out[key] = _text(raw.get(key), 200)
@@ -220,18 +217,3 @@ def validate(raw: Any) -> tuple[dict, list[str]]:
     out["shift_aht_sec"] = _num(raw, "shift_aht_sec", 1.0, 86400.0, errors, "Handling time in the new channel (seconds)") \
         if sch else None
     return out, errors
-
-
-# ---------------------------------------------------------------------------
-# Preview (Settings) and summaries
-# ---------------------------------------------------------------------------
-
-def weekly_curve(inits: list[dict], start: dt.date, weeks: int, delta_pts: float = 0.0) -> list[dict]:
-    """Rate of each initiative and the combined rate on each Monday (for the ramp preview)."""
-    out = []
-    for i in range(max(min(weeks, 260), 1)):
-        d = start + dt.timedelta(weeks=i)
-        rates = [rate_on(x, d, delta_pts) for x in inits]
-        out.append({"week": d.isoformat(), "rates": [round(r_ * 100, 3) for r_ in rates],
-                    "combined": round(combine(rates) * 100, 3)})
-    return out

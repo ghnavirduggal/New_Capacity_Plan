@@ -7,46 +7,16 @@ import DimensionSettings from "./DimensionSettings";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import NotificationPrefs from "./NotificationPrefs";
 
-import { neutralizeCsv, toCsv as sharedToCsv } from "../../lib/csv";
-import { useEffect, useMemo, useState, useRef } from "react";
+import { useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
-import { settingsSaveBody } from "../../lib/settings-payload";
-import Modal from "../_components/Modal";
-import DataTable from "../_components/DataTable";
+import { pct2, settingChanged, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { localMondayIso } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
-import { parseExcelFile } from "../../lib/excel";
 import { formatRoleMapping, parseRoleMapping } from "../../lib/roster-rules";
-
-type UploadState = {
-  rows: Record<string, any>[];
-  message: string;
-};
-
-type UploadKey =
-  | "voiceForecast"
-  | "voiceActual"
-  | "voiceTactical"
-  | "boForecast"
-  | "boActual"
-  | "boTactical"
-  | "chatForecast"
-  | "chatActual"
-  | "chatTactical"
-  | "obForecast"
-  | "obActual"
-  | "obTactical";
-
-type PendingUpload = {
-  key: UploadKey;
-  kind: string;
-  rows: Record<string, any>[];
-  scopeKey: string;
-};
 
 type ScopeMode = "global" | "location" | "hier";
 
@@ -75,7 +45,6 @@ type QueueModel = "erlang_c" | "erlang_a";
 
 type SettingsState = {
   intervalMinutes: number;
-  hoursPerFte: number;
   shrinkagePct: number;
   targetSlPct: number;
   slSeconds: number;
@@ -138,21 +107,6 @@ type SettingsState = {
   roleMapping: string;
 };
 
-const EMPTY_UPLOADS: Record<UploadKey, UploadState> = {
-  voiceForecast: { rows: [], message: "" },
-  voiceActual: { rows: [], message: "" },
-  voiceTactical: { rows: [], message: "" },
-  boForecast: { rows: [], message: "" },
-  boActual: { rows: [], message: "" },
-  boTactical: { rows: [], message: "" },
-  chatForecast: { rows: [], message: "" },
-  chatActual: { rows: [], message: "" },
-  chatTactical: { rows: [], message: "" },
-  obForecast: { rows: [], message: "" },
-  obActual: { rows: [], message: "" },
-  obTactical: { rows: [], message: "" }
-};
-
 const DEFAULT_SCOPE: ScopeState = {
   location: "",
   businessArea: "",
@@ -161,13 +115,8 @@ const DEFAULT_SCOPE: ScopeState = {
   site: ""
 };
 
-// Fractions from the API (e.g. 0.28) shown as percentages without
-// floating-point noise such as 28.000000000000004.
-const pct2 = (v: number) => Math.round(Number(v) * 100) / 100;
-
 const DEFAULT_SETTINGS: SettingsState = {
   intervalMinutes: 30,
-  hoursPerFte: 8,
   shrinkagePct: 30,
   targetSlPct: 80,
   slSeconds: 20,
@@ -228,20 +177,6 @@ const DEFAULT_SETTINGS: SettingsState = {
   roleMapping: ""
 };
 
-const FORECAST_TABS = [
-  { key: "voice", label: "Voice" },
-  { key: "bo", label: "Back Office" },
-  { key: "chat", label: "Chat" },
-  { key: "ob", label: "Outbound" }
-] as const;
-
-const TACTICAL_TABS = [
-  { key: "voice", label: "Voice" },
-  { key: "bo", label: "Back Office" },
-  { key: "chat", label: "Chat" },
-  { key: "ob", label: "Outbound" }
-] as const;
-
 function toNumberList(value: any): number[] {
   if (value === null || value === undefined) return [];
   if (Array.isArray(value)) {
@@ -284,40 +219,11 @@ function toStringList(value: any): string[] {
   return text ? [text] : [];
 }
 
-function toPctInput(value: any, fallback: number): number {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return fallback;
-  return num <= 1 ? num * 100 : num;
-}
-
 function ensureLength(values: number[], length: number, fallback: number) {
   const next = [...values];
   while (next.length < length) next.push(fallback);
   return next.slice(0, length);
 }
-
-// Header cells are neutralised and quoted like values (review RA6-5): one shared helper.
-const toCsv = sharedToCsv;
-
-function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
-  const csv = toCsv(rows, columnsOverride);
-  if (!csv) return;
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-type SettingsClientProps = {
-  initialScopeMode?: ScopeMode;
-  initialScope?: Partial<ScopeState>;
-  lockScope?: boolean;
-  embedded?: boolean;
-  onChanged?: () => void;
-};
 
 const CHANNELS_FOR_PARAMS = ["Voice", "Back Office", "Chat", "Outbound"];
 function canonicalChannel(ch: string) {
@@ -364,19 +270,13 @@ const FIELD_SETTING: Record<string, string> = {
 };
 const SOURCE_LABEL: Record<string, string> = { global: "from Global", location: "from the location", team: "from the team" };
 
-export default function SettingsClient({
-  initialScopeMode,
-  initialScope,
-  lockScope,
-  embedded,
-  onChanged
-}: SettingsClientProps) {
+export default function SettingsClient() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
-  const [scopeMode, setScopeMode] = useState<ScopeMode>(initialScopeMode ?? "global");
+  const [scopeMode, setScopeMode] = useState<ScopeMode>("global");
   const { me, isTenantAdmin, canPlanIn } = useMe();
   const [paramChannelPick, setParamChannelPick] = useState<string>("Voice");
-  const [scope, setScope] = useState<ScopeState>({ ...DEFAULT_SCOPE, ...(initialScope || {}) });
+  const [scope, setScope] = useState<ScopeState>(DEFAULT_SCOPE);
   const [options, setOptions] = useState<HeadcountOptions>({
     businessAreas: [],
     subBusinessAreas: [],
@@ -384,80 +284,31 @@ export default function SettingsClient({
     sites: [],
     channels: ["Voice", "Back Office", "Outbound", "Blended", "Chat", "MessageUs"]
   });
-  const [uploads, setUploads] = useState(EMPTY_UPLOADS);
-  const [saveUploadModalOpen, setSaveUploadModalOpen] = useState(false);
-  const [saveUploadPending, setSaveUploadPending] = useState<PendingUpload | null>(null);
-  const [activeTab, setActiveTab] = useState<(typeof FORECAST_TABS)[number]["key"]>("voice");
-  const [activeTacticalTab, setActiveTacticalTab] = useState<(typeof TACTICAL_TABS)[number]["key"]>("voice");
   const [settings, setSettings] = useState<SettingsState>(DEFAULT_SETTINGS);
   const [supply, setSupply] = useState<SupplyValues>({});
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [settingsMessage, setSettingsMessage] = useState("");
-  const [settingsLoadFailed, setSettingsLoadFailed] = useState(false);
-  const [holidaysRows, setHolidaysRows] = useState<Record<string, any>[]>([]);
-  const [holidaysMessage, setHolidaysMessage] = useState("");
-  const [headcountRows, setHeadcountRows] = useState<Record<string, any>[]>([]);
-  const [headcountMessage, setHeadcountMessage] = useState("");
-  const scopeLocked = Boolean(lockScope);
+  // Save works only on figures loaded for the scope on screen (B13-30).
+  const [settingsLoad, setSettingsLoad] = useState<"loading" | "ready" | "failed">("loading");
+  const settingsRun = useRef(0);        // only the latest load may fill the form
+  const criticalTeamsRun = useRef(0);
+  const [headcountSaves, setHeadcountSaves] = useState(0);
 
   // People & access and Feeds & API keys moved to the Admin page: old links still arrive.
   useEffect(() => {
-    if (embedded || typeof window === "undefined") return;
     const moved: Record<string, string> = {
       "#settings-people": "#admin-people", "#settings-feeds-section": "#admin-feeds",
       "#settings-feeds": "#settings-feeds", "#settings-keys": "#settings-keys"
     };
     const to = moved[window.location.hash];
     if (to) window.location.replace(`/admin${to}`);
-  }, [embedded]);
-
-  useEffect(() => {
-    if (!scopeLocked) return;
-    if (initialScopeMode) {
-      setScopeMode(initialScopeMode);
-    }
-  }, [initialScopeMode, scopeLocked]);
-
-  useEffect(() => {
-    if (!scopeLocked || !initialScope) return;
-    setScope((prev) => ({ ...prev, ...initialScope }));
-  }, [initialScope, scopeLocked]);
+  }, []);
 
   // Global and location settings are organisation-wide (tenant admins only); hierarchy
   // settings need planner rights in that business area.
   const canSaveScope = scopeMode === "hier" ? canPlanIn(scope.businessArea) : isTenantAdmin;
 
-  const scopeKey = useMemo(() => {
-    if (scopeMode === "location") {
-      return `location|${scope.location.trim()}`.trim();
-    }
-    if (scopeMode === "hier") {
-      return `${scope.businessArea.trim()}|${scope.subBusinessArea.trim()}|${scope.channel.trim()}|${
-        scope.site.trim()
-      }`;
-    }
-    return "global";
-  }, [scopeMode, scope]);
-
-  const scopePayload = useMemo(() => {
-    return {
-      scope_type: scopeMode,
-      location: scope.location.trim() || null,
-      business_area: scope.businessArea.trim() || null,
-      sub_business_area: scope.subBusinessArea.trim() || null,
-      channel: scope.channel.trim() || null,
-      site: scope.site.trim() || null
-    };
-  }, [scopeMode, scope]);
-
-  const notifySettingsUpdated = () => {
-    onChanged?.();
-    if (typeof window === "undefined") return;
-    const event = new CustomEvent("settingsUpdated", {
-      detail: { scope: scopePayload }
-    });
-    window.dispatchEvent(event);
-  };
+  const scopePayload = useMemo(() => settingsScope(scopeMode, scope), [scopeMode, scope]);
 
   useEffect(() => {
     setSettings((prev) => {
@@ -471,120 +322,50 @@ export default function SettingsClient({
     });
   }, [settings.nestingWeeks, settings.sdaWeeks]);
 
+  // The pickers: reloaded after a headcount upload too (B13-11). Only the fields of the scope on
+  // screen narrow the lists: one picked under another scope hid sites or countries (B13-29).
   useEffect(() => {
-    void loadHeadcountOptions();
-  }, []);
+    let active = true;
+    const ba = scopeMode === "hier" ? scope.businessArea : "";
+    const query = new URLSearchParams();
+    if (ba) query.set("ba", ba);
+    if (ba && scope.subBusinessArea) query.set("sba", scope.subBusinessArea);
+    apiGet<{ business_areas?: string[]; sub_business_areas?: string[]; locations?: string[]; sites?: string[]; channels?: string[] }>(
+      `/api/forecast/headcount/options${query.toString() ? `?${query.toString()}` : ""}`)
+      .then((res) => {
+        if (!active) return;
+        setOptions((prev) => ({
+          businessAreas: res.business_areas ?? prev.businessAreas,
+          subBusinessAreas: res.sub_business_areas ?? (ba ? [] : prev.subBusinessAreas),
+          locations: res.locations ?? prev.locations,
+          sites: res.sites ?? (ba ? [] : prev.sites),
+          channels: res.channels ?? prev.channels
+        }));
+      })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [scopeMode, scope.businessArea, scope.subBusinessArea, headcountSaves]);
 
   useEffect(() => {
-    void loadHeadcountOptions({
-      ba: scope.businessArea,
-      sba: scope.subBusinessArea,
-      location: scope.location
-    });
-  }, [scope.businessArea, scope.subBusinessArea, scope.location]);
-
-  useEffect(() => {
-    if (scopeMode === "location" && !scope.location.trim()) {
-      return;
-    }
-    if (scopeMode === "hier" && (!scope.businessArea.trim() || !scope.subBusinessArea.trim())) {
+    setSettingsMessage("");       // it was about the scope just left
+    if ((scopeMode === "location" && !scope.location.trim())
+        || (scopeMode === "hier" && (!scope.businessArea.trim() || !scope.subBusinessArea.trim()))) {
+      settingsRun.current += 1;   // drop the reply of a load still in progress
+      setSettingsLoad("loading");
+      setLoading(false);
       return;
     }
     void loadSettings();
-    void loadHolidays();
     void loadCriticalTeamOptions();
   }, [scopeMode, scope.location, scope.businessArea, scope.subBusinessArea, scope.channel, scope.site]);
 
   useEffect(() => {
     setScope((prev) => {
       if (!options.channels.length) return prev;
-      if (scopeLocked && prev.channel.trim()) return prev;
       if (options.channels.includes(prev.channel)) return prev;
       return { ...prev, channel: options.channels[0] };
     });
-  }, [options.channels, scopeLocked]);
-
-  const updateUpload = (key: UploadKey, patch: Partial<UploadState>) => {
-    setUploads((prev) => ({
-      ...prev,
-      [key]: { ...prev[key], ...patch }
-    }));
-  };
-
-  const handleFile = async (key: UploadKey, file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      updateUpload(key, {
-        rows,
-        message: rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected."
-      });
-    } catch (error) {
-      updateUpload(key, { rows: [], message: "Could not parse file." });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const persistTimeseries = async (
-    key: UploadKey,
-    kind: string,
-    rows: Record<string, any>[],
-    mode: "append" | "replace",
-    scopeKeyOverride?: string,
-    useLoader: boolean = true
-  ) => {
-    if (!rows.length) {
-      updateUpload(key, { message: "No rows to save." });
-      return;
-    }
-    if (!scopeKeyOverride && !validateScope()) return;
-    const targetScope = (scopeKeyOverride ?? scopeKey).trim() || "global";
-    if (useLoader) setLoading(true);
-    try {
-      await apiPost("/api/uploads/timeseries", {
-        kind,
-        scope_key: targetScope,
-        mode,
-        rows
-      });
-      updateUpload(key, {
-        message: `Saved ${rows.length} rows for ${targetScope} (${mode}).`
-      });
-      notify("success", "Upload saved.");
-      notifySettingsUpdated();
-    } catch (error: any) {
-      updateUpload(key, { message: "Save failed." });
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      if (useLoader) setLoading(false);
-    }
-  };
-
-  const saveTimeseries = async (key: UploadKey, kind: string) => {
-    const rows = uploads[key].rows;
-    if (!rows.length) {
-      updateUpload(key, { message: "No rows to save." });
-      return;
-    }
-    if (!validateScope()) return;
-    setSaveUploadPending({ key, kind, rows, scopeKey });
-    setSaveUploadModalOpen(true);
-  };
-
-  const handleSaveUploadChoice = async (mode: "append" | "replace") => {
-    const pending = saveUploadPending;
-    if (!pending) {
-      setSaveUploadModalOpen(false);
-      return;
-    }
-    setSaveUploadModalOpen(false);
-    setSaveUploadPending(null);
-    await persistTimeseries(pending.key, pending.kind, pending.rows, mode, pending.scopeKey, true);
-  };
-
-  const saveUploadScopeLabel = saveUploadPending?.scopeKey?.trim() || "global";
+  }, [options.channels]);
 
   const validateScope = () => {
     if (scopeMode === "location" && !scope.location.trim()) {
@@ -598,28 +379,9 @@ export default function SettingsClient({
     return true;
   };
 
-  const loadHeadcountOptions = async (params?: { ba?: string; sba?: string; location?: string }) => {
-    const query = new URLSearchParams();
-    if (params?.ba) query.set("ba", params.ba);
-    if (params?.sba) query.set("sba", params.sba);
-    if (params?.location) query.set("location", params.location);
-    try {
-      const res = await apiGet<{ business_areas?: string[]; sub_business_areas?: string[]; locations?: string[]; sites?: string[]; channels?: string[] }>(
-        `/api/forecast/headcount/options${query.toString() ? `?${query.toString()}` : ""}`
-      );
-      setOptions((prev) => ({
-        businessAreas: res.business_areas ?? prev.businessAreas,
-        subBusinessAreas: res.sub_business_areas ?? (params?.ba ? [] : prev.subBusinessAreas),
-        locations: res.locations ?? prev.locations,
-        sites: res.sites ?? (params?.ba ? [] : prev.sites),
-        channels: res.channels ?? prev.channels
-      }));
-    } catch {
-      return;
-    }
-  };
-
   const loadSettings = async () => {
+    const run = ++settingsRun.current;
+    setSettingsLoad("loading");
     setLoading(true);
     try {
       const query = new URLSearchParams();
@@ -635,24 +397,27 @@ export default function SettingsClient({
       }
       const res = await apiGet<{ settings?: Record<string, any>; own?: Record<string, unknown>; source?: Record<string, string> }>(
         `/api/forecast/settings?${query.toString()}`);
+      if (run !== settingsRun.current) return;
       baselinePendingRef.current = true;
       setOwnSettings(res.own || {});
       setSettingSource(res.source || {});
       setResetKeys([]);
       applySettings(res.settings || {});
-      setSettingsLoadFailed(false);
+      setSettingsLoad("ready");
     } catch (error: any) {
+      if (run !== settingsRun.current) return;
       // Do NOT reset the form to defaults on a failed read — a subsequent Save
       // would then overwrite the real saved settings. Flag it and block Save.
-      setSettingsLoadFailed(true);
+      setSettingsLoad("failed");
       setSettingsMessage("Could not load saved settings — saving is disabled until reload to avoid overwriting them.");
       notify("error", error?.message || "Could not load saved settings.");
     } finally {
-      setLoading(false);
+      if (run === settingsRun.current) setLoading(false);
     }
   };
 
   const loadCriticalTeamOptions = async () => {
+    const run = ++criticalTeamsRun.current;
     try {
       const query = new URLSearchParams();
       if (scopeMode === "location" && scope.location.trim()) {
@@ -667,13 +432,14 @@ export default function SettingsClient({
       const res = await apiGet<{ options?: string[] }>(
         `/api/forecast/settings/critical-team-options${query.toString() ? `?${query.toString()}` : ""}`
       );
+      if (run !== criticalTeamsRun.current) return;
       const next = (res.options ?? [])
         .map((value) => String(value || "").trim())
         .filter((value) => value.length > 0)
         .map((value) => ({ label: value, value }));
       setCriticalTeamOptions(next);
     } catch {
-      setCriticalTeamOptions([]);
+      if (run === criticalTeamsRun.current) setCriticalTeamOptions([]);
     }
   };
 
@@ -688,7 +454,6 @@ export default function SettingsClient({
 
     setSettings({
       intervalMinutes: Number(data.interval_minutes ?? DEFAULT_SETTINGS.intervalMinutes),
-      hoursPerFte: Number(data.hours_per_fte ?? DEFAULT_SETTINGS.hoursPerFte),
       shrinkagePct: pct2((data.shrinkage_pct ?? DEFAULT_SETTINGS.shrinkagePct / 100) * 100),
       targetSlPct: pct2((data.target_sl ?? DEFAULT_SETTINGS.targetSlPct / 100) * 100),
       slSeconds: Number(data.sl_seconds ?? DEFAULT_SETTINGS.slSeconds),
@@ -825,14 +590,22 @@ export default function SettingsClient({
   // The form as loaded (to save only changes), what this scope sets itself, and where each
   // value comes from (RC6-1).
   const loadedPayloadRef = useRef<Record<string, unknown> | null>(null);
+  const lastPayloadRef = useRef<Record<string, unknown> | null>(null);
   const baselinePendingRef = useRef(false);
   const [ownSettings, setOwnSettings] = useState<Record<string, unknown>>({});
   const [settingSource, setSettingSource] = useState<Record<string, string>>({});
   const [resetKeys, setResetKeys] = useState<string[]>([]);
   useEffect(() => {
-    if (!baselinePendingRef.current) return;
-    baselinePendingRef.current = false;
-    loadedPayloadRef.current = buildPayload(settings, supply);
+    const payload = buildPayload(settings, supply);
+    const before = lastPayloadRef.current;
+    lastPayloadRef.current = payload;
+    if (baselinePendingRef.current) {
+      baselinePendingRef.current = false;
+      loadedPayloadRef.current = payload;
+    } else {
+      // A value typed after "Use inherited" replaces the reset (B13-28).
+      setResetKeys((prev) => stillReset(prev, payload, before));
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, supply]);
 
@@ -843,21 +616,29 @@ export default function SettingsClient({
       .then((r) => setSettingRules(r.rules ?? {}))
       .catch(() => undefined);   // the fields' own limits apply until the rules load
   }, []);
+  const roleErrors = parseRoleMapping(settings.roleMapping).errors;
   const saveSettings = async () => {
     if (!validateScope()) return;
+    if (settingsLoad !== "ready") {
+      notify("error", settingsLoad === "failed"
+        ? "Settings failed to load for this scope — reload before saving to avoid overwriting saved values."
+        : "The settings for this scope are still loading. Try again in a moment.");
+      return;
+    }
+    // Only what changed here, with its consistency group; null for a field reset to its
+    // inherited value (RC6-1: a team save used to copy every Global value into the team).
+    const payload = settingsSaveBody(buildPayload(settings, supply), loadedPayloadRef.current, resetKeys);
+    // A value saved before today's ranges is shown with its range and never stops another change.
+    const isNew = (api: string) => settingChanged(api, payload, loadedPayloadRef.current);
     for (const [key, b] of Object.entries(shownBoundsRef.current)) {
+      if (FIELD_SETTING[key] && !isNew(FIELD_SETTING[key])) continue;
       const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max, b);
       if (problem) {
         notify("error", problem);
         return;
       }
     }
-    if (settingsLoadFailed) {
-      notify("error", "Settings failed to load for this scope — reload before saving to avoid overwriting saved values.");
-      return;
-    }
     // A role-mapping line that cannot be read is never dropped or saved as "no mapping" (review on #122).
-    const roleErrors = parseRoleMapping(settings.roleMapping).errors;
     if (roleErrors.length) {
       notify("error", `Not saved: Role mapping ${roleErrors.slice(0, 3).join(", ")} cannot be read. Write "role = agent", "role = SME", "role = team leader" or "role = support".`);
       return;
@@ -866,6 +647,8 @@ export default function SettingsClient({
       ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
       ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
     ] as const) {
+      const ch = label.toLowerCase();
+      if (!["queue_model", "patience_sec", "max_abandon_rate"].some((k) => isNew(`${k}_${ch}`))) continue;
       if (model === "erlang_a" && !(patience > 0)) {
         notify("error", `${label} uses Erlang A: mean customer patience must be more than 0 seconds.`);
         return;
@@ -875,9 +658,6 @@ export default function SettingsClient({
         return;
       }
     }
-    // Only what changed here, with its consistency group; null for a field reset to its
-    // inherited value (RC6-1: a team save used to copy every Global value into the team).
-    const payload = settingsSaveBody(buildPayload(settings, supply), loadedPayloadRef.current, resetKeys);
     if (!Object.keys(payload).length) {
       notify("warning", "Nothing to save: no setting was changed.");
       return;
@@ -885,6 +665,7 @@ export default function SettingsClient({
 
     // Monday of the user's current week, from the local calendar (the server snaps to Monday too).
     const effectiveDate = localMondayIso();
+    const run = settingsRun.current;   // moves on when the scope changes while saving
     setLoading(true);
     try {
       await apiPost("/api/forecast/settings", {
@@ -892,117 +673,15 @@ export default function SettingsClient({
         settings: payload,
         effective_date: effectiveDate
       });
-      setSettingsMessage("Settings saved.");
       notify("success", "Settings saved.");
-      notifySettingsUpdated();
-      void loadSettings();   // refresh what this scope sets itself (RC6-1)
+      if (run !== settingsRun.current) return;
+      setSettingsMessage("Settings saved.");
+      await loadSettings();   // refresh what this scope sets itself (RC6-1), under the loading overlay
     } catch (error: any) {
-      setSettingsMessage("Save failed.");
+      if (run === settingsRun.current) setSettingsMessage("Save failed.");
       notify("error", error?.message || "Save failed.");
     } finally {
-      setLoading(false);
-    }
-  };
-
-  const loadHolidays = async () => {
-    setLoading(true);
-    try {
-      const query = new URLSearchParams();
-      query.set("scope_type", scopeMode);
-      if (scopeMode === "location" && scope.location.trim()) {
-        query.set("location", scope.location.trim());
-      }
-      if (scopeMode === "hier") {
-        if (scope.businessArea.trim()) query.set("ba", scope.businessArea.trim());
-        if (scope.subBusinessArea.trim()) query.set("sba", scope.subBusinessArea.trim());
-        if (scope.channel.trim()) query.set("channel", scope.channel.trim());
-        if (scope.site.trim()) query.set("site", scope.site.trim());
-      }
-      const res = await apiGet<{ rows?: Record<string, any>[] }>(`/api/forecast/holidays?${query.toString()}`);
-      setHolidaysRows(res.rows ?? []);
-      setHolidaysMessage(res.rows?.length ? "Saved holidays loaded." : "");
-    } catch {
-      setHolidaysRows([]);
-      setHolidaysMessage("");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleHolidayUpload = async (file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      setHolidaysRows(rows);
-      setHolidaysMessage(rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected.");
-    } catch {
-      setHolidaysRows([]);
-      setHolidaysMessage("Could not parse file.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveHolidays = async () => {
-    if (!validateScope()) return;
-    setLoading(true);
-    try {
-      const res = await apiPost<{ rows?: Record<string, any>[] }>("/api/forecast/holidays", {
-        scope: scopePayload,
-        rows: holidaysRows
-      });
-      setHolidaysRows(res.rows ?? []);
-      setHolidaysMessage("Holidays saved.");
-      notify("success", "Holidays saved.");
-      notifySettingsUpdated();
-    } catch (error: any) {
-      setHolidaysMessage("Save failed.");
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleHeadcountUpload = async (file?: File | null) => {
-    if (!file) return;
-    setLoading(true);
-    try {
-      const rows = await parseFile(file);
-      setHeadcountRows(rows);
-      setHeadcountMessage(rows.length ? `Loaded ${rows.length} rows from ${file.name}.` : "No rows detected.");
-    } catch (error: any) {
-      setHeadcountRows([]);
-      const detail = error?.message ? ` (${error.message})` : "";
-      setHeadcountMessage(`Could not parse file${detail}.`);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const saveHeadcount = async () => {
-    setLoading(true);
-    try {
-      const res = await apiPost<{ rows?: Record<string, any>[] }>("/api/forecast/headcount", {
-        scope: scopePayload,
-        rows: headcountRows
-      });
-      // Keep the full uploaded list: the response only carries a 50-row
-      // preview, and saving that again would truncate the headcount file.
-      void res;
-      setHeadcountMessage(`Headcount saved (${headcountRows.length} rows).`);
-      notify("success", "Headcount updated.");
-      notifySettingsUpdated();
-      void loadHeadcountOptions({
-        ba: scope.businessArea,
-        sba: scope.subBusinessArea,
-        location: scope.location
-      });
-    } catch (error: any) {
-      setHeadcountMessage("Save failed.");
-      notify("error", error?.message || "Save failed.");
-    } finally {
-      setLoading(false);
+      if (run === settingsRun.current) setLoading(false);
     }
   };
 
@@ -1030,10 +709,6 @@ export default function SettingsClient({
     });
     return Array.from(merged.entries()).map(([value, label]) => ({ value, label }));
   }, [criticalTeamOptions, settings.lockCriticalTeams]);
-
-  const headerNote = scopeLocked
-    ? "Uploads are saved to the plan scope below."
-    : "Uploads are saved to the selected scope. Choose scope before uploading.";
 
   // Channel parameters: show only the chosen channel's fields; a team scope locks the channel.
   const scopeChannel = scopeMode === "hier" && scope.channel ? canonicalChannel(scope.channel) : "";
@@ -1073,9 +748,29 @@ export default function SettingsClient({
           value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
           aria-invalid={problem ? true : undefined} title={problem ?? undefined}
           onChange={(event) => setSettings({ ...settings, [key]: event.target.value === "" ? 0 : Number(event.target.value) })} />
+        {problem ? <div className="field-problem" role="note">{problem}</div> : null}
       </div>
     );
   };
+
+  // One input per nesting or SDA week; the source marker shows on the first.
+  const weekInputs = (field: "nestingLoginPct" | "nestingAhtPct" | "sdaLoginPct" | "sdaAhtPct", caption: string, marker: ReactNode) =>
+    settings[field].map((val, idx) => (
+      <div key={`${field}-${idx}`} style={{ marginTop: 8 }}>
+        <div className="label">Week {idx + 1} {caption}{idx === 0 ? marker : null}</div>
+        <input
+          className="input"
+          type="number"
+          step={1}
+          value={val}
+          onChange={(event) => {
+            const next = [...settings[field]];
+            next[idx] = Number(event.target.value) || 0;
+            setSettings({ ...settings, [field]: next });
+          }}
+        />
+      </div>
+    ));
 
   // Queue model (Erlang C / Erlang A) for Voice or Chat, with patience and an optional abandon ceiling.
   const queueFields = (ch: "voice" | "chat") => {
@@ -1150,17 +845,15 @@ export default function SettingsClient({
   };
 
   return (
-    <div className={embedded ? "settings-embedded" : "settings-layout"}>
-      {!embedded ? (
+    <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">
           {SETTINGS_NAV.map(([id, label]) => (
             <a key={id} href={`#${id}`} className="settings-nav-link">{label}</a>
           ))}
         </nav>
-      ) : null}
       <div className="settings-main">
       <section id="settings-scope" className="section gauravi settings-block">
-        <h2>{scopeLocked ? "Plan Scope (Locked)" : "Scope and effective date"}</h2>
+        <h2>Scope and effective date</h2>
         <div className="grid grid-2">
           <label className="label">
             <input
@@ -1168,7 +861,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "global"}
               onChange={() => setScopeMode("global")}
-              disabled={scopeLocked}
             />{" "}
             Global
           </label>
@@ -1178,7 +870,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "location"}
               onChange={() => setScopeMode("location")}
-              disabled={scopeLocked}
             />{" "}
             Location (Country)
           </label>
@@ -1188,7 +879,6 @@ export default function SettingsClient({
               name="scope"
               checked={scopeMode === "hier"}
               onChange={() => setScopeMode("hier")}
-              disabled={scopeLocked}
             />{" "}
             Business Area ▶️ Sub Business Area ▶️ Channel ▶️ Site
           </label>
@@ -1202,7 +892,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.location}
                 onChange={(event) => setScope({ ...scope, location: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Select Country (from headcount)</option>
                 {options.locations.map((loc) => (
@@ -1231,7 +920,6 @@ export default function SettingsClient({
                     site: ""
                   })
                 }
-                disabled={scopeLocked}
               >
                 <option value="">Business Area</option>
                 {options.businessAreas.map((ba) => (
@@ -1247,7 +935,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.subBusinessArea}
                 onChange={(event) => setScope({ ...scope, subBusinessArea: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Sub Business Area</option>
                 {options.subBusinessAreas.map((sba) => (
@@ -1263,7 +950,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.channel}
                 onChange={(event) => setScope({ ...scope, channel: event.target.value })}
-                disabled={scopeLocked}
               >
                 {options.channels.map((channel) => (
                   <option key={channel} value={channel}>
@@ -1278,7 +964,6 @@ export default function SettingsClient({
                 className="select"
                 value={scope.site}
                 onChange={(event) => setScope({ ...scope, site: event.target.value })}
-                disabled={scopeLocked}
               >
                 <option value="">Site</option>
                 {options.sites.map((site) => (
@@ -1292,7 +977,7 @@ export default function SettingsClient({
         ) : null}
 
         <div className="forecast-muted" style={{ marginTop: 12 }}>
-          {scopeNote}
+          {scopeNote} Settings changes apply from Monday {localMondayIso()}, the start of this week.
         </div>
       </section>
 
@@ -1405,38 +1090,8 @@ export default function SettingsClient({
               value={settings.nestingWeeks}
               onChange={(event) => setSettings({ ...settings, nestingWeeks: Number(event.target.value) || 0 })}
             />
-            {settings.nestingLoginPct.map((val, idx) => (
-              <div key={`nest-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} productivity % of contracted hours{idx === 0 ? sourceMarker("nesting_productivity_pct") : null}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={1}
-                  value={val}
-                  onChange={(event) => {
-                    const next = [...settings.nestingLoginPct];
-                    next[idx] = Number(event.target.value) || 0;
-                    setSettings({ ...settings, nestingLoginPct: next });
-                  }}
-                />
-              </div>
-            ))}
-            {settings.nestingAhtPct.map((val, idx) => (
-              <div key={`nest-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT uplift %{idx === 0 ? sourceMarker("nesting_aht_uplift_pct") : null}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={1}
-                  value={val}
-                  onChange={(event) => {
-                    const next = [...settings.nestingAhtPct];
-                    next[idx] = Number(event.target.value) || 0;
-                    setSettings({ ...settings, nestingAhtPct: next });
-                  }}
-                />
-              </div>
-            ))}
+            {weekInputs("nestingLoginPct", "productivity % of contracted hours", sourceMarker("nesting_productivity_pct"))}
+            {weekInputs("nestingAhtPct", "AHT uplift %", sourceMarker("nesting_aht_uplift_pct"))}
           </div>
           <div>
             <div className="label">SDA (Phase 2) Weeks, after nesting{sourceMarker("sda_weeks")}</div>
@@ -1448,38 +1103,8 @@ export default function SettingsClient({
               value={settings.sdaWeeks}
               onChange={(event) => setSettings({ ...settings, sdaWeeks: Number(event.target.value) || 0 })}
             />
-            {settings.sdaLoginPct.map((val, idx) => (
-              <div key={`sda-login-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} productivity % of contracted hours{idx === 0 ? sourceMarker("sda_productivity_pct") : null}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={1}
-                  value={val}
-                  onChange={(event) => {
-                    const next = [...settings.sdaLoginPct];
-                    next[idx] = Number(event.target.value) || 0;
-                    setSettings({ ...settings, sdaLoginPct: next });
-                  }}
-                />
-              </div>
-            ))}
-            {settings.sdaAhtPct.map((val, idx) => (
-              <div key={`sda-aht-${idx}`} style={{ marginTop: 8 }}>
-                <div className="label">Week {idx + 1} AHT uplift %{idx === 0 ? sourceMarker("sda_aht_uplift_pct") : null}</div>
-                <input
-                  className="input"
-                  type="number"
-                  step={1}
-                  value={val}
-                  onChange={(event) => {
-                    const next = [...settings.sdaAhtPct];
-                    next[idx] = Number(event.target.value) || 0;
-                    setSettings({ ...settings, sdaAhtPct: next });
-                  }}
-                />
-              </div>
-            ))}
+            {weekInputs("sdaLoginPct", "productivity % of contracted hours", sourceMarker("sda_productivity_pct"))}
+            {weekInputs("sdaAhtPct", "AHT uplift %", sourceMarker("sda_aht_uplift_pct"))}
           </div>
         </div>
 
@@ -1633,8 +1258,8 @@ export default function SettingsClient({
               their words: team leader, team lead, TL or supervisor is a team leader; SME or subject matter expert is an SME;
               trainer, QA, quality, HR, WFM, AVP, VP or director is support (counted as Support HC, not supply); anything else,
               including a bare &quot;manager&quot;, is an agent.
-              {parseRoleMapping(settings.roleMapping).errors.length
-                ? ` Not read: ${parseRoleMapping(settings.roleMapping).errors.slice(0, 3).join(", ")} (write "role = class").`
+              {roleErrors.length
+                ? ` Not read: ${roleErrors.slice(0, 3).join(", ")} (write "role = class").`
                 : ""}
             </p>
           </div>
@@ -1724,6 +1349,7 @@ export default function SettingsClient({
         <div style={{ marginTop: 12 }}>
           <div className="label">Lock Critical Teams{sourceMarker("lock_critical_teams")}</div>
           <MultiSelect
+            label="Lock Critical Teams"
             options={lockCriticalTeamOptions}
             values={settings.lockCriticalTeams}
             onChange={(next) =>
@@ -1773,23 +1399,20 @@ export default function SettingsClient({
         </div>
       </section>
 
-      {!embedded ? (
-        <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
-          <h2 id="settings-cost-title">Cost</h2>
-          <CostSettings />
-        </section>
-      ) : null}
+      <section id="settings-cost" className="section gauravi settings-block" aria-labelledby="settings-cost-title">
+        <h2 id="settings-cost-title">Cost</h2>
+        <CostSettings />
+      </section>
 
-      {!embedded ? (
-        <section id="settings-deflection" className="section gauravi settings-block" aria-labelledby="settings-deflection-title">
-          <h2 id="settings-deflection-title">Automation &amp; deflection</h2>
-          <DeflectionSettings />
-        </section>
-      ) : null}
+      <section id="settings-deflection" className="section gauravi settings-block" aria-labelledby="settings-deflection-title">
+        <h2 id="settings-deflection-title">Automation &amp; deflection</h2>
+        <DeflectionSettings />
+      </section>
 
       <section id="settings-uploads" className="section gauravi settings-block">
         <h2>Data uploads</h2>
-        <DataUploads scopeMode={scopeMode} scope={scope} scopePayload={scopePayload} />
+        <DataUploads scopeMode={scopeMode} scope={scope} scopePayload={scopePayload}
+          onHeadcountSaved={() => setHeadcountSaves((n) => n + 1)} />
       </section>
 
       <section id="settings-dimensions" className="section gauravi settings-block">
@@ -1797,156 +1420,12 @@ export default function SettingsClient({
         <DimensionSettings />
       </section>
 
-      {!embedded ? (<>
       <section id="settings-notifications" className="section gauravi settings-block">
         <h2>My notifications</h2>
         <NotificationPrefs />
       </section>
-      </>) : null}
 
-      {saveUploadModalOpen ? (
-        <Modal onClose={() => { setSaveUploadModalOpen(false); setSaveUploadPending(null); }} className="ws-modal ws-modal-sm">
-          <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
-            <h3>Save Upload</h3>
-            <button
-              type="button"
-              className="btn btn-light closeOptions"
-              aria-label="Close"
-              onClick={() => {
-                setSaveUploadModalOpen(false);
-                setSaveUploadPending(null);
-              }}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16">
-                <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-              </svg>
-            </button>
-          </div>
-          <div className="ws-modal-body">
-            <p style={{ margin: 0 }}>
-              Save upload for scope <strong>{saveUploadScopeLabel}</strong>: replace existing rows for matching
-              date/interval, or append this upload on top?
-            </p>
-          </div>
-          <div className="ws-modal-footer">
-            <button type="button" className="btn btn-primary" onClick={() => void handleSaveUploadChoice("replace")}>
-              Replace Existing
-            </button>
-            <button type="button" className="btn btn-light" onClick={() => void handleSaveUploadChoice("append")}>
-              Append to Existing
-            </button>
-            <button
-              type="button"
-              className="btn btn-light"
-              data-autofocus
-              onClick={() => {
-                setSaveUploadModalOpen(false);
-                setSaveUploadPending(null);
-              }}
-            >
-              Cancel
-            </button>
-          </div>
-        </Modal>
-      ) : null}
       </div>
     </div>
   );
-}
-
-function UploadCard({
-  title,
-  state,
-  onFile,
-  onSave,
-  onTemplate
-}: {
-  title: string;
-  state: UploadState;
-  onFile: (file?: File | null) => void;
-  onSave: () => void;
-  onTemplate: () => void;
-}) {
-  return (
-    <div className="section" style={{ marginTop: 16 }}>
-      <h2>{title}</h2>
-      <div className="upload-box">
-        <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; onFile(event.target.files?.[0]); file.value = ""; }} />
-        <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn btn-primary" onClick={onSave}>
-            Save
-          </button>
-          <button type="button" className="btn btn-outline" onClick={onTemplate}>
-            Download Template
-          </button>
-        </div>
-      </div>
-      {state.message ? <div className="forecast-muted" style={{ marginTop: 8 }}>{state.message}</div> : null}
-      <DataTable data={state.rows} maxRows={10} />
-    </div>
-  );
-}
-
-async function parseFile(file: File): Promise<Record<string, any>[]> {
-  const ext = file.name.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls") {
-    return parseExcelFile(file);
-  }
-  const text = await file.text();
-  return parseCsv(text);
-}
-
-function parseCsv(text: string): Record<string, any>[] {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") || "";
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  const delimiter = tabCount > commaCount ? "\t" : ",";
-
-  const rows: string[][] = [];
-  let current = "";
-  let row: string[] = [];
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === "\"") {
-      if (inQuotes && text[i + 1] === "\"") {
-        current += "\"";
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      row.push(current);
-      current = "";
-    } else if ((char === "\n" || char === "\r") && !inQuotes) {
-      if (char === "\r" && text[i + 1] === "\n") {
-        i += 1;
-      }
-      row.push(current);
-      if (row.some((cell) => cell.trim() !== "")) {
-        rows.push(row);
-      }
-      row = [];
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  if (current.length || row.length) {
-    row.push(current);
-    if (row.some((cell) => cell.trim() !== "")) {
-      rows.push(row);
-    }
-  }
-
-  if (!rows.length) return [];
-  const headers = rows[0].map((h) => h.trim());
-  return rows.slice(1).map((values) => {
-    const rowObj: Record<string, any> = {};
-    headers.forEach((header, idx) => {
-      rowObj[header] = (values[idx] ?? "").trim();
-    });
-    return rowObj;
-  });
 }

@@ -37,8 +37,8 @@ services:
       ALLOWED_HOSTS: api,localhost
       FORWARDED_ALLOW_IPS: "*"   # only reachable from the web container on a private network
       # The web proxy forwards ONE X-Forwarded-For entry (chosen with TRUSTED_PROXY_HOPS).
-      # It is the real browser address only when a proxy in front of the web server appends
-      # it; with browsers connecting directly (this file as shipped) a client can set it.
+      # It is the real browser address only when a proxy in front of the web server sets
+      # it; here the proxy service does (see TRUSTED_PROXY_HOPS below).
     read_only: true
     # Upload spool files (over 1 MB) are written here; bodies are capped (MAX_UPLOAD_BYTES /
     # MAX_BODY_BYTES) before they are spooled, and the size limit bounds the RAM tmpfs uses.

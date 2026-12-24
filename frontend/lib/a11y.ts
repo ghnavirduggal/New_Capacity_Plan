@@ -9,7 +9,7 @@
  * existing accessible name.
  */
 const FIELD = "input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea";
-const SCROLLERS = ".table-wrap, .home-activity-list, .ops-scope-table";
+const SCROLLERS = ".table-wrap, .home-activity-list";
 
 function hasName(el: Element): boolean {
   if (el.getAttribute("aria-label") || el.getAttribute("aria-labelledby")) return true;

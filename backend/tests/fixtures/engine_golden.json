@@ -1,18 +1,18 @@
 {
   "digests": {
-    "back_office_tat_backlog_week": "fd36d1919b9d",
-    "back_office_week": "05b3df9b8901",
-    "billable_hours_month": "17b51349d2e4",
-    "chat_concurrency_day": "b16ef6e3705d",
-    "chat_day_month": "e24ee3c8aac1",
-    "fte_based_billable_txn_week": "cdec5836c2e1",
-    "fte_based_week": "a435858c831e",
-    "fte_demand_week": "32d381e1af25",
-    "outbound_erlang_week": "8574d1509768",
-    "outbound_linear_week": "df094296b105",
-    "voice_erlang_a_supply_month": "2dee3e392496",
-    "voice_erlang_a_supply_week": "f33fa423df2b",
-    "voice_interval_budget": "0c43b0e09598",
-    "voice_week": "8c38f76dac04"
+    "back_office_tat_backlog_week": "1311faa8a100",
+    "back_office_week": "1383c3b88095",
+    "billable_hours_month": "ab758e436e5b",
+    "chat_concurrency_day": "cd26a3c62478",
+    "chat_day_month": "3eb93c090375",
+    "fte_based_billable_txn_week": "eee1215a829e",
+    "fte_based_week": "d0c4bd7fefc1",
+    "fte_demand_week": "048e50bda66a",
+    "outbound_erlang_week": "5e5005d8df25",
+    "outbound_linear_week": "8bb574d22a46",
+    "voice_erlang_a_supply_month": "ef206317d251",
+    "voice_erlang_a_supply_week": "40997a0d245f",
+    "voice_interval_budget": "54c90c23a142",
+    "voice_week": "be5db5b2a952"
   }
 }

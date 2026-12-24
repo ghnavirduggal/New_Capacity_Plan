@@ -9,13 +9,14 @@ Blocking errors (the load is rejected, nothing is saved; row-level reasons):
               Weekly shrinkage and attrition files are keyed on every identity
               column present (site, team, ...): legitimate multi-site rows are
               fine, and repeats on that grain are only a warning (the loaders
-              sum shrinkage hours; attrition append keeps the last row)
+              sum shrinkage hours; attrition keeps every row)
   date_range  a date more than dq_max_years_back years in the past or
               dq_max_years_ahead years in the future
 
 Warnings (the data is saved and flagged):
   gaps        missing periods between the first and last period of the file
   stale       the newest period is older than the staleness limit for the kind
+  huge        volumes far above the rest of the file, or asking for over 10,000 agents
   outlier     a period far from history: robust z-score against the trailing
               median (|0.6745 x (value - median) / MAD| > dq_outlier_z), or a
               change of more than dq_outlier_pct % against the same week last year
@@ -49,7 +50,7 @@ from fastapi import HTTPException
 
 from .calc.util import duration_seconds, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
-from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows
+from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows, sql_name
 
 DEFAULTS = {
     "dq_outlier_z": 3.5,
@@ -63,7 +64,6 @@ DEFAULTS = {
 }
 MAX_DETAILS = 50
 
-DATE_ALIASES = ("date", "day", "week", "week_start", "month", "start_date", "start_week", "monday")
 INTERVAL_ALIASES = ("interval", "time", "interval start", "interval_start")
 
 
@@ -210,7 +210,6 @@ def _col(row: dict, aliases: tuple[str, ...]) -> tuple[str | None, Any]:
 def _safe(v: Any, limit: int = 12) -> str:
     """A short, sanitised snippet of a cell or column name for messages: only
     letters, digits and simple punctuation, at most `limit` characters."""
-    import re
     t = re.sub(r"[^A-Za-z0-9 .,:/_%+()#-]", "?", str(v))
     t = re.sub(r"\s+", " ", t).strip()
     return t if len(t) <= limit else t[:limit] + "…"
@@ -225,13 +224,11 @@ def _blank(v: Any) -> bool:
     return v is None or (isinstance(v, str) and not v.strip())
 
 
-def _issue(check: str, severity: str, message: str, details: list[str] | None = None, rows: list[int] | None = None) -> dict:
+def _issue(check: str, severity: str, message: str, details: list[str] | None = None) -> dict:
     out: dict[str, Any] = {"check": check, "severity": severity, "message": message}
     if details:
         out["details"] = details[:MAX_DETAILS]
         out["count"] = len(details)
-    if rows:
-        out["rows"] = rows[:MAX_DETAILS]
     return out
 
 
@@ -286,20 +283,14 @@ def _clock_change(keys: list[tuple], all_keys: list[tuple] | None = None) -> str
         return None
     if len({tuple(k[2:]) for k in keys}) != 1:
         return None                         # one site / team only: others' repeats are real (review on #123)
-    mins = []
-    for k in keys:
-        if len(k) < 2 or ":" not in str(k[1]):
-            return None
-        h, m = str(k[1]).split(":", 1)
-        try:
-            mins.append(int(h) * 60 + int(m[:2]))
-        except ValueError:
-            return None
-    mins.sort()
+    times = [_minutes(k[1]) if len(k) > 1 else None for k in keys]
+    mins = sorted(m for m in times if m is not None)
+    if len(mins) < len(times):
+        return None
     # The step is the file's own spacing that day (RC12-10: one repeated 01:15 in a 15-min file
     # read as "01:15-02:14", an hour that does not exist; one repeated slot of a 30-min file was
     # taken for the whole hour). An hourly file's one repeated 01:00 is the hour.
-    spacing = _day_spacing(all_keys or [], keys[0][0], tuple(keys[0][2:])) if all_keys else None
+    spacing = _day_spacing(all_keys or [], keys[0][0], tuple(keys[0][2:]))
     step = spacing or ((mins[1] - mins[0]) if len(mins) > 1 else 60)
     if step <= 0 or 60 % step or len(mins) * step != 60 or mins[0] % 60 \
             or any(b - a != step for a, b in zip(mins, mins[1:])):
@@ -433,7 +424,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("negative", "error", f"{len(negatives)} negative value(s): {negatives[0]}.", negatives))
     # Only volume & AHT uploads add the repeated hour together (domain.sum_repeated_intervals); in
     # any other dataset a repeated row stays a duplicate (review on #123).
-    clock = _clock_change(dup_keys, list(seen)) if dups and spec.sums_repeats and spec.dates and not spec.weekly else None
+    clock = _clock_change(dup_keys, list(seen)) if dups and spec.sums_repeats else None
     if clock:
         # The autumn clock change: a file in local time lists the repeated hour twice (RB11-2:
         # the whole upload, or every run of a rolling feed, was refused). Decision: the two copies
@@ -446,7 +437,7 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
         issues.append(_issue("duplicates", spec.dup_severity, f"{len(dups)} duplicate row(s): {dups[0]}.{note}", dups))
     if out_of_range:
         issues.append(_issue("date_range", "error", f"{len(out_of_range)} date(s) out of range: {out_of_range[0]}"
-                             " (Settings › Data quality › Reject dates more than N years ahead / back).", out_of_range))
+                             " (Settings › Data-quality checks › Reject dates more than (years) ahead).", out_of_range))
     return issues
 
 
@@ -473,16 +464,65 @@ def _grain(spec: Spec, rows: list[dict], date_field: str) -> str:
 
 def _series(rows: list[dict], date_field: str, value: str, grain: str) -> dict[dt.date, float]:
     out: dict[dt.date, float] = defaultdict(float)
+    # A date's interval rows are its total; a daily total row beside them is not added again.
+    by_ivl = {r.get(date_field) for r in rows if r.get("interval") and to_float(r.get(value)) is not None}
     for r in rows:
         d, v = to_date(r.get(date_field)), to_float(r.get(value))
-        if d is None or v is None:
+        if d is None or v is None or (r.get(date_field) in by_ivl and not r.get("interval")):
             continue
         out[_period_of(d, "day" if grain == "interval" else grain)] += v
     return dict(out)
 
 
-def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None,
-                 raw: list[dict] | None = None) -> list[dict]:
+def covered_issues(new: list[dict], stored: list[dict]) -> list[dict]:
+    """Rows added beside finer rows already saved for the same days: the plan uses the finer ones
+    (docs/specs/0004), so the person is told rather than left wondering why nothing moved."""
+    from .calc.engine import VOLUME_KEYS, _finer_days, _row_days, _rows_by_grain
+
+    old, sent = _rows_by_grain(stored)[1], _rows_by_grain(new)[1]
+    hit: list[str] = []
+    for names in (VOLUME_KEYS, ("billable_hours",), ("billable_fte",), ("billable_txns",)):
+        finer = _finer_days(old, *names)
+        hit += [f"{d.isoformat()} ({g} total)" for d, _ivl, row, g in sent
+                if to_float(pick(row, *names)) is not None and finer[g].intersection(_row_days(d, g))]
+    hit = sorted(set(hit))
+    if not hit:
+        return []
+    return [_issue("covered", "warning", f"{len(hit)} total(s) cover days that already have more detailed rows saved; the plan uses"
+                                         f" the detailed rows for those days (first: {hit[0]}). Choose Replace existing to use this"
+                                         " file instead.", hit)]
+
+
+# Hours one agent works in a period of each grain, for the size of the team a volume asks for.
+_AGENT_HOURS = {"interval": 0.5, "day": 8.0, "week": 40.0, "month": 160.0}
+HUGE_TEAM, HUGE_JUMP, HUGE_MIN_VOLUME = 10_000, 10.0, 100.0
+
+
+def _huge(rows: list[dict], grain: str) -> list[dict]:
+    """Volumes that look mistyped: they alone ask for more than 10,000 agents, or are at least
+    10 times every ordinary value of the file. A warning that lists them; the upload page asks
+    before it saves (decision, spec 0005: a plan calculates whatever the volume)."""
+    at = []
+    for r in rows:
+        vol = to_float(r.get("volume") if r.get("volume") is not None else r.get("items"))
+        if vol and vol > 0:
+            hours = vol * (to_float(r.get("aht_sec") if r.get("aht_sec") is not None else r.get("sut_sec")) or 0.0) / 3600.0
+            at.append((vol, hours / _AGENT_HOURS.get(str(r.get("_grain") or grain), 8.0), r))
+    vols = sorted(v for v, _team, _r in at)
+    # The first tenfold jump in the upper half of the file's own values: what lies above it stands out.
+    limit = next((b for i, (a, b) in enumerate(zip(vols, vols[1:]), start=1)
+                  if i * 2 >= len(vols) and b >= HUGE_JUMP * a and b >= HUGE_MIN_VOLUME), None) if len(vols) >= 3 else None
+    odd = [(v, team, r) for v, team, r in at if team > HUGE_TEAM or (limit is not None and v >= limit)]
+    if not odd:
+        return []
+    usual = statistics.median(vols)
+    details = [f"{r.get('date')}{' ' + str(r['interval']) if r.get('interval') else ''}: {v:,.10g}"
+               + (f" (about {team:,.0f} agents)" if team > HUGE_TEAM else f" (the file's usual value is {usual:,.10g})")
+               for v, team, r in odd]
+    return [_issue("huge", "warning", f"{len(odd)} row(s) have a very large volume. Check them for a mistyped figure.", details)]
+
+
+def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
     """Warnings on the normalised rows (new = this load, combined = dataset after it)."""
     today = today or dt.date.today()
     issues: list[dict] = []
@@ -533,10 +573,12 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
                 issues.append(_issue("stale", "warning", f"{spec.label} ends on {end.isoformat()}, which is in the past"
                                                          f"{f' by more than {limit} days' if limit else ''}: no future periods."))
 
+    issues += _huge(new, grain)
+
     # outliers vs history
     if spec.outlier_field:
         field_ = spec.outlier_field
-        series = _series(combined, date_field, field_, grain) or {}
+        series = _series(combined, date_field, field_, grain)
         if field_ == "volume" and not series:
             series = _series(combined, date_field, "items", grain)
         new_periods = set(periods)
@@ -579,7 +621,7 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
     # totals that don't reconcile
     tol = cfg["dq_reconcile_tolerance_pct"]
     mismatches: list[str] = []
-    if spec.interval and any(r.get("interval") for r in new):
+    if spec.interval and spec.outlier_field != "total_fte" and any(r.get("interval") for r in new):   # FTE is a level: no sum
         vf = "items" if any("items" in r for r in new) else ("volume" if spec.outlier_field == "volume" else spec.outlier_field)
         ivl_sum: dict[str, float] = defaultdict(float)
         day_total: dict[str, float] = {}
@@ -665,9 +707,7 @@ def raw_business_area_check(kind: str, scope_key: str, rows: list[dict]) -> dict
     files), so the preview and the save agree and row numbers are the user's file rows (review
     RC12-4: only the derived weekly rows were checked, after a preview that looked clean).
     A result to show (``status`` "blocked") or None."""
-    from types import SimpleNamespace
-
-    issues = business_area_issues(SimpleNamespace(ba_fields=BA_FIELDS[kind]), scope_key, rows)  # type: ignore[arg-type]
+    issues = business_area_issues(Spec(label="", ba_fields=BA_FIELDS[kind]), scope_key, rows)
     if not issues:
         return None
     return {"kind": kind, "scope_key": scope_key, "status": "blocked", "issues": issues,
@@ -742,7 +782,7 @@ class Gate:
 
     def finish(self, new: list[dict], combined: list[dict] | None = None) -> dict:
         combined = new if combined is None else combined
-        self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today, self.raw)
+        self.issues += check_loaded(self.spec, new, combined, self.cfg, self.today)
         _tag_details(self.spec, self.scope_key, self.raw, self.issues)
         date_field = "week" if self.spec.weekly else "date"
         dates = [d for d in (to_date(r.get(date_field)) for r in combined) if d] if self.spec.dates else []
@@ -776,7 +816,7 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
         issues.append(_issue("date_order", "warning",
                              "Every date in this file could be day/month or month/day; read as "
                              + ("month/day" if dates["order"] == "mdy" else "day/month")
-                             + " (Settings › Data quality › Date order of uploads)."))
+                             + " (Settings › Data-quality checks › Date order of uploads)."))
     if two_way:
         issues.append(_issue("number_format", "error",
                              f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
@@ -852,9 +892,9 @@ def _latest_plan_end(db: Db, scope_key: str) -> dt.date | None:
     """The last week of the current plans an upload for this scope can feed: the scope's business
     area (the first part of a hierarchy key), or every plan for an organisation-wide upload.
     Only plans the caller can read (RLS)."""
-    ba = scope_key.split("|", 1)[0] if "|" in scope_key and not is_org_wide_key(scope_key) else None
+    ba = None if is_org_wide_key(scope_key) else name_key(scope_key.split("|", 1)[0])
     row = db.one("SELECT max(end_week) AS e FROM app.plans WHERE status = 'current'"
-                 " AND (%s::text IS NULL OR lower(business_area) = lower(%s))", (ba, ba))
+                 f" AND (%s::text IS NULL OR {sql_name('business_area')} = %s)", (ba, ba))  # nosec B608 - fixed column
     return to_date((row or {}).get("e"))
 
 

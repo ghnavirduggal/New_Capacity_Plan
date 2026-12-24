@@ -10,7 +10,9 @@ import Modal from "./Modal";
 export default function ConfirmDialog({
   title,
   body,
+  lines = [],
   confirmLabel,
+  cancelLabel = "Cancel",
   tone = "danger",
   busy = false,
   onConfirm,
@@ -18,7 +20,10 @@ export default function ConfirmDialog({
 }: {
   title: string;
   body: string;
+  /** Rows the question is about, listed under it. */
+  lines?: string[];
   confirmLabel: string;
+  cancelLabel?: string;
   tone?: "danger" | "primary";
   busy?: boolean;
   onConfirm: () => void;
@@ -31,10 +36,11 @@ export default function ConfirmDialog({
       </div>
       <div className="ws-modal-body">
         <p style={{ margin: 0 }}>{body}</p>
+        {lines.length ? <ul className="confirm-lines">{lines.map((l) => <li key={l}>{l}</li>)}</ul> : null}
       </div>
       <div className="ws-modal-footer">
         <button type="button" className="btn btn-light" onClick={onCancel} data-autofocus>
-          Cancel
+          {cancelLabel}
         </button>
         <button type="button" className={tone === "danger" ? "btn btn-danger" : "btn btn-primary"} onClick={onConfirm} disabled={busy}>
           {confirmLabel}

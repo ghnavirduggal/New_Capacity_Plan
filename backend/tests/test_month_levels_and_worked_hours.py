@@ -110,10 +110,8 @@ def test_optimiser_overtime_hours_use_worked_hours():
 
 
 def test_month_budgeted_cost_is_the_sum_of_its_weeks():
-    from app.calc.cost import CostConfig as Cfg
-
     ov = {"hc": {"Budgeted HC (#)": {MARCH[1].isoformat(): 120}}}
-    cfg = Cfg(lambda d: {"annual_cost_per_fte": 52000}, as_of=dt.date(2030, 1, 1))
+    cfg = CostConfig(lambda d: {"annual_cost_per_fte": 52000}, as_of=dt.date(2030, 1, 1))
 
     def budgeted(grain):
         inputs = _march(ov)

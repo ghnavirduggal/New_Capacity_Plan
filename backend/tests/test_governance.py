@@ -60,6 +60,14 @@ def approval(c, pid):
     return c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=PLANNER).json()["status"]
 
 
+def approve_if_draft(c, pid):
+    """Earlier tests edit the plan, which sends it back to Draft."""
+    if approval(c, pid) == "draft":
+        assert c.post("/api/planning/plan/approval", headers=PLANNER, json={"plan_id": pid, "action": "submit"}).status_code == 200
+        r = c.post("/api/planning/plan/approval", headers=ADMIN, json={"plan_id": pid, "action": "approve", "note": "ok"})
+        assert r.status_code == 200, r.text
+
+
 def test_approval_takes_an_immutable_baseline(client, plan):  # noqa: F811
     res = baselines(client, plan)
     assert [b["kind"] for b in res["baselines"]] == ["approval"]
@@ -214,6 +222,26 @@ def test_pdf_text_is_escaped():
     assert "<img src='/nonexistent'/> x" in pdf_text(data)
 
 
+def test_pdf_shows_names_as_typed():
+    """Footer, document title and plain table cells do not read markup: they showed "R&amp;D"."""
+    pytest.importorskip("reportlab")
+    from app.pdf_pack import build_pack, plain
+    from tests.pdftext import pdf_text
+
+    data = build_pack({"title": "R&D <Team>", "kind": "rollup", "scope": [("Business area", "R&D")], "generated": "2030-01-01",
+                       "generated_by": "A", "kpis": {"short_from": "2026-12-21"}, "chart": {}, "monthly": [], "risks": [],
+                       "plans": [{"plan": "R&D", "approval": "submitted", "avg_over_under": -1.0, "weeks_short": 3}],
+                       "hiring": [{"plan": "P", "class": "Q&A", "training_start": "2027-01-01", "production_start": "2027-02-01",
+                                   "planned": 5, "joined": None, "status": "R&D status"}]})
+    out = pdf_text(data)
+    assert "R&D status" in out and "R&D <Team>" in out and "Q&A" in out and "&amp;" not in out and "&lt;" not in out
+    assert b"R&amp;D" not in data                                      # the document title
+    # The start week is in the note: in the narrow column header it was drawn over the next header.
+    assert "Weeks short" in out.split("\n") and "Weeks short: from 2026-12-21." in out.replace("\n", " ")
+    assert "these plans' saved values" in out and "this plan's" not in out
+    assert plain("Škoda € œ") == "Škoda € œ" and plain("Ω") == "?"
+
+
 def test_baselines_rls_in_the_database(client, plan):  # noqa: F811
     """PostgreSQL itself refuses updates, approval-baseline deletes and cross-business-area reads."""
     pool = client.app.state.pool
@@ -275,6 +303,7 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     import app.pdf_pack as pp
 
     captured = {}
+    approve_if_draft(client, plan)       # the pack names an approver only while the plan is approved
     real = pp.build_pack
     monkeypatch.setattr(pp, "build_pack", lambda pack: (captured.update(pack), real(pack))[1])
     # Notes are appended with the server-stamped author (RA6-2); a client-sent e-mail is ignored.
@@ -285,6 +314,42 @@ def test_names_in_history_and_pdf_but_never_e_mail(client, plan, monkeypatch):  
     assert "@" not in str({k: captured[k] for k in ("approval", "notes", "scope", "generated_by")})
     assert captured["notes"][-1]["note"] == "check week 2"
     assert captured["notes"][-1]["user"] not in ("Unverified author", "someone@example.test")
+
+
+def test_history_keeps_a_baseline_named_what_if_and_lists_holidays(client, plan):  # noqa: F811
+    r = client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "Q1 what-if case"})
+    assert r.status_code == 200, r.text
+    r = client.post("/api/forecast/holidays", headers=PLANNER, json={
+        "scope": {**SCOPE, "scope_type": "hier"}, "rows": [{"date": WEEKS[0], "name": "Founders day"}]})
+    assert r.status_code == 200, r.text
+
+    def seen(kind):
+        h = client.get("/api/planning/plan/history", headers=VIEWER, params={"plan_id": plan, "type": kind})
+        return [e["summary"] for e in h.json()["entries"]]
+    assert "took baseline 'Q1 what-if case'" in seen("baseline")
+    assert "updated holidays" in seen("data")
+
+
+def test_pdf_names_an_approver_only_while_approved(client, plan, monkeypatch):  # noqa: F811
+    """A plan edited after its approval printed "Draft - approved by ..."."""
+    from app import pdf_pack
+    captured: dict = {}
+    monkeypatch.setattr(pdf_pack, "build_pack", lambda pack: captured.update(pack) or b"%PDF-1.4")
+
+    def printed():
+        assert client.post("/api/planning/plan/pdf", headers=VIEWER, json={"plan_id": plan}).status_code == 200
+        return captured["approval"]
+    approve_if_draft(client, plan)
+    assert approval(client, plan) == "approved" and printed()["by"]
+    assert client.post("/api/planning/plan/table", headers=PLANNER,
+                       json={"plan_id": plan, "name": "emp", "rows": roster(17, "Z")}).status_code == 200
+    assert printed() == {"status": "draft", "by": None, "at": None, "note": None}
+
+
+def test_infinite_baseline_ids_are_a_422(client, plan):  # noqa: F811
+    for url, body, who in (("baselines/delete", '{"id": 1e999}', ADMIN), ("drift", '{"plan_id": %d, "baseline_id": 1e999}' % plan, VIEWER)):
+        r = client.post(f"/api/planning/plan/{url}", headers={**who, "content-type": "application/json"}, content=body)
+        assert r.status_code == 422, (url, r.text)
 
 
 def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811
@@ -303,3 +368,33 @@ def test_manual_baselines_are_capped_per_plan(client, plan):  # noqa: F811
     bid = next(b["id"] for b in baselines(client, plan)["baselines"] if b["name"] == "filler 0")
     assert client.post("/api/planning/plan/baselines/delete", headers=ADMIN, json={"id": bid}).status_code == 200
     assert client.post("/api/planning/plan/baselines", headers=PLANNER, json={"plan_id": plan, "name": "fits"}).status_code == 200
+
+
+# ---------------------------------------------------------------------------- history rules (no database)
+
+def test_long_change_lists_say_there_are_more():
+    """The "more" line was cut off in exactly the case it is for."""
+    from app.history import MAX_DETAILS, render, row_changes
+
+    diff = row_changes([], [{"brid": f"B{i}", "role": "Agent"} for i in range(250)], "emp")
+    d = render({"plan_id": 1, "entity_type": "emp", "action": "x", "payload": {"diff": diff}}, True)["details"]
+    assert len(d) == MAX_DETAILS + 1 and d[-1] == "… more rows changed"
+    cells = [{"metric": "m", "week": "2030-01-07", "old": 1, "new": 2}] * MAX_DETAILS
+    d = render({"plan_id": 1, "entity_type": "grid", "action": "x",
+                "payload": {"table": "fw", "changes": cells, "count": 250}}, True)["details"]
+    assert len(d) == MAX_DETAILS + 1 and d[-1] == "… and 50 more cells"
+
+
+@pytest.mark.parametrize("scope, kind, listed", [
+    ("Retail", "budget", True), ("retail|Cards", "budget", True), ("Retail|Cards|BO", "budget", True),
+    ("Retail|Cards|Voice|glasgow", "timeseries", True), ("Retail|Cards||", "attrition", True),
+    ("Retail|Cards|Voice|Leeds", "timeseries", False), ("Retail|Cards|Chat", "budget", False),
+    ("Retail|Loans|Voice", "budget", False), ("Mortgages|Cards|Voice", "budget", False),
+    # Another channel's volume can reach the plan through a channel shift.
+    ("Retail|Cards|Chat", "timeseries", True), ("Retail|Cards|Chat|Leeds", "timeseries", False),
+])
+def test_history_lists_only_uploads_that_can_feed_the_plan(scope, kind, listed):
+    from app.history import scope_matches
+
+    plan = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice, Back Office", "site": "Glasgow"}
+    assert scope_matches(scope, plan, ["global", "Retail|Cards|Voice|Glasgow"], kind) is listed

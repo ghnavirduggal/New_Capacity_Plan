@@ -80,7 +80,7 @@ export default function Modal({ onClose, children, className = "ws-modal", role 
     // Only on open/close: the dialog's content may re-render while it is open.
   }, []);
 
-  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement> | KeyboardEvent) => {
     if (event.key === "Escape") {
       event.stopPropagation();
       event.preventDefault();
@@ -109,6 +109,20 @@ export default function Modal({ onClose, children, className = "ws-modal", role 
       first.focus();
     }
   };
+
+  // Focus can leave the box without a key: a Save button that disables itself while saving, or a
+  // click on the backdrop. Then the box gets no keys, so the topmost dialog takes them here.
+  const keyRef = useRef(onKeyDown);
+  keyRef.current = onKeyDown;
+  useEffect(() => {
+    const onDocKey = (event: KeyboardEvent) => {
+      const box = ref.current;
+      if (event.defaultPrevented || !box || box.contains(document.activeElement)) return;
+      if (Array.from(document.querySelectorAll('[aria-modal="true"]')).pop() === box) keyRef.current(event);
+    };
+    document.addEventListener("keydown", onDocKey);
+    return () => document.removeEventListener("keydown", onDocKey);
+  }, []);
 
   return (
     <div

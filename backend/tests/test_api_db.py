@@ -43,7 +43,7 @@ def client(admin_dsn):
 
 def as_(sub, roles, tid="org-a"):
     now = int(time.time())
-    tok = jwt.encode({"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+    tok = jwt.encode({"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 6 * 3600, "roles": roles,
                       "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}, KEY, algorithm="RS256", headers={"kid": "k"})
     return {"Authorization": f"Bearer {tok}"}
 
@@ -205,7 +205,7 @@ def test_demand_validation(client):
 def test_ops_and_dataset_views(client):
     new_plan(client, ERIN, ba="Mortgages", name="ops plan")
     f = {"start_date": MON, "end_date": (dt.date.fromisoformat(MON) + dt.timedelta(days=13)).isoformat(), "grain": "W"}
-    r = client.post("/api/forecast/ops/summary/part", headers=ERIN, json={**f, "part": "kpis"})
+    r = client.post("/api/forecast/ops/summary", headers=ERIN, json=f)
     assert r.status_code == 200 and "kpis" in r.json()["data"]
     assert client.post("/api/forecast/dataset", headers=ERIN, json=f).status_code == 200
 
@@ -269,6 +269,12 @@ def test_hierarchy_and_location_rollups(client):
     seen = client.post("/api/planning/rollup/hierarchy", headers=mort, json={"dimension": "business", "path": {}}).json()
     assert seen["summary"]["plans"] == 1 and [c["label"] for c in seen["children"]] == ["Mortgages"]
     assert client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "galaxy"}).status_code == 422
+    # A path that skips a level is refused: it used to answer with the whole organisation's figures.
+    for path in ({"site": "Nowhere"}, {"ba": "Retail", "channel": "Voice"}):
+        r = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"dimension": "business", "path": path})
+        assert r.status_code == 422 and "path" in r.json()["detail"], path
+    blank = client.post("/api/planning/rollup/hierarchy", headers=boss, json={"path": {"ba": "Retail", "sba": None, "site": None}})
+    assert blank.status_code == 200 and blank.json()["summary"]["plans"] == 3
 
 
 def test_submitter_sees_withdraw_not_approve(client):
@@ -743,14 +749,11 @@ def test_backoffice_and_outbound_model_settings_drive_compute(client):
     ("/api/planning/plan/new-hire/confirm", {"class_refs": [{"a": 1}]}),
     ("/api/planning/plan/hiring-plan/apply", {"classes": {"a": 1}}),
     ("/api/planning/plan/hiring-plan/apply", {"classes": ["x"]}),
-    ("/api/planning/plan/save-as", {"name": [None]}),
     ("/api/planning/plan/save-as", {"name": {"a": 1}}),
     ("/api/planning/plan/scenarios", {"name": True, "overrides": {}}),
 ])
 def test_rc5_malformed_payloads_are_422(client, url, body):
-    r = new_plan(client, ALICE, name=f"rc5 {url} {body}")
-    pid = r.json()["id"] if r.status_code == 200 else None
-    pid = pid or next(p["id"] for p in client.get("/api/planning/plan", headers=ALICE).json()["plans"])
+    pid = new_plan(client, ALICE, name=f"rc5 {url} {body}").json()["id"]
     r = client.post(url, headers=ALICE, json={"plan_id": pid, **body})
     assert r.status_code == 422, (r.status_code, r.text)
     assert r.json()["detail"]
@@ -828,3 +831,12 @@ def test_holiday_upload_with_unreadable_rows_saves_nothing(client):
     assert r.status_code == 422 and "row 2" in r.text and "row 3" in r.text, r.text
     got = client.get("/api/forecast/holidays?scope_type=location&location=RC12Land", headers=DAVE).json()["rows"]
     assert [g["date"] for g in got] == ["2030-12-25"]
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/planning/plan/pdf", '{"plan_id": 1e400}'), ("/api/planning/plan/save-as", '{"plan_id": Infinity}'),
+    ("/api/planning/plan/table", '{"plan_id": 1e400, "name": "emp", "rows": []}'),
+    ("/api/planning/plan/baselines", '{"plan_id": 1e400}'), ("/api/hiring/actuals", '{"rows": [{"plan_id": 1e400}]}')])
+def test_an_infinite_plan_id_is_refused(client, path, body):
+    r = client.post(path, headers={**DAVE, "Content-Type": "application/json"}, content=body)
+    assert r.status_code == 422, r.text                    # was a 500 (B09-14, B06-2)

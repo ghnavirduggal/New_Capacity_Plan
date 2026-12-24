@@ -81,6 +81,22 @@ def outbox(env, sub):
                    " ORDER BY o.id", (sub,))
 
 
+def clear_test_limit(env):
+    """Forget the test messages this process counted, as another API process would."""
+    limiter = getattr(env.c.app.state, "notification_test_limiter", None)
+    if limiter:
+        limiter._hits.clear()
+
+
+def queue_test_mail(env, tenant, user, minutes_ago):
+    su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
+            " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => %s))", (tenant, user, minutes_ago))
+
+
+def reset_feeds(env):
+    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+
+
 def demand_rows(n=4, value=10.0):
     return [{"week": (MON + dt.timedelta(weeks=i + 1)).isoformat(), "total_fte": value} for i in range(n)]
 
@@ -91,8 +107,7 @@ SCOPE = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Vo
 # ---------------------------------------------------------------------------- API keys
 
 def make_key(env, kinds, bas, who=TADMIN, name="WFM export"):
-    r = env.c.post("/api/integrations/keys", headers=who, json={"name": name, "kinds": kinds, "business_areas": bas})
-    return r
+    return env.c.post("/api/integrations/keys", headers=who, json={"name": name, "kinds": kinds, "business_areas": bas})
 
 
 def test_only_tenant_admins_manage_keys(env):
@@ -233,6 +248,42 @@ def test_feed_validation(env):
            feed_body("https://x/y", auth_type="basic", credentials={"username": "u"})]
     for b in bad:
         assert env.c.post("/api/integrations/feeds", headers=TADMIN, json=b).status_code == 422, b
+
+
+def post_raw(env, path, body):
+    """JSON as text: 1e999 (read as infinity) cannot be sent with json=."""
+    return env.c.post(path, headers={**TADMIN, "content-type": "application/json"}, content=body.encode())
+
+
+@pytest.mark.parametrize("path", ["feeds", "feeds/delete", "feeds/run"])
+def test_a_feed_id_must_be_a_whole_number(env, path):
+    fid = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", name=f"id {path}")).json()["feed"]["id"]
+    # {fid}.7 used to act on feed {fid} (delete included); 1e999 and "\u00b2" were a 500.
+    for bad in (f"{fid}.7", "1e999", "true", '"\u00b2"', "[1]"):
+        r = post_raw(env, f"/api/integrations/{path}", '{"id": %s}' % bad)
+        assert r.status_code == 422 and "feed id" in r.json()["detail"], (bad, r.text)
+    assert fid in [f["id"] for f in env.c.get("/api/integrations/feeds", headers=TADMIN).json()["feeds"]]
+    assert env.c.post("/api/integrations/feeds/delete", headers=TADMIN, json={"id": str(fid)}).status_code == 200
+
+
+def test_whole_number_fields_refuse_fractions_and_infinity(env):
+    for bad in ("1e999", "2.9", "true"):
+        r = post_raw(env, "/api/integrations/feeds", '{"name": "f", "url": "https://x/y", "kind": "headcount", "every_hours": %s}' % bad)
+        assert r.status_code == 422 and "schedule" in r.json()["detail"], (bad, r.text)
+        r = post_raw(env, "/api/integrations/keys",
+                     '{"name": "k", "kinds": ["fte_demand"], "business_areas": ["Retail"], "expires_days": %s}' % bad)
+        assert r.status_code == 422 and "whole number" in r.json()["detail"], (bad, r.text)
+
+
+def test_feed_default_shrinkage_is_checked_on_save(env):
+    # Out of range used to save, then fail at every scheduled run. 1 is read as 100%.
+    for bad in (5000, 100, 1, -5, "nan", "inf"):
+        r = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", options={"default_shrinkage_pct": bad}))
+        assert r.status_code == 422 and "default_shrinkage_pct" in r.json()["detail"], (bad, r.text)
+    for good in (0, 0.3, 30, "30"):
+        r = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body("https://x/y", options={"default_shrinkage_pct": good}))
+        assert r.status_code == 200 and r.json()["feed"]["options"]["default_shrinkage_pct"] == float(good), r.text
+        assert env.c.post("/api/integrations/feeds/delete", headers=TADMIN, json={"id": r.json()["feed"]["id"]}).status_code == 200
 
 
 def test_scheduled_feed_failure_notifies_tenant_admins(env):
@@ -394,7 +445,7 @@ def test_preferences_are_private_and_validated(env):
     assert mine and all(m["recipient"] == "Int-Viewer" for m in mine)
     assert env.c.get("/api/notifications/outbox?all=true", headers=VIEWER).status_code == 403
     assert env.c.get("/api/notifications/outbox?all=true", headers=OTHER_TENANT).json()["messages"] == []
-    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
+    clear_test_limit(env)
     r = env.c.post("/api/notifications/test", headers=VIEWER)
     assert r.json()["queued"] == 2
 
@@ -422,7 +473,7 @@ def test_a_refused_test_message_does_not_use_the_minute(env, monkeypatch):
     """Review on #124: a test refused for having no channel locked the user out for a minute."""
     from app.routers import integrations as I
     real = I._prefs_out
-    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
+    clear_test_limit(env)
     monkeypatch.setattr(I, "_prefs_out", lambda db, s: {**real(db, s), "email_configured": False, "teams_webhook_set": False})
     assert env.c.post("/api/notifications/test", headers=VIEWER).json()["queued"] == 0
     monkeypatch.setattr(I, "_prefs_out", real)
@@ -454,20 +505,22 @@ def test_test_message_names_channels_that_cannot_deliver(env, monkeypatch):
     from app.routers import integrations as I
     real = I._prefs_out
     monkeypatch.setattr(I, "_prefs_out", lambda db, s: {**real(db, s), "email_configured": False, "teams_webhook_set": False})
-    getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()
+    clear_test_limit(env)
     r = env.c.post("/api/notifications/test", headers=VIEWER).json()
     assert r["queued"] == 0 and {x["channel"] for x in r["skipped"]} == {"email", "teams"}
 
 
 def test_test_message_is_limited_to_one_a_minute(env):
     """RA11-11: one viewer could queue 1,200 test messages a minute."""
-    clear = lambda: getattr(env.c.app.state, "notification_test_limiter", None) and env.c.app.state.notification_test_limiter._hits.clear()  # noqa: E731
-    clear()
+    clear_test_limit(env)
     assert env.c.post("/api/notifications/test", headers=VIEWER).status_code == 200
     r = env.c.post("/api/notifications/test", headers=VIEWER)
     assert r.status_code == 429 and r.headers.get("Retry-After") == "60"
-    clear()                                         # another process: the outbox keeps one per minute
-    assert env.c.post("/api/notifications/test", headers=VIEWER).json()["queued"] in (0, 2)
+    clear_test_limit(env)                           # another process: the outbox keeps one per minute
+    assert env.c.post("/api/notifications/test", headers=VIEWER).status_code == 200
+    # Read from the table: "queued" is 2 again when the minute turned between the two posts.
+    assert su(env, "SELECT 1 FROM app.notification_outbox WHERE subject = 'CAP-CONNECT test message'"
+                   " GROUP BY user_id, channel, dedupe_key HAVING count(*) > 1") == []
 
 
 def test_outbox_claim_takes_tenants_in_turn(env):
@@ -483,10 +536,8 @@ def test_outbox_claim_takes_tenants_in_turn(env):
     (ta, ua), (tb, ub) = list(tenants.items())[:2]
     su(env, "UPDATE app.notification_outbox SET status = 'sent' WHERE status IN ('pending', 'sending')")
     for i in range(30):
-        su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
-                " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 60 - %s))", (ta, ua, i))
-    su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
-            " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now())", (tb, ub))
+        queue_test_mail(env, ta, ua, 60 - i)
+    queue_test_mail(env, tb, ub, 0)
     su(env, "UPDATE app.users SET is_active = true, last_seen_at = now() WHERE id IN (%s, %s)", (ua, ub))
     claimed = su(env, "SELECT tenant_id FROM app.worker_claim_outbox(2, 60)")
     assert {c["tenant_id"] for c in claimed} == {ta, tb}, claimed
@@ -523,9 +574,7 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
     su(env, "UPDATE app.notification_outbox SET status = 'sent' WHERE status IN ('pending', 'sending')")
     su(env, "UPDATE app.users SET is_active = true, last_seen_at = now() WHERE id = %s", (u["id"],))
     for i in range(3):
-        su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
-                " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 10 - %s))",
-           (u["tenant_id"], u["id"], i))
+        queue_test_mail(env, u["tenant_id"], u["id"], 10 - i)
     with psycopg.connect(env.su, row_factory=dict_row) as first, psycopg.connect(env.su, row_factory=dict_row) as second:
         a = first.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()      # transaction left open
         b = second.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()
@@ -538,9 +587,7 @@ def test_two_workers_claiming_at_once_both_get_rows(env):
         first.rollback()
         # A fair window held by other workers: the claim takes the next free row past it.
         for i in range(6):
-            su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, link, status, next_attempt_at)"
-                    " VALUES (%s, %s, 'test', 'email', 's', 'b', '', 'pending', now() - make_interval(mins => 20 - %s))",
-               (u["tenant_id"], u["id"], i))
+            queue_test_mail(env, u["tenant_id"], u["id"], 20 - i)
         held = first.execute("SELECT id FROM app.notification_outbox WHERE status = 'pending' AND next_attempt_at <= now()"
                              " ORDER BY next_attempt_at, id LIMIT 8 FOR UPDATE").fetchall()
         d = second.execute("SELECT id FROM app.worker_claim_outbox(1, 60)").fetchall()
@@ -587,7 +634,7 @@ def test_run_now_queues_and_never_fetches_in_the_request(env, monkeypatch):
 
 
 def test_claim_gives_one_feed_per_tenant_and_waits_for_a_running_pull(env):
-    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    reset_feeds(env)
     mine = [env.c.post("/api/integrations/feeds", headers=TADMIN,
                        json=feed_body(env.web.base + f"/a{i}.csv", name=f"A{i}", enabled=True)).json()["feed"]["id"]
             for i in range(3)]
@@ -611,7 +658,7 @@ def test_claim_gives_one_feed_per_tenant_and_waits_for_a_running_pull(env):
 def test_worker_delivery_does_not_wait_for_a_slow_feed(env, monkeypatch):
     from app.worker import FeedRunner
 
-    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    reset_feeds(env)
     f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/slow.csv", name="Slow")).json()["feed"]
     release = threading.Event()
 
@@ -639,7 +686,7 @@ def test_stopping_worker_keeps_a_running_claim_and_its_run_now(env, monkeypatch)
     run), and its "Run now" stays recorded until the run has finished."""
     from app.worker import FeedRunner
 
-    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    reset_feeds(env)
     f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/hang.csv", name="Hangs")).json()["feed"]
     release = threading.Event()
 
@@ -668,7 +715,7 @@ def test_stopping_worker_keeps_a_running_claim_and_its_run_now(env, monkeypatch)
 
 
 def test_only_the_claims_own_token_releases_it(env):
-    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    reset_feeds(env)
     f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Token")).json()["feed"]
     assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
     (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
@@ -683,7 +730,7 @@ def test_only_the_claims_own_token_releases_it(env):
 def test_a_run_that_fails_before_it_starts_hands_its_claim_back(env, monkeypatch):
     """Review on #133: a run that raised before closing its run record was finished, so the feed
     stayed 'running' for the whole lease and its Run now was lost. It is released instead."""
-    su(env, "UPDATE app.data_feeds SET next_run_at = NULL, run_requested_at = NULL, last_status = NULL")
+    reset_feeds(env)
     f = env.c.post("/api/integrations/feeds", headers=TADMIN, json=feed_body(env.web.base + "/t.csv", name="Fails")).json()["feed"]
     assert env.c.post("/api/integrations/feeds/run", headers=TADMIN, json={"id": f["id"]}).status_code == 200
     (claim,) = [x for x in feeds.claim_feeds(env.pool, 10) if x["feed_id"] == f["id"]]
@@ -696,3 +743,137 @@ def test_a_run_that_fails_before_it_starts_hands_its_claim_back(env, monkeypatch
     state = su(env, "SELECT last_status, run_requested_at IS NOT NULL AS asked, claim_token FROM app.data_feeds "
                     "WHERE id = %s", (f["id"],))[0]
     assert state == {"last_status": None, "asked": True, "claim_token": None}
+
+
+# ---------------------------------------------------------------------------- "append" pushes, failed pushes
+
+def _push_client(env, kinds):
+    h = {"X-API-Key": make_key(env, kinds, ["*"]).json()["secret"]}
+
+    def push(kind, rows, **body):
+        r = env.c.post(f"/api/feeds/push/{kind}", headers=h, json={"rows": rows, **body})
+        assert r.status_code == 200 and r.json()["status"] in ("ok", "warning"), r.text
+        return r.json()
+    return push
+
+
+def _stored(env, kind):
+    return su(env, "SELECT d.rows FROM app.datasets d JOIN app.tenants t ON t.id = d.tenant_id"
+                   " WHERE d.kind = %s AND d.scope_key = 'global' AND t.tenant_key = 'org-a'", (kind,))[0]["rows"]
+
+
+def test_shrinkage_push_append_keeps_history_and_never_adds_hours_up(env):
+    """A rolling weekly push in append mode replaced the whole history with its one week."""
+    push = _push_client(env, ["shrinkage"])
+
+    def wk(i, ooo=10, program="Retail", channel="Voice"):
+        return {"week": (MON - dt.timedelta(weeks=i)).isoformat(), "program": program, "channel": channel,
+                "base_hours": 100, "ooo_hours": ooo, "ino_hours": 5}
+    push("shrinkage", [wk(i) for i in range(2, 10)], mode="replace")
+    assert push("shrinkage", [wk(1)], mode="append")["rows_loaded"] == 1
+    assert len(_stored(env, "shrinkage_weekly")) == 9
+    # The same week again (a retry, or corrected figures) replaces that week: 20 of 100 hours.
+    for sent in (wk(1), wk(1, ooo=20), wk(1, ooo=20, program=" retail ")):
+        push("shrinkage", [sent], mode="append")
+    rows = _stored(env, "shrinkage_weekly")
+    last = [r for r in rows if r["week"] == wk(1)["week"]]
+    assert len(rows) == 9 and [(r["base_hours"], r["ooo_hours"], r["ooo_pct"]) for r in last] == [(100, 20, 20)]
+    # Another channel or business area of that week is another row.
+    push("shrinkage", [wk(1, channel="Chat"), wk(1, program="Mortgages")], mode="append")
+    assert len(_stored(env, "shrinkage_weekly")) == 11
+    # Without a mode, or with "replace", the file is the whole dataset, as before.
+    push("shrinkage", [wk(1), wk(2)])
+    assert len(_stored(env, "shrinkage_weekly")) == 2
+
+
+def test_headcount_push_append_adds_and_updates_people(env):
+    """An append of one person deleted everyone else, and the hierarchy with them."""
+    push = _push_client(env, ["headcount"])
+
+    def hc(i, sba="Cards", **extra):
+        return {"BRID": f"B{i}", "Business Area": "Retail", "Sub Business Area": sba, **extra}
+    push("headcount", [hc(i) for i in range(5)], mode="replace")
+    for _ in range(2):                                         # sent twice: nothing doubles
+        push("headcount", [hc(9, "Loans"), {"Business Area": "Retail", "Sub Business Area": "Vacancy", "BRID": ""}], mode="append")
+    rows = _stored(env, "headcount")
+    assert [r["BRID"] for r in rows] == ["B0", "B1", "B2", "B3", "B4", "B9", ""]
+    assert {r["sba"] for r in _stored(env, "hierarchy")} == {"Cards", "Loans", "Vacancy"}
+    push("headcount", [{"Employee ID": " b1 ", "Business Area": "Retail", "Sub Business Area": "Savings"}], mode="append")
+    rows = _stored(env, "headcount")
+    assert len(rows) == 7 and rows[-1]["Sub Business Area"] == "Savings" and "B1" not in [r.get("BRID") for r in rows]
+    push("headcount", [hc(7)])
+    assert [r["BRID"] for r in _stored(env, "headcount")] == ["B7"]
+    assert [r["sba"] for r in _stored(env, "hierarchy")] == ["Cards"]
+
+
+def test_push_that_fails_unexpectedly_closes_its_run(env, monkeypatch):
+    """A busy pool answered 503 but left the run "running" for ever."""
+    from psycopg_pool import PoolTimeout
+
+    h = {"X-API-Key": make_key(env, ["fte_demand"], ["Retail"]).json()["secret"]}
+
+    def busy(*_a, **_k):
+        raise PoolTimeout("secret detail")
+    monkeypatch.setattr(feeds.ingest, "load", busy)
+    r = env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": SCOPE, "rows": demand_rows()})
+    assert r.status_code == 503
+    run = su(env, "SELECT status, finished_at, rows_loaded, errors FROM app.feed_runs ORDER BY id DESC LIMIT 1")[0]
+    assert run["status"] == "failed" and run["finished_at"] and run["rows_loaded"] == 0
+    assert run["errors"] == [{"check": "internal", "message": "Unexpected error while loading."}]
+
+
+def test_push_unreadable_csv_is_a_422(env):
+    h = {"X-API-Key": make_key(env, ["fte_demand"], ["Retail"]).json()["secret"], "Content-Type": "text/csv"}
+    url = "/api/feeds/push/fte_demand?business_area=Retail&sub_business_area=Cards&channel=Voice&format=csv"
+    r = env.c.post(url, headers=h, content=b"week,total_fte\n2030-01-07,5\r6\n")
+    assert r.status_code == 422 and "could not be read near line" in r.text
+
+
+# ---------------------------------------------------------------------------- notifications and plan window
+
+def test_quiet_hours_with_odd_digits_is_a_422(env):
+    r = env.c.post("/api/notifications/prefs", headers=VIEWER, json={
+        "prefs": {"quiet_hours": {"enabled": True, "start": "1\u00b2:00", "end": "07:00"}}})
+    assert r.status_code == 422 and "HH:MM" in r.text
+
+
+def test_teams_message_is_retried_while_the_worker_lacks_the_key(env):
+    """During a key rotation the message was skipped at once: the error text held "not configured"."""
+    import dataclasses
+
+    r = env.c.post("/api/notifications/prefs", headers=MORT_ADMIN, json={
+        "prefs": {"events": {"plan_submitted": {"email": False, "teams": True}}, "timezone": "UTC"},
+        "teams_webhook_url": env.web.base + "/teams/hook"})
+    assert r.status_code == 200, r.text
+    submit_plan(env, name="Rotated key plan", ba="Mortgages")
+    other_key = base64.b64encode(os.urandom(32)).decode()
+    notify.deliver_pending(env.pool, dataclasses.replace(env.settings, secrets_key=other_key))
+    m = [x for x in outbox(env, "int-madmin") if x["channel"] == "teams"][-1]
+    assert m["status"] == "pending" and m["attempts"] == 1 and "not configured" in m["last_error"]
+    assert m["next_attempt_at"] > dt.datetime.now(dt.timezone.utc)
+    # A person without a webhook is still skipped.
+    su(env, "UPDATE app.notification_prefs SET teams_webhook_enc = NULL WHERE user_id = %s", (m["user_id"],))
+    su(env, "UPDATE app.notification_outbox SET next_attempt_at = now() WHERE id = %s", (m["id"],))
+    assert notify.deliver_pending(env.pool, env.settings)["skipped"] == 1
+
+
+def test_latest_plan_end_of_one_business_area(env):
+    """A key that is only a business area took the last week of every area's plans."""
+    from app import dq
+    from app.db import session
+    from app.security import Principal
+
+    def plan(ba, weeks):
+        r = env.c.post("/api/planning/plan", headers=TADMIN, json={
+            "business_area": ba, "sub_business_area": "End", "channels": ["Voice"], "plan_name": f"End {ba}",
+            "plan_type": "FTE Demand Based", "start_week": MON.isoformat(),
+            "end_week": (MON + dt.timedelta(weeks=weeks)).isoformat(), "location": "UK", "site": "End", "is_current": True})
+        assert r.status_code == 200, r.text
+    plan("Window North", 10)
+    plan("Window South", 60)
+    p = Principal(subject="int-tadmin", roles=frozenset({"capacity.admin"}), issuer=ISSUER, name="", email="", tenant_key="org-a")
+    with session(env.pool, p) as db:
+        north = MON + dt.timedelta(weeks=10)
+        assert dq._latest_plan_end(db, "Window North") == north
+        assert dq._latest_plan_end(db, "window   north|Cards|Voice") == north
+        assert dq._latest_plan_end(db, "global") >= MON + dt.timedelta(weeks=60)

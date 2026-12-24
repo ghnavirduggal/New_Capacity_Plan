@@ -4,7 +4,10 @@ adds into roll-ups or the Ops dashboard (the site trainer load: tests/test_optim
 
 from __future__ import annotations
 
-from tests.test_api_db import ALICE, MON, client, new_plan, upper  # noqa: F401
+import pytest
+
+from tests.pdftext import pdf_text
+from tests.test_api_db import ALICE, DAVE, MON, client, new_plan, upper  # noqa: F401
 
 
 def _rollup(client):
@@ -81,10 +84,7 @@ def test_save_as_alternative_is_listed_but_never_added_up(client):
 def test_history_plan_view_takes_the_place_of_the_new_plan_of_record(client):
     """RB7-4: viewing a history plan rolled up added it on top of the scope's new current plan."""
     old = new_plan(client, ALICE, ba="Retail", name="Mortgages BO old").json()["id"]
-    body = {"business_area": "Retail", "sub_business_area": "Cards", "channels": ["Back Office"], "plan_name": "Cards BO new",
-            "plan_type": "FTE Demand Based", "start_week": MON, "end_week": MON, "ft_weekly_hours": 40, "pt_weekly_hours": 20,
-            "is_current": True, "location": "UK", "site": "Glasgow", "confirm_demote": True}
-    new = client.post("/api/planning/plan", headers=ALICE, json=body)
+    new = new_plan(client, ALICE, name="Cards BO new")
     assert new.status_code == 200, new.text
     new_id = new.json()["id"]
     current = {p["id"] for p in client.get("/api/planning/plan?ba=Retail&status=current", headers=ALICE).json()["plans"]}
@@ -93,3 +93,79 @@ def test_history_plan_view_takes_the_place_of_the_new_plan_of_record(client):
     ids = [p["id"] for p in hist["plans"]]
     assert old in ids and new_id not in ids and hist["replaces_plan"]["id"] == new_id
     assert len(ids) == len(_view(client, new_id)["plans"])   # one plan per scope either way
+
+
+@pytest.mark.parametrize("status", ["active", "all", "typo", True])
+def test_rollup_refuses_a_status_that_would_add_alternatives(client, status):
+    """Any status_filter but "current" added the Save-As alternatives into the totals."""
+    r = client.post("/api/planning/rollup", headers=ALICE, json={"business_area": "Retail", "status_filter": status})
+    assert r.status_code == 422 and "status_filter" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("status", ["current", "history", None])
+def test_rollup_accepts_current_and_history(client, status):
+    r = client.post("/api/planning/rollup", headers=ALICE, json={"business_area": "Retail", "status_filter": status})
+    assert r.status_code == 200, r.text
+
+
+def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(client):
+    """B21-10: a mistyped volume (or AHT) that is too large for any number answered 500 on the plan
+    and on every roll-up of its business area."""
+    good = new_plan(client, DAVE, ba="TooMany", name="Good BO").json()["id"]
+    bad = new_plan(client, DAVE, ba="TooMany", name="Bad Voice", ptype="Volume Based", channel="Voice").json()["id"]
+    d = client.post("/api/demand", headers=DAVE, json={
+        "scope": {"business_area": "TooMany", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "productive_fte": 35}], "default_shrinkage_pct": 30})
+    assert d.status_code == 200, d.text
+
+    def post(url, **body):
+        return client.post(f"/api/planning/{url}", headers=DAVE, json=body)
+
+    clean = post("rollup", business_area="TooMany").json()["data"]
+    assert clean["plans"] == 2 and clean["excluded"] == []
+
+    def forecast(volume, aht):
+        r = client.post("/api/uploads/timeseries", headers=DAVE, json={
+            "kind": "voice_forecast", "scope_key": "TooMany|Cards|Voice|Glasgow", "mode": "replace",
+            "rows": [{"date": MON, "volume": volume, "aht_sec": aht}]})
+        assert r.status_code == 200, r.text
+
+    for volume, aht in ((1_100_000, 300), (100_000, 30_000), (1e200, 1e200)):
+        forecast(volume, aht)
+        fits = volume < 1e100                     # spec 0005: only a workload that is no number is refused
+        for grain in ("week", "month", "day", "interval"):
+            r = post("plan/detail/compute", plan_id=bad, grain=grain, interval_date=MON)
+            assert r.status_code == (200 if fits else 422), (grain, r.text)
+        if fits:
+            data = post("rollup", business_area="TooMany").json()["data"]
+            assert data["plans"] == 2 and data["excluded"] == []
+    assert "volume or the AHT" in r.json()["detail"]
+    reason = r.json()["detail"]
+    named = [{"plan_id": bad, "plan_name": "Bad Voice", "excluded": reason}]
+
+    roll = post("rollup", business_area="TooMany")
+    assert roll.status_code == 200, roll.text
+    data = roll.json()["data"]
+    assert data["plans"] == 1 and data["excluded"] == named
+    alone = post("plan/detail/compute", plan_id=good, grain="week").json()
+    assert upper({"data": data}, "FTE Required (#)")[MON] == upper(alone, "FTE Required (#)")[MON] == 50
+    for pid in (good, bad):         # also from the page of the plan that is left out
+        view = post("plan/rollup-view", plan_id=pid, level="ba").json()["data"]
+        assert [p["id"] for p in view["plans"]] == [good] and view["excluded"] == named
+    hier = post("rollup/hierarchy", dimension="business", path={"ba": "TooMany"}).json()
+    assert hier["summary"]["plans"] == 1 and sum(c["plans"] for c in hier["children"]) == 1
+    assert {p["id"] for p in hier["plan_list"]} == {good, bad}      # still listed, so it can be opened and corrected
+    assert hier["summary"]["excluded"] == named and max(hier["series"]["required"]) == 50
+    assert post("optimiser/run", business_area="TooMany").json()["excluded"][0] == named[0]
+    pdf = post("rollup/pdf", business_area="TooMany")
+    assert pdf.status_code == 200 and "Bad Voice" in pdf_text(pdf.content)
+    assert post("plan/pdf", plan_id=bad).status_code == 422
+    # The Workspace refreshes the other cards.
+    out = post("workspace-refresh", plan_ids=[bad, good]).json()
+    assert out["refreshed_ids"] == [good] and out["skipped"] == [bad]
+
+    # Only the broken plan is left: still an answer, not a crash.
+    assert client.post("/api/planning/plan/delete", headers=DAVE, json={"id": good}).status_code == 200
+    only = post("rollup", business_area="TooMany").json()["data"]
+    assert only["plans"] == 0 and only["excluded"] == named
+    assert post("rollup/pdf", business_area="TooMany").status_code == 422

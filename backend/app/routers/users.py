@@ -9,7 +9,7 @@ import re
 from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..access import (BUILT_IN_VISIBLE, MAX_EXTRA_COLUMNS, VIEWER_COLUMN_WORDS, VIEWER_COLUMNS_KIND,
-                      clean_extra_columns, sort_extra_columns)
+                      clean_extra_columns, is_tenant_admin, sort_extra_columns)
 from ..api_route import GuardedRoute
 from ..db import Db, get_db
 from ..store import ds_get_obj, ds_put, person, text
@@ -74,7 +74,7 @@ def users_display(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     if not isinstance(keys, list):
         raise HTTPException(422, "keys must be a list")
     keys = [str(k)[:100] for k in keys][:500]
-    uuids = [k for k in keys if re.fullmatch(r"[0-9a-fA-F-]{36}", k)]
+    uuids = [k for k in keys if _UUID.fullmatch(k)]
     out: dict[str, dict] = {}
     if uuids:
         rows = db.all(
@@ -94,8 +94,7 @@ _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4
 
 
 def _require_tenant_admin(db: Db) -> None:
-    row = db.one("SELECT app.is_tenant_admin() AS ok")
-    if not row or not row["ok"]:
+    if not is_tenant_admin(db):
         raise HTTPException(403, "Only a system administrator can manage people's access.")
 
 
@@ -165,8 +164,7 @@ def get_viewer_columns(db: Db = Depends(get_db, scope="function")) -> dict:
     (fields the calculation uses) plus the extra columns a tenant administrator added.
     Every other column is hidden from them."""
     cols = clean_extra_columns(ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns"))[0]
-    row = db.one("SELECT app.is_tenant_admin() AS ok")
-    return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": bool(row and row["ok"]),
+    return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": is_tenant_admin(db),
             "words": sorted(VIEWER_COLUMN_WORDS)}
 
 
@@ -174,8 +172,7 @@ def get_viewer_columns(db: Db = Depends(get_db, scope="function")) -> dict:
 def save_viewer_columns(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Tenant administrators only. Column names that hold personal details (names, employee
     ids, managers, contact details, dates of birth, ...) cannot be made visible."""
-    row = db.one("SELECT app.is_tenant_admin() AS ok")
-    if not row or not row["ok"]:
+    if not is_tenant_admin(db):
         raise HTTPException(403, "Only a system administrator can change which columns viewers see.")
     raw = payload.get("columns")
     if not isinstance(raw, list):

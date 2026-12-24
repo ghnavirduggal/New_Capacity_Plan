@@ -87,7 +87,8 @@ def test_two_months_edited_together_fill_the_straddling_week_from_both():
 
 
 def test_rounding_residue_keeps_the_month_total_exact():
-    # 100 / 22 per day is not a round number: shares 22.727273 x3, 18.181818, 13.636364.
+    # W5 keeps its stored 0, so 100 is spread over the 19 working days of W1-W4, which is not a
+    # round number: 26.315789 x3, 21.052632 (the last decimals are adjusted to add to 100).
     out = month_to_weeks(COUNT, CAL, {MAR: 100.0}, {W5: 0.0})
     assert sum(out.values()) == pytest.approx(100.0, abs=1e-9)
 
@@ -131,3 +132,24 @@ def test_periods_must_belong_to_the_plan_at_that_grain():
                        ("month", "2027-05-01"), ("day", "2027-04-12"), ("day", "x"), ("week", None)):
         with pytest.raises(GrainEditError):
             parse_period(grain, bad, CAL)
+
+
+def test_a_month_that_cannot_be_exact_does_not_spoil_the_others_of_the_save():
+    # Plan from Mon 28 Dec 2026, 100 a week. December has only the week it shares with January
+    # (not edited), so it can never read back exactly; March can. Typed in one save, March read
+    # back 971.83 and April moved from 440 to 468.17.
+    weeks = [D(2026, 12, 28) + dt.timedelta(weeks=i) for i in range(18)]
+    cal = Calendar(weeks=weeks, workdays=5, closed=set())
+    cur = {w: 100.0 for w in weeks}
+    dec = D(2026, 12, 1)
+
+    def shown(vals, month):
+        return sum(vals[w] / 5 for w in weeks for d in cal.week_days(w)
+                   if cal.is_work(d) and d.replace(day=1) == month)
+
+    out = month_to_weeks(COUNT, cal, {dec: 50.0, MAR: 1000.0}, cur)
+    after = {**cur, **out}
+    assert shown(after, MAR) == pytest.approx(1000.0, abs=1e-3)
+    assert shown(after, APR) == pytest.approx(shown(cur, APR), abs=1e-6) == pytest.approx(440.0)
+    # Each month gets what it gets when typed alone.
+    assert out == {**month_to_weeks(COUNT, cal, {dec: 50.0}, cur), **month_to_weeks(COUNT, cal, {MAR: 1000.0}, cur)}

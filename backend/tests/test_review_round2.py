@@ -25,6 +25,7 @@ from app.worker import run_once
 from tests.fakes import FakeHTTP, FakeSMTP
 from tests.pg import create_database
 from tests.test_api_db import ISSUER, KEY, as_
+from tests.test_review3_ux import su
 from tests.feed_helpers import run_now
 
 SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, never committed
@@ -63,12 +64,6 @@ def env(admin_dsn):
     pool.close()
     smtp.close()
     web.close()
-
-
-def su(env, sql, params=()):
-    with psycopg.connect(env.su, row_factory=dict_row) as conn:
-        cur = conn.execute(sql, params)
-        return cur.fetchall() if cur.description else None
 
 
 def su_as(env, sub, sql, params=()):

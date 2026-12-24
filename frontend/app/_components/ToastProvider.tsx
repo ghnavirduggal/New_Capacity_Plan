@@ -30,13 +30,17 @@ export function useToast() {
 
 export default function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const toastsRef = useRef(toasts);
-  toastsRef.current = toasts;
+  // The list as of now: two messages in one tick must see each other before the next render.
+  const toastsRef = useRef<Toast[]>([]);
+  const update = useCallback((next: Toast[]) => {
+    toastsRef.current = next;
+    setToasts(next);
+  }, []);
   const timers = useRef(new Map<string, number>());
 
   const removeToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((toast) => toast.id !== id));
-  }, []);
+    update(toastsRef.current.filter((toast) => toast.id !== id));
+  }, [update]);
 
   const notify = useCallback((type: ToastType, message: string) => {
     const id = buildId();
@@ -47,12 +51,12 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
     // so the reference shown is the latest one support can trace.
     const same = toastsRef.current.find((t) => t.type === type && toastKey(t.message) === toastKey(message));
     const key = same ? same.id : id;
-    if (!same) setToasts((prev) => [...prev, { id, type, message }]);
-    else if (same.message !== message) setToasts((prev) => prev.map((t) => (t.id === same.id ? { ...t, message } : t)));
+    if (!same) update([...toastsRef.current, { id, type, message }]);
+    else if (same.message !== message) update(toastsRef.current.map((t) => (t.id === same.id ? { ...t, message } : t)));
     const old = timers.current.get(key);
     if (old) window.clearTimeout(old);
     timers.current.set(key, window.setTimeout(() => { timers.current.delete(key); removeToast(key); }, 4000));
-  }, [removeToast]);
+  }, [removeToast, update]);
 
   const value = useMemo(() => ({ notify }), [notify]);
 

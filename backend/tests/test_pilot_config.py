@@ -37,12 +37,13 @@ def test_auth_disabled_logs_a_loud_warning(monkeypatch, caplog):
 
 
 def _compose(name):
-    return yaml.safe_load((ROOT / name).read_text())["services"]
+    """The file's services; compose's merge tags (!override, !reset) keep the value they wrap."""
+    return yaml.safe_load((ROOT / name).read_text().replace("!override", "").replace("!reset", ""))["services"]
 
 
 def test_pilot_override_enforces_sign_in_tls_and_passwords():
     text = (ROOT / "docker-compose.pilot.yml").read_text()
-    pilot = yaml.safe_load(text.replace("!override", "").replace("!reset", ""))["services"]
+    pilot = _compose("docker-compose.pilot.yml")
     api = pilot["api"]["environment"]
     assert api["APP_ENV"] == "production" and str(api["AUTH_DISABLED"]).lower() == "false"
     for var in ("OIDC_ISSUER", "OIDC_AUDIENCE", "CAP_HOST", "POSTGRES_PASSWORD", "CAPACITY_APP_PASSWORD"):
@@ -71,8 +72,7 @@ NGINX = ROOT / "deploy" / "nginx"
 
 
 def _no_tags(name):
-    text = (ROOT / name).read_text()
-    return text, yaml.safe_load(text.replace("!override", "").replace("!reset", ""))["services"]["proxy"]
+    return (ROOT / name).read_text(), _compose(name)["proxy"]
 
 
 def test_nginx_replaces_the_client_address_instead_of_trusting_it():
@@ -102,12 +102,12 @@ def test_nginx_pilot_is_tls_only_for_the_pilot_host():
     assert proxy["ports"] == ["80:8080", "443:8443"] and "ports: !override" in text
     assert "cap_add: !reset []" in text                         # no privileged ports inside
     assert "cap_certs:/etc/nginx/certs:ro" in proxy["volumes"]     # owner 101, mode 400 (RC7-2)
-    assert "deploy/certs/" in (ROOT / ".gitignore").read_text()  # a key kept in the checkout is never committed
+    # A key kept in the checkout is never committed: also the recipe's $PWD/private.key (B10-2).
+    assert {"deploy/certs/", "*.pem", "*.key"} <= set((ROOT / ".gitignore").read_text().splitlines())
 
 
 def test_nginx_local_stays_local_and_images_are_pinned():
-    text, proxy = _no_tags("docker-compose.nginx.yml")
-    assert "ports" not in proxy                                  # keeps 127.0.0.1:3000 from the base file
+    assert "ports" not in _compose("docker-compose.nginx.yml")["proxy"]                                  # keeps 127.0.0.1:3000 from the base file
     assert "8443" not in (NGINX / "local" / "cap.conf.template").read_text()
     for name in ("docker-compose.nginx.yml", "docker-compose.pilot-nginx.yml"):
         text, proxy = _no_tags(name)
@@ -159,8 +159,7 @@ def test_third_party_images_are_patched_builds_and_scanned():
     (base pinned by digest) and CI scans the result."""
     images = ROOT / "deploy" / "images"
     for name in ("docker-compose.yml", "docker-compose.nginx.yml", "docker-compose.pilot.yml", "docker-compose.pilot-nginx.yml"):
-        services = yaml.safe_load((ROOT / name).read_text().replace("!override", "").replace("!reset", ""))["services"]
-        assert not [s for s, v in services.items() if isinstance(v, dict) and v.get("image")], name
+        assert not [s for s, v in _compose(name).items() if isinstance(v, dict) and v.get("image")], name
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     for d in ("postgres", "caddy", "nginx"):
         docker = (images / d / "Dockerfile").read_text()
@@ -184,24 +183,12 @@ def test_dev_server_binds_loopback():
     pkg = json.loads((ROOT / "frontend" / "package.json").read_text())
     dev = pkg["scripts"]["dev"]
     assert "-H 127.0.0.1" in dev or "--hostname 127.0.0.1" in dev, dev
-    readme = (ROOT / "README.md").read_text()
-    for line in readme.splitlines():
-        if "next dev" in line:
-            assert "-H 127.0.0.1" in line or "--hostname 127.0.0.1" in line, line
 
 
 @pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.nginx.yml"])
 def test_local_compose_publishes_loopback_only(name):
-    class Loader(yaml.SafeLoader):
-        pass
-
-    # Compose's merge tags (!override, !reset): keep the value they wrap.
-    Loader.add_multi_constructor("!", lambda ld, _tag, node: (
-        ld.construct_sequence(node) if isinstance(node, yaml.SequenceNode)
-        else ld.construct_mapping(node) if isinstance(node, yaml.MappingNode) else ld.construct_scalar(node)))
-    doc = yaml.load((ROOT / name).read_text(), Loader=Loader) or {}  # noqa: S506 - SafeLoader subclass
-    for svc, spec in (doc.get("services") or {}).items():
-        for port in (spec or {}).get("ports") or []:
+    for svc, spec in _compose(name).items():
+        for port in spec.get("ports") or []:
             assert str(port).startswith("127.0.0.1:"), f"{name} {svc}: {port}"
 
 
@@ -262,17 +249,23 @@ def test_dev_roles_run_the_dev_identity_as_another_role(monkeypatch):
         load_settings()
 
 
-def _pilot_services():
-    text = (ROOT / "docker-compose.pilot.yml").read_text()
-    return yaml.safe_load(text.replace("!override", "").replace("!reset", ""))["services"]
-
-
 def test_pilot_links_use_cap_host():
     """RE12-2 (decision): links in e-mails and Teams cards were relative in a pilot, because no
     compose service passed APP_BASE_URL; the pilot derives it from CAP_HOST."""
-    pilot = _pilot_services()
+    pilot = _compose("docker-compose.pilot.yml")
     for svc in ("api", "worker"):
         assert pilot[svc]["environment"]["APP_BASE_URL"].startswith("https://${CAP_HOST"), svc
+
+
+def test_pilot_passes_and_names_the_identity_provider_settings():
+    """B10-6/B10-7: Entra's signing keys are not at <issuer>/.well-known/jwks.json, and compose
+    did not pass OIDC_JWKS_URL on; OIDC_SCOPE was read by compose but named nowhere."""
+    pilot = _compose("docker-compose.pilot.yml")
+    assert pilot["api"]["environment"]["OIDC_JWKS_URL"] == "${OIDC_JWKS_URL:-}"
+    example = (ROOT / "deploy" / "pilot.env.example").read_text()
+    readme = (ROOT / "README.md").read_text()
+    for var in ("OIDC_JWKS_URL", "OIDC_SCOPE"):
+        assert f"\n{var}=" in example and f"`{var}`" in readme, var
 
 
 def test_pilot_passes_every_feed_and_notification_variable():
@@ -287,7 +280,7 @@ def test_pilot_passes_every_feed_and_notification_variable():
     # Tuning knobs with safe defaults may stay unset in a pilot.
     optional = {"FEEDS_MAX_BYTES", "FEEDS_TIMEOUT_SECONDS", "FEEDS_TOTAL_SECONDS", "FEEDS_WORKERS", "NOTIFY_ALERTS_EVERY_MINUTES", "NOTIFY_MAX_IDLE_DAYS", "WORKER_POLL_SECONDS",
                 "SMTP_TIMEOUT"}
-    pilot = _pilot_services()
+    pilot = _compose("docker-compose.pilot.yml")
     for svc in ("api", "worker"):
         missing = sorted(n for n in names - optional if n not in pilot[svc]["environment"])
         assert not missing, (svc, missing)

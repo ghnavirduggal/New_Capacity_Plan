@@ -58,7 +58,7 @@ OBJECT_FIELDS = {"prefs", "scope", "policy", "settings", "filters", "levers", "p
                  "mapping", "options", "data", "row", "levels", "path", "quiet_hours", "events", "sources", "dims"}
 NESTED_FIELDS = ["events", "rows", "business_area", "channel", "site", "settings", "mode", "value", "metric", "date",
                  "week", "levels", "levers", "filters", "quiet_hours", "digest_hour", "email", "teams"]
-BAD_VALUES = [None, "", "x" * 5000, "\x00\x01\x0b", -1, 1e308, float("nan") if False else 1e-308, True, [], {}, [1, "a", None],
+BAD_VALUES = [None, "", "x" * 5000, "\x00\x01\x0b", -1, 1e308, 1e-308, True, [], {}, [1, "a", None],
               {"a": {"b": {"c": [1]}}}, "2030-02-30", "../../etc/passwd", "' OR 1=1 --", "=HYPERLINK(1)"]
 BAD_BODIES = [None, [], "x", 1, True, {}, {"plan_id": "abc"}, {"plan_id": -1}, {"plan_id": 10 ** 20}]
 PATH_VALUES = ["x", "0", "-1", "999999999", "%00", "a" * 300]
@@ -142,7 +142,7 @@ def test_no_endpoint_answers_malformed_input_with_500(client, who):
     for method, path, op, spec, endpoint in _operations(client.app):
         paths = [_fill(path, v) for v in PATH_VALUES] if "{" in path else [path]
         if method == "GET":
-            for p, (k, v) in itertools.product(paths[:2], QUERY_VALUES.items()):
+            for p, (k, v) in itertools.product(paths, QUERY_VALUES.items()):
                 r = client.get(p, headers=headers, params={k: v})
                 sent += 1
                 limited += r.status_code == 429
@@ -151,7 +151,7 @@ def test_no_endpoint_answers_malformed_input_with_500(client, who):
             continue
         fields = _body_fields(op, spec)
         rnd = random.Random(f"{method} {path}")         # same sample on every run
-        for p in paths[:1] if "{" not in path else paths[:2]:
+        for p in paths:
             for body in _bodies(fields, _keys_read(endpoint), rnd, deep=who == "admin"):
                 kw = {"content": body} if isinstance(body, str) else {"json": body}
                 r = client.request(method, p, headers=headers, **kw)
@@ -164,5 +164,6 @@ def test_no_endpoint_answers_malformed_input_with_500(client, who):
             if r.status_code >= 500:
                 failures.append(f"{method} {p} <invalid JSON> -> {r.status_code}")
     assert sent > 2000
+    assert client.get("/api/user", headers=headers).status_code == 200, "the token stopped working: the fuzz was not reaching the code"
     assert limited < sent * 0.01, f"{limited} of {sent} requests were rate-limited: the fuzz is not reaching the code"
     assert not failures, f"{len(failures)} of {sent} requests got a 5xx:\n" + "\n".join(failures[:40])

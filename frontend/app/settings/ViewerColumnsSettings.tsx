@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useToast } from "../_components/ToastProvider";
+import LoadingOrRetry from "./LoadingOrRetry";
 import { apiGet, apiPost } from "../../lib/api";
 
 /**
@@ -20,20 +21,23 @@ export default function ViewerColumnsSettings() {
   const [cols, setCols] = useState<string[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    setFailed(false);
     try {
       const r = await apiGet<Resp>("/api/settings/viewer-columns");
       setData(r);
       setCols(r.columns);
     } catch (e: any) {
+      setFailed(true);
       notify("error", e?.message || "Could not load the visible columns.");
     }
   }, [notify]);
   useEffect(() => { void load(); }, [load]);
 
-  if (!data) return <p className="forecast-muted">Loading…</p>;
+  if (!data) return <LoadingOrRetry failed={failed} onRetry={() => void load()} />;
   const canEdit = data.can_edit;
   const dirty = JSON.stringify(cols) !== JSON.stringify(data.columns);
 

@@ -7,6 +7,7 @@ worker thread (``run_in_threadpool``), never on the event loop."""
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 import re
 import threading
@@ -199,19 +200,27 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise HTTPException(422, "CSV must be UTF-8") from None
-        sample = text[:4096]
+        if "\n" not in text:
+            text = text.replace("\r", "\n")      # a CR-only file (Excel's "CSV (Macintosh)")
         # Comma, tab or semicolon (continental Excel's CSV, RC9-8): whichever the header line has most of.
-        head = sample.split("\n", 1)[0]
+        head = text[:4096].split("\n", 1)[0]
         delim = max(("\t", ";", ","), key=lambda d: (head.count(d), d == ","))
         reader = csv.DictReader(io.StringIO(text), delimiter=delim)
-        if len(reader.fieldnames or []) > MAX_COLUMNS:
-            raise _too_big(f"{len(reader.fieldnames or []):,} columns")
-        out, cells, width = [], 0, max(len(reader.fieldnames or []), 1)
-        for r in reader:
-            cells += width
-            if cells > MAX_CELLS:
-                raise _too_big("more than the cell limit")
-            out.append(dict(r))
+        try:
+            width = len(reader.fieldnames or [])
+            if width > MAX_COLUMNS:
+                raise _too_big(f"{width:,} columns")
+            out, cells = [], 0
+            for r in reader:
+                cells += max(width, 1)
+                if cells > MAX_CELLS:
+                    raise _too_big("more than the cell limit")
+                if None in r:
+                    raise HTTPException(422, f"Line {reader.line_num} has more cells than the header line.")
+                out.append(dict(r))
+        except csv.Error:      # a stray line break inside a cell, an over-long cell
+            raise HTTPException(422, f"The CSV file could not be read near line {reader.line_num}: a cell is too long, "
+                                     "or has a line break and is not in quotes.") from None
         return as_rows(out)
     if fmt == "json":
         try:
@@ -230,7 +239,9 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as zf:
                 _check_xlsx_parts(zf)
-        except zipfile.BadZipFile:
+        except HTTPException:
+            raise
+        except Exception:  # noqa: BLE001 - corrupt, encrypted or unsupported parts raise many types (RC5-1)
             raise HTTPException(422, "Not a valid .xlsx file") from None
         if not _XLSX_SLOTS.acquire(timeout=XLSX_PARSE_WAIT_SECONDS):
             raise HTTPException(503, "The server is busy reading other spreadsheets; try again in a minute.",
@@ -243,44 +254,42 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
 
 
 def _read_xlsx(data: bytes) -> list[dict]:
-        from openpyxl import load_workbook
+    from openpyxl import load_workbook
 
-        try:
-            # keep_links=False: external-link parts are never read (review RA7-4).
-            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
-            ws = wb.worksheets[0]
-        except Exception:  # noqa: BLE001 - any openpyxl failure means "not a workbook" (RC5-1)
-            raise HTTPException(422, "Not a valid .xlsx file") from None
-        try:
-            it = ws.iter_rows(values_only=True)
-            header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
-            if len(header) > MAX_COLUMNS:
-                raise _too_big(f"{len(header):,} columns")
-            rows = []
-            cells = 0
-            for values in it:
-                cells += max(len(values or ()), 1)
-                if cells > MAX_CELLS:
-                    raise _too_big("more than the cell limit")
-                if values and any(v not in (None, "") for v in values):
-                    if len(rows) >= MAX_ROWS:
-                        # Refused like an over-long CSV or JSON file, never cut short (RC6-2).
-                        raise HTTPException(413, f"Too many rows (max {MAX_ROWS:,}); split the file")
-                    rows.append(dict(zip(header, (_cell(v) for v in values))))
-        finally:
-            wb.close()
-        return as_rows(rows)
+    try:
+        # keep_links=False: external-link parts are never read (review RA7-4).
+        wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True, keep_links=False)
+        ws = wb.worksheets[0]
+    except Exception:  # noqa: BLE001 - any openpyxl failure means "not a workbook" (RC5-1)
+        raise HTTPException(422, "Not a valid .xlsx file") from None
+    try:
+        it = ws.iter_rows(values_only=True)
+        header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
+        if len(header) > MAX_COLUMNS:
+            raise _too_big(f"{len(header):,} columns")
+        rows = []
+        cells = 0
+        for values in it:
+            cells += max(len(values or ()), 1)
+            if cells > MAX_CELLS:
+                raise _too_big("more than the cell limit")
+            if values and any(v not in (None, "") for v in values):
+                if len(rows) >= MAX_ROWS:
+                    # Refused like an over-long CSV or JSON file, never cut short (RC6-2).
+                    raise HTTPException(413, f"Too many rows (max {MAX_ROWS:,}); split the file")
+                rows.append(dict(zip(header, (_cell(v) for v in values))))
+    finally:
+        wb.close()
+    return as_rows(rows)
 
 
 def _cell(v):
     """A time-of-day or duration cell as "HH:MM:SS", as the browser's reader gives it (RB12-6: an
     Excel mm:ss AHT cell reached feeds and API pushes as a time object and was refused, while
     the same file uploaded in the browser read as 330 seconds)."""
-    import datetime as _dt
-
-    if isinstance(v, _dt.time):
+    if isinstance(v, dt.time):
         return f"{v.hour:02d}:{v.minute:02d}:{v.second:02d}"
-    if isinstance(v, _dt.timedelta):
+    if isinstance(v, dt.timedelta):
         total = int(round(v.total_seconds()))
         sign, total = ("-" if total < 0 else ""), abs(total)    # (review on #143: -330 s read "-1:54:30")
         return f"{sign}{total // 3600:02d}:{total % 3600 // 60:02d}:{total % 60:02d}"

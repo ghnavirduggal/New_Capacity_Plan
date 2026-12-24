@@ -83,10 +83,13 @@ def test_ordinary_workbook_still_reads():
     assert fileparse.parse_table(_book(_styles()), "xlsx") == [{"week": "2026-01-05", "volume": 10}]
 
 
-def test_styles_part_size_capped(no_openpyxl):
-    # The red team's file: ~1 MB upload, styles over the 8 MB cap (was allowed up to 32 MB).
-    big = _styles(fonts=_random_fonts(1)) + "<!--" + "a" * (fileparse.XLSX_MAX_STYLES + 1) + "-->"
-    assert _refused(_book(big))[0] == 413
+def test_styles_part_size_capped(no_openpyxl, monkeypatch):
+    # The red team's file had styles over the 8 MB cap (was allowed up to 32 MB). A small cap here:
+    # 500 random fonts are over it but under the zip-bomb ratio and the element count.
+    assert fileparse.XLSX_MAX_STYLES <= 8 * 1024 * 1024
+    monkeypatch.setattr(fileparse, "XLSX_MAX_STYLES", 10_000)
+    code, detail = _refused(_book(_styles(fonts=_random_fonts(500))))
+    assert code == 413 and "expands too much" in detail
 
 
 @pytest.mark.parametrize("kind", ["font", "xf", "numFmt"])
@@ -106,9 +109,11 @@ def test_styles_element_count_capped(no_openpyxl, kind):
     assert code == 413 and "cell styles" in detail
 
 
-def test_renamed_styles_part_is_capped(no_openpyxl):
-    st = _styles(xfs=fileparse.XLSX_MAX_STYLE_ELEMENTS[b"xf"] + 1)
-    assert _refused(_book(st, styles_part="xl/look.dat"))[0] == 413
+def test_renamed_styles_part_is_capped(no_openpyxl, monkeypatch):
+    # A small limit: 70,000 equal entries compress so well that the zip-bomb ratio refuses them first.
+    monkeypatch.setitem(fileparse.XLSX_MAX_STYLE_ELEMENTS, b"xf", 100)
+    code, detail = _refused(_book(_styles(xfs=101), styles_part="xl/look.dat"))
+    assert code == 413 and "cell styles" in detail
 
 
 def test_namespaced_style_elements_are_counted(no_openpyxl):

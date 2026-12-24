@@ -212,7 +212,7 @@ def test_heavy_read_counts_a_full_queue_as_busy(monkeypatch):
     monkeypatch.setattr(cache, "_caller", lambda: "t|alice")
     slots = cache._FairSlots(1)
     slots._take("t", "t|bob")
-    slots.waiters.extend([(1, "t", "t|x"), (2, "t", "t|y")])          # t already holds its share
+    slots.waiters.extend((i, "t", f"t|w{i}") for i in range(2 * cache.READ_CONCURRENCY))   # t's half of the queue
     monkeypatch.setattr(cache, "_reads", slots)
     before = cache.stats["busy"]
     with pytest.raises(cache.Busy):

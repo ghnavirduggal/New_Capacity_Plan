@@ -22,7 +22,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..api_route import GuardedRoute
 from ..db import Db, get_db
-from ..scope import name_key
+from ..scope import name_key, same_name
 from ..store import list_plans, text
 from ..calc.periods import shortfall_stats
 from .planning import _norm_grain, group_levels, portfolio
@@ -34,10 +34,6 @@ LEVELS = {
                  ("channel", "channel", "LOB"), ("site", "site", "Site")],
     "location": [("location", "location", "Location"), ("site", "site", "Site")],
 }
-
-
-def _norm(v: Any) -> str:
-    return name_key(v)
 
 
 def _label(v: Any) -> str:
@@ -63,20 +59,27 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         if key not in path_in or path_in.get(key) is None:
             break
         path.append((key, col, label, text(path_in.get(key))))
+    if any(path_in.get(key) is not None for key, _col, _label_ in levels[len(path):]):
+        raise HTTPException(422, f"path must name every level above the one asked for: {', '.join(k for k, _c, _l in levels)}")
     depth = len(path)
     child = levels[depth] if depth < len(levels) else None
 
     status = payload.get("status") or "current"
     if not isinstance(status, str) or status.strip().lower() not in ("current", "history"):
         raise HTTPException(422, "status must be 'current' or 'history'")
-    plans = [p for p in list_plans(db, status=status)
-             if all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path)]
+
+    def under(p: dict) -> bool:
+        return all(same_name(p[col], val) for _k, col, _l, val in path)
+
+    plans = [p for p in list_plans(db, status=status) if under(p)]
     # Save-As alternatives never add into a roll-up (RB6-10); say how many were left out.
     alternatives = 0
     if status.strip().lower() == "current":
         alternatives = sum(1 for p in list_plans(db, status="active")
-                           if p.get("status") == "draft" and all(_norm(p[col]) == _norm(val) for _k, col, _l, val in path))
-    rows = portfolio(db, plans, grain)  # guard: whole span (the roll-up series shows every period)
+                           if p.get("status") == "draft" and under(p))
+    excluded: list[dict] = []
+    rows = portfolio(db, plans, grain, excluded=excluded)  # guard: whole span (the roll-up series shows every period)
+    counted = {p["id"] for p in plans} - {x["plan_id"] for x in excluded}     # the plans the totals add up
 
     # Period totals.
     per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -109,8 +112,8 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         groups: dict[str, dict] = {}
         plan_groups: dict[str, set[int]] = defaultdict(set)
         for p in plans:
-            plan_groups[_norm(p[col])].add(p["id"])
-            groups.setdefault(_norm(p[col]), {"value": str(p[col] or "").strip(), "label": _label(p[col])})
+            plan_groups[name_key(p[col])].add(p["id"])
+            groups.setdefault(name_key(p[col]), {"value": str(p[col] or "").strip(), "label": _label(p[col])})
         # A child is weighted over its own plans' days, so it reads as it does when opened
         # (decision for RB12-11: it used the union of every plan under this node).
         group_of = {pid: gk for gk, ids in plan_groups.items() for pid in ids}
@@ -130,7 +133,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
             sup = sum(v[1] for v in tot.values()) / n
             ahead = shortfall_stats({d: v[2] for d, v in tot.items()}, grain)
             children.append({
-                "key": key, "value": g["value"], "label": g["label"], "plans": len(ids),
+                "key": key, "value": g["value"], "label": g["label"], "plans": len(ids & counted),
                 "avg_required": round(req, 2), "avg_supply": round(sup, 2), "avg_over_under": round(sup - req, 2),
                 # What still has to be hired counts from the current period on (RB8-5, #75).
                 "peak_hiring_need": ahead["peak_shortfall"],
@@ -153,8 +156,9 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         "periods": periods,
         "series": series,
         "summary": {
-            "plans": len(plans),
+            "plans": len(counted),
             "alternatives_excluded": alternatives,
+            "excluded": excluded,
             "avg_required": round(sum(series["required"]) / n, 2),
             "avg_supply": round(sum(series["supply"]) / n, 2),
             "avg_over_under": round(sum(series["over_under"]) / n, 2),
