@@ -23,7 +23,7 @@ export function deskWorking(r: DeskResult): string[] {
   });
   const all = r.desks ?? 0;
   const raw = r.people / Math.max(all, 1);
-  lines.push(`${people(r.people)} in the schedule from ${r.from} to ${r.to} ÷ ${desks(all)} = ${raw.toFixed(2)}, `
+  lines.push(`${people(r.people)} in the schedule from ${r.from} to ${r.to} ÷ ${desks(all)} = ${(Math.floor(raw * 100 + 1e-9) / 100).toFixed(2)}, `
     + `${raw > 10 ? "above the most the setting takes" : raw < 1 ? "below the least the setting takes" : "rounded down"}: ${r.suggested} per desk. The schedule should include trainees and team leaders.`);
   if (r.unread) lines.push(`${r.unread.toLocaleString()} ${r.unread === 1 ? "entry" : "entries"} could not be read as a shift and ${r.unread === 1 ? "is" : "are"} not counted.`);
   return lines;

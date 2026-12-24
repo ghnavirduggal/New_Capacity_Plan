@@ -43,7 +43,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
-from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, to_date, to_float, given_week, week_name, week_shift
+from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, plan_channels, to_date, to_float, given_week, week_name, week_shift
 from ..downloads import content_disposition
 from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
@@ -639,6 +639,13 @@ def _scope_dimension_map(db: Db) -> dict[str, dict]:
         dims = rows[0] if rows and isinstance(rows[0], dict) else {}
         out[scope_norm(r["scope_key"])] = dims
     return {k: v for k, v in out.items() if v}
+
+
+def _dimension_value(plan: dict, dim: str, tags: dict[str, dict]) -> str | None:
+    """The plan's own tag, else its scope's (Settings › Scope tags): with the site, then without."""
+    team = f"{plan.get('business_area', '')}|{plan.get('sub_business_area', '')}"
+    scopes = [f"{team}|{ch}{site}" for site in (f"|{plan.get('site') or ''}", "") for ch in plan_channels(plan.get("channel"))]
+    return next((v for t in (plan.get("dimensions") or {}, *(tags.get(scope_norm(s), {}) for s in scopes)) if (v := t.get(dim))), None)
 
 
 @router.get("/api/planning/scope/dimensions")
@@ -1252,7 +1259,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
     """plan_dataflow for a plan whose inputs are already loaded (the alert bell loads them
     once for both this and the calculation; it used to load them twice per plan)."""
     from ..calc.engine import shrinkage_rows_for
-    from ..calc.util import days_in_month, month_start, plan_channels
+    from ..calc.util import days_in_month, month_start
 
     keys = plan_settings_keys(plan)
     settings_scopes = []
@@ -3060,10 +3067,11 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
         raise HTTPException(422, "A 'dimension' key is required")
     plans = _plans_for(db, payload)
     by_id = {p["id"]: p for p in plans}
+    tags = _scope_dimension_map(db)
     groups: dict[str, dict] = {}
     # Current and future weeks only (RB7-10): a shortfall that is over is no longer a gap.
     for b in _scope_balance(portfolio(db, plans, "week", forward_start("week"))):
-        val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
+        val = _dimension_value(by_id.get(b["plan_id"], {}), dim, tags) or "(unassigned)"
         g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
                                     "shortfall_fte": 0.0, "surplus_fte": 0.0})
         # shortfall / surplus are each scope's weekly figures averaged (review RB-13), so a group's

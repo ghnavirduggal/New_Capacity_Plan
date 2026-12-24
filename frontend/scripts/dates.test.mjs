@@ -82,6 +82,7 @@ test("the working behind a people per desk suggestion", () => {
   assert.deepEqual(deskWorking(base), [
     "Leeds: busiest on Mon Jan 07 2030, 14:00 to 16:00, with 5 people on shift. After home working and spare desks: 5 desks.",
     "6 people in the schedule from 2030-01-07 to 2030-01-07 ÷ 5 desks = 1.20, rounded down: 1.2 per desk. The schedule should include trainees and team leaders."]);
+  assert.match(deskWorking({ ...base, people: 999, desks: 500, suggested: 1.9 })[1], /= 1.99, rounded down: 1.9 per desk/);   // not 2.00
   assert.match(deskWorking({ ...base, people: 60, suggested: 10 })[1], /= 12.00, above the most the setting takes: 10 per desk/);
   assert.match(deskWorking({ ...base, people: 1, suggested: 1, unread: 1 }).join(" "), /1 person .*= 0.20, below the least the setting takes: 1 per desk.*1 entry could not be read as a shift and is not/);
 });
