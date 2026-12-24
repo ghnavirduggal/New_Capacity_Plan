@@ -14,18 +14,6 @@ export function fmtMoney(value: number | null | undefined, currency: string | nu
   }
 }
 
-export function currencySymbol(currency: string | null | undefined): string {
-  const code = (currency || "").toUpperCase();
-  try {
-    const part = new Intl.NumberFormat(LOCALE[code] ?? undefined, { style: "currency", currency: code || "GBP" })
-      .formatToParts(0)
-      .find((p) => p.type === "currency");
-    return part?.value || code;
-  } catch {
-    return code;
-  }
-}
-
 export type PlanCost = {
   rows: Array<Record<string, any>>;
   currency: string;

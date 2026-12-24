@@ -1,4 +1,4 @@
-// Unit tests for the round-3 UX fixes: grid edits (RC-5/RC-6) and drift chart ticks (RC-7).
+// Unit tests of the frontend's lib helpers, and source checks of the pages (rules a review set).
 // Run: node --experimental-strip-types --test scripts/test-ux.mjs   (Node 22.6+)
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -12,7 +12,22 @@ import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import { deriveInsights } from "../app/ops/insights.ts";
-import { applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, decimalPointHint, detectNumberLocale, fillValues, headerDate, inputsForCsv, parseCsv, parsePaste, periodsOf } from "../lib/bulk-edit.ts";
+import {
+  PERCENT_ROWS, applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, csvRows, decimalPointHint, detectDateOrder,
+  detectNumberLocale, fillValues, headerDate, inputsForCsv, isPercentRow, looksLikeDecimalComma, misplacedPercent, parseCsv,
+  parsePaste, periodsOf
+} from "../lib/bulk-edit.ts";
+
+const FRONT = new URL("..", import.meta.url).pathname;
+function sources(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...sources(p));
+    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
+  }
+  return out;
+}
 
 const EDITABLE = new Set(["Seats Available (#)"]);
 
@@ -55,23 +70,11 @@ test("drift ticks are unique even when nothing moved (RC-7)", () => {
   assert.equal(isFlat([]), true);
 });
 
-test("every dialog uses the shared accessible Modal (RC5-4)", async () => {
+test("every dialog uses the shared accessible Modal (RC5-4)", () => {
   // A hand-rolled ws-modal-backdrop misses focus, the Tab trap and Escape. Only Modal.tsx
   // may render the backdrop.
-  const { readdir, readFile } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const root = new URL("../app/", import.meta.url).pathname;
-  const offenders = [];
-  const walk = async (dir) => {
-    for (const e of await readdir(dir, { withFileTypes: true })) {
-      const p = join(dir, e.name);
-      if (e.isDirectory()) await walk(p);
-      else if (/\.tsx$/.test(e.name) && !p.endsWith(join("_components", "Modal.tsx"))) {
-        if ((await readFile(p, "utf8")).includes("ws-modal-backdrop")) offenders.push(p.slice(root.length));
-      }
-    }
-  };
-  await walk(root);
+  const offenders = sources(join(FRONT, "app")).filter((p) => p.endsWith(".tsx") && !p.endsWith(join("_components", "Modal.tsx"))
+    && readFileSync(p, "utf8").includes("ws-modal-backdrop")).map((p) => relative(FRONT, p));
   assert.deepEqual(offenders, []);
 });
 
@@ -102,10 +105,9 @@ test("CSV exports neutralise and quote header cells too (RA6-5)", async () => {
   const header = csv.split("\n")[0];
   assert.ok(header.startsWith(`"'=HYPERLINK(""https://x.example"",""y"")"`), header);
   assert.ok(header.endsWith(`"Team, North"`), header);
-  const fs = await import("node:fs");
   for (const f of ["app/plan/plan-detail-client.tsx", "app/settings/settings-client.tsx",
                    "app/shrinkage/shrinkage-client.tsx"]) {
-    assert.ok(!/function toCsv\(/.test(fs.readFileSync(f, "utf8")), `${f} defines its own toCsv`);
+    assert.ok(!/function toCsv\(/.test(readFileSync(f, "utf8")), `${f} defines its own toCsv`);
   }
 });
 
@@ -163,11 +165,10 @@ test("a busy server is retried, other errors are not (RC7-4)", async () => {
 test("closing a dialog never leaves focus on the page body (RC7-7)", async () => {
   // A button disabled while its dialog loads drops focus to <body>; Modal must then use
   // returnFocusTo, and the plan's dialog openers must stay focusable while busy.
-  const { readFile } = await import("node:fs/promises");
-  const modal = await readFile(new URL("../app/_components/Modal.tsx", import.meta.url), "utf8");
+  const modal = readFileSync(join(FRONT, "app/_components/Modal.tsx"), "utf8");
   assert.match(modal, /opener !== document\.body/);
   assert.match(modal, /\.disabled/);
-  const plan = await readFile(new URL("../app/plan/plan-detail-client.tsx", import.meta.url), "utf8");
+  const plan = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
   const btn = plan.slice(plan.indexOf("onClick={handleCompareScenarios}") - 200, plan.indexOf("onClick={handleCompareScenarios}") + 120);
   assert.doesNotMatch(btn, /\sdisabled=\{/);
   assert.match(btn, /aria-disabled=/);
@@ -179,9 +180,8 @@ test("every saved setting shows where its value comes from (RC7-6)", async () =>
   // location scope; only the Channel parameters had it. Every key the page saves must reach
   // sourceMarker: through numField's FIELD_SETTING, a sourceMarker("key") call, or the
   // supply panel's marker?.("key") (its hiring-limit list passes each key).
-  const { readFile } = await import("node:fs/promises");
-  const page = await readFile(new URL("../app/settings/settings-client.tsx", import.meta.url), "utf8");
-  const supply = await readFile(new URL("../app/settings/SupplyModelSettings.tsx", import.meta.url), "utf8");
+  const page = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  const supply = readFileSync(join(FRONT, "app/settings/SupplyModelSettings.tsx"), "utf8");
   const payload = page.slice(page.indexOf("const buildPayload = "), page.indexOf("...supplyPayload(supply)"));
   const saved = [...payload.matchAll(/^\s+([a-z_]+):/gm)].map((m) => m[1]);
   const supplyKeys = [...supply.slice(supply.indexOf("SUPPLY_KEYS = ["), supply.indexOf("] as const")).matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
@@ -388,17 +388,6 @@ test("review on #95 (2): multi-comma values are named, hints are valid or empty,
 
 // ---- Round 8 lows -------------------------------------------------------------------------
 
-const FRONT = new URL("..", import.meta.url).pathname;
-function sources(dir) {
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) out.push(...sources(p));
-    else if (/\.(ts|tsx)$/.test(name)) out.push(p);
-  }
-  return out;
-}
-
 test("RC8-3: body cells of a windowed table carry the header's aria-colindex", () => {
   const win = windowFor(1000, 50 * WINDOW_COL_WIDTH, 10 * WINDOW_COL_WIDTH);
   assert.equal(colIndex(win, 0), 1);                    // the pinned metric column
@@ -522,7 +511,6 @@ test("review on #107: one extra or out-of-grid column does not flip a US file to
 
 
 test("review on #107 (2): headers an order cannot place count against it", async () => {
-  const { detectDateOrder } = await import("../lib/bulk-edit.ts");
   // A January 2027 week grid. Month-first places 1/4 .. 1/7 (one week) and drops 4/1, 11/1;
   // day-first places 4/1, 11/1 (two weeks) and drops the four others. On distinct weeks alone
   // day-first would win (2 vs 1); counting the dropped headers, month-first does (-1 vs -2).
@@ -592,7 +580,6 @@ test("RC9-6: Help describes the Home cards' plan picker and the paste/CSV locale
 });
 
 test("RC9-8: the frontend number rule matches the backend's (shared cases)", async () => {
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const { cases } = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/number_cases.json"), "utf8"));
   for (const c of cases) {
     const r = cleanNumberIn(c.raw, c.locale);
@@ -603,7 +590,6 @@ test("RC9-8: the frontend number rule matches the backend's (shared cases)", asy
 
 test("RC9-8: unclear typed values are named before Save", async () => {
   const { unreadableEdits } = await import("../lib/grid-edits.ts");
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const pending = { seat: {
     a: { metric: "Seats", period: "2027-01-04", value: "1.250" },
     b: { metric: "Seats", period: "2027-01-11", value: "12,5" },
@@ -613,10 +599,7 @@ test("RC9-8: unclear typed values are named before Save", async () => {
 });
 
 test("RB10-7: one percent-row list; % pasted into other rows is refused", async () => {
-  const { PERCENT_ROWS, isPercentRow, misplacedPercent } = await import("../lib/bulk-edit.ts");
-  const { applyPaste } = await import("../lib/bulk-edit.ts");
   const { unreadableEdits } = await import("../lib/grid-edits.ts");
-  const { cleanNumberIn } = await import("../lib/bulk-edit.ts");
   const fx = JSON.parse(readFileSync(join(FRONT, "../backend/tests/fixtures/percent_rows.json"), "utf8"));
   assert.deepEqual([...PERCENT_ROWS].sort(), fx.percent_rows);
   assert.ok(isPercentRow("Shrinkage") && isPercentRow("Occupancy (%)") && !isPercentRow("Billable Hours"));
@@ -635,7 +618,6 @@ test("RB10-7: one percent-row list; % pasted into other rows is refused", async 
 });
 
 test("RA10-2: number checks on pasted text stay linear on long cells", async () => {
-  const { looksLikeDecimalComma, cleanNumberIn, detectNumberLocale } = await import("../lib/bulk-edit.ts");
   assert.equal(looksLikeDecimalComma("12,5"), true);
   assert.equal(looksLikeDecimalComma("12,5 %"), true);
   assert.equal(looksLikeDecimalComma("abc"), false);
@@ -734,14 +716,7 @@ test("Home KPI chips grade the value against its target, not the week-on-week ch
 });
 
 test("Consequential dialogs open on Cancel in dev and production alike (RC11-9)", () => {
-  const files = [];
-  const walk = (d) => readdirSync(d).forEach((f) => {
-    const p = join(d, f);
-    if (statSync(p).isDirectory()) walk(p);
-    else if (/\.tsx?$/.test(f)) files.push(p);
-  });
-  walk(join(FRONT, "app"));
-  const confirms = files.filter((p) => /window\.confirm\(/.test(readFileSync(p, "utf8")));
+  const confirms = sources(join(FRONT, "app")).filter((p) => /window\.confirm\(/.test(readFileSync(p, "utf8")));
   assert.deepEqual(confirms.map((p) => relative(FRONT, p)), [], "use ConfirmDialog, not window.confirm (Enter = OK)");
   const modal = readFileSync(join(FRONT, "app/_components/Modal.tsx"), "utf8");
   const pick = modal.slice(modal.indexOf("const pick"));
@@ -1160,4 +1135,119 @@ test("B15-11: a chart label that is not a filter value does not filter the dashb
 test("B15-41: the staffing calculator shows the percentage it calculates with", async () => {
   const { shownPct } = await import("../lib/staffing-limits.ts");
   assert.deepEqual([0.2735, 0.2995, 0.8, 0.57, 1 / 3].map(shownPct), [27.35, 29.95, 80, 57, 33.3333]);
+});
+
+// Runs ``fn`` with a browser-like window; ``setItem`` can be made to fail.
+async function withWindow(win, fn) {
+  const before = globalThis.window;
+  globalThis.window = win;
+  try { return await fn(); } finally { if (before === undefined) delete globalThis.window; else globalThis.window = before; }
+}
+
+test("B17-11: full or blocked browser storage never fails a save", async () => {
+  const { getActivity, logChange } = await import("../lib/activity.ts");
+  let events = 0;
+  const full = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
+  await withWindow({ localStorage: full, dispatchEvent: () => { events += 1; } }, () => logChange("Saved x", "/api/x"));
+  assert.equal(events, 1);                                             // the timeline is still told
+  const blocked = { get localStorage() { throw new Error("SecurityError"); }, dispatchEvent: () => {} };
+  await withWindow(blocked, () => { assert.deepEqual(getActivity(), []); logChange("Saved x", "/api/x"); });
+});
+
+test("B17-13: previews are not logged as saved changes", async () => {
+  const { savesData } = await import("../lib/activity.ts");
+  for (const p of ["/api/uploads/timeseries/preview", "/api/demand/preview", "/api/forecast/settings/supply-preview"]) {
+    assert.equal(savesData(p, { rows: [] }), false, p);
+  }
+  for (const p of ["/api/forecast/shrinkage/raw", "/api/forecast/attrition/raw"]) {
+    assert.equal(savesData(p, { rows: [] }), false, p);
+    assert.equal(savesData(p, { rows: [], save: true }), true, p);
+  }
+  assert.equal(savesData("/api/uploads/timeseries", {}), true);
+  assert.equal(savesData("/api/forecast/settings"), true);
+  assert.equal(savesData("/api/planning/plan/table", {}), false);
+  assert.match(readFileSync(join(FRONT, "lib/api.ts"), "utf8"), /handle<T>\(res, "POST", path, body\)/);   // the save flag reaches it
+});
+
+test("B17-21/25: uploaded CSV files are read with comma, semicolon or tab", () => {
+  assert.deepEqual(csvRows("date;volume\n04.01.2027;1250,5"), [{ date: "04.01.2027", volume: "1250,5" }]);
+  assert.deepEqual(csvRows("\ufeff\r\n date , volume \r\n2027-01-04,\"1,250\"\r\n,\r\n"), [{ date: "2027-01-04", volume: "1,250" }]);
+  assert.deepEqual(csvRows("\n\na;b\n1;2"), [{ a: "1", b: "2" }]);       // the header is the first line that is not blank
+  assert.deepEqual(csvRows("a\tb\n1"), [{ a: "1", b: "" }]);
+  assert.deepEqual(csvRows(""), []);
+});
+
+test("B17-22/26/V1: files are read by the server or refused, never read wrongly", () => {
+  const parse = readFileSync(join(FRONT, "lib/parse.ts"), "utf8");
+  assert.match(parse, /new TextDecoder\("utf-8", \{ fatal: true \}\)/);
+  assert.doesNotMatch(parse, /await file\.text\(\)/);
+  const excel = readFileSync(join(FRONT, "lib/excel.ts"), "utf8");
+  // Only .xls goes to the browser's reader, and there a formula is refused.
+  assert.match(excel, /return \/\\\.xls\$\/i\.test\(file\.name\) \? parseXls\(file\) : parseXlsx\(file\);/);
+  const xlsx = excel.slice(excel.indexOf("async function parseXlsx"), excel.indexOf("async function parseXls("));
+  assert.match(xlsx, /\/api\/forecast\/ingest\/original/);
+  assert.doesNotMatch(xlsx, /tabularjs/);
+  assert.match(excel, /startsWith\("="\)/);
+});
+
+test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try again", async () => {
+  // lib/auth.ts itself with a stand-in window and identity provider; each load() is a page load.
+  const idp = "https://idp.example";
+  const idToken = `${btoa("{}")}.${btoa(JSON.stringify({ sub: "u1", iss: idp }))}.x`;
+  const stored = new Map();
+  const trips = [];                                                     // addresses the page was sent to
+  let token = { status: 400, body: { error: "invalid_grant" } };
+  const location = { origin: "https://app.example", assign: (url) => { trips.push(new URL(url)); } };
+  const goTo = (path) => { const { href, pathname, search } = new URL(path, location.origin); Object.assign(location, { href, pathname, search }); };
+  const win = {
+    location, addEventListener() {}, removeEventListener() {}, history: { replaceState: (_s, _t, path) => goTo(path) },
+    sessionStorage: {
+      getItem: (k) => stored.get(k) ?? null, setItem: (k, v) => { stored.set(k, v); }, removeItem: (k) => { stored.delete(k); },
+      key: (i) => [...stored.keys()][i] ?? null, get length() { return stored.size; }
+    }
+  };
+  win.self = win;
+  const env = { NEXT_PUBLIC_OIDC_AUTHORITY: idp, NEXT_PUBLIC_OIDC_CLIENT_ID: "web", NEXT_PUBLIC_AUTH_DISABLED: "false" };
+  const before = { fetch: globalThis.fetch, document: globalThis.document, env: Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]])) };
+  const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  let loads = 0;
+  const load = async (path) => { goTo(path); return import(`../lib/auth.ts?load=${loads += 1}`); };
+  // A page that leaves for the provider: its promise never settles, so wait for the address.
+  const leaves = async (path) => {
+    const n = trips.length;
+    void (await load(path)).ensureSignedIn();
+    for (let i = 0; i < 400 && trips.length === n; i += 1) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(trips.length, n + 1);
+    return trips[n].searchParams.get("state");
+  };
+  try {
+    Object.assign(process.env, env);
+    globalThis.document = { title: "" };
+    globalThis.fetch = async (url) => (String(url).endsWith("/token") ? json(token.status, token.body)
+      : json(200, { issuer: idp, authorization_endpoint: `${idp}/authorize`, token_endpoint: `${idp}/token`, jwks_uri: `${idp}/jwks` }));
+    await withWindow(win, async () => {
+      const failsOnce = async (path, message) => {
+        const n = trips.length;
+        const auth = await load(path);
+        await assert.rejects(auth.ensureSignedIn(), message);
+        assert.equal(auth.accessToken(), null);
+        assert.deepEqual([trips.length, location.pathname, location.search], [n, "/", ""]);   // no loop, address clean
+      };
+      await failsOnce(`/?error=access_denied&state=${await leaves("/")}`, /access_denied/);
+      await failsOnce(`/?code=abc&state=${await leaves("/")}`, /invalid_grant/);
+      await failsOnce("/?code=abc&state=used-before", /No matching state/);
+      const state = await leaves(location.pathname + location.search);   // the reload: one new attempt
+      // The normal way: back on the page the user asked for, with a token.
+      token = { status: 200, body: { access_token: "AT", token_type: "Bearer", id_token: idToken, scope: "openid" } };
+      const wanted = await leaves("/plan/5?tab=roster");
+      assert.notEqual(wanted, state);
+      const auth = await load(`/?code=good&state=${wanted}`);
+      assert.equal(await auth.ensureSignedIn(), true);
+      assert.deepEqual([auth.accessToken(), location.pathname + location.search], ["AT", "/plan/5?tab=roster"]);
+    });
+  } finally {
+    globalThis.fetch = before.fetch;
+    if (before.document === undefined) delete globalThis.document; else globalThis.document = before.document;
+    for (const [k, v] of Object.entries(before.env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
 });

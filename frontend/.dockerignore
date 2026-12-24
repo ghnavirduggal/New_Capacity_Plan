@@ -12,5 +12,3 @@ yarn-error.log*
 pnpm-debug.log*
 tsconfig.tsbuildinfo
 .env*
-.next/
-node_modules/

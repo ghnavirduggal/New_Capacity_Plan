@@ -83,3 +83,45 @@ def test_the_shipped_samples_load():
     assert (volume[0]["volume"], volume[0]["aht_sec"]) == (42, 290)
     assert len(domain.normalize_demand(rows("fte_demand_interval_voice.csv"), "Voice")[0]) == 5
     assert len(domain.normalize_demand(rows("fte_demand_weekly.csv"), "Voice")[0]) == 4
+
+
+def test_the_preview_reads_handling_times_as_the_save_does(client):  # noqa: F811
+    """B17-V3, B18-X1: "05:30" and an "AHT (min)" column were saved as seconds, but the preview showed no AHT."""
+    rows = [{"date": MON, "volume": 100, "aht": "05:30"}, {"date": "2030-01-08", "volume": 100, "AHT (min)": 5.5}]
+    r = client.post("/api/uploads/timeseries/preview", headers=ALICE, json={"kind": "voice_forecast", "rows": rows})
+    assert r.status_code == 200, r.text
+    assert [x["aht_sec"] for x in r.json()["rows"]] == [330, 330]
+    bo = client.post("/api/uploads/timeseries/preview", headers=ALICE,
+                     json={"kind": "bo_forecast", "rows": [{"date": MON, "items": 10, "sut": "10:00"},
+                                                           {"date": "2030-01-08", "items": 10, "SUT (min)": 5.5}]})
+    assert [x["sut_sec"] for x in bo.json()["rows"]] == [600, 330]
+    assert client.post("/api/uploads/timeseries/preview", headers=ALICE, json={"kind": "nope", "rows": rows}).status_code == 422
+
+
+def test_an_excel_file_is_read_as_excel_shows_it(client):  # noqa: F811
+    """B17-22: pages read .xlsx files through this endpoint. The browser's reader gave "&amp;", the
+    formula instead of its result, a day fraction for a time and a serial for a date header."""
+    import datetime as dt
+    import io
+    import re
+    import zipfile
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Business Area", "Volume", "AHT", dt.date(2030, 1, 7)])
+    ws.append(["Cards & Loans <x>", "=2+3", dt.time(0, 5, 30), "OFF"])
+    buf, out = io.BytesIO(), io.BytesIO()
+    wb.save(buf)
+    # openpyxl stores no formula result; Excel does.
+    with zipfile.ZipFile(buf) as src, zipfile.ZipFile(out, "w") as dst:
+        for part in src.namelist():
+            data = src.read(part)
+            if part == "xl/worksheets/sheet1.xml":
+                data, n = re.subn(rb"<f>2\+3</f><v\s*(/>|></v>)", b"<f>2+3</f><v>5</v>", data)
+                assert n == 1, data
+            dst.writestr(part, data)
+    r = client.post("/api/forecast/ingest/original", headers=ALICE, files={"file": ("volume.xlsx", out.getvalue())})
+    assert r.status_code == 200, r.text
+    assert r.json()["rows"] == [{"Business Area": "Cards & Loans <x>", "Volume": 5, "AHT": "00:05:30", "2030-01-07 00:00:00": "OFF"}]

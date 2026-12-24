@@ -514,7 +514,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 @router.post("/api/uploads/timeseries/preview")
 def preview_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Planners only, like the upload it previews (RA10-2: viewers never save uploads)."""
-    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), _localized(as_rows(payload.get("rows")), db))
+    raw = _localized(as_rows(payload.get("rows")), db)
+    dq._handling_times(dq.spec_for("ts_forecast"), raw)      # "05:30" and "AHT (min)" as the save reads them (B17-V3)
+    rows = domain.normalize_timeseries(str(payload.get("kind") or ""), raw)
     return {"rows": rows[:200], "count": len(rows)}
 
 
@@ -1020,7 +1022,7 @@ def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depen
 
 
 # ---------------------------------------------------------------------------
-# Spreadsheet parsing (server-side fallback for .xlsx uploads)
+# Spreadsheet parsing (every page that takes an .xlsx file reads it here)
 # ---------------------------------------------------------------------------
 
 @router.post("/api/forecast/ingest/original")

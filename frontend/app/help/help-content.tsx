@@ -7,46 +7,7 @@ type Section = {
   title: string;
   body?: string;
   bullets?: string[];
-  media?: boolean;
 };
-
-const tocItems = [
-  { id: "end-to-end", label: "End-to-End Flow" },
-  { id: "fte-demand", label: "FTE Demand Based Plans (New)" },
-  { id: "supply-model", label: "Supply: Roster, Hiring, Training, Attrition" },
-  { id: "tenure-attrition", label: "Attrition by Tenure" },
-  { id: "hiring-limits", label: "Hiring Limits in the Solver" },
-  { id: "leave-calendar", label: "Leave and Training Calendar" },
-  { id: "plan-options", label: "Plan Options Panel: What Each Option Does" },
-  { id: "staffing-calculator", label: "Staffing Calculator (Erlang C)" },
-  { id: "cost-view", label: "Cost View: FTE in Money (New)" },
-  { id: "deflection", label: "Automation and Self-Service Deflection (New)" },
-  { id: "sl-supply", label: "Projected Service Level and Capacity" },
-  { id: "erlang-a", label: "Erlang A: Staffing with Customer Abandonment (New)" },
-  { id: "settings-uploads", label: "Settings and Data Uploads" },
-  { id: "data-quality", label: "Data-Quality Checks" },
-  { id: "feeds", label: "Automatic Data Feeds (API keys and scheduled pulls)" },
-  { id: "notifications", label: "E-mail and Teams Notifications" },
-  { id: "rollup", label: "Capacity Roll-up and Charts" },
-  { id: "ba-optimiser", label: "Business-Area Cost Optimiser (New)" },
-  { id: "governance", label: "Baselines, Drift, History and the PDF Pack" },
-  { id: "ops-hub", label: "Operational Dashboard (Hub)" },
-  { id: "hiring", label: "Hiring Cadence (HR)" },
-  { id: "capacity-overview", label: "Capacity Planning Overview" },
-  { id: "advanced-features", label: "Advanced Capacity Features (Recent)" },
-  { id: "calculations", label: "Calculations Reference" },
-  { id: "data-flow", label: "Data Flow (Uploads → Pages)" },
-  { id: "scheduling-staffing", label: "Scheduling and Staffing" },
-  { id: "dataset-ops", label: "Dataset and Ops Views" },
-  { id: "budget-shrink", label: "Budget and Shrink" },
-  { id: "settings-effective", label: "Settings and Effective-Dated Config" },
-  { id: "uploads-storage", label: "Uploads and Storage" },
-  { id: "templates-normalizers", label: "Templates and Normalizers" },
-  { id: "roles-permissions", label: "Roles and Permissions" },
-  { id: "duplicate-uploads", label: "Duplicate Uploads" },
-  { id: "troubleshooting", label: "Troubleshooting" },
-  { id: "security", label: "Security and Data Access" }
-];
 
 const sections: Section[] = [
   {
@@ -70,7 +31,7 @@ const sections: Section[] = [
       "Load demand in Settings › Data uploads › FTE demand for a scope (Business Area | Sub Business Area | Channel | optional Site, chosen in Settings › Scope). Plans of type 'FTE Demand Based' with the same scope use it automatically.",
       "Provide Productive FTE (on-task, before shrinkage), Total FTE (including shrinkage) or both. When one is missing it is derived: Total = Productive / (1 - shrinkage); Productive = Total x (1 - shrinkage). Editing either value in the grid recalculates the other.",
       "Granularity is detected from the file: interval (date + interval columns; Voice and Chat only), day (date), week (week column or Monday dates) or month (month column or month-start dates). Back Office demand is never interval level.",
-      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / paid hours per FTE per day (the plan's FT weekly hours ÷ working days per week, so day and week views agree); week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours x days / 7). The interval length is taken from the uploaded rows themselves (rows every 15 minutes are 15-minute intervals) and Settings › Interval minutes is only the fallback; the plan shows a note when the two differ. For outbound dialling, the agents' time on unconnected dial attempts counts in every interval, as it does in the day and week views.",
+      "The plan is calculated at the grain the demand arrives in and rolls up to coarser views: interval demand (concurrent agents) -> hours = agents x interval length; day FTE = hours / paid hours per FTE per day (the plan's FT weekly hours ÷ working days per week, so day and week views agree); week FTE = hours / FT weekly hours; month FTE = hours / (weekly hours ÷ working days per week x the month's working days). The interval length is taken from the uploaded rows themselves (rows every 15 minutes are 15-minute intervals) and Settings › Interval minutes is only the fallback; the plan shows a note when the two differ. For outbound dialling, the agents' time on unconnected dial attempts counts in every interval, as it does in the day and week views.",
       "Upper summary: FTE Required (total), Productive FTE Required, Projected Supply HC, Projected Productive FTE, FTE Over/Under, FTE Over/Under vs Budgeted and Hiring Need.",
       "Forecast & Workload shows Productive and Total FTE demand, demand hours, Planned Shrinkage % and the Implied Shrinkage % when both values were supplied."
     ]
@@ -181,7 +142,7 @@ const sections: Section[] = [
       "Click a bar or slice to filter the whole dashboard; each active filter shows as a chip you can remove. Plan names link through to the plan.",
       "The address bar holds the current view, so Copy link shares exactly what you see. Save view keeps named views in this browser.",
       "Every chart has PNG and CSV export. Compare scenarios (Capacity tab): pick a plan and 2 to 4 scenarios (the baseline counts as one), choose what to chart (over/under, required, supply, hiring need) and read the summary table — averages, peak hiring need, weeks short and each scenario's What-If settings, with differences against the first one ticked.",
-      "Alerts: the bell in the top bar shows how many alerts are active across the plans you can see. Kinds: shortfall above the threshold in the next 12 weeks, projected supply off budget by more than the threshold %, hiring below the achievement threshold, stale shrinkage, and FTE demand missing or running out within 4 weeks. Data freshness lists them all with filters by type.",
+      "Alerts: the bell in the top bar shows how many alerts are active across the plans you can see. Kinds: shortfall above the threshold in the next 12 weeks, projected supply off budget by more than the threshold %, hiring below the achievement threshold, stale shrinkage, FTE demand missing or running out within 4 weeks, and data-quality problems in the last load of a data set. Data freshness lists them all with filters by type.",
       "Snooze an alert for 7 or 30 days; it is hidden only for you, and comes back early if its numbers change (for example the shortfall grows). Show snoozed lets you restore one.",
       "Thresholds are in Default Settings › Dashboard alerts. Saved with the Global scope they are the organisation default; saved for a business area, LOB or site they apply to that team's plans."
     ]
@@ -262,7 +223,7 @@ const sections: Section[] = [
     id: "settings-uploads",
     title: "Settings and Data Uploads",
     bullets: [
-      "Settings has a section menu: Scope & effective date, Channel parameters, Learning curve, Supply planning, Rebalancing, Dashboard alerts, Data uploads and Plan dimensions. Channel parameters shows one channel at a time (Voice, Back Office, Chat, Outbound); when the scope is a team, it locks to that team's channel.",
+      "Settings has a section menu: Scope & effective date, Channel parameters, Learning curve, Supply planning, Attrition by tenure, Hiring limits, Leave & training calendar, Rebalancing, Dashboard alerts, Cost, Automation & deflection, Data-quality checks, Data uploads, Plan dimensions and My notifications. Channel parameters shows one channel at a time (Voice, Back Office, Chat, Outbound); when the scope is a team, it locks to that team's channel.",
       "Saved settings apply from the Monday of the week you save in, by your own calendar, wherever you are (a save late on Sunday evening in New York or early on Monday in India or Sydney lands on the right Monday); the server also snaps any effective date to its Monday, because plans read settings week by week. A save changes only the settings you changed (with any settings that must stay consistent with them, such as the nesting weeks and their curve): everything else keeps coming from the wider scope, so a later change to Global still reaches a team that changed only its shrinkage. At a team or location each field says whether it is set here or comes from Global, the location or the team; 'Use inherited' stops overriding it (through the API, a setting sent as null is cleared and then comes from the broader scope or the default). A dated version can be removed through the API (POST /api/forecast/settings/delete); the earlier version then applies again. Dates on the plan page (the interval view's day picker, Extend plan) are calendar days and show the same in every time zone: a one-week plan from Monday 7 January offers Mon 7 to Sun 13 January.",
       "Choose the scope first (Global, Location, or Business Area › Sub Business Area › Channel › Site). Parameters and uploads are saved to that scope.",
       "Data uploads: pick what you are updating — Volume & AHT/SUT, FTE demand, Billable hours / transactions, Budget, Holidays, Shift schedule (optional) or Headcount hierarchy — then download the template, upload your file, check the preview and save (Replace existing, or Add / update rows). Dates written with numbers only (03/04/2027, 13-04-27, 13.04.2027) are read in one order for the whole file: a date such as 13/04 or 04/13 settles it; a file whose dates all fit both orders is read in the organisation's Date order of uploads (Settings › Data-quality checks, day/month unless changed) and the check says so; a file mixing both orders is refused. yyyy-mm-dd is always safe. The same rule reads every upload: holidays, leaver and raw shrinkage files, the date column headers of a shift schedule, a plan's Employee Roster upload, and the data-quality preview before you save. AHT and SUT are in seconds; mm:ss (05:30) is read as seconds too, and a column named \"AHT (min)\" or \"SUT (min)\" is read in minutes. A file whose average AHT is under 20 seconds is saved with a warning that it looks like minutes. An interval file in local time that covers the autumn clock change may list the repeated hour twice: that one day's hour is added together into one slot, with a warning; any other repeated row is still refused.",
@@ -394,7 +355,7 @@ const sections: Section[] = [
       "Monte Carlo (Plan Detail options): simulates uncertain demand (one lognormal demand multiplier per draw, median 1, spread = Demand CV or 10%, the Risk Band's model) applied to every current and future week; reports P(every week covered) = share of draws in which the requirement at that demand (scaled for proportional plans, recalculated for queue-sized plans) ≤ supply in all weeks, the per-week coverage, the expected number of short weeks, and the peak week's required FTE (P50/P90/P95). Past weeks are not simulated.",
       "Segment (Plan Detail options): an optional free-text dimension on a plan (e.g. tenure, language, LOB, customer tier). Set it on the plan, then filter the Planning list by segment. It is a tag for organising plans and does not affect any calculation.",
       "Custom dimensions (Settings › Plan dimensions): define your own ordered dimensions (e.g. tenure band, language) with optional allowed-value lists. Each plan can then be tagged with values for those dimensions (Plan Detail → Dimensions), and the Planning list can filter by any dimension and value. Like Segment, dimensions organise plans and do not affect any calculation or rollup.",
-      "Demand by Dimension (Plan Detail options and BA rollup view): an opt-in view that re-buckets the per-scope FTE balance (required / supply / shortfall / coverage) by a custom dimension. Tag scopes with dimension values in Settings › Plan dimensions › Scope tags, via the ingest API (a 'dimensions' object), or the scope-dimensions endpoint; the grouping only re-aggregates already-computed numbers, so it never changes a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
+      "Demand by Dimension (Plan Detail options and BA rollup view): an opt-in view that re-buckets the per-scope FTE balance (required / supply / shortfall / coverage) by a custom dimension. Tag scopes with dimension values in Settings › Plan dimensions › Scope tags, or through the scope-dimensions endpoint; the grouping only re-aggregates already-computed numbers, so it never changes a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
       "Approval workflow (Plan Detail options): a plan moves Draft → Submitted → Approved or Rejected (with Reopen back to Draft). Any edit to a submitted or approved plan (plan details, grid values, roster, new-hire classes, extend) sends it back to Draft and records \"edited after approval → draft\" with who made the edit; recalculating, notes, saved scenarios and your own what-if do not. Each transition is attributed (who + when + optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
       "Top-Down Allocation (Plan Detail options): spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, supply, or an equal split. Whole-number allocations use largest-remainder rounding so the integer parts sum exactly to the target. The split counts the current week and later only: a team that was short only in weeks already gone gets no share.",
       "Cross-Skill Optimiser (Plan Detail options): the weekly greedy borrow/lend matching (largest shortfall first; only donors the cost optimiser would allow: same channel and site, or a shared Cross-skill group; then the same business area and the largest spare), summarised with within-BA % / within-channel %, peak weekly lend and the residual shortfall.",
@@ -407,18 +368,16 @@ const sections: Section[] = [
     body: "Recent additions to the planning suite. All of these are additive and opt-in — they never change the default capacity numbers unless you explicitly use them, and none of them alter the core Erlang/coverage calculations.",
     bullets: [
       "Scope balance and Top-Down Allocation by shortfall use each team's weekly shortfall (average of max(required − supply, 0) over the weeks, and its peak), so a team short in its busy weeks gets a share even when its quiet weeks average the gap away.",
-      "Top-Down Allocation (Plan Detail → options): spread an org/BA-level target (a hiring number, an FTE cap, a headcount budget) down to the child scopes by a chosen basis — proportional to required FTE, shortfall, or supply, or an equal split. Whole-number mode uses largest-remainder rounding so the integer parts sum exactly to the target.",
-      "Approval workflow + audit trail (Plan Detail → options): a governed plan lifecycle — Draft → Submitted → Approved or Rejected, with Reopen back to Draft. Every transition is attributed (who, when, optional note) and logged to the activity feed as an audit trail. Only admins for the plan's business area can approve or reject, and never a plan they submitted themselves.",
       "Flexible dimensions — registry: define your own ordered, custom dimensions (e.g. tenure band, language, line-of-business, customer tier) with optional allowed-value lists, in Settings › Plan dimensions. Custom dimensions are stored alongside the fixed Business Area / Sub-BA / Channel / Site hierarchy and need no data migration.",
       "Flexible dimensions — tag & filter plans: tag each plan with values for the registered dimensions (Plan Detail → Dimensions), then filter the Planning list by any dimension and value. The legacy single 'Segment' tag is preserved as one of these dimensions.",
-      "Flexible dimensions — dimensioned demand: tag demand scopes with dimension values from the Planning workspace → Scope tags, via the REST ingest API (a 'dimensions' object on the payload), or the scope-dimensions endpoint. Tagging is a non-destructive sidecar — it does not rewrite the timeseries scope key.",
+      "Flexible dimensions — dimensioned demand: tag demand scopes with dimension values in Settings › Plan dimensions › Scope tags, or through the scope-dimensions endpoint. Tagging is a non-destructive sidecar — it does not rewrite the timeseries scope key.",
       "Flexible dimensions — Demand by Dimension: an opt-in view (Plan Detail and the BA rollup view) that re-buckets the per-scope FTE balance — required, supply, shortfall and coverage — by a chosen custom dimension. It only re-aggregates numbers the engine already computed, so it can never change a staffing figure, and the default BA/SBA/Channel/Site rollup is untouched.",
     ]
   },
   {
     id: "calculations",
     title: "Calculations Reference",
-    body: "Every staffing number in CAP CONNECT comes from the formulas below. Intervals are 30 minutes and the basis is kept consistent across grains. Occupancy is honoured for both Voice and Back Office.",
+    body: "Every staffing number in CAP CONNECT comes from the formulas below. Intervals are 30 minutes unless your rows or Settings › Interval minutes say otherwise (5, 10, 15, 30 or 60), and the basis is kept consistent across grains. Occupancy is honoured for both Voice and Back Office.",
     bullets: [
       "Voice (Erlang C): offered load A = calls × AHT ÷ interval_seconds (erlangs). Required agents are the smallest N meeting the Service Level target (X% answered in T seconds) AND the occupancy cap (busy time ÷ staffed time ≤ cap). Outputs per interval: agents, SL, occupancy, ASA, and PHC (calls a staffed line can handle).",
       "Chat (Erlang with concurrency): effective AHT = AHT ÷ concurrency (an agent handles ~N chats at once), then the same Erlang C solve. Required FTE, SL and PHC are all Erlang-based.",
@@ -432,7 +391,7 @@ const sections: Section[] = [
       "Back Office service level and capacity: Projected Handling Capacity = items the projected supply can work = supply FTE × paid hours × (1 − shrinkage) × utilisation × 3600 ÷ SUT on working days. Projected Service Level = % of the items worked in the period that were worked within the TAT (oldest first).",
       "Interval → Daily rollup (true SUMPRODUCT): daily FTE = Σ(staff-seconds across the day) ÷ ((plan FT weekly hours ÷ working days) × 3600 × (1 − shrink)). staff-seconds = agents × interval_seconds. This is the only roll-up method for the daily grain.",
       "Daily → Weekly / Monthly rollup: required FTE is a LEVEL, so the week's FTE is its hours divided by the week's available hours, i.e. the average of the daily levels over the working days (not a sum, and not weighted by volume: 1,000 calls on Monday and 100 on each other day give day FTE 21.43 and 5.36 × 4, and a week of 8.57). PHC sums (throughput); Service Level is volume-weighted.",
-      "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a month is 52 ÷ 12 ≈ 4.333 weeks.",
+      "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a plan month is weekly hours ÷ working days per week × the month's working days, e.g. 40 ÷ 5 × 23 = 184 hours in March 2027. (Only the tenure bands count a month as 52 ÷ 12 ≈ 4.333 weeks.)",
       "Shrinkage: overall shrink compounds its two parts — overall = 1 − (1 − OOO) × (1 − INO) — never a simple sum. Productive fraction = 1 − overall_shrink; all values are clamped to 0–100%.",
       "Attrition: annualized = (weekly leavers ÷ average active FTE) × 52, scoped to the plan's Business Area → Sub Business Area → Modality (Voice/Back Office/etc.) → Site.",
       "Projected attrition (Upload Shrinkage → Attrition): the weekly attrition rate can be projected forward (Holt level + trend) with a P10/P90 band, so you can see whether attrition is trending up or down and feed a forward view into planning.",
@@ -454,15 +413,15 @@ const sections: Section[] = [
     title: "Data Flow (Uploads → Pages)",
     body: "Which upload feeds which calculation and page. Uploads are normalized and stored per scope (Business Area → Sub BA → Channel → Site), then read by the plan engine and dashboards.",
     bullets: [
-      "Headcount upload → org directory & hierarchy → Profile/User, manager mapping, and the roster/attrition denominators.",
+      "Headcount upload → the business area, team, channel, location and site choices.",
       "Voice forecast/actual/tactical (volume + AHT by date/interval) → Voice Erlang calcs → Plan Detail (interval/day/week/month), Ops, and the Capacity rollup.",
       "Back Office forecast/actual/tactical (items + SUT by date) → BO linear/Erlang calcs → Plan Detail, Ops, BvA, Capacity rollup.",
       "Chat & Outbound forecast/actual (items/contacts + AHT) → Chat/OB Erlang calcs → Plan Detail and Capacity rollup.",
-      "Roster (WIDE/LONG) → normalized schedule → Supply FTE and Projected Supply HC.",
+      "Shift schedule → scheduled against required agents in the interval view, and business areas of leavers. It is not supply: that comes from the plan's Employee Roster and new-hire classes.",
       "New Hire classes (training/nesting/production starts, grads, employee type) → learning-curve ramp & supply additions.",
       "Shrinkage & Attrition raw uploads → normalized weekly series → plan shrinkage/attrition, KPIs.",
       "Budget upload → Budgeted FTE/AHT → BvA tables and the Budgeted Over/Under.",
-      "Settings (effective-dated) → SL targets, occupancy caps, shrinkage, operating days, capacity model, concurrency, pt_fte_ratio → every calculation above.",
+      "Settings (effective-dated) → SL targets, occupancy caps, shrinkage, operating days, capacity model, concurrency → every calculation above.",
       "Home page: KPI cards (Staffing Gap, Hiring, Shrinkage, Attrition, Service Level, Handling Capacity) and their embedded trend lines read one plan's upper summary table (Required, Supply, Over/Under, SL, PHC): pick the plan under 'Cards show' (remembered on this device); by default your first plan with numbers, plans of record first. Each card shows the latest week on or before today and its change from the week before; a plan that has not started shows its first week with no change. The chip on each card says whether the plan meets its target that week: Staffing Gap is Met at zero or above and Risk when short; Hiring Need is Risk when there is any; Service Level is Risk below its target; Shrinkage and Attrition are Risk above the planned figure; Hiring, Handling Capacity and Productive FTE Required show Watch (no target). The small label next to it is the change from the week before. The Active Plans list names each plan with its business area, channel, site and status. The 'Top Drivers of Staffing Gap' insight ranks what is moving the gap (see Calculations) from the same plan data.",
       "Ops Dashboard: requirements-vs-supply, Voice and Back Office metrics, and trends are derived from the same per-plan calculations aggregated across the selected scope — no separate data source.",
       "BA rollup: child plan upper tables are summed/averaged (Over/Under and required by scenario) to a Business-Area capacity view."
@@ -472,10 +431,9 @@ const sections: Section[] = [
     id: "scheduling-staffing",
     title: "Scheduling and Staffing",
     bullets: [
-      "Roster page: download template, upload schedules, and preview normalized schedule.",
-      "Bulk edits: clear ranges or mark leave/off patterns.",
-      "New Hire page: manage class start dates, levels, and production starts.",
-      "Roster and hiring feed supply FTE calculations."
+      "Shift schedule: download the template, upload the file and preview it in Settings › Data uploads.",
+      "Hiring Cadence page: HR records results per class; classes are managed in the plan.",
+      "The plan's Employee Roster and new-hire classes feed supply."
     ]
   },
   {
@@ -508,11 +466,10 @@ const sections: Section[] = [
     id: "uploads-storage",
     title: "Uploads and Storage",
     bullets: [
-      "Headcount: upsert by BRID; provides hierarchy and manager mapping.",
+      "Headcount: provides the business area, team, channel, location and site choices. An upload in Settings replaces the whole file, so send everyone, not only the changes.",
       "Roster: WIDE/LONG; stored as roster_wide and roster_long (dedupe by BRID,date).",
       "Forecasts/Actuals: Voice (volume + AHT by date/interval), BO (items + SUT by date).",
-      "Shrinkage and Attrition: raw -> weekly series for KPIs.",
-      "Forecast outputs: saved paths in latest_forecast_full_path.txt and latest_forecast_base_dir.txt."
+      "Shrinkage and Attrition: raw -> weekly series for KPIs."
     ]
   },
   {
@@ -542,11 +499,11 @@ const sections: Section[] = [
     id: "duplicate-uploads",
     title: "Duplicate Uploads",
     bullets: [
-      "Headcount: upsert by BRID (last wins).",
-      "Timeseries: append by date/week; overlapping dates are replaced.",
-      "Roster snapshots: overwrite; long dedupes by (BRID,date).",
-      "Plan bulk roster: upsert per BRID within a plan.",
-      "Shrinkage weekly: merged; Attrition weekly: overwrite."
+      "Headcount: an upload in Settings replaces the whole file. A push or scheduled feed set to Add / update rows changes or adds the people in the file, matched by BRID, and keeps everyone else, leavers included. The same BRID twice in one file is refused.",
+      "Volume, billable and FTE demand: Replace existing clears that series for the scope first; Add / update rows changes only the dates in the file (for volume and billable, only the columns in the file). The same period twice in one file is refused, except the hour repeated when the clocks go back.",
+      "Shift schedule: every upload replaces the whole schedule. The same BRID twice in one file is refused.",
+      "A plan's Employee Roster: added or updated by BRID within the plan.",
+      "Shrinkage (raw files): Replace existing replaces only the weeks and teams in the file; Append adds the file's hours to the stored ones, so never append the same file twice. A push or feed set to Add / update rows replaces the weeks in the file and keeps the others. Attrition: Replace existing replaces the scope's history; Append replaces only the weeks in the file. Budget: always added or updated by week."
     ]
   },
   {
@@ -585,10 +542,10 @@ function matches(section: Section, q: string): boolean {
 }
 
 function smoothScrollTo(id: string) {
-  const el = typeof document !== "undefined" ? document.getElementById(id) : null;
+  const el = document.getElementById(id);
   if (el) {
     el.scrollIntoView({ behavior: "smooth", block: "start" });
-  } else if (typeof window !== "undefined") {
+  } else {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 }
@@ -614,8 +571,6 @@ export default function HelpContent() {
   }, [searchOpen]);
 
   const visible = useMemo(() => sections.filter((s) => matches(s, query)), [query]);
-  const visibleIds = useMemo(() => new Set(visible.map((s) => s.id)), [visible]);
-  const visibleToc = useMemo(() => tocItems.filter((t) => visibleIds.has(t.id)), [visibleIds]);
 
   const onNav = (e: MouseEvent, id: string) => {
     e.preventDefault();
@@ -657,12 +612,12 @@ export default function HelpContent() {
 
       <section className="help-card">
         <h2>Table of Contents</h2>
-        {visibleToc.length ? (
+        {visible.length ? (
           <ul className="help-toc">
-            {visibleToc.map((item) => (
+            {visible.map((item) => (
               <li key={item.id}>
                 <a href={`#${item.id}`} onClick={(e) => onNav(e, item.id)}>
-                  {item.label}
+                  {item.title}
                 </a>
               </li>
             ))}
@@ -676,16 +631,6 @@ export default function HelpContent() {
         <section key={section.id} id={section.id} className="help-card">
           <h2>{section.title}</h2>
           {section.body ? <p>{section.body}</p> : null}
-          {section.media ? (
-            <div className="help-media">
-              <video controls width="100%">
-                <source src="/assets/help/quickstart.mp4" type="video/mp4" />
-              </video>
-              <div className="help-media-note">
-                Place /assets/help/quickstart.mp4 and /assets/help/screen-*.png to enable media.
-              </div>
-            </div>
-          ) : null}
           {section.bullets ? (
             <ul>
               {section.bullets.map((bullet) => (

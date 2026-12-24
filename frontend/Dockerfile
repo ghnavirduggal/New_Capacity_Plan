@@ -32,5 +32,5 @@ COPY --from=build --chown=1000:1000 /app/.next/static ./.next/static
 COPY --from=build --chown=1000:1000 /app/public ./public
 USER 1000:1000
 EXPOSE 3000
-# BACKEND_URL (private address of the API) is read at runtime by the rewrite.
+# BACKEND_URL (private address of the API) is read at runtime by the /api route.
 CMD ["node", "server.js"]

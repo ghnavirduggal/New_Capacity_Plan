@@ -1,5 +1,6 @@
 // Accessibility check (WCAG 2.1 A/AA with axe-core) of the main pages, light and dark,
-// desktop and phone widths, against a running app. Exits 1 on any violation.
+// desktop and phone widths, against a running app. Exits 1 on any
+// violation, or when there is no plan page to check.
 //   BASE_URL=http://localhost:3000 node scripts/a11y.mjs
 // Review RC6-3: a contrast regression on the plan cards shipped because nothing in CI
 // looked at the rendered pages.
@@ -14,19 +15,22 @@ const API = (process.env.API_URL || "http://localhost:8000").replace(/\/$/, "");
 const PAGES = ["/", "/planning", "/rollup", "/ops", "/settings", "/admin", "/help", "/shrinkage", "/roster", "/new-hire", "/staffing"];
 const THEMES = ["light", "dark"];
 const WIDTHS = [1440, 390];
+const problems = [];
 
 async function planPage() {
   try {
     const r = await fetch(`${API}/api/planning/plan?status=active`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const plans = (await r.json()).plans || [];
-    return plans.length ? [`/plan/${plans[0].id}`] : [];
-  } catch {
+    if (!plans.length) throw new Error("there are no plans");
+    return [`/plan/${plans[0].id}`];
+  } catch (e) {
+    problems.push(`no plan page checked: ${e.message}`);   // never skip the plan page silently (B17-30)
     return [];
   }
 }
 
 const browser = await chromium.launch();
-const problems = [];
 let checked = 0;
 for (const path of [...PAGES, ...(await planPage())]) {
   for (const theme of THEMES) {
@@ -48,6 +52,6 @@ for (const path of [...PAGES, ...(await planPage())]) {
   }
 }
 await browser.close();
-console.log(`axe: ${checked} page views checked, ${problems.length} violation(s)`);
+console.log(`axe: ${checked} page views checked, ${problems.length} problem(s)`);
 for (const p of problems) console.log("  " + p);
 process.exit(problems.length ? 1 : 0);

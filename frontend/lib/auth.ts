@@ -57,11 +57,18 @@ export function ensureSignedIn(): Promise<boolean> {
   signInPromise = (async () => {
     const mgr = getManager();
     const params = new URLSearchParams(window.location.search);
-    if (params.has("code") && params.has("state")) {
-      currentUser = await mgr.signinRedirectCallback();
-      const returnTo = typeof currentUser.state === "string" && currentUser.state.startsWith("/") ? currentUser.state : "/";
-      // Remove the one-time code from the address bar and history.
-      window.history.replaceState({}, document.title, returnTo);
+    if (params.has("state") && (params.has("code") || params.has("error"))) {
+      let returnTo = "/";
+      try {
+        // Throws when the provider refused ("access_denied") or the code cannot be used: the
+        // caller shows the message. Ignoring a refusal sent the page back in an endless loop (B17-17).
+        currentUser = await mgr.signinRedirectCallback();
+        if (typeof currentUser.state === "string" && currentUser.state.startsWith("/")) returnTo = currentUser.state;
+      } finally {
+        // Remove the one-time answer from the address bar and history, also when it failed, or
+        // every reload would fail on the same used code (B17-18).
+        window.history.replaceState({}, document.title, returnTo);
+      }
     }
     if (!currentUser || currentUser.expired) {
       const here = window.location.pathname + window.location.search;
