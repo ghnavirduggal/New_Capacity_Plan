@@ -1,8 +1,8 @@
 """RC-3: the speed-ups must not change a single calculated number.
 
 Every optimised path is compared with the original code on randomised plans, at every
-grain, with and without a what-if: the JSON of the results must be byte-identical. Plus
-a performance budget for a 5,000-agent, 156-week plan.
+grain, with and without a what-if: structure and text must match exactly, numbers within one
+rounding step (see _same). Plus a performance budget for a 5,000-agent, 156-week plan.
 """
 
 from __future__ import annotations
@@ -82,10 +82,14 @@ def synthetic(n: int, weeks: int, seed: int, *, ptype: str = "FTE Demand Based",
                       holidays={start + dt.timedelta(days=24)}, overrides=overrides or {})
 
 
+def _dump(res) -> str:
+    return json.dumps(res, sort_keys=True, default=str)
+
+
 def _reference(monkeypatch, inputs, grain, whatif=None):
     monkeypatch.setattr(engine, "USE_REFERENCE_ROSTER_LOOP", True)
     try:
-        return json.dumps(compute(inputs, grain=grain, whatif=whatif), sort_keys=True, default=str)
+        return _dump(compute(inputs, grain=grain, whatif=whatif))
     finally:
         monkeypatch.setattr(engine, "USE_REFERENCE_ROSTER_LOOP", False)
 
@@ -99,8 +103,7 @@ CASES = [
                                               "fw": {"Overtime Hours (#)": {"2030-01-21": 120.0}}}),
     dict(n=200, weeks=12, seed=4, start=dt.date(2030, 3, 4)),           # plan starting in the future
     dict(n=200, weeks=16, seed=5, ptype="FTE Based", channel="Voice"),
-    dict(n=150, weeks=10, seed=6, settings={"tenure_attrition_bands": [{"from_months": 0, "to_months": 3, "rate_pct": 60, "basis": "annual"},
-                                                                 {"from_months": 3, "rate_pct": 15, "basis": "annual"}]}),
+    # Not tenure bands: those plans always run the reference loop itself (B21-3; test_round12_survival.py).
 ]
 
 
@@ -126,9 +129,15 @@ def _same(a, b, path="") -> list[str]:
 @pytest.mark.parametrize("grain", ["week", "month", "day"])
 def test_fast_roster_supply_matches_the_reference_loop(monkeypatch, case, grain):
     inputs = synthetic(**case)
+    fast_runs = []
+    real = engine._roster_flat
+    monkeypatch.setattr(engine, "_roster_flat", lambda *a, **k: fast_runs.append(1) or real(*a, **k))
     for whatif in (None, {"attr_delta": 0.5, "vol_delta": 10}):
         ref = json.loads(_reference(monkeypatch, inputs, grain, whatif))
-        fast = json.loads(json.dumps(compute(inputs, grain=grain, whatif=whatif), sort_keys=True, default=str))
+        assert not fast_runs             # the reference run really is the other loop
+        fast = json.loads(_dump(compute(inputs, grain=grain, whatif=whatif)))
+        assert fast_runs                 # and this one the fast loop, or the test compares code with itself
+        fast_runs.clear()
         diffs = _same(ref, fast)
         assert not diffs, diffs[:5]
 
@@ -136,11 +145,7 @@ def test_fast_roster_supply_matches_the_reference_loop(monkeypatch, case, grain)
 def test_interval_view_is_byte_identical(monkeypatch):
     inputs = synthetic(n=120, weeks=6, seed=7, channel="Voice", ptype="Volume Based")
     ref = _reference(monkeypatch, inputs, "interval")
-    assert json.dumps(compute(inputs, grain="interval"), sort_keys=True, default=str) == ref
-
-
-def _dump(res) -> str:
-    return json.dumps(res, sort_keys=True, default=str)
+    assert _dump(compute(inputs, grain="interval")) == ref
 
 
 def _cacheable(inputs: PlanInputs, tag: str = "v1") -> PlanInputs:

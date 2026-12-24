@@ -286,7 +286,7 @@ def test_concurrent_first_sign_in_creates_one_user(db):
     """A new user's first page load fires parallel requests; none may fail."""
     import threading
 
-    barrier = threading.Barrier(8)
+    barrier = threading.Barrier(8, timeout=30)      # a failed connection fails the test, it does not hang it
     errors: list[Exception] = []
     ids: set[str] = set()
 
@@ -331,8 +331,7 @@ def test_business_area_datasets_need_that_business_area(db):
 def test_registry_is_tenant_admin_only(db):
     """R-21: a business-area admin cannot write the tenant-wide dimension registry."""
     with Session(db, "dave") as s:
-        s.conn.execute("SELECT * FROM app.begin_request(%s,%s,%s,%s,%s,%s)",
-                       (ISS, "baadmin", "org-a", "Ba Admin", "baadmin@example.test", [f"{ADMIN}@Retail"]))
+        _as_other(s, "baadmin", [f"{ADMIN}@Retail"])
         with pytest.raises(errors.InsufficientPrivilege):
             s.q("INSERT INTO app.datasets (kind, rows) VALUES ('dimension_registry', '[]')")
 

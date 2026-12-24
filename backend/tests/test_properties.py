@@ -47,7 +47,7 @@ def _plan(start=START, weeks=9, channel="Back Office", ptype="FTE Demand Based")
 
 def _row(res, table, metric):
     rows = res["upper"] if table == "upper" else res["tables"][table]
-    return next((r for r in rows if r["metric"] == metric), {})
+    return next(r for r in rows if r["metric"] == metric)        # a renamed row fails, not {} (B21-9)
 
 
 def _vals(row):

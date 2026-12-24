@@ -37,7 +37,7 @@ def test_respaced_refused_headers_refused(col):
     assert not missed, missed
 
 
-@pytest.mark.parametrize("col", ALLOWED + MORE_ALLOWED)
+@pytest.mark.parametrize("col", MORE_ALLOWED)       # ALLOWED: test_pii_and_keys.py
 def test_operational_columns_still_allowed(col):
     assert not is_pii_column(col), col
 
