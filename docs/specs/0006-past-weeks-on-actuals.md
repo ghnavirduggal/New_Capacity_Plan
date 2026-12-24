@@ -82,6 +82,7 @@ ratios. When a sign-in cannot renew itself, a bar warns five minutes before it e
 | E3 | Per-period settings | each week's own shrinkage and utilisation | `test_the_worked_example` |
 | E4 | Count, level or rate | hours are added up, then divided by the period's paid hours | `test_a_month_in_progress_is_its_past_on_actuals_and_the_rest_as_planned` |
 | E5 | Future plans | no actual figure | `test_a_plan_with_no_completed_week_has_no_actual_figure` |
+| E5b | No actual yet | Actual Volume, actual leavers, actual new hires and shrinkage hours are blank, not 0, in a week still ahead; volume and shrinkage hours are also blank in a past week with nothing uploaded. An uploaded 0 stays 0, and a leaver whose last day is already known stays | `test_actual_rows_are_blank_until_there_is_an_actual` |
 | E6 | Rounding | unrounded until shown | — |
 | E7 | Comparisons | actual with actual, planned with planned | `test-ux.mjs` |
 | E8 | Scope names | the old and new team are compared by `name_key` | `test_a_move_that_does_not_leave_the_plan_changes_nothing` |

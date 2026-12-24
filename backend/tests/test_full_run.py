@@ -75,3 +75,33 @@ def test_demand_by_dimension_reads_scope_tags(client):  # noqa: F811
     got = post(client, "/api/planning/plan/scope-balance-by-dimension", plan_id=pids["Tag A"], dimension="region")
     count = {g["value"]: g["scope_count"] for g in got["groups"]}
     assert [count.get(v) for v in ("North", "South", "East")] == [1, 1, 1] and count["(unassigned)"] >= 1
+
+
+def test_actual_rows_are_blank_until_there_is_an_actual(client):  # noqa: F811
+    """As in an Excel plan: a week still ahead, or with nothing uploaded, has no actual, not 0.
+    An uploaded 0 and a past week without leavers stay 0."""
+    pid = post(client, "/api/planning/plan", business_area="Retail", sub_business_area="Blank", channels=["Back Office"],
+               plan_name="Blank actuals", plan_type="Volume Based", start_week=W(-3), end_week=W(3), location="UK", site="Leeds",
+               is_current=True, ft_weekly_hours=40)["id"]
+    items(client, "Blank")
+    post(client, "/api/uploads/timeseries", kind="bo_actual", scope_key="Retail|Blank|Back Office|Leeds", mode="replace",
+         rows=[{"week": W(-3), "items": 2240, "sut_sec": 360}, {"week": W(-2), "items": 0, "sut_sec": 360}])
+    post(client, "/api/planning/plan/table", plan_id=pid, name="emp", rows=[
+        {"brid": f"B{i}", "name": f"B {i}", "role": "Agent", "ftpt_status": "FT", "biz_area": "Retail", "sub_biz_area": "Blank",
+         "lob": "Back Office", "site": "Leeds", "terminate_date": day} for i, day in enumerate(["", W(2)])])
+    t = post(client, "/api/planning/plan/detail/compute", plan_id=pid, grain="week")["data"]["tables"]
+    row = lambda table, m: [next(r for r in t[table] if r["metric"] == m).get(W(k)) for k in (-3, -2, -1, 0, 1, 2)]  # noqa: E731
+    assert row("fw", "Actual Volume") == [2240, 0, None, None, None, None]
+    assert row("attr", "Actual Attrition HC (#)") == [0, 0, 0, 0, None, 1]     # the known leaver stays
+    assert row("nh", "Actual New Hire HC (#)") == [0, 0, 0, 0, None, None]
+    assert row("shr", "OOO Shrink Hours (#)") == [None] * 6
+
+
+def test_the_workspace_gap_is_rounded_once():
+    """The server sent 6.25 as 6.2 (Python rounds halves to even); the plan and Excel show 6.3."""
+    from app.routers.planning import _gap_next_weeks
+    got = _gap_next_weeks([{"metric": "FTE Over/Under (#)", W(0): 6.25, W(1): 6.25}], dt.date.today())
+    assert (got["gap"], got["worst"]) == (6.25, 6.25)
+    # 6.2475 is 6.2; rounded to 6.25 on the way it would show 6.3.
+    four = {W(k): v for k, v in enumerate([6.25, 6.25, 6.24, 6.25])}
+    assert _gap_next_weeks([{"metric": "FTE Over/Under (#)", **four}], dt.date.today())["gap"] == 6.2475

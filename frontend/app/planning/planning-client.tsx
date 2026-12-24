@@ -442,7 +442,7 @@ export default function PlanningClient() {
       "ID": p.id, "Plan": p.plan_name, "Sub business area": p.sub_business_area, "Channel": p.channel, "Site": p.site,
       "Location": p.location, "Type": p.plan_type, "Start": firstDay(p, p.start_week), "End": firstDay(p, p.end_week),
       "Approval": (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0],
-      "Next 4 wks FTE gap": sumOf(p).gap, "Owner": p.owner, "Updated by": p.updated_by, "Updated at": p.updated_at
+      "Next 4 wks FTE gap": typeof sumOf(p).gap === "number" ? Number(sumOf(p).gap!.toFixed(2)) : sumOf(p).gap, "Owner": p.owner, "Updated by": p.updated_by, "Updated at": p.updated_at
     }));
     downloadCsv(`${(selectedBa || "plans").replace(/[^\w-]+/g, "_")}_${statusFilter}_plans.csv`, rows);
   };
