@@ -36,6 +36,9 @@ Other constraints:
     site      trainees in training at once <= min(trainer capacity, classroom seats) and
               classes in training at once <= concurrent-class limit, per site pool,
               counting classes already planned
+    hires     the FTE new hires give in any week never passes the plan's largest gap that a
+              new class can reach, rounded up to whole people (or to the smallest classes
+              allowed): nobody is hired only to fill nesting or ramp-up weeks
     overtime  o <= (max overtime % x contracted hours - planned overtime) / FT hours
 
 Objective: first the fewest unmet FTE-weeks, then the lowest sum of lever costs (+ a tiny tie-break on loans
@@ -137,6 +140,25 @@ class Levers:
 
 def _compatible(d: PlanModel, q: PlanModel) -> bool:
     return d.plan_id != q.plan_id and not d.locked and bool(d.group) and d.group == q.group
+
+
+def hire_limits(p: PlanModel, options: list[ClassOption]) -> dict[str, float]:
+    """Most FTE that new hires may give in each week: the largest gap these classes can reach,
+    rounded up to a whole starter. A class cannot be smaller than the plan's minimum size, so
+    the smallest classes that hold that many starters are always allowed."""
+    best: dict[str, float] = {}            # week -> most FTE one starter gives
+    for o in options:
+        for w, a in o.coef.items():
+            if a > TOL:
+                best[w] = max(best.get(w, 0.0), a)
+    largest = max((p.gap.get(w, 0.0) for w in best), default=0.0)
+    if largest <= TOL:
+        return {}
+    starters = math.ceil(largest / max(best.values()) - 1e-9)
+    if p.min_size:
+        classes = math.ceil(starters / p.max_size) if p.max_size else 1
+        starters = max(starters, classes * p.min_size)
+    return {w: max(largest + a - 1e-4, starters * a) for w, a in best.items()}
 
 
 class TooLarge(ValueError):
@@ -279,6 +301,12 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
         row([(j, 1.0), (k, -float(cap))], -np.inf, 0, ("max_size", pid, w))
         if p.min_size:
             row([(j, 1.0), (k, -float(p.min_size))], 0, np.inf, ("min_size", pid, w))
+    # Hires in post never pass the largest gap.
+    for p in plans:
+        opts_p = [o for o in p.options if (p.plan_id, o.week) in x_of]
+        for w, most in hire_limits(p, opts_p).items():
+            row([(x_of[(p.plan_id, o.week)], o.coef[w]) for o in opts_p if o.coef.get(w, 0.0) > TOL],
+                -np.inf, most, ("hires", p.plan_id, w))
     # Minimum weeks between class starts (with the plan's existing classes).
     for p in plans:
         if p.min_gap_weeks <= 0:
@@ -392,6 +420,7 @@ def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, l_
     tight_pool_week: dict[tuple[str, str, str], bool] = {}
     tight_gap: dict[tuple[int, str], bool] = {}
     tight_lend: dict[tuple[int, str], bool] = {}
+    hire_room: dict[tuple[int, str], float] = {}     # FTE new hires may still add in a week
     for k, tag in enumerate(rtag):
         hi = rhi[k]
         is_tight = math.isfinite(hi) and float(act[k]) >= hi - 1e-6
@@ -401,6 +430,8 @@ def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, l_
             tight_gap[(tag[1], tag[2])] = is_tight
         elif tag[0] == "lend":
             tight_lend[(tag[1], tag[2])] = is_tight
+        elif tag[0] == "hires":
+            hire_room[(tag[1], tag[2])] = float(hi) - float(act[k])
 
     totals = {"hiring": 0.0, "overtime": 0.0, "agency": 0.0, "lending": 0.0}
     covered = {"hiring": 0.0, "overtime": 0.0, "agency": 0.0, "lending": 0.0}
@@ -480,7 +511,7 @@ def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, l_
                               "borrowed_fte": round(borrowed, 2), "lent_fte": 0.0, "unmet_fte": round(unmet, 2)})
             if unmet > 0.01:
                 unmet_weeks.append((w, unmet, _binding(p, w, levers, xv, x_of, n_of, o_of, g_of, pools, tight_pool_week,
-                                                       tight_gap, tight_lend, by_id, unmet_penalty)))
+                                                       tight_gap, tight_lend, by_id, unmet_penalty, hire_room)))
         for k in pc:
             totals[k] += pc[k]
         # Group consecutive unmet weeks with the same reasons.
@@ -548,7 +579,7 @@ def _prev_in(weeks: list[str], w: str) -> str | None:
 
 
 def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, pools, tight_pool_week, tight_gap,
-             tight_lend, by_id, unmet_penalty) -> list[str]:
+             tight_lend, by_id, unmet_penalty, hire_room) -> list[str]:
     """Plain-language reasons each lever could not cover more of week ``w``."""
     why: list[str] = []
     pid = p.plan_id
@@ -580,6 +611,9 @@ def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, p
                 if p.max_size and float(xv[j]) >= p.max_size * max(float(xv[n_of[(pid, o.week)]]), 1) - 1e-6 and \
                         p.min_gap_weeks:
                     reasons.append("maximum class size")
+                more = 1 if float(xv[j]) > 0.5 else (p.min_size or 1)
+                if any(more * a > hire_room.get((pid, v), math.inf) for v, a in o.coef.items()):
+                    reasons.append("new hires limited to the largest gap")
             if all(_near_existing(p, o.week) for o in helpful):
                 reasons = ["minimum weeks between class starts"]
             if reasons:

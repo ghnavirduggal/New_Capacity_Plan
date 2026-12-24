@@ -30,6 +30,15 @@ def check_feasible(plans: list[PlanModel], pools: dict[str, Pool], result: dict)
         p = by_id[pid]
         opts = {o.week: o for o in p.options}
         starts = [dt.date.fromisoformat(e) for e in p.existing_starts]
+        # New hires in post never pass the largest gap by a whole person, unless the smallest
+        # classes allowed already do.
+        used = [(opts[c["start_week"]], c) for c in po["classes"] if c["start_week"] in opts]
+        smallest = bool(p.min_size) and all(s == p.min_size for _, c in used for s in c["class_sizes"])
+        for w in p.weeks:
+            fte = sum(o.coef.get(w, 0.0) * c["starters"] for o, c in used)
+            one = max((o.coef.get(w, 0.0) for o in p.options), default=0.0)
+            if not smallest and fte >= max(p.gap.values()) + one + 1e-6:
+                bad.append(f"{p.name}: {fte:.2f} FTE of new hires in {w}, above the largest gap")
         for c in po["classes"]:
             o = opts.get(c["start_week"])
             if o is None:

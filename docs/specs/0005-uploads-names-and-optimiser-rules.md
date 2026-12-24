@@ -59,7 +59,8 @@ is used; Cost settings lists the other.
 
 **Optimiser.** It covers as much as possible first, then takes the cheapest way to do so. With a price typed for
 an unmet FTE-week, that price decides instead. At the limit of concurrent classes, a class the run recommends may
-grow (class size, trainer and seat limits still apply).
+grow (class size, trainer and seat limits still apply). New hires stop at the largest gap: see
+[0013](0013-optimiser-hires-no-more-than-the-largest-gap.md).
 
 **Alerts.** Demand that reaches the plan's last week never "runs out".
 
