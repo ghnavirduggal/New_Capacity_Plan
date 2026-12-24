@@ -3027,6 +3027,12 @@ def _sum(bucket: dict[dt.date, float], ids: list[str], grain: str) -> dict[str, 
     return out
 
 
+def _so_far(values: dict[str, float], today: dt.date) -> dict[str, float | None]:
+    """An actual count: blank, not 0, in a period that has not started. A count already known
+    there (a leaver with a future last day) stays."""
+    return {p: v if v or _is_past(p, today) else None for p, v in values.items()}
+
+
 def period_days(ctx: Ctx, grain: str) -> dict[str, list[str]]:
     """The first and last day the plan covers in each period: a level (FTE, HC) of a period is
     the plan's average over those days, so combining plans weights each by its own days
@@ -3180,6 +3186,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
             fw[metric] = _from_weekly(bucket, ids, grain)
     for metric, bucket in dem.fw_avg.items():
         fw[metric] = _wavg(bucket, ids, grain)
+    if "Actual Volume" in fw:       # blank where nothing was uploaded; an uploaded 0 stays 0
+        uploaded = _sum(dict.fromkeys(dem.fw_day["Actual Volume"], 1.0), ids, grain)
+        fw["Actual Volume"] = {p: v if uploaded[p] else None for p, v in fw["Actual Volume"].items()}
     fw["Overtime Hours (#)"] = ot_hours
     if ptype == "FTE Demand Based":
         prod_h = _sum(dem.prod_hours, ids, grain)
@@ -3334,7 +3343,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     actual_pct = {p: (actual_leavers[p] / avg_hc[p] * 100.0) if avg_hc[p] and _is_past(p, ctx.today) else None for p in ids}
     attr_data: dict[str, dict[str, Any]] = {
         "Planned Attrition HC (#)": planned_leavers,
-        "Actual Attrition HC (#)": actual_leavers,
+        "Actual Attrition HC (#)": _so_far(actual_leavers, ctx.today),
         "Planned Attrition %": planned_pct,
         "Actual Attrition %": actual_pct,
         "Variance vs Planned": {p: (actual_pct[p] - planned_pct[p]) if actual_pct[p] is not None else None for p in ids},
@@ -3374,7 +3383,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     nh_act = _sum(sup.events.get("Actual New Hire HC (#)", {}), ids, grain)
     nh_rows = _grid(TABLE_SPEC["nh"], {
         "Planned New Hire HC (#)": nh_plan,
-        "Actual New Hire HC (#)": nh_act,
+        "Actual New Hire HC (#)": _so_far(nh_act, ctx.today),
         "Recruitment Achievement": {p: (nh_act[p] / nh_plan[p] * 100.0) if nh_plan[p] else None for p in ids},
     }, ids)
 
@@ -3646,9 +3655,11 @@ def _shrinkage_table(ctx: Ctx, ids: list[str], grain: str) -> dict[str, dict[str
         cals = [ctx.calendar(d) or (0.0, 0.0) for d in ds]
         leave[p] = (sum(c[0] for c in cals) / len(ds) * 100.0) if ds else 0.0
         training[p] = (sum(c[1] for c in cals) / len(ds) * 100.0) if ds else 0.0
+    # Hours only where shrinkage was uploaded, like the percentages.
+    known = {p for p in ids if ooo_h[p] or ino_h[p] or overall[p] is not None}
     out: dict[str, dict[str, Any]] = {
-        "OOO Shrink Hours (#)": ooo_h,
-        "In-Office Shrink Hours (#)": ino_h,
+        "OOO Shrink Hours (#)": {p: ooo_h[p] if p in known else None for p in ids},
+        "In-Office Shrink Hours (#)": {p: ino_h[p] if p in known else None for p in ids},
         "OOO Shrinkage %": ooo_pct,
         "In-Office Shrinkage %": ino_pct,
         "Overall Shrinkage %": overall,

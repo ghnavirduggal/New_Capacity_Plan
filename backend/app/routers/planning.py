@@ -140,10 +140,11 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4, shift: int = 0) 
     # Week by week (review RB5-11): a surplus in a later week cannot cover a short week, so
     # "short" means ANY of these weeks is short; the net average alone hid -8, -8, +9, +9.
     short_keys = [k for k in keys if gap[k] < -SHORT_TOLERANCE_FTE]
-    return {"gap": round(sum(gap[k] for k in keys) / len(keys), 1),
-            "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 1) if req else None,
+    # Two decimals like the plan itself; the page rounds once, as Excel does (6.25 is 6.3, not 6.2).
+    return {"gap": round(sum(gap[k] for k in keys) / len(keys), 2),
+            "required": round(sum(req.get(k, 0.0) for k in keys) / len(keys), 2) if req else None,
             "weeks": len(keys), "from": keys[0], "to": keys[-1],
-            "worst": round(min(gap[k] for k in keys), 1), "weeks_short": len(short_keys), "short": bool(short_keys)}  # guard: forward (next weeks from this Monday)
+            "worst": round(min(gap[k] for k in keys), 2), "weeks_short": len(short_keys), "short": bool(short_keys)}  # guard: forward (next weeks from this Monday)
 
 
 SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal) on
