@@ -18,8 +18,8 @@ import { keyBusinessAreas } from "../../lib/key-scope";
  */
 
 type Kind = { key: string; label: string; scope: "hier" | "ba_optional" | "org" | "plans"; help: string };
-type Catalogue = { kinds: Kind[]; formats: string[]; auth_types: string[]; secrets_configured: boolean };
-type ApiKey = { id: string; name: string; hint: string; kinds: string[]; business_areas: string[]; created_at: string;
+type Catalogue = { kinds: Kind[]; formats: string[]; secrets_configured: boolean };
+type ApiKey = { id: string; name: string; hint: string; kinds: string[]; business_areas: string[];
   expires_at: string | null; last_used_at: string | null; revoked_at: string | null; status: string; created_by: string;
   creator_inactive?: boolean };
 type Feed = { id: number; name: string; url: string; format: string; kind: string; scope: Record<string, string>;

@@ -27,7 +27,8 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { currentUser as fetchCurrentUser } from "../../lib/me";
-import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
+import { addDaysIso, isoDateLabel, localDayOf, localIsoDate, planDays } from "../../lib/dates";
+import { dialTexts } from "../../lib/whatif-dials";
 import PersonName from "../_components/PersonName";
 import { parseFile } from "../../lib/parse";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
@@ -87,12 +88,22 @@ type PlanTableConfig = {
   description?: string;
 };
 
-/** The Cost tab filtered to a plan's scope and dates (RD9-2), or to a business area. */
-function costLink(plan: PlanRecord | null, ba?: string | null): string {
+/** The fields each roll-up view adds plans together on (ROLLUP_LEVELS in routers/planning.py). */
+const LEVEL_FILTERS: Record<string, Array<[string, "business_area" | "sub_business_area" | "location" | "site"]>> = {
+  sba: [["ba", "business_area"], ["sba", "sub_business_area"]],
+  ba: [["ba", "business_area"]],
+  location: [["loc", "location"]],
+  site: [["loc", "location"], ["site", "site"]]
+};
+
+/** The Cost tab filtered to what the page shows: a plan's scope and dates (RD9-2), a roll-up view of it, or a business area. */
+function costLink(plan: PlanRecord | null, level: string, ba?: string | null): string {
   const q = new URLSearchParams({ tab: "cost" });
   const set = (k: string, v?: string | null) => { if (v && String(v).trim()) q.set(k, String(v).split(",")[0].trim()); };
-  set("ba", plan?.business_area ?? ba);
-  if (plan) {
+  if (!plan) set("ba", ba);
+  else if (level !== "plan") LEVEL_FILTERS[level].forEach(([k, field]) => set(k, plan[field]));
+  else {
+    set("ba", plan.business_area);
     set("sba", plan.sub_business_area);
     set("ch", plan.channel);
     set("site", plan.site);
@@ -673,7 +684,6 @@ function addWeeksToDate(value: string, weeks: number) {
   return addDaysIso(value, Math.max(0, Number(weeks || 0)) * 7);
 }
 
-
 function toIsoDate(value?: Date | null) {
   // Dates here are local midnights (toDate, getYesterdayDate): read them with local getters.
   if (!value) return "";
@@ -948,10 +958,10 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // A plan a roll-up could not calculate, with the reason (B21-10).
 type LeftOut = { plan_id: number; plan_name: string; excluded: string };
 
-// Roll-ups add up the plan of record per scope only (RB6-10).
 /** Rows of the scenario comparison where a rise is bad news. */
 const MORE_IS_WORSE = /required|hiring need/i;
 
+// Roll-ups add up the plan of record per scope only (RB6-10).
 const alternativesNote = (n: number) =>
   `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
 
@@ -1189,6 +1199,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterUndoRef.current = [...rosterUndoRef.current, (latestRosterRef.current ?? []).map((row) => ({ ...row }))].slice(-10);
     setRosterUndoCount(rosterUndoRef.current.length);
   };
+  // A colleague's roster was loaded: undoing to the rows before it would save their changes away.
+  const clearRosterUndo = () => {
+    rosterUndoRef.current = [];
+    setRosterUndoCount(0);
+  };
   // RC5-5: the version of each list the page last read or saved, and the roster as it was
   // then. A roster save sends that version; the server refuses it (409) when a colleague
   // saved in between, instead of deleting their changes.
@@ -1377,9 +1392,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // Nothing until the plan is loaded: a missing plan is not an "Alternative" (RC11-4).
   const planStatus = planMeta?.status || (isRollup ? "rollup" : "");
   const breadcrumbBa = planMeta?.business_area || rollupBa || "";
-  const breadcrumbText = breadcrumbBa
-    ? `CAP-CONNECT / Planning Workspace / ${breadcrumbBa}`
-    : "CAP-CONNECT / Planning Workspace";
+  const breadcrumbs = ["CAP-CONNECT", "Planning Workspace", ...(breadcrumbBa ? [breadcrumbBa] : [])];
   const breadcrumbLinks = breadcrumbBa
     ? { [breadcrumbBa]: `/plan/ba/${encodeURIComponent(breadcrumbBa)}` }
     : undefined;
@@ -1489,7 +1502,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         if (loaded.emp) {
           setRosterPiiHidden(Boolean(loaded.emp.piiHidden));
           // Ticks are row positions: a colleague's save may have moved the rows (B11-7).
-          if (loaded.emp.version !== tableVersionRef.current.emp) setRosterSelected(new Set());
+          if (loaded.emp.version !== tableVersionRef.current.emp) {
+            setRosterSelected(new Set());
+            if (!rosterTypedRef.current && !rosterQueuedRef.current && !rosterSavingRef.current) clearRosterUndo();
+          }
         }
         setTables((prev) => {
           const merged = { ...prev, ...next };
@@ -1725,7 +1741,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     } catch {
       setCriticalTeamOptions([]);
     }
-  }, [planMeta?.business_area, planMeta?.channel, planMeta?.location, planMeta?.site, planMeta?.sub_business_area]);
+  }, [planMeta?.business_area]);
 
   /** The request of the borrow / lend preview and of the optimiser. */
   const rebalancePayload = useCallback((dials: WhatIfState): Record<string, any> => ({
@@ -1872,6 +1888,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const rows = res.rows ?? [];
       clearTypedRoster();
       noteSync("emp", rows, res.version);
+      clearRosterUndo();
       setFailedLists((prev) => prev.filter((name) => name !== "emp"));
       latestRosterRef.current = rows;
       setTables((prev) => ({ ...prev, emp: rows }));
@@ -2676,7 +2693,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const res = await apiPost<DemandByDimension>("/api/planning/plan/scope-balance-by-dimension", {
         plan_id: planId,
         rollup_ba: rollupBa,
-        grain,
         dimension: demandDim
       });
       setDemandRollup(res);
@@ -2851,7 +2867,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setPlanMeta((prev) => (prev ? { ...prev, end_week: optimisticEnd } : prev));
       }
       setExtendMessage(`Extended by ${extendWeeks} week(s).`);
-      setLoading(false);
       void warmPlanCompute({ silent: true }).then(() => loadPlan());
     } catch (error: any) {
       setExtendMessage(error?.message || "Extend failed.");
@@ -3601,7 +3616,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const notes = (tables.notes ?? []).map((n) => ({
       ...n,
       user: UUID_RE.test(String(n?.user ?? "")) ? userName(n?.user) : "Unverified author",
-      when: String(n?.when ?? "").slice(0, 10)
+      when: localDayOf(n?.when)
     }));
     return (
       <div className="plan-notes">
@@ -3672,7 +3687,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   if (planMissing && !isRollup) {
     return (
-      <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+      <AppShell crumbs={breadcrumbs} crumbLinks={breadcrumbLinks}>
         <section className="card plan-missing" role="alert">
           <h1>Plan not found</h1>
           <p>This plan does not exist, or you do not have access to it.</p>
@@ -3683,7 +3698,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }
 
   return (
-    <AppShell crumbs={breadcrumbText} title={planMeta?.plan_name} crumbLinks={breadcrumbLinks}>
+    <AppShell crumbs={breadcrumbs} title={planMeta?.plan_name} crumbLinks={breadcrumbLinks}>
       {leaveDialog}
       {scenarioDeleteDialog}
       {conflictAsk ? (
@@ -3909,7 +3924,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   // Dashboards cover plans of record only (RD9-2): no link that cannot show this plan.
                   <>shown on Operational Dashboard › Cost once this plan is the plan of record</>
                 ) : (
-                  <Link className="link-button" href={costLink(viewLevel === "plan" && !isRollup ? planMeta : null, rollupBa)}>
+                  <Link className="link-button" href={costLink(isRollup ? null : planMeta, viewLevel, rollupBa)}>
                     Operational Dashboard › Cost
                   </Link>
                 )}
@@ -4167,7 +4182,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </button>
             </div>
 
-
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
               <p className="plan-scenarios-hint plan-whatif-personal" role="note">
@@ -4185,10 +4199,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                   <small id="aht-hint" className="forecast-muted">
                     {ahtApplies
-                      ? isBackOffice ? "Changes the SUT (minutes per item)" : "Changes the handling time"
+                      ? isBackOffice ? "Changes the time per item (SUT)" : "Changes the handling time"
                       : "More time per item = proportionally more FTE"}
                   </small>
-                </label>                <label>
+                </label>
+                <label>
                   Shrink Delta (%)
                   <SignedNumberInput
                     value={whatIf.shrinkDelta}
@@ -4312,8 +4327,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   title={isHistory ? lockedReason : undefined}>
                   Apply What-If
                 </button>
-                <button type="button" className="btn btn-light" onClick={handleClearWhatIf} disabled={isHistory}
-                  title={isHistory ? lockedReason : undefined}>
+                <button type="button" className="btn btn-light" onClick={handleClearWhatIf} disabled={isHistory || whatIfFailed}
+                  title={isHistory ? lockedReason : whatIfFailed ? "Your saved what-if could not be loaded; try again first." : undefined}>
                   Clear
                 </button>
               </div>
@@ -4349,7 +4364,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <div className="plan-scenario-meta">
                         <span className="plan-scenario-name">{scenario.name}</span>
                         {scenario.updated_ts ? (
-                          <span className="plan-scenario-ts">{String(scenario.updated_ts).slice(0, 10)}</span>
+                          <span className="plan-scenario-ts">{localDayOf(scenario.updated_ts)}</span>
                         ) : null}
                       </div>
                       <div className="plan-scenario-actions">
@@ -4787,7 +4802,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   {approval.actor ? (
                     <span className="plan-approval-meta">
                       by <PersonName name={approval.actor} renamed={approval.actor_renamed} idpName={approval.actor_idp_name} />
-                      {approval.ts ? ` · ${String(approval.ts).slice(0, 10)}` : ""}
+                      {approval.ts ? ` · ${localDayOf(approval.ts)}` : ""}
                     </span>
                   ) : null}
                 </div>
@@ -4838,7 +4853,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <span>{h.action === "edited" ? String(h.note || "edited → draft") : String(h.action || "")}</span>
                         <span className="plan-approval-meta">
                           <PersonName name={String(h.actor || "")} renamed={Boolean(h.actor_renamed)} idpName={String(h.actor_idp_name || "")} />
-                          {h.ts || h.created_at ? ` · ${String(h.ts || h.created_at).slice(0, 10)}` : ""}
+                          {h.ts || h.created_at ? ` · ${localDayOf(h.ts || h.created_at)}` : ""}
                         </span>
                       </li>
                     ))}
@@ -5115,14 +5130,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           {scenarioCompare.map((col) => (
                             <th key={col.scenario_id} scope="col">
                               {col.name}
-                              {col.overrides && Object.keys(col.overrides).length ? (
+                              {dialTexts(col.overrides).length ? (
                                 <div className="scn-dials">
-                                  {Object.entries(col.overrides)
-                                    .filter(([, v]) => v !== null && v !== "" && v !== 0 && v !== false)
-                                    .slice(0, 4)
-                                    .map(([k, v]) => (
-                                      <span key={k}>{k.replace(/_/g, " ")}: {String(v)}</span>
-                                    ))}
+                                  {dialTexts(col.overrides).map((t) => <span key={t}>{t}</span>)}
                                 </div>
                               ) : null}
                             </th>
@@ -5275,7 +5285,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </Modal>
           ) : null}
 
-
           {switchOpen ? (
             <Modal className="ws-modal ws-modal-sm" onClose={() => setSwitchOpen(false)}>
                 <div className="ws-modal-header">
@@ -5359,7 +5368,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           <optgroup label="Baselines of this plan">
                             {compareBaselines.map((b) => (
                               <option key={`b:${b.id}`} value={`b:${b.id}`}>
-                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {String(b.created_at).slice(0, 10)})
+                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {localDayOf(b.created_at)})
                               </option>
                             ))}
                           </optgroup>
@@ -5642,6 +5651,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   )}
                 </div>
                 <div className="ws-modal-footer">
+                  {nhMessage ? <span className="plan-message" role="alert">{nhMessage}</span> : null}
                   <button type="button" className="btn btn-primary" onClick={handleConfirmNhClasses} disabled={editLocked || !nhDetailsSelection.size}
                     title={editLocked ? lockedReason : undefined}>
                     Confirm Selected

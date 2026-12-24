@@ -89,7 +89,6 @@ export const AUTH_DISABLED_REMOTE_MESSAGE =
   "This CAP-CONNECT build has sign-in disabled and only answers on localhost. " +
   "Deploy with a production configuration (see README, \"Pilot deployment\").";
 
-
 /**
  * Request headers the web proxy passes to the API. Cookies never are. X-API-Key is the
  * documented header for feed pushes (RA9-5: it was dropped, so every push through the front

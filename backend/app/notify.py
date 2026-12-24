@@ -316,7 +316,7 @@ def deliver_pending(pool, settings, now: dt.datetime | None = None, limit: int =
 
 # ---------------------------------------------------------------------------- digests
 
-def compose_digest(items: list[dict], base_url: str) -> tuple[str, str]:
+def compose_digest(items: list[dict]) -> tuple[str, str]:
     approvals = [i for i in items if i["event_type"] == "plan_submitted"]
     decisions = [i for i in items if i["event_type"] == "plan_decision"]
     alerts = [i for i in items if i["event_type"] == "alert"]
@@ -356,7 +356,7 @@ def run_digests(pool, settings, now: dt.datetime | None = None) -> int:
             for ch in CHANNELS:
                 mine = [i for i in items if i["channel"] == ch]
                 if mine:
-                    subject, body = compose_digest(mine, settings.app_base_url)
+                    subject, body = compose_digest(mine)
                     conn.execute("SELECT app.worker_queue_digest(%s, %s, %s, %s, %s)",
                                  (u["user_id"], ch, subject, body, _link(settings, "/")))
                     sent += 1

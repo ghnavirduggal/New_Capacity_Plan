@@ -61,6 +61,8 @@ from .supply_model import (
 from .util import (
     HALF_DAY,
     canon_channel,
+    channel_label_variants,
+    class_dropped,
     detect_grain,
     channel_kind,
     daterange,
@@ -2282,7 +2284,6 @@ class AttritionModel:
         return curve
 
 
-
 # Set by the equivalence test to run the original per-agent, per-day roster loop.
 USE_REFERENCE_ROSTER_LOOP = False
 
@@ -2686,13 +2687,15 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
 
     # --- new-hire classes ----------------------------------------------------
     for c in ctx.inputs.classes:
-        status = str(c.get("status") or "").strip().lower()
-        if status in {"cancelled", "canceled", "closed"}:
+        if class_dropped(c):
             continue
+        planned = to_float(c.get("grads_needed"), 0.0) or 0.0
         ref = str(c.get("class_reference") or "").strip().lower()
         if ref and ref in roster_classes:
-            continue  # agents already on the plan roster
-        planned = to_float(c.get("grads_needed"), 0.0) or 0.0
+            # Its people are on the plan roster, which gives the supply and the actual hires; what
+            # was planned still counts, or Recruitment Achievement goes blank.
+            _event(sup, "Planned New Hire HC (#)", to_date(c.get("training_start")), planned)
+            continue
         joined = to_float(c.get("_joined"))
         # Hiring results from HR replace the planned graduates once recorded.
         n = max(joined - (to_float(c.get("_early_dropouts"), 0.0) or 0.0), 0.0) if joined is not None else planned
@@ -2998,7 +3001,7 @@ def _row(metric: str, values: dict[str, Any], ids: list[str], digits: int = 2) -
     row: dict[str, Any] = {"metric": metric}
     for i in ids:
         v = values.get(i)
-        row[i] = r(v, digits) if isinstance(v, (int, float)) else (v if v is not None else None)
+        row[i] = r(v, digits) if isinstance(v, (int, float)) else v
     return row
 
 
@@ -3006,7 +3009,7 @@ def _grid(spec: list[str], data: dict[str, dict[str, Any]], ids: list[str]) -> l
     return [_row(m, data.get(m, {}), ids) for m in spec]
 
 
-def _level_with_overrides(ctx: Ctx, ids: list[str], grain: str,
+def _level_with_overrides(ctx: Ctx, grain: str,
                           base: Callable[[dt.date, str], float | None], *layers: tuple[str, str]) -> dict[str, float]:
     """A level (headcount, ratio, seats) at the requested grain: the mean over each period's
     days of the typed week value for that day's week (first of ``layers`` that has one) or
@@ -3045,7 +3048,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # that "FTE Saved by Deflection" is measured from (Erlang is not linear, so recomputed).
     gross_dem = build_demand(Ctx(inputs, whatif, deflect=False)) if ctx.defl_active else None
     if grain == "interval":
-        return _interval_view(ctx, dem, sup, interval_date, gross_dem)
+        return _interval_view(ctx, dem, interval_date, gross_dem)
 
     ids = period_ids(ctx.span, grain)
     ptype = ctx.ptype
@@ -3098,8 +3101,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     def bud_base(d: dt.date, _p: str) -> float | None:
         return bud_week.get(monday(d))
 
-    budget_hc = _level_with_overrides(ctx, ids, grain, bud_base, ("hc", "Budgeted HC (#)"))
-    budget_fte = _level_with_overrides(ctx, ids, grain, bud_base, ("bva", "Budgeted FTE (#)"), ("hc", "Budgeted HC (#)"))
+    budget_hc = _level_with_overrides(ctx, grain, bud_base, ("hc", "Budgeted HC (#)"))
+    budget_fte = _level_with_overrides(ctx, grain, bud_base, ("bva", "Budgeted FTE (#)"), ("hc", "Budgeted HC (#)"))
 
     # ---- FW grid -------------------------------------------------------------
     fw: dict[str, dict[str, Any]] = {}
@@ -3233,7 +3236,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # Roster agents in production, averaged over the days elapsed so far in the
     # period in progress (actuals only exist up to today).
     actual_hc = _mean(sup.actual_hc, ctx, ids, grain, ctx.today)
-    sme = _level_with_overrides(ctx, ids, grain, lambda d, _p: sup.sme.get(d, 0.0), ("hc", "SME Billable HC (#)"))
+    sme = _level_with_overrides(ctx, grain, lambda d, _p: sup.sme.get(d, 0.0), ("hc", "SME Billable HC (#)"))
     hc_rows = _grid(TABLE_SPEC["hc"], {
         "Budgeted HC (#)": budget_hc,
         "Planned/Tactical HC (#)": planned_hc,
@@ -3312,7 +3315,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # ---- ratios / seats / budget vs actual ------------------------------------------------
     tl = _mean(sup.tl_count, ctx, ids, grain)
     planned_ratio = _level_with_overrides(
-        ctx, ids, grain, lambda d, _p: float(to_float(ctx.settings(d).get("tl_agent_ratio"), 15.0) or 15.0),
+        ctx, grain, lambda d, _p: float(to_float(ctx.settings(d).get("tl_agent_ratio"), 15.0) or 15.0),
         ("ratio", "Planned TL/Agent Ratio"))
     actual_ratio = {p: (planned_hc[p] / tl[p]) if tl[p] else None for p in ids}
     ratio_rows = _grid(TABLE_SPEC["ratio"], {
@@ -3322,7 +3325,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     }, ids)
     seats_req = {p: planned_hc[p] + training[p] + (tl[p] or planned_hc[p] / max(planned_ratio[p], 1.0)) for p in ids}
     # Seats have no base value: the mean over the days of the weeks that were typed.
-    seats_av = _level_with_overrides(ctx, ids, grain, lambda _d, _p: None, ("seat", "Seats Available (#)"))
+    seats_av = _level_with_overrides(ctx, grain, lambda _d, _p: None, ("seat", "Seats Available (#)"))
     seat_rows = _grid(TABLE_SPEC["seat"], {
         "Seats Required (#)": seats_req,
         "Seats Available (#)": seats_av,
@@ -3480,9 +3483,7 @@ def shrinkage_rows_for(plan: dict, channels: list[str], rows: list[dict]) -> lis
     is business-area-wide. Rows of other business areas, rows naming no business area and
     business areas that merely contain the plan's name ("Retail" vs "Retail Banking") are
     never used (review RB7-2)."""
-    variants = {"Back Office": ["Back Office", "BackOffice", "Backoffice", "BO"], "Chat": ["Chat", "MessageUs"],
-                "Outbound": ["Outbound", "OB"]}
-    names = [v for ch in channels for v in variants.get(ch, [ch])]
+    names = [v for ch in channels for v in channel_label_variants(ch)]
     out = []
     for row in rows:
         program = str(pick(row, "program", "business_area", "ba") or "")
@@ -3999,7 +4000,7 @@ def _interval_grid(ctx: Ctx, dem: Demand, day: dt.date) -> int:
     return grid if grid >= 5 else base
 
 
-def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
+def _interval_view(ctx: Ctx, dem: Demand, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     ivl_min = _interval_grid(ctx, dem, day)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]

@@ -13,7 +13,7 @@ from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
-from .util import channel_kind, plain_copy, plan_channels, settings_in_force, to_date, to_float
+from .util import channel_kind, channel_label_variants, plain_copy, plan_channels, settings_in_force, to_date, to_float
 
 # ---------------------------------------------------------------------------
 # Settings (scope + effective-dated)
@@ -139,11 +139,6 @@ def attrition_rows_for(db: Db, plan: dict) -> list[dict]:
                                                     r.get("channel"), r.get("site"), channels=channels)]
 
 
-def channel_label_variants(channel: str) -> list[str]:
-    return {"Back Office": ["Back Office", "BackOffice", "Backoffice", "BO"], "Voice": ["Voice"], "Chat": ["Chat", "MessageUs"],
-            "Outbound": ["Outbound", "OB"]}.get(channel, [channel])
-
-
 def overrides_for(db: Db, plan_id: int) -> dict[str, dict[str, dict[str, float]]]:
     out: dict[str, dict[str, dict[str, float]]] = {}
     for key in INPUT_METRICS:
@@ -248,8 +243,6 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
         cached = dataclasses.replace(cached, cost=None)
     fields = {f.name: plain_copy(getattr(cached, f.name)) for f in dataclasses.fields(cached) if f.name != "plan"}
     return dataclasses.replace(cached, plan=plan, **fields)
-
-
 
 
 _MEMO_FIELDS = ("id", "updated_at", "status", "plan_type", "business_area", "sub_business_area", "channel",

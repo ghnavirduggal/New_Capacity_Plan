@@ -246,8 +246,6 @@ def daterange(start: dt.date, end: dt.date) -> list[dt.date]:
     return [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
 
 
-
-
 def pick(row: dict, *names: str) -> Any:
     """Column lookup without case, spaces or punctuation: the one header rule (scope.header_key,
     cached there: rosters repeat the same few column names thousands of times, review RC-3)."""
@@ -287,6 +285,18 @@ def plan_channels(channel_csv: Any) -> list[str]:
         elif p not in out:
             out.append(p)
     return out or ["Back Office"]
+
+
+def class_dropped(row: dict) -> bool:
+    """A cancelled or closed new-hire class: it gives a plan nothing and is listed nowhere
+    (app.site_training_load has the same rule in SQL)."""
+    return str(row.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}
+
+
+def channel_label_variants(channel: str) -> list[str]:
+    """The names a channel goes by in uploaded data."""
+    return {"Back Office": ["Back Office", "BackOffice", "Backoffice", "BO"], "Chat": ["Chat", "MessageUs"],
+            "Outbound": ["Outbound", "OB"]}.get(channel, [channel])
 
 
 def channel_kind(channel: str) -> str:

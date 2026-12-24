@@ -1,6 +1,6 @@
 """Operational Dashboard hub: one filter set, one endpoint per tab.
 
-Tabs: capacity, hiring, attrition_shrinkage, budget, freshness (incl. alerts).
+Tabs: capacity, hiring, attrition_shrinkage, budget, cost, freshness (incl. alerts).
 Every tab reads the same filters (business area, sub business area, LOB,
 location, site, plan type, dates, grain) and only plans the caller can read
 (RLS). Numbers combine plans with the documented rules: FTE summed per period

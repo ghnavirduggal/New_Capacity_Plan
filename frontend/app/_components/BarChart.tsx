@@ -10,13 +10,12 @@ type BarChartProps = {
   data?: BarChartData | null;
   height?: number;
   stacked?: boolean;
-  className?: string;
   valueFormatter?: (value: number, label?: string, series?: string) => string;
 };
 
 const COLORS = ["#2563eb", "#f97316", "#16a34a", "#ef4444", "#7c3aed", "#0ea5e9"];
 
-export default function BarChart({ data, height = 260, stacked = false, className, valueFormatter }: BarChartProps) {
+export default function BarChart({ data, height = 260, stacked = false, valueFormatter }: BarChartProps) {
   const [tip, setTip] = useState<Tip>(null);
   const chart = useMemo(() => {
     if (!data || !data.labels?.length || !data.series?.length) return null;
@@ -45,7 +44,7 @@ export default function BarChart({ data, height = 260, stacked = false, classNam
   const fmt = valueFormatter ?? ((value: number) => formatValue(value));
 
   return (
-    <div className={`forecast-chart ${className ?? ""}`.trim()} style={{ position: "relative" }} onMouseLeave={() => setTip(null)}>
+    <div className="forecast-chart" style={{ position: "relative" }} onMouseLeave={() => setTip(null)}>
       <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
         <line x1={padding} y1={zeroY} x2={width - padding} y2={zeroY} stroke="#e2e8f0" />
         <line x1={padding} y1={padding} x2={padding} y2={height - padding} stroke="#e2e8f0" />

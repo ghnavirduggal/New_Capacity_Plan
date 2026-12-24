@@ -34,7 +34,6 @@ type PlanRecord = {
 // "Draft" is the approval word only (RC5-12), as on the Workspace.
 const PLAN_STATUS_LABEL: Record<string, string> = { current: "Plan of record", draft: "Alternative", history: "History" };
 
-
 type KpiCard = {
   title: string;
   status: string;
@@ -118,7 +117,6 @@ type UserInfo = {
   photo_url?: string;
   key?: string;
 };
-
 
 const chipStyle: React.CSSProperties = {
   borderRadius: "4px",
@@ -406,6 +404,7 @@ export default function HomePage() {
       let upperRows: Array<Record<string, any>> | null = null;
       // The planned figures each completed week uses, by the API's own rule.
       let plannedByWeek: Record<string, string[]> = {};
+      let upperKnown = false;
       for (const cand of candidates) {
         const res = await apiGet<{ rows?: Array<Record<string, any>>; planned_used?: Record<string, string[]> }>(
           `/api/planning/plan/table?plan_id=${cand.id}&name=upper`).catch(() => null);
@@ -414,6 +413,7 @@ export default function HomePage() {
         if (upperRows === null || hasPlanData(rows)) {
           primary = cand;
           upperRows = rows;
+          upperKnown = res !== null;
           plannedByWeek = res?.planned_used ?? {};
         }
         if (hasPlanData(rows)) break;
@@ -436,6 +436,7 @@ export default function HomePage() {
         readRows(`/api/forecast/shrinkage?plan_id=${planId}`),
         readRows(`/api/forecast/attrition?plan_id=${planId}`)
       ]);
+      if (!active) return;                 // another plan was chosen meanwhile
 
       const upper = tables.upper ?? [];
       const shr = tables.shr ?? [];
@@ -502,7 +503,7 @@ export default function HomePage() {
           const missingRoster = isEmpty(tables.emp);
           const missingFw = tables.fw !== null && !hasWorkload(fw);
           // With a check that could not run, nothing may say that all is well.
-          const unchecked = [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw]
+          const unchecked = !upperKnown || [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw]
             .some((rows) => rows === null);
           const ops: OpsItem[] = [];
           if (missingShrink) {

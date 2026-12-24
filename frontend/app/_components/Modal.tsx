@@ -20,8 +20,6 @@ type ModalProps = {
   /** Id of the element naming the dialog. Without it (and without `label`) the first heading is used. */
   labelledBy?: string;
   label?: string;
-  /** Close when the dimmed backdrop is clicked (off by default: forms keep their input). */
-  closeOnBackdrop?: boolean;
   /** Where focus goes on close when the element that opened the dialog is gone (e.g. an
    * item of a menu that closed as the dialog opened; review RC6-6). */
   returnFocusTo?: React.RefObject<HTMLElement | null>;
@@ -34,7 +32,7 @@ type ModalProps = {
  * the usual ws-modal-header / ws-modal-body / ws-modal-footer blocks.
  */
 export default function Modal({ onClose, children, className = "ws-modal", role = "dialog", labelledBy, label,
-  closeOnBackdrop = false, returnFocusTo }: ModalProps) {
+  returnFocusTo }: ModalProps) {
   const ref = useRef<HTMLDivElement>(null);
   const autoId = useId();
   const closeRef = useRef(onClose);
@@ -125,12 +123,8 @@ export default function Modal({ onClose, children, className = "ws-modal", role 
   }, []);
 
   return (
-    <div
-      className="ws-modal-backdrop"
-      onMouseDown={(event) => {
-        if (closeOnBackdrop && event.target === event.currentTarget) closeRef.current();
-      }}
-    >
+    // A click on the dimmed backdrop does not close: forms keep their input.
+    <div className="ws-modal-backdrop">
       <div
         ref={ref}
         className={className}

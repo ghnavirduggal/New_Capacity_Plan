@@ -13,7 +13,6 @@ from __future__ import annotations
 import bisect
 import copy
 import datetime as dt
-from collections import defaultdict
 import io
 import json
 import logging
@@ -22,6 +21,7 @@ import random
 import re
 import statistics
 import uuid
+from collections import defaultdict
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -41,7 +41,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
-from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
 from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
@@ -1508,7 +1508,7 @@ def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
     return {}
 
 
-def _cv(db: Db, payload: dict) -> tuple[float, str]:
+def _cv(payload: dict) -> tuple[float, str]:
     """Demand coefficient of variation: typed as a fraction (0.12 = 12%; a value above 1 is
     read as a percentage); blank = a fixed 10% (it is not estimated from forecast accuracy)."""
     raw = to_float(payload.get("cv"))
@@ -1526,7 +1526,7 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
 def _risk_band(payload: dict, db: Db) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    cv, src = _cv(db, payload)
+    cv, src = _cv(payload)
     inputs = load_inputs(db, plan)
     base_upper = compute(inputs, "week")["upper"]
     base_all = _series(base_upper, REQ_METRICS)
@@ -1575,10 +1575,8 @@ def demand_multiplier(prob: float, cv: float) -> float:
 
 # Probabilities at which a queue-sized plan is recalculated for Monte Carlo (plus the plan
 # itself at P50): Erlang requirements grow less than in proportion to volume and in whole
-# agents, so scaling the requirement linearly overstated P90 and understated coverage for
-# small queues (RB8-2: 0.80 against 0.95).
-# Demand levels the plan is recalculated at (RC9-4: 10 levels made a cold run 2-11 s). The tiles'
-# own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
+# agents, so scaling the requirement linearly is wrong for small queues (RB8-2). They are the
+# tiles' own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
 CURVE_PROBS = (0.10, 0.90, 0.95, 0.999)
 
 
@@ -1676,7 +1674,7 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     pid = _pid(payload)
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
-    cv, src = _cv(db, payload)
+    cv, src = _cv(payload)
     with analysis_lane():
         return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
 
@@ -1956,7 +1954,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         ramp_weeks += 1
     existing = []
     for c in inputs.classes:
-        if str(c.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
+        if class_dropped(c):
             continue
         cd = engine._class_dates(ctx, c)
         size = to_float(c.get("grads_needed"), 0.0) or 0.0
@@ -2204,7 +2202,7 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     changed = False
     before = copy.deepcopy(classes)
     for c in classes:
-        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") not in ("confirmed", "cancelled"):
+        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed" and not class_dropped(c):
             c["status"] = "confirmed"
             changed = True
     if changed:
@@ -2534,7 +2532,7 @@ def _weight_levels(rows: list[dict]) -> None:
     by: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by[r["date"]].append(r)
-    for _period, rs in by.items():
+    for rs in by.values():
         if not all(r.get("covered") for r in rs):
             # A period with a row of unknown coverage is left whole: weighting only some rows
             # would mix weighted and unweighted levels (review on #126), as combine_plan_results does.

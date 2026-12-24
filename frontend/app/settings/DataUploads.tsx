@@ -17,8 +17,8 @@ import DataQualityTable, { DqIssues, type DqDataset, type DqIssue } from "../_co
 /**
  * One place to upload every kind of planning data. Pick what you are
  * updating, then the same steps for all: template -> upload -> preview -> save.
- * Shrinkage/attrition and shift rosters stay on their own pages because they
- * process raw WFM exports.
+ * Shrinkage and attrition stay on their own page because they process raw WFM
+ * exports.
  */
 
 type ScopeMode = "global" | "location" | "hier";
@@ -47,8 +47,8 @@ function mondayIso(offsetWeeks = 0) {
 
 // Where stored rows without a business area are put right (RC12-9).
 const MISSING_BA_FIX: Record<string, string> = {
-  shrinkage_weekly: "Fix them on the Shrinkage page (Weekly tab: fill in the Business Area cell, then Save).",
-  attrition_weekly: "Fix them on the Shrinkage page, Attrition tab: upload the file again with every row's business area.",
+  shrinkage_weekly: "No plan uses them. To clear them, upload those weeks again on the Shrinkage page with every row's business area.",
+  attrition_weekly: "No plan uses them, so they change no figures. Upload the leavers on the Shrinkage page, Attrition tab, for the business area they belong to.",
 };
 
 export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcountSaved }: {

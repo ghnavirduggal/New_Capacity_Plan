@@ -133,7 +133,7 @@ SPECS: dict[str, Spec] = {
                 "attrition_pct": ("attrition_pct", "attrition %", "attrition")},
         nonneg=("leavers_fte", "avg_active_fte", "attrition_pct"), key=("program",),
         key_aliases={"program": ("program", "business area")}, identity_columns=True, dup_severity="warning",
-        dup_note="In append mode the last of them is kept; in replace mode they are averaged.",
+        dup_note="Plans use the average of a week's rows.",
         ba_fields=BA_FIELDS["attrition_weekly"]),
     "shrinkage_weekly": Spec(
         label="Shrinkage", dates=("week", "date"), weekly=True, actual=True,
@@ -815,7 +815,7 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
     - Numeric dates in one order (RB10-8): from the file, else the organisation's setting; a
       file written in both orders is refused. A shift schedule's date headers are read too."""
     two_way = ([] if spec.personal and not spec.values else localize_numbers(raw, quote=not spec.personal))
-    dates = localize_dates(raw, date_order(db, scope_key), headers=spec.date_headers)
+    dates = localize_dates(raw, date_order(db), headers=spec.date_headers)
     issues: list[dict] = []
     if dates.get("same_day"):
         issues.append(_issue("date_order", "error", f"Two columns are the same day ({dates['same_day']}), both with values: "
@@ -890,7 +890,7 @@ def _handling_times(spec: Spec, raw: list[dict]) -> list[dict]:
     return []
 
 
-def date_order(db: Db | None, scope_key: str = "global") -> str:
+def date_order(db: Db | None) -> str:
     """The organisation's order for upload dates that fit both readings (RB10-8): "dmy"
     (day/month, the default) or "mdy"."""
     if db is None:

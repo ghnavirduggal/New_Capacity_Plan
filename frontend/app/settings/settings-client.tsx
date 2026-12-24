@@ -222,9 +222,11 @@ function toStringList(value: any): string[] {
 
 const MAX_WEEKS = 52;        // nesting and SDA, as the API allows
 
+/** One value per week, as the plans read a shorter list: its last value goes on, and ``fallback``
+ * where there is none (nesting counts at 50% when nothing is set). */
 function ensureLength(values: number[], length: number, fallback: number) {
   const next = [...values];
-  while (next.length < length) next.push(fallback);
+  while (next.length < length) next.push(next[next.length - 1] ?? fallback);
   return next.slice(0, length);
 }
 
@@ -317,7 +319,7 @@ export default function SettingsClient() {
     setSettings((prev) => {
       return {
         ...prev,
-        nestingLoginPct: ensureLength(prev.nestingLoginPct, prev.nestingWeeks, 100),
+        nestingLoginPct: ensureLength(prev.nestingLoginPct, prev.nestingWeeks, 50),
         nestingAhtPct: ensureLength(prev.nestingAhtPct, prev.nestingWeeks, 0),
         sdaLoginPct: ensureLength(prev.sdaLoginPct, prev.sdaWeeks, 100),
         sdaAhtPct: ensureLength(prev.sdaAhtPct, prev.sdaWeeks, 0)
@@ -442,7 +444,7 @@ export default function SettingsClient() {
   const applySettings = (data: Record<string, any>) => {
     const nestingWeeks = Number(data.nesting_weeks ?? data.default_nesting_weeks ?? DEFAULT_SETTINGS.nestingWeeks) || 0;
     const sdaWeeks = Number(data.sda_weeks ?? data.default_sda_weeks ?? DEFAULT_SETTINGS.sdaWeeks) || 0;
-    const nestingLogin = ensureLength(toNumberList(data.nesting_productivity_pct), nestingWeeks, 100);
+    const nestingLogin = ensureLength(toNumberList(data.nesting_productivity_pct), nestingWeeks, 50);
     const nestingAht = ensureLength(toNumberList(data.nesting_aht_uplift_pct), nestingWeeks, 0);
     const sdaLogin = ensureLength(toNumberList(data.sda_productivity_pct), sdaWeeks, 100);
     const sdaAht = ensureLength(toNumberList(data.sda_aht_uplift_pct), sdaWeeks, 0);

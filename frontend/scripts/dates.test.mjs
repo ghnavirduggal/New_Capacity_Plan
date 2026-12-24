@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { addDaysIso, hubDefaultRange, isoDateLabel, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
+import { addDaysIso, hubDefaultRange, isoDateLabel, localDayOf, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
 
 test("one option per plan day, Monday to Sunday", () => {
   const days = planDays("2030-01-07", "2030-01-07");
@@ -44,4 +44,11 @@ test("B15-3: the dashboard range and the calculator's next Monday follow the loc
   const late = new Date(2027, 0, 3, 23, 0);
   assert.deepEqual(hubDefaultRange(late), { start_date: "2026-11-30", end_date: "2027-03-21" });
   assert.equal(localMondayIso(late, 1), "2027-01-04");
+});
+
+test("a stored moment shows the reader's own day", () => {
+  const at = new Date(2026, 11, 24, 0, 30);          // half past midnight here, whatever the zone
+  assert.equal(localDayOf(at.toISOString()), "2026-12-24");
+  assert.equal(localDayOf("2026-12-24"), "2026-12-24");       // a plain day stays as it is
+  assert.equal(localDayOf(undefined), "");
 });

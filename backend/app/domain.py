@@ -499,11 +499,18 @@ def shrink_key(r: dict) -> tuple[str, str, str, str]:
 def replace_shrink_weeks(existing: list[dict], new: list[dict]) -> list[dict]:
     """The stored weekly rows with ``new`` (normalised) put in: a week and scope in ``new``
     replaces the stored one, everything else is kept. Hours are never added up, so the same
-    file sent twice changes nothing. Names are compared without case and extra spaces."""
+    file sent twice changes nothing. Names are compared without case and extra spaces.
+    An old row naming no business area (no plan uses those) goes when its week and channel are
+    sent again: nothing else could replace it."""
     def key(r: dict) -> tuple[str, ...]:
         return tuple(name_key(p) for p in shrink_key(r))
     sent = {key(r) for r in new}
-    return sorted([r for r in normalize_shrink_weekly(existing) if key(r) not in sent] + new, key=shrink_key)
+    weeks = {(r["week"], name_key(r.get("channel"))) for r in new}
+
+    def superseded(r: dict) -> bool:
+        unnamed = name_key(r["program"]) in ("", "all", "*")
+        return key(r) in sent or (unnamed and (r["week"], name_key(r.get("channel"))) in weeks)
+    return sorted([r for r in normalize_shrink_weekly(existing) if not superseded(r)] + new, key=shrink_key)
 
 
 def shrinkage_template(kind: str, business_area: str = "Retail") -> list[dict]:

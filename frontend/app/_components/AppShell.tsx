@@ -16,19 +16,18 @@ import { watchAccessibleNames } from "../../lib/a11y";
 import { currentUser, forgetCurrentUser, useMe } from "../../lib/me";
 
 interface AppShellProps {
-  crumbs?: string;
+  /** "A / B", or a list when a name may hold a slash itself. */
+  crumbs?: string | string[];
   /** The tab title; the last crumb when not given. */
   title?: string;
-  crumbIcon?: ReactNode;
   crumbLinks?: Record<string, string>;
   children: ReactNode;
 }
 
 const initialsOf = (name: string) => name.split(/\s+/).map((s) => s[0]?.toUpperCase() || "").slice(0, 2).join("");
 
-export default function AppShell({ crumbs = "", title, crumbIcon, crumbLinks, children }: AppShellProps) {
-  const crumbParts = crumbs
-    .split("/")
+export default function AppShell({ crumbs = "", title, crumbLinks, children }: AppShellProps) {
+  const crumbParts = (Array.isArray(crumbs) ? crumbs : crumbs.split("/"))
     .map((part) => part.trim())
     .filter(Boolean);
   const [collapsed, setCollapsed] = useState<boolean>(true);
@@ -191,7 +190,6 @@ export default function AppShell({ crumbs = "", title, crumbIcon, crumbLinks, ch
             </button>
             <div>
               <div className="crumbs-line">
-                {crumbIcon ? <span className="crumb-icon">{crumbIcon}</span> : null}
                 {crumbParts.length === 0 ? (
                   <Link className="crumbs-link" href="/">
                     CAP-CONNECT
@@ -256,7 +254,7 @@ export default function AppShell({ crumbs = "", title, crumbIcon, crumbLinks, ch
                     </Link>
                   ) : null}
                   <Link className="user-menu-item" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
-                    <span className="user-menu-icon"><Icon name="user" size={16} /></span> Notifications
+                    <span className="user-menu-icon"><Icon name="alert" size={16} /></span> Notifications
                   </Link>
                   <div className="user-menu-theme" role="group" aria-label="Theme">
                     <span>Theme</span>

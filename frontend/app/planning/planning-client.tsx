@@ -55,7 +55,6 @@ type WorkspaceSummary = {
   business_areas: Record<string, { plans: number; short: number; pending: number }>;
 };
 
-
 /** Chip for the plan's lifecycle (RC-4): drafts sit with current plans under "Active";
  *  History plans are locked, so they show that instead of an approval state. */
 function stateChip(status: string | undefined, approval: [string, string]): Array<[string, string]> {
@@ -178,7 +177,6 @@ const sbaLabel = (sba?: string) => (sba || "").trim() || "Overall";
 // The "Active" tab lists current plans AND their Save-As alternatives ("active" in the
 // API); "current" in the API means the plan of record only, as roll-ups use it (RB6-10).
 const apiStatus = (s: "current" | "history") => (s === "current" ? "active" : s);
-
 
 export default function PlanningClient() {
   const { setLoading } = useGlobalLoader();
@@ -363,7 +361,7 @@ export default function PlanningClient() {
   }, [plans]);
 
   // Custom dimensions available to filter by (registry minus 'segment', which
-  // has its own filter) that actually appear on the loaded plans.
+  // has its own filter).
   const filterableDims = useMemo(
     () => dimRegistry.filter((d) => d.key !== "segment"),
     [dimRegistry]

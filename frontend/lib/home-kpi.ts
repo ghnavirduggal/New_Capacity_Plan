@@ -36,7 +36,6 @@ export function pickKpiColumns(
   return { current, previous, label: previous ? `Week of ${current} vs ${previous}` : `Week of ${current}` };
 }
 
-
 /**
  * A Home KPI chip: does the plan meet its target this week (RC11-2 decision)? The week-on-week
  * change is shown in the small label next to it, never graded here ("Met" was shown in green

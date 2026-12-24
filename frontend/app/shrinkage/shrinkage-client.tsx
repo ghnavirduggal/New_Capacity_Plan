@@ -18,12 +18,10 @@ type RawState = {
   sourceRows: Array<Record<string, any>>;
   rawRows: Array<Record<string, any>>;
   dailyRows: Array<Record<string, any>>;
-  weeklyRows: Array<Record<string, any>>;
   message: string;
   /** The file breaks a blocking rule (every row needs its business area): it cannot be saved (RC12-4). */
   blocked?: boolean;
 };
-
 
 type AttritionScopeState = {
   businessArea: string;
@@ -114,10 +112,10 @@ export default function ShrinkageClient() {
   const [saveRawKind, setSaveRawKind] = useState("voice");
 
   const [rawStates, setRawStates] = useState<Record<string, RawState>>({
-    voice: { sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], message: "" },
-    bo: { sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], message: "" },
-    chat: { sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], message: "" },
-    ob: { sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], message: "" }
+    voice: { sourceRows: [], rawRows: [], dailyRows: [], message: "" },
+    bo: { sourceRows: [], rawRows: [], dailyRows: [], message: "" },
+    chat: { sourceRows: [], rawRows: [], dailyRows: [], message: "" },
+    ob: { sourceRows: [], rawRows: [], dailyRows: [], message: "" }
   });
 
   const [attrRows, setAttrRows] = useState<Array<Record<string, any>>>([]);
@@ -186,7 +184,9 @@ export default function ShrinkageClient() {
     }
   };
 
+  const optionsRun = useRef(0);         // only the latest choice's lists are shown
   const loadAttritionScopeOptions = async (params?: { ba?: string; sba?: string }) => {
+    const run = (optionsRun.current += 1);
     const query = new URLSearchParams();
     if (params?.ba) query.set("ba", params.ba);
     if (params?.sba) query.set("sba", params.sba);
@@ -197,6 +197,7 @@ export default function ShrinkageClient() {
         channels?: string[];
         sites?: string[];
       }>(`/api/forecast/headcount/options${query.toString() ? `?${query.toString()}` : ""}`);
+      if (run !== optionsRun.current) return;
       setAttrScopeOptions((prev) => ({
         businessAreas: res.business_areas ?? prev.businessAreas,
         subBusinessAreas: res.sub_business_areas ?? (params?.ba ? [] : prev.subBusinessAreas),
@@ -295,7 +296,7 @@ export default function ShrinkageClient() {
       if (!sourceRows.length) {
         setRawStates((prev) => ({
           ...prev,
-          [kind]: { ...prev[kind], sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], message: "Upload produced no rows." }
+          [kind]: { ...prev[kind], sourceRows: [], rawRows: [], dailyRows: [], message: "Upload produced no rows." }
         }));
         return;
       }
@@ -308,7 +309,6 @@ export default function ShrinkageClient() {
           sourceRows,
           rawRows: res.raw ?? [],
           dailyRows: res.daily ?? [],
-          weeklyRows: res.weekly ?? [],
           blocked: Boolean(problem),
           message: problem ? `Loaded ${sourceRows.length} rows, but this file cannot be saved: ${problem}` : `Loaded ${sourceRows.length} rows.`
         }
@@ -319,7 +319,7 @@ export default function ShrinkageClient() {
       // The file before it is gone too: Save would have stored that one.
       setRawStates((prev) => ({
         ...prev,
-        [kind]: { ...prev[kind], sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], blocked: false, message: `The file could not be read: ${text}` }
+        [kind]: { ...prev[kind], sourceRows: [], rawRows: [], dailyRows: [], blocked: false, message: `The file could not be read: ${text}` }
       }));
     } finally {
       setLoading(false);
@@ -375,6 +375,9 @@ export default function ShrinkageClient() {
   const handleAttritionUpload = async (file: File | null) => {
     if (!file) return;
     const run = scopeRun.current;
+    // The rows on screen go first: Save stored the file before when this one could not be read.
+    setAttrRows([]);
+    setAttrRawRows([]);
     setLoading(true);
     try {
       const sourceRows = await parseFile(file);
@@ -395,7 +398,10 @@ export default function ShrinkageClient() {
       setAttrRawRows(problem ? [] : sourceRows);
       setAttrMessage(problem ? `Loaded ${sourceRows.length} rows, but this file cannot be saved: ${problem}` : `Loaded ${sourceRows.length} rows.`);
     } catch (error: any) {
-      notify("error", error?.message || "Could not process attrition upload.");
+      if (run !== scopeRun.current) return;
+      const text = error?.message || "Could not process attrition upload.";
+      notify("error", text);
+      setAttrMessage(`The file could not be read: ${text}`);
     } finally {
       setLoading(false);
     }
@@ -413,12 +419,13 @@ export default function ShrinkageClient() {
     const run = scopeRun.current;
     setLoading(true);
     try {
-      if (attrRawRows.length) {
-        await apiPost("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, scope: attrScopePayload });
-      }
-      const res = await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, scope: attrScopePayload });
+      // The leavers of an uploaded file are saved with the weekly rows made from them.
+      const saved = attrRawRows.length
+        ? (await apiPost<{ combined?: any[] }>("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, scope: attrScopePayload })).combined
+        : (await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, scope: attrScopePayload })).rows;
       if (run === scopeRun.current) {
-        setAttrRows(res.rows ?? attrRows);
+        setAttrRows(saved ?? attrRows);
+        setAttrRawRows([]);
         setAttrMessage("");
       }
       notify("success", "Saved attrition. Weeks not in this upload were kept.");

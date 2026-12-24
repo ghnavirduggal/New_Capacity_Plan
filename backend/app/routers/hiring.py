@@ -25,7 +25,7 @@ from .. import dq
 from ..api_route import GuardedRoute
 from ..calc.loader import hiring_actuals_for, plan_class_nesting
 from ..calc.periods import forward_start
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import class_dropped, monday, to_date, to_float
 from ..db import Db, get_db
 from ..domain import current_classes
 from ..security import ROLE_RECRUITER, require_role
@@ -86,7 +86,7 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
         for c in classes:
             st = str(c.get("status") or "").lower()
             tr_s = to_date(c.get("training_start"))
-            if not tr_s or st in ("cancelled", "canceled") or not (start <= tr_s <= end):
+            if not tr_s or class_dropped(c) or not (start <= tr_s <= end):
                 continue
             ref = str(c.get("class_reference") or "")
             a = actuals.get((p["id"], ref.strip().lower()), {})

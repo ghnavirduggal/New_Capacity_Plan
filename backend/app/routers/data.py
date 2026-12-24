@@ -26,7 +26,7 @@ from ..calc import roles as role_rules
 from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
                            validate_queue_settings)
 from ..calc.cache import heavy_read
-from ..calc.loader import (attrition_rows_for, channel_label_variants, holiday_closed, make_settings_resolver, plan_settings_keys,
+from ..calc.loader import (attrition_rows_for, holiday_closed, make_settings_resolver, plan_settings_keys,
                            resolver_from_versions, settings_provenance, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -41,7 +41,7 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
+from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role

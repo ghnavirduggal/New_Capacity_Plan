@@ -1103,7 +1103,9 @@ test("Pages drop a late reply for filters, an area or a scope left since (B16-2/
   assert.match(shr, /scopeRun\.current \+= 1;[^]{0,160}setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setAttrForecast\(null\);/);
   assert.match(shr, /if \(run === scopeRun\.current\) setAttrRows\(res\.rows \?\? \[\]\);/);
   const upload = shr.slice(shr.indexOf("const handleAttritionUpload"), shr.indexOf("const saveAttrition"));
-  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
+  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 3);
+  // A second file that fails must not leave the first one's rows to be saved.
+  assert.match(upload, /setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setLoading\(true\);/);
   assert.match(shr, /Every other week is kept, so past weeks stay available for an audit\./);   // B16-38 (owner decision)
 });
 
@@ -1475,4 +1477,19 @@ test("every heading of the roster template is a roster column the upload reads",
   const heads = [...part("const ROSTER_BULK_TEMPLATE_ROWS = [", "\n];").matchAll(/^    (?:"([^"]+)"|(\w+)): /gm)].map((m) => m[1] ?? m[2]);
   assert.ok(heads.includes("Hire Date") && heads.length > 40);
   for (const h of heads) assert.ok(labels.includes(h), `${h} is not a roster column`);   // labels are read as headings
+});
+
+test("What-If dials read the same wherever a saved scenario is shown", async () => {
+  const { dialTexts } = await import("../lib/whatif-dials.ts");
+  assert.deepEqual(dialTexts({ vol_delta: 10, aht_delta: -5, shrink_delta: 2, attr_delta: 0.5, fte_delta: 3, deflection_delta: 0,
+    cross_skill_efficiency_pct: 0.8, max_lend_pct: 0, rebalance_enabled: true, backlog_carryover: false, lock_critical_teams: [] }), [
+    "Demand / volume: +10%", "AHT/SUT: -5%", "Shrinkage: +2 % pts", "Attrition per week: +0.5 % pts", "Demand: +3 FTE",
+    "Cross-skill efficiency: 80%", "Borrow and lend: on"]);
+  assert.deepEqual(dialTexts(undefined), []);
+});
+
+test("Undo never brings back a roster from before a colleague's version was loaded", () => {
+  const plan = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(plan, /noteSync\("emp", rows, res\.version\);\n      clearRosterUndo\(\);/);
+  assert.match(plan, /loaded\.emp\.version !== tableVersionRef\.current\.emp\) \{[^]{0,200}clearRosterUndo\(\)/);
 });

@@ -27,7 +27,7 @@ from ..calc import deflection as dfl
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, plan_settings_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
-from ..calc.util import to_date, to_float
+from ..calc.util import class_dropped, to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..domain import current_classes
@@ -344,7 +344,7 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
         # Dates from Settings follow today's Settings, as in the plan (#145).
         classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
         for c in classes:
-            if not isinstance(c, dict) or str(c.get("status") or "").strip().lower() == "cancelled":
+            if not isinstance(c, dict) or class_dropped(c):
                 continue
             ref = str(c.get("class_reference") or "")
             a = actuals.get((int(p["id"]), ref.strip().lower())) or {}

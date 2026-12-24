@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
@@ -210,8 +211,9 @@ def build_plan(request: PlanRequest) -> PlanResponse:
 _START_COLS = ("start", "interval", "interval_start", "datetime", "timestamp")
 _DATE_COLS = ("date", "day")
 _TIME_COLS = ("time", "interval_time")
+_CLOCK_RE = re.compile(r"(\d{1,2}:\d{2}(:\d{2})?)?")        # a time of day alone, or blank
 _CALL_COLS = ("calls", "volume", "offered", "contacts", "calls_offered")
-_AHT_COLS = ("aht", "aht_seconds", "aht_secs", "handle_time")
+_AHT_COLS = ("aht", "aht_seconds", "aht_secs", "aht_sec", "handle_time")
 
 
 class ForecastParseError(ValueError):
@@ -266,13 +268,14 @@ def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInpu
     time_col = _pick(headers, _TIME_COLS)
     calls_col = _pick(headers, _CALL_COLS)
     aht_col = _pick(headers, _AHT_COLS)
-
     if calls_col is None:
         raise ForecastParseError(f"Missing a calls column (one of: {', '.join(_CALL_COLS)})")
     if start_col is None and not (date_col and time_col):
         raise ForecastParseError("Need a 'start' column, or both 'date' and 'time' columns")
 
     lines = [(reader.line_num, row) for row in reader]      # the file's own line: blank lines count
+    if date_col and start_col and all(_CLOCK_RE.fullmatch((row.get(start_col) or "").strip()) for _n, row in lines):
+        start_col, time_col = None, start_col               # date + interval columns, as in the volume uploads
     days = [(row.get(start_col or date_col) or "").strip().split(" ")[0] for _n, row in lines]
     order = detect_date_order(days) or default_order
     if order == "conflict":
