@@ -315,29 +315,63 @@ def test_coefficients_match_the_hiring_solver(extra):
 
 
 # ---------------------------------------------------------------------------
-# R4-1: the bound on a class's starters must not under-size eroding classes
+# New hires in post never pass the largest gap (spec 0013)
 # ---------------------------------------------------------------------------
 
-def test_class_bound_uses_week_ratio():
+def test_starters_never_pass_the_largest_gap_to_offset_later_leavers():
     # One class option whose starters erode 1.0, 0.8, 0.6, 0.5 while the gap grows 1, 2, 5, 10.
-    # Week 4 needs 10 / 0.5 = 20 starters; 20 then covers every other week (20, 16, 12 >= 1, 2, 5).
-    # The old bound was max gap / best coefficient + 1 = 10 / 1.0 + 1 = 11, leaving 4.5 FTE-weeks
-    # "unmet: hiring limits" although nothing limits hiring.
+    # The largest gap is 10, so 10 start: they give 10, 8, 6, 5 and week 4 stays 5 short. Covering
+    # week 4 from this one class would take 20 people, 19 more than week 1 needs.
     weeks = W[:4]
     opt = ClassOption(week="2026-11-02", start_date="2026-11-02", production_week=weeks[0],
                       coef=dict(zip(weeks, [1.0, 0.8, 0.6, 0.5])), train_weeks=["2026-11-02"],
                       per_hire=100, trainee_pay=0, production_pay=0)
     p = plan(1, [1, 2, 5, 10], weeks=weeks, options=[opt])
     res = solve([p], levers=Levers(hiring=True, overtime=False, agency=False, lending=False))
-    assert res["plans"][0]["starters"] == 20
-    assert res["summary"]["unmet_fte_weeks"] == 0 and res["unmet"] == []
-    assert res["summary"]["total_cost"] == pytest.approx(2000)
+    assert res["plans"][0]["starters"] == 10
+    assert res["summary"]["unmet_fte_weeks"] == pytest.approx(5)
+    assert "new hires limited to the largest gap" in res["unmet"][0]["binding"]
+    # A later class replaces the leavers: 10 + 5 people, never more than 10 in post, nothing short.
+    p.options = [opt, option(2, 3, per_hire=100, weeks=weeks)]
+    res = solve([p], levers=Levers(overtime=False, agency=False, lending=False))
+    assert [c["starters"] for c in res["plans"][0]["classes"]] == [10, 5]
+    assert res["summary"]["unmet_fte_weeks"] == 0
+
+
+def test_nobody_is_hired_only_to_fill_nesting_weeks():
+    # 4 FTE short from W1; a starter gives 0.6 while nesting (W1) and 1.0 from W2 on. Filling W1
+    # took 4 / 0.6 = 7 starters, 3 more than the team needs from W2 on. Now 4 start: W1 has
+    # 4 x 0.6 = 2.4 and stays 1.6 short.
+    o = option(0, 1, per_hire=100)
+    o.coef[W[1]] = 0.6
+    p = plan(1, [0, 4, 4, 4, 4, 4], options=[o])
+    for penalty in (None, 1e6):        # whether or not an unmet FTE-week has a price
+        res = solve([p], unmet_penalty=penalty)
+        assert res["plans"][0]["starters"] == 4
+        assert res["summary"]["unmet_fte_weeks"] == pytest.approx(1.6)
+        assert [g["weeks"] for g in res["unmet"]] == [[W[1]]]
+        assert "new hires limited to the largest gap" in res["unmet"][0]["binding"]
+    # Part of a person rounds up: 3.2 FTE short is 4 people; a 90 % pass rate makes 4 / 0.9 = 5.
+    p.gap = {w: g * 0.8 for w, g in p.gap.items()}
+    assert solve([p])["plans"][0]["starters"] == 4
+    assert solve([plan(1, [0, 4, 4, 4, 4, 4], options=[option(0, 1, keep=0.9)])])["plans"][0]["starters"] == 5
+    # A class cannot be smaller than the minimum size, so one class of 6 is still allowed.
+    p.min_size, p.max_size = 6, 12
+    assert solve([p])["plans"][0]["starters"] == 6
+
+
+def test_a_gap_no_class_can_reach_does_not_raise_the_limit():
+    # 10 short in W0, before any class can help, and 4 short from W1: 4 people, not 7.
+    o = option(0, 1, per_hire=100)
+    o.coef[W[1]] = 0.6
+    res = solve([plan(1, [10, 4, 4, 4, 4, 4], options=[o])])
+    assert res["plans"][0]["starters"] == 4
 
 
 @pytest.mark.parametrize("seed", range(15))
 def test_single_class_option_matches_brute_force(seed):
-    # Random decaying coefficients and random gaps: the optimiser's starters equal the smallest
-    # x with x * coef[w] >= gap[w] in every week (hiring only, unmet priced far above hiring).
+    # Random decaying coefficients and random gaps (hiring only, unmet priced far above hiring):
+    # the starters cover the largest gap when they reach production, whatever leaves later.
     rnd = random.Random(100 + seed)
     weeks = W[:5]
     a, coef = rnd.uniform(0.4, 1.0), {}
@@ -349,9 +383,10 @@ def test_single_class_option_matches_brute_force(seed):
                       train_weeks=["2026-11-02"], per_hire=50, trainee_pay=0, production_pay=0)
     p = plan(1, gaps, weeks=weeks, options=[opt])
     res = solve([p], levers=Levers(hiring=True, overtime=False, agency=False, lending=False), unmet_penalty=1e6)
-    want = max((math.ceil(g / coef[w] - 1e-9) for w, g in zip(weeks, gaps) if g > 0), default=0)
+    want = math.ceil(max(gaps) / coef[weeks[0]] - 1e-9)
     assert res["plans"][0]["starters"] == want
-    assert res["summary"]["unmet_fte_weeks"] == 0
+    left = sum(max(g - want * coef[w], 0) for w, g in zip(weeks, gaps))
+    assert res["summary"]["unmet_fte_weeks"] == pytest.approx(left, abs=0.01)
 
 
 # ---------------------------------------------------------------------------
