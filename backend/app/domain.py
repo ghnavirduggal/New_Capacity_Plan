@@ -9,13 +9,14 @@ run inside a request under the caller's database permissions.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from collections import defaultdict
 from itertools import islice
 from typing import Any, Callable
 
 from fastapi import HTTPException
 
-from .scope import BA_FIELDS, ba_of, canonical_columns, name_key, numbered_rows
+from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, canonical_columns, name_key, numbered_rows
 from .calc.util import (
     canon_channel,
     detect_grain,
@@ -34,12 +35,26 @@ from .calc.util import (
 TS_KINDS = {f"{c}_{w}" for c in ("voice", "bo", "chat", "ob") for w in ("forecast", "actual", "tactical")}
 
 
+def _refuse_period_clashes(kind: str, rows_at: dict[tuple, list[str]]) -> None:
+    """Two rows for the same week or month would overwrite each other (uploads replace rows by
+    date, they never add them up), so refuse rather than drop one silently."""
+    clashes = [f"{kind} of {k[0].isoformat()}{f' {k[1]}' if k[1] else ''}: {' and '.join(r)}"
+               for k, r in sorted(rows_at.items()) if len(r) > 1]
+    if not clashes:
+        return
+    more = f"; and {len(clashes) - 5} more" if len(clashes) > 5 else ""
+    booked = "weeks run Monday to Sunday and are booked on the Monday" if kind == "week" else "months are booked on the 1st"
+    raise HTTPException(422, f"More than one row falls in the same {kind} ({booked}): {'; '.join(clashes[:5])}{more}. "
+                             f"Keep one row per {kind} or add them up in the file. Nothing was saved.")
+
+
 def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
     if kind not in TS_KINDS:
         raise HTTPException(422, f"Unknown upload kind '{kind}'")
     is_bo = kind.startswith("bo_")
     out = []
-    week_rows: dict[dt.date, list[str]] = defaultdict(list)
+    week_rows: dict[tuple, list[str]] = defaultdict(list)
+    month_rows: dict[tuple, list[str]] = defaultdict(list)
     for n, row in enumerate(rows, start=1):
         d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
         if d is None:
@@ -50,13 +65,15 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         # it over the month's working days (review RB-6: it used to land on the 1st).
         monthly = not weekly and ((pick(row, "date", "day", "week") is None and pick(row, "month") is not None)
                                   or explicit == "month")
+        ivl = to_hhmm(pick(row, "interval", "time", "interval start", "interval_start"))
         if monthly:
+            month_rows[(d.replace(day=1), "" if is_bo else ivl or "")].append(f"row {n} ({d.isoformat()})")
             d = d.replace(day=1)
         if weekly:
             # A week is booked on its Monday: a row dated on any other day belongs to the
             # ISO week (Monday to Sunday) containing that date, so Sunday maps to the
             # Monday before it.
-            week_rows[monday(d)].append(f"row {n} ({d.isoformat()}, {d:%A})")
+            week_rows[(monday(d), "")].append(f"row {n} ({d.isoformat()}, {d:%A})")
             d = monday(d)
         vol = to_float(pick(
             row, "volume", "items", "calls", "forecast volume", "actual volume", "tactical volume",
@@ -67,7 +84,6 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
             "forecast sut", "actual sut", "tactical sut", "avg aht",
         ))
         rec: dict[str, Any] = {"date": d.isoformat()}
-        ivl = to_hhmm(pick(row, "interval", "time", "interval start", "interval_start"))
         if ivl and not is_bo:
             rec["interval"] = ivl
         # Each row keeps its own grain, so a dataset can mix daily and monthly rows.
@@ -86,14 +102,8 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
         if extra is not None:
             rec["backlog" if is_bo else "connect_rate"] = extra
         out.append(rec)
-    clashes = [f"week of {w.isoformat()}: {' and '.join(r)}" for w, r in sorted(week_rows.items()) if len(r) > 1]
-    if clashes:
-        # Two rows for the same week would otherwise overwrite each other (uploads replace
-        # rows by date, they never add them up), so refuse rather than drop one silently.
-        more = f"; and {len(clashes) - 5} more" if len(clashes) > 5 else ""
-        raise HTTPException(422, "More than one row falls in the same week (weeks run Monday to Sunday and are "
-                                 f"booked on the Monday): {'; '.join(clashes[:5])}{more}. "
-                                 "Keep one row per week or add them up in the file. Nothing was saved.")
+    _refuse_period_clashes("week", week_rows)
+    _refuse_period_clashes("month", month_rows)
     if not out:
         raise HTTPException(422, "No rows with a recognisable date were found")
     # Rows dated in a date column whose dates are all month starts a month or more apart
@@ -199,7 +209,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
     """
     ch = canon_channel(channel)
     parsed = []
-    for row in rows:
+    for n, row in numbered_rows(rows):
         d = to_date(pick(row, "date", "day", "week", "week_start", "month", "start_date"))
         if d is None:
             continue
@@ -223,7 +233,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
             prod = total * (1 - shrink)
         if total is None and shrink is not None:
             total = prod / (1 - shrink)
-        parsed.append((d, ivl, prod, total, shrink, row, given, shrink_src))
+        parsed.append((d, ivl, prod, total, shrink, row, given, shrink_src, n))
     if not parsed:
         raise HTTPException(422, "No rows with a date and an FTE value were found")
     has_ivl = any(p[1] for p in parsed)
@@ -232,11 +242,14 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
     first = parsed[0][5]
     hint = None
     if pick(first, "date", "day", "start_date") is None:
-        hint = "month" if pick(first, "month") is not None else ("week" if pick(first, "week", "week_start") is not None else None)
+        # The column the date is read from (week before month, as above and in normalize_timeseries).
+        hint = "week" if pick(first, "week", "week_start") is not None else ("month" if pick(first, "month") is not None else None)
     grain = "interval" if has_ivl else (hint or detect_grain([p[0] for p in parsed], False))
     out = []
-    for d, ivl, prod, total, shrink, _row, given, shrink_src in parsed:
+    rows_at: dict[tuple, list[str]] = defaultdict(list)
+    for d, ivl, prod, total, shrink, _row, given, shrink_src, n in parsed:
         start = d if grain in ("day", "interval") else (monday(d) if grain == "week" else d.replace(day=1))
+        rows_at[(start, "")].append(f"row {n} ({d.isoformat()})")
         rec: dict[str, Any] = {"date": start.isoformat(), "_grain": grain}
         if ivl and grain == "interval":
             rec["interval"] = ivl
@@ -253,6 +266,8 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
         if shrink_src:
             rec["_shrink_source"] = shrink_src
         out.append(rec)
+    if grain in ("week", "month"):
+        _refuse_period_clashes(grain, rows_at)
     return out, grain
 
 
@@ -415,6 +430,13 @@ def _r(v: float | None) -> float | None:
     return None if v is None else round(v, 4)
 
 
+def _ino_base(r: dict) -> float:
+    """Hours an in-office % is measured against: back office uses time-to-work hours (as the
+    plan engine does, engine._shrinkage_table), every other channel the base hours."""
+    ttw = r["ttw_hours"] or 0.0
+    return ttw if r["channel"] == "Back Office" and ttw > 0 else r["base_hours"] or 0.0
+
+
 def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
     out = []
     for row in rows:
@@ -442,7 +464,7 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
         if base and rec["ooo_hours"] is not None:
             rec["ooo_pct"], from_hours = rec["ooo_hours"] / base * 100, True
         if base and rec["ino_hours"] is not None:
-            rec["ino_pct"], from_hours = rec["ino_hours"] / base * 100, True
+            rec["ino_pct"], from_hours = rec["ino_hours"] / _ino_base(rec) * 100, True
         if rec["overall_pct"] is None or from_hours:
             rec["overall_pct"] = _overall(rec["ooo_pct"], rec["ino_pct"])
         out.append(rec)
@@ -450,7 +472,7 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
 
 
 def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
-    """Combine by (week, BA, SBA, channel), weighting percentages by base hours."""
+    """Combine by (week, BA, SBA, channel), weighting each percentage by the hours it is measured against."""
     agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in normalize_shrink_weekly(existing) + normalize_shrink_weekly(new):
         a = agg[shrink_key(r)]
@@ -459,9 +481,9 @@ def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
         a["ooo_hours"] += r["ooo_hours"] or 0.0
         a["ino_hours"] += r["ino_hours"] or 0.0
         a["base_hours"] += base
-        for k in ("ooo_pct", "ino_pct"):
+        for k, hours in (("ooo_pct", base), ("ino_pct", _ino_base(r))):
             if r[k] is not None:
-                w = base if base > 0 else 1.0
+                w = hours if hours > 0 else 1.0
                 a[f"n_{k}"] += r[k] * w
                 a[f"d_{k}"] += w
     out = []
@@ -527,18 +549,24 @@ def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | 
         leavers[key] += to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
     # Denominator: average active FTE per week from the schedule roster (people
     # with any non-leave entry), else unknown.
-    active: dict[str, set] = defaultdict(set)
+    # A leaver's rate uses the headcount of their own business area; people on roster rows
+    # naming none count in every area, and leavers of "All" are measured against everyone.
+    active: dict[tuple[str, str], set] = defaultdict(set)      # (week, business area; "" = everyone)
+    untagged: dict[str, set] = defaultdict(set)
     for r in roster_wide:
-        if scope_ba and name_key(pick(r, "business area")) not in ("", name_key(scope_ba)):
-            continue
+        ba = name_key(pick(r, "business area"))
         brid = str(pick(r, "brid") or "").strip()
         for k, v in r.items():
             d = to_date(k) if isinstance(k, str) and k[:2] in ("19", "20") else None
-            if d and str(v or "").strip() and str(v).strip().lower() not in {"leave", "l", "off", "pto"}:
-                active[monday(d).isoformat()].add(brid)
+            if d and str(v or "").strip() and str(v).strip().lower() not in LEAVE:
+                w = monday(d).isoformat()
+                active[(w, "")].add(brid)
+                (active[(w, ba)] if ba else untagged[w]).add(brid)
     out = []
     for (w, program), fte in sorted(leavers.items()):
-        den = len(active.get(w, ())) or None
+        area = name_key(scope_ba or program)
+        area = "" if area in NOT_A_BUSINESS_AREA else area
+        den = len(active.get((w, area), set()) | untagged.get(w, set())) or None
         pct = (fte / den * 52 * 100) if den else None
         out.append({"week": w, "program": program, "leavers_fte": round(fte, 4), "avg_active_fte": den,
                     "attrition_pct": None if pct is None else round(pct, 2)})
@@ -562,10 +590,17 @@ def normalize_attrition_weekly(rows: list[dict]) -> list[dict]:
 
 
 def project_attrition(rows: list[dict], horizon: int = 12) -> dict:
-    """Level + damped trend projection of the weekly (annualised) attrition %."""
-    series = [(r["week"], r["attrition_pct"]) for r in sorted(rows, key=lambda r: r["week"]) if r.get("attrition_pct") is not None]
-    if not series:
-        return {"history": [], "forecast": []}
+    """Level + damped trend projection of the weekly (annualised) attrition %, in the shape the
+    Shrinkage page's Projected Attrition reads. Needs at least two weeks of history."""
+    by_week: dict[str, list[float]] = defaultdict(list)
+    for r in rows:
+        if r.get("attrition_pct") is not None:
+            by_week[r["week"]].append(r["attrition_pct"])
+    # One figure per week: a week's rows are averaged first, as engine.history_attrition_weekly does.
+    series = [(w, sum(v) / len(v)) for w, v in sorted(by_week.items())]
+    history = [{"week": w, "value": round(v, 2)} for w, v in series]
+    if len(series) < 2:
+        return {"status": "insufficient", "history": history, "forecast": []}
     vals = [v for _, v in series]
     level, trend, alpha, beta, phi = vals[0], 0.0, 0.4, 0.2, 0.9
     resid = []
@@ -581,9 +616,20 @@ def project_attrition(rows: list[dict], horizon: int = 12) -> dict:
         damp += phi ** h
         point = max(level + damp * trend, 0.0)
         band = 1.2816 * sd * (h ** 0.5)
-        fc.append({"week": (last + dt.timedelta(weeks=h)).isoformat(), "attrition_pct": round(point, 2),
-                   "p10": round(max(point - band, 0.0), 2), "p90": round(point + band, 2)})
-    return {"history": [{"week": w, "attrition_pct": v} for w, v in series], "forecast": fc}
+        fc.append({"week": (last + dt.timedelta(weeks=h)).isoformat(), "value": round(point, 2),
+                   "low": round(max(point - band, 0.0), 2), "high": round(point + band, 2)})
+    # "Recent" is the last 8 weeks, as the plans' default attrition (engine.history_attrition_weekly).
+    recent = sum(vals[-8:]) / len(vals[-8:])
+    projected = sum(f["value"] for f in fc) / len(fc)
+    recent_w, projected_w = round(recent / 52, 2), round(projected / 52, 2)
+    return {
+        "status": "ok", "method": "Level and damped trend, with a P10/P90 band", "history": history, "forecast": fc,
+        "summary": {
+            "recent_avg_annualized_pct": round(recent, 2), "projected_avg_annualized_pct": round(projected, 2),
+            "recent_avg_weekly_pct": recent_w, "projected_avg_weekly_pct": projected_w,
+            "direction": "rising" if projected_w > recent_w else "falling" if projected_w < recent_w else "stable",
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -669,6 +715,22 @@ def _truthy(v: Any) -> bool:
     return v is True or str(v).strip().lower() in ("1", "true", "yes")
 
 
+# No class date is worked out past this: an absurd number of weeks must not stop a plan computing.
+LAST_CLASS_DATE = dt.date(9000, 1, 1)
+
+
+def _phase_end(start: dt.date, weeks: float) -> dt.date:
+    """The last day of a phase of ``weeks`` weeks from ``start``, held at LAST_CLASS_DATE."""
+    try:
+        return min(start + dt.timedelta(weeks=weeks, days=-1), LAST_CLASS_DATE)
+    except OverflowError:
+        return LAST_CLASS_DATE
+
+
+def _next_day(d: dt.date) -> dt.date:
+    return min(d, LAST_CLASS_DATE) + dt.timedelta(days=1)
+
+
 def class_dates(row: dict, nesting_default: float = 0.0):
     """(training start, training end, nesting start, nesting end, production start) of a
     new-hire class: the ONE rule used by the plan engine, the hiring solver's Apply and
@@ -690,13 +752,26 @@ def class_dates(row: dict, nesting_default: float = 0.0):
     if not tr_w and (typed_end is None or typed_end == tr_s):
         tr_e = tr_s - dt.timedelta(days=1)
     else:
-        tr_e = typed_end or (tr_s + dt.timedelta(weeks=tr_w or 0, days=-1))
-    ne_s = to_date(row.get("nesting_start")) or (tr_e + dt.timedelta(days=1))
+        tr_e = typed_end or _phase_end(tr_s, tr_w or 0)
+    ne_s = to_date(row.get("nesting_start")) or _next_day(tr_e)
     ne_weeks = ne_w if ne_w is not None else (nesting_default or 0.0)
     auto = ne_w is None and _truthy(row.get("nesting_from_settings"))
-    ne_e = (None if auto else to_date(row.get("nesting_end"))) or (ne_s + dt.timedelta(weeks=ne_weeks, days=-1) if ne_weeks else None)
-    prod_s = (None if auto else to_date(row.get("production_start"))) or ((ne_e + dt.timedelta(days=1)) if ne_e else ne_s)
+    ne_e = (None if auto else to_date(row.get("nesting_end"))) or (_phase_end(ne_s, ne_weeks) if ne_weeks else None)
+    prod_s = (None if auto else to_date(row.get("production_start"))) or (_next_day(ne_e) if ne_e else ne_s)
     return tr_s, tr_e, ne_s, ne_e, prod_s
+
+
+def check_class_dates(row: dict, nesting_default: float | None = None, label: str = "") -> None:
+    """422 for training or nesting weeks so long that a date worked out from them leaves the calendar."""
+    fields = ("training_start", "training_end", "nesting_start", "nesting_end", "production_start")
+    try:
+        dates = class_dates(row, nesting_default or 0.0) or ()
+        ok = not any(d and d >= LAST_CLASS_DATE and not to_date(row.get(f)) for f, d in zip(fields, dates))
+    except OverflowError:                   # a typed date on the calendar's first day
+        ok = False
+    if not ok:
+        label = label or f"class {str(row.get('class_reference') or '')[:60]}"
+        raise HTTPException(422, f"Training or nesting weeks are too long for a date ({label})")
 
 
 def auto_dates(row: dict, nesting_default: float | None = None) -> dict:
@@ -744,6 +819,8 @@ def mark_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float | 
     before = _stored_by_ref(stored)
     out = []
     for c in rows:
+        if isinstance(c, dict):
+            check_class_dates(c)
         if isinstance(c, dict) and _truthy(c.get("nesting_from_settings")):
             resolve = resolve or nesting_for()
             old = before.get(str(c.get("class_reference") or "").strip().lower())
@@ -768,6 +845,40 @@ def current_classes(rows: list, nesting_for: Callable[[], Callable[[dict], float
     return out
 
 
+_GENERATED_REF = re.compile(r"NH-\d{8}-\d{3,}")
+_WORKED_OUT = ("nesting_start", "nesting_end", "production_start")
+
+
+def _fill_references(classes: list[dict], places: list[int], stored: list | None) -> None:
+    """References for the classes that name none, numbered by their place in the file but never
+    one already in the file or saved (classes merge by reference). A class equal in every other
+    field to a saved one with a generated reference takes that one, one for one: the same file
+    sent twice adds nothing, while two equal classes in one file are both kept."""
+    def key(c: dict) -> tuple:
+        follows = _truthy(c.get("nesting_from_settings"))     # its dates move with Settings
+        return tuple(c.get(f) for f in NH_FIELDS if f != "class_reference" and not (follows and f in _WORKED_OUT))
+
+    typed = {str(c["class_reference"]).strip().lower() for c in classes}
+    taken = set(typed)
+    saved: dict[tuple, list[str]] = defaultdict(list)
+    for c in stored or []:
+        ref = str(c.get("class_reference") or "").strip() if isinstance(c, dict) else ""
+        taken.add(ref.lower())
+        if _GENERATED_REF.fullmatch(ref) and ref.lower() not in typed:
+            saved[key(c)].append(ref)
+    for c, n in zip(classes, places):
+        if c["class_reference"]:
+            continue
+        if saved[key(c)]:
+            c["class_reference"] = saved[key(c)].pop(0)
+            continue
+        prefix = f"NH-{dt.date.today():%Y%m%d}"
+        while f"{prefix}-{n:03d}".lower() in taken:
+            n += 1
+        c["class_reference"] = f"{prefix}-{n:03d}"
+        taken.add(c["class_reference"].lower())
+
+
 def normalize_new_hire(rows: list[dict],
                        nesting_for: Callable[[dict], float | None] | None = None,
                        stored: list | None = None) -> list[dict]:
@@ -775,15 +886,15 @@ def normalize_new_hire(rows: list[dict],
     weeks for a class that names none (at its training start): a blank nesting value is kept
     blank, never read as 0, so the class follows Settings. Fully blank rows are skipped."""
     before = _stored_by_ref(stored)
+    numbered = numbered_rows(rows)
     out = []
-    for n, row in numbered_rows(rows):
+    for n, row in numbered:
         rec = {f: pick(row, f, f.replace("_", " ")) for f in NH_FIELDS}
         rec = {k: ("" if v is None else v) for k, v in rec.items()}
         # The business area under any column the upload rule reads ("Program" included; review
         # RA12-8: the rule accepted "Program" but the class was stored with a blank one).
         rec["business_area"] = ba_of(row, BA_FIELDS["new_hire"])[0]
-        if not rec["class_reference"]:
-            rec["class_reference"] = f"NH-{dt.date.today():%Y%m%d}-{n - 1:03d}"
+        label = f"class {str(rec['class_reference'])[:60]}" if rec["class_reference"] else f"row {n}"
         for k in ("grads_needed", "billable_hc", "training_weeks", "nesting_weeks"):
             raw = rec[k]
             if k == "nesting_weeks" and str(raw).strip() == "":
@@ -792,7 +903,7 @@ def normalize_new_hire(rows: list[dict],
             v = 0.0 if str(raw).strip() == "" else to_float(raw)
             if v is None or v < 0:
                 raise HTTPException(422, f"{k.replace('_', ' ').capitalize()} must be a number of 0 or more "
-                                         f"(class {str(rec['class_reference'])[:60]})")
+                                         f"({label})")
             rec[k] = v
         for k in ("induction_start", "training_start", "training_end", "nesting_start", "nesting_end", "production_start"):
             d = to_date(rec[k])
@@ -808,7 +919,9 @@ def normalize_new_hire(rows: list[dict],
                     _truthy(row.get("nesting_from_settings"))
                     and follows_settings(rec, nest_default, before.get(str(rec["class_reference"]).strip().lower()))):
                 rec["nesting_from_settings"] = True
+        check_class_dates(rec, nest_default, label)
         out.append(auto_dates(rec, nest_default))
+    _fill_references(out, [n - 1 for n, _ in numbered], stored)
     return out
 
 
@@ -856,7 +969,7 @@ def hierarchy_from_headcount(rows: list[dict]) -> list[dict]:
     """Business area / sub BA / channel / location / site tuples from the headcount file."""
     out = set()
     for r in rows:
-        ba = str(pick(r, "journey", "business area", "level 3") or "").strip()
+        ba = str(ba_of(r, BA_FIELDS["headcount"])[0] or "").strip()
         sba = str(pick(r, "sub business area", "level 4") or "").strip()
         ch = str(pick(r, "position group", "channel", "lob") or "").strip()
         loc = str(pick(r, "position location country", "location", "country") or "").strip()

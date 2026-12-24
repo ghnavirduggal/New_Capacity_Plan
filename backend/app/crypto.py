@@ -56,16 +56,16 @@ def parse_api_key(value: str) -> tuple[uuid.UUID, str] | None:
 
 # ---------------------------------------------------------------------------- AES-GCM
 
-def _load_key(raw: str | None) -> bytes | None:
+def _load_key(raw: str | None, name: str) -> bytes | None:
     if not raw:
         return None
     try:
         s = raw.strip().replace("-", "+").replace("_", "/")
         key = base64.b64decode(s + "=" * (-len(s) % 4), validate=True)
     except (binascii.Error, ValueError):
-        raise SecretsUnavailable("CAPACITY_SECRETS_KEY is not valid base64") from None
+        raise SecretsUnavailable(f"{name} is not valid base64") from None
     if len(key) != 32:
-        raise SecretsUnavailable("CAPACITY_SECRETS_KEY must decode to 32 bytes")
+        raise SecretsUnavailable(f"{name} must decode to 32 bytes")
     return key
 
 
@@ -75,8 +75,8 @@ def _kid(key: bytes) -> str:
 
 class Vault:
     def __init__(self, current: str | None, old: str | None = None):
-        self.current = _load_key(current)
-        self.old = _load_key(old)
+        self.current = _load_key(current, "CAPACITY_SECRETS_KEY")
+        self.old = _load_key(old, "CAPACITY_SECRETS_KEY_OLD")
 
     @property
     def available(self) -> bool:
@@ -99,8 +99,8 @@ class Vault:
         key = next((k for k in (self.current, self.old) if k is not None and hmac.compare_digest(_kid(k), kid)), None)
         if key is None:
             raise SecretsUnavailable("stored secret was encrypted with a key that is not configured")
-        raw = base64.urlsafe_b64decode(body)
         try:
+            raw = base64.urlsafe_b64decode(body)
             return AESGCM(key).decrypt(raw[:12], raw[12:], f"{purpose}|{tenant_id}".encode()).decode()
         except Exception:  # noqa: BLE001 - never echo crypto internals
             raise SecretsUnavailable("stored secret could not be decrypted") from None
