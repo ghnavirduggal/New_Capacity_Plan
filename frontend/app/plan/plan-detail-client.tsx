@@ -1,6 +1,6 @@
 "use client";
 
-import { toCsv as sharedToCsv } from "../../lib/csv";
+import { downloadCsv } from "../../lib/csv";
 import Link from "next/link";
 import { CloseGapModal } from "./CloseGap";
 import { useRouter } from "next/navigation";
@@ -29,10 +29,11 @@ import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { currentUser as fetchCurrentUser } from "../../lib/me";
 import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
 import PersonName from "../_components/PersonName";
-import { parseExcelFile } from "../../lib/excel";
+import { parseFile } from "../../lib/parse";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
 import { retryWhenBusy } from "../../lib/busy-retry";
 import { dialFraction, numOrNull, rowNumericAvg, splitLoadedLists, viewRangeProblem } from "../../lib/plan-detail";
+import { toPctInput } from "../../lib/settings-payload";
 
 type PlanRecord = {
   id: number;
@@ -276,31 +277,6 @@ const ROSTER_COLUMNS = [
   { id: "site", label: "Site" }
 ];
 
-const ROSTER_BULK_TEMPLATE_HEADERS = [
-  "BRID",
-  "Name",
-  "Class Ref",
-  "Work Stat",
-  "Role",
-  "FT/PT Stat",
-  "FT/PT Hou",
-  "Current St",
-  "Training St",
-  "Training E",
-  "Nesting St",
-  "Nesting Er",
-  "Production",
-  "Terminate",
-  "Team Lead",
-  "AVP",
-  "Business A",
-  "Sub Busin",
-  "LOB",
-  "LOA Date",
-  "Back from",
-  "Site"
-];
-
 const ROSTER_BULK_TEMPLATE_ROWS = [
   {
     BRID: "IN0001",
@@ -412,6 +388,34 @@ const NH_FORM_DEFAULT = {
   nesting_end: "",
   production_start: ""
 };
+
+const ROSTER_FORM_DEFAULT = {
+  brid: "",
+  name: "",
+  ftpt_status: "Full-time",
+  role: "Agent",
+  production_start: "",
+  team_leader: "",
+  avp: "",
+  ftpt_hours: "",
+  work_status: "Production",
+  current_status: "Production",
+  hire_date: "",
+  terminate_date: "",
+  class_ref: "",
+  training_start: "",
+  training_end: "",
+  nesting_start: "",
+  nesting_end: "",
+  site: "",
+  biz_area: "",
+  sub_biz_area: "",
+  lob: "",
+  loa_date: "",
+  back_from_loa_date: ""
+};
+
+const ROLE_OPTIONS = ["Agent", "SME", "Trainer", "Team Leader", "QA", "HR", "WFM", "AVP", "VP"];
 
 const WHATIF_DEFAULT: WhatIfState = {
   ahtDelta: 0,
@@ -591,8 +595,9 @@ function overridesToWhatIf(overrides: Record<string, any>): WhatIfState {
     deflectionDelta: Number(o.deflection_delta ?? 0),
     backlogCarryover: Boolean(o.backlog_carryover ?? false),
     rebalanceEnabled: Boolean(o.rebalance_enabled ?? true),
-    xskillEfficiencyPct: Math.round(Number(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? 0.85) * 100),
-    xskillMaxLendPct: Math.round(Number(o.max_lend_pct ?? o.xskill_max_lend_pct ?? 0.6) * 100),
+    // undefined, not null: a missing key gives the default, not 0.
+    xskillEfficiencyPct: toPctInput(o.cross_skill_efficiency_pct ?? o.xskill_efficiency_pct ?? undefined, WHATIF_DEFAULT.xskillEfficiencyPct),
+    xskillMaxLendPct: toPctInput(o.max_lend_pct ?? o.xskill_max_lend_pct ?? undefined, WHATIF_DEFAULT.xskillMaxLendPct),
     lockCriticalTeams: Array.isArray(o.lock_critical_teams)
       ? o.lock_critical_teams.map((v: any) => String(v || "").trim()).filter(Boolean)
       : []
@@ -624,7 +629,7 @@ function formatDateTime(value?: string) {
 }
 
 function isDateKey(key: string) {
-  return DATE_KEY_RE.test(key) || DATE_PREFIX_RE.test(String(key || ""));
+  return DATE_PREFIX_RE.test(String(key || ""));
 }
 
 function toDate(value?: string) {
@@ -829,7 +834,6 @@ function toRosterRows(rows: Array<Record<string, any>>) {
       const originalKey =
         normalizedKeys.get(normalized) ||
         normalizedKeys.get(normalizedLabel) ||
-        normalizedKeys.get(normalizeKey(col.label.replace(" ", ""))) ||
         aliasKeys.map((key) => normalizedKeys.get(key)).find(Boolean);
       out[col.id] = originalKey ? row[originalKey] : "";
     });
@@ -851,82 +855,34 @@ function buildIntervalOptions(startWeek?: string, endWeek?: string) {
   return planDays(startWeek, endWeek).map((value) => ({ value, label: isoDateLabel(value) }));
 }
 
-async function parseCsv(text: string): Promise<Record<string, any>[]> {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim() !== "") || "";
-  const tabCount = (firstLine.match(/\t/g) || []).length;
-  const commaCount = (firstLine.match(/,/g) || []).length;
-  const delimiter = tabCount > commaCount ? "\t" : ",";
-
-  const rows: string[][] = [];
-  let current = "";
-  let row: string[] = [];
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const char = text[i];
-    if (char === "\"") {
-      if (inQuotes && text[i + 1] === "\"") {
-        current += "\"";
-        i += 1;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === delimiter && !inQuotes) {
-      row.push(current);
-      current = "";
-    } else if ((char === "\n" || char === "\r") && !inQuotes) {
-      if (char === "\r" && text[i + 1] === "\n") {
-        i += 1;
-      }
-      row.push(current);
-      if (row.some((cell) => cell.trim() !== "")) {
-        rows.push(row);
-      }
-      row = [];
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  if (current.length || row.length) {
-    row.push(current);
-    if (row.some((cell) => cell.trim() !== "")) {
-      rows.push(row);
-    }
-  }
-
-  if (!rows.length) return [];
-  const headers = rows[0].map((header) => header.trim());
-  return rows.slice(1).map((values) => {
-    const rowObj: Record<string, any> = {};
-    headers.forEach((header, idx) => {
-      rowObj[header] = (values[idx] ?? "").trim();
-    });
-    return rowObj;
-  });
-}
-
-async function parseFile(file: File): Promise<Record<string, any>[]> {
-  const ext = file.name.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls") {
-    return parseExcelFile(file);
-  }
-  const text = await file.text();
-  return parseCsv(text);
-}
-
-// Header cells are neutralised and quoted like values (review RA6-5): one shared helper.
-const toCsv = sharedToCsv;
-
-function downloadCsv(filename: string, rows: Array<Record<string, any>>) {
-  const csv = toCsv(rows);
-  if (!csv) return;
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+function saveBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+/** Clears a message 5 seconds after it appears. */
+function useAutoClear(message: string, setMessage: (value: string) => void) {
+  useEffect(() => {
+    if (!message) return;
+    const id = window.setTimeout(() => setMessage(""), 5000);
+    return () => window.clearTimeout(id);
+  }, [message, setMessage]);
+}
+
+/** The x in a panel or dialog header. */
+function CloseButton({ label = "Close", onClick }: { label?: string; onClick: () => void }) {
+  return (
+    <button type="button" className="btn btn-light closeOptions" aria-label={label} onClick={onClick}>
+      <svg width="16" height="16" viewBox="0 0 16 16">
+        <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
+        <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
+      </svg>
+    </button>
+  );
 }
 
 /** A number box that may go below zero. It keeps its own text, so typing "-" (no number yet) is
@@ -987,30 +943,26 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     },
     [userNames]
   );
-  useEffect(() => {
-    const list = Array.from(
-      new Set(
-        [planMeta?.created_by, (planMeta as any)?.updated_by, planMeta?.owner]
-          .map((s) => String(s || "").trim())
-          .filter(Boolean)
-      )
-    );
-    if (!list.length) return;
+  /** Asks for the display names of these ids; returns the effect's clean-up. */
+  const resolveNames = (ids: unknown[]) => {
+    const keys = Array.from(new Set(ids.map((s) => String(s || "").trim()).filter(Boolean)));
+    if (!keys.length) return;
     let active = true;
-    apiPost<Record<string, { name?: string }>>("/api/users/display", { keys: list })
+    apiPost<Record<string, { name?: string }>>("/api/users/display", { keys })
       .then((map) => {
         if (!active || !map || typeof map !== "object") return;
-        const next: Record<string, string> = {};
-        Object.entries(map).forEach(([k, v]) => {
-          next[k] = String((v as { name?: string })?.name || k);
-        });
+        const next = Object.fromEntries(Object.entries(map).map(([k, v]) => [k, String(v?.name || k)]));
         setUserNames((prev) => ({ ...prev, ...next }));
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [planMeta?.created_by, (planMeta as any)?.updated_by, planMeta?.owner]);
+  };
+  useEffect(
+    () => resolveNames([planMeta?.created_by, planMeta?.updated_by, planMeta?.owner]),
+    [planMeta?.created_by, planMeta?.updated_by, planMeta?.owner]
+  );
   // Current user, used to stamp new notes with the actual author.
   const [currentUser, setCurrentUser] = useState<{ key?: string; name?: string; email?: string; brid?: string } | null>(null);
   useEffect(() => {
@@ -1029,26 +981,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const currentUserKey = String(currentUser?.key || currentUser?.email || currentUser?.name || "").trim();
   const [tables, setTables] = useState<Record<string, Array<Record<string, any>>>>({});
   // Resolve note authors (stamped with an identity id) to display names.
-  useEffect(() => {
-    const list = Array.from(
-      new Set((tables.notes ?? []).map((n) => String(n?.user || "").trim()).filter(Boolean))
-    );
-    if (!list.length) return;
-    let active = true;
-    apiPost<Record<string, { name?: string }>>("/api/users/display", { keys: list })
-      .then((map) => {
-        if (!active || !map || typeof map !== "object") return;
-        const next: Record<string, string> = {};
-        Object.entries(map).forEach(([k, v]) => {
-          next[k] = String((v as { name?: string })?.name || k);
-        });
-        setUserNames((prev) => ({ ...prev, ...next }));
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [tables.notes]);
+  useEffect(() => resolveNames((tables.notes ?? []).map((n) => n?.user)), [tables.notes]);
   const [upperRows, setUpperRows] = useState<Array<Record<string, any>>>([]);
   // "View": this plan, or this plan rolled up with its peers (same SBA / BA / location / site).
   const [viewLevel, setViewLevel] = useState<"plan" | "sba" | "ba" | "location" | "site">("plan");
@@ -1084,7 +1017,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [debugOpen, setDebugOpen] = useState(false);
   const [debugInfo, setDebugInfo] = useState<any>(null);
   const [debugError, setDebugError] = useState("");
-  const [lastRecomputeCause, setLastRecomputeCause] = useState<string[]>([]);
   const [viewModalOpen, setViewModalOpen] = useState(false);
   const [viewFrom, setViewFrom] = useState("");
   const [viewTo, setViewTo] = useState("");
@@ -1179,7 +1111,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [criticalTeamOptions, setCriticalTeamOptions] = useState<SelectOption[]>([]);
   const [noteText, setNoteText] = useState("");
   const [rosterTab, setRosterTab] = useState<"roster" | "bulk">("roster");
-  const rosterSnapshotRef = useRef<Array<Record<string, any>> | null>(null);
   // Undo history for the roster: the rows before each change (last 10 changes).
   const rosterUndoRef = useRef<Array<Array<Record<string, any>>>>([]);
   const [rosterUndoCount, setRosterUndoCount] = useState(0);
@@ -1316,31 +1247,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     channels: string[];
     sites: string[];
   }>({ business_areas: [], sub_business_areas: [], channels: [], sites: [] });
-  const [rosterForm, setRosterForm] = useState<Record<string, any>>({
-    brid: "",
-    name: "",
-    ftpt_status: "Full-time",
-    role: "Agent",
-    production_start: "",
-    team_leader: "",
-    avp: "",
-    ftpt_hours: "",
-    work_status: "Production",
-    current_status: "Production",
-    hire_date: "",
-    terminate_date: "",
-    class_ref: "",
-    training_start: "",
-    training_end: "",
-    nesting_start: "",
-    nesting_end: "",
-    site: "",
-    biz_area: "",
-    sub_biz_area: "",
-    lob: "",
-    loa_date: "",
-    back_from_loa_date: ""
-  });
+  const [rosterForm, setRosterForm] = useState<Record<string, any>>(ROSTER_FORM_DEFAULT);
 
   const isRollup = Boolean(rollupBa);
   const planChannel = String(planMeta?.channel || "").split(",")[0].trim().toLowerCase();
@@ -1712,8 +1619,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const res = await apiPost<{
         data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
-      // Merge rather than replace so rebalance-preview tables (xskill/
-      // xskill_balance) written into the same map aren't clobbered.
+      // Merge rather than replace so the rebalance-preview table (xskill)
+      // written into the same map isn't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
       setUpperRows(res.data?.upper ?? []);
       setRollupCost(res.data?.cost ?? null);
@@ -1792,6 +1699,20 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   }, [planMeta?.business_area, planMeta?.channel, planMeta?.location, planMeta?.site, planMeta?.sub_business_area]);
 
+  /** The request of the borrow / lend preview and of the optimiser. */
+  const rebalancePayload = useCallback((dials: WhatIfState): Record<string, any> => ({
+    grain: ({ week: "W", day: "D", month: "M", interval: "D" } as Record<string, string>)[grain] || "D",
+    start_date: planMeta?.start_week,
+    end_date: planMeta?.end_week,
+    policy: {
+      cross_skill_efficiency_pct: dialFraction(dials.xskillEfficiencyPct, WHATIF_DEFAULT.xskillEfficiencyPct),
+      max_lend_pct: dials.rebalanceEnabled ? dialFraction(dials.xskillMaxLendPct, WHATIF_DEFAULT.xskillMaxLendPct) : 0,
+      lock_critical_teams: (dials.lockCriticalTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean),
+      cross_site: xskillCrossSite
+    },
+    ...(planId ? { plan_id: planId } : { rollup_ba: rollupBa })
+  }), [grain, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, xskillCrossSite]);
+
   const loadRebalancePreview = useCallback(
     async (policy?: Partial<WhatIfState>) => {
       if (!planId && !rollupBa) return;
@@ -1800,47 +1721,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       if (activeTabRef.current !== "xskill") return;
       setXskillLoading(true);
       try {
-        const eff = Number(policy?.xskillEfficiencyPct ?? whatIf.xskillEfficiencyPct);
-        const lend = Number(policy?.xskillMaxLendPct ?? whatIf.xskillMaxLendPct);
-        const lockTeams = Array.isArray(policy?.lockCriticalTeams)
-          ? policy?.lockCriticalTeams ?? []
-          : whatIf.lockCriticalTeams;
-        const enabled =
-          policy?.rebalanceEnabled !== undefined ? Boolean(policy.rebalanceEnabled) : Boolean(whatIf.rebalanceEnabled);
-        const grainMap: Record<string, string> = {
-          week: "W",
-          day: "D",
-          month: "M",
-          interval: "D"
-        };
-        const payload: Record<string, any> = {
-          grain: grainMap[String(grain || "week")] || "D",
-          start_date: planMeta?.start_week,
-          end_date: planMeta?.end_week,
-          policy: {
-            cross_skill_efficiency_pct: (Number.isFinite(eff) ? eff : WHATIF_DEFAULT.xskillEfficiencyPct) / 100,
-            max_lend_pct: enabled
-              ? (Number.isFinite(lend) ? lend : WHATIF_DEFAULT.xskillMaxLendPct) / 100
-              : 0,
-            lock_critical_teams: (lockTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean),
-            cross_site: xskillCrossSite
-          }
-        };
-        if (planId) {
-          payload.plan_id = planId;
-        } else if (rollupBa) {
-          payload.rollup_ba = rollupBa;
-        }
         const res = await apiPost<{ status?: string; workforce?: WorkforcePreview }>(
           "/api/planning/plan/rebalancing",
-          payload
+          rebalancePayload({ ...whatIf, ...policy })
         );
         const workforce = res.workforce ?? {};
         setXskillPreview(workforce);
         setTables((prev) => ({
           ...prev,
-          xskill: workforce.rebalancing ?? [],
-          xskill_balance: workforce.scope_balance ?? []
+          xskill: workforce.rebalancing ?? []
         }));
       } catch (error: any) {
         notify("error", error?.message || "Could not load rebalancing preview.");
@@ -1848,7 +1737,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setXskillLoading(false);
       }
     },
-    [grain, notify, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct, xskillCrossSite]
+    [notify, planId, rebalancePayload, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct]
   );
 
   // Opt-in cross-skill optimiser: min-cost transportation that prefers in-BA/
@@ -1857,26 +1746,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!planId && !rollupBa) return;
     setOptimizeBusy(true);
     try {
-      const grainMap: Record<string, string> = { week: "W", day: "D", month: "M", interval: "D" };
-      const eff = Number(whatIf.xskillEfficiencyPct);
-      const lend = Number(whatIf.xskillMaxLendPct);
-      const payload: Record<string, any> = {
-        grain: grainMap[String(grain || "week")] || "D",
-        start_date: planMeta?.start_week,
-        end_date: planMeta?.end_week,
-        optimize: true,
-        policy: {
-          cross_skill_efficiency_pct: (Number.isFinite(eff) ? eff : WHATIF_DEFAULT.xskillEfficiencyPct) / 100,
-          max_lend_pct: whatIf.rebalanceEnabled
-            ? (Number.isFinite(lend) ? lend : WHATIF_DEFAULT.xskillMaxLendPct) / 100
-            : 0,
-          lock_critical_teams: (whatIf.lockCriticalTeams ?? []).map((v) => String(v || "").trim()).filter(Boolean),
-          cross_site: xskillCrossSite
-        }
-      };
-      if (planId) payload.plan_id = planId;
-      else if (rollupBa) payload.rollup_ba = rollupBa;
-      const res = await apiPost<{ workforce?: WorkforcePreview }>("/api/planning/plan/rebalancing", payload);
+      const res = await apiPost<{ workforce?: WorkforcePreview }>("/api/planning/plan/rebalancing",
+        { ...rebalancePayload(whatIf), optimize: true });
       const wf = res.workforce ?? {};
       setOptimizedRebalance({
         moves: wf.rebalancing_optimized ?? [],
@@ -1895,33 +1766,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const res = await apiGet<{ overrides?: Record<string, any> }>(
         `/api/planning/plan/whatif?plan_id=${planId}`
       );
-      const overrides = res.overrides ?? {};
-      const toPct = (value: any, fallback: number) => {
-        const num = Number(value);
-        if (!Number.isFinite(num)) return fallback;
-        return num <= 1 ? num * 100 : num;
-      };
-      setWhatIf({
-        ahtDelta: Number(overrides.aht_delta ?? 0),
-        shrinkDelta: Number(overrides.shrink_delta ?? 0),
-        attrDelta: Number(overrides.attr_delta ?? 0),
-        volDelta: Number(overrides.vol_delta ?? 0),
-        fteDelta: Number(overrides.fte_delta ?? 0),
-        deflectionDelta: Number(overrides.deflection_delta ?? 0),
-        backlogCarryover: Boolean(overrides.backlog_carryover ?? false),
-        rebalanceEnabled: Boolean(overrides.rebalance_enabled ?? true),
-        xskillEfficiencyPct: toPct(
-          overrides.cross_skill_efficiency_pct ?? overrides.xskill_efficiency_pct,
-          WHATIF_DEFAULT.xskillEfficiencyPct
-        ),
-        xskillMaxLendPct: toPct(
-          overrides.max_lend_pct ?? overrides.xskill_max_lend_pct,
-          WHATIF_DEFAULT.xskillMaxLendPct
-        ),
-        lockCriticalTeams: Array.isArray(overrides.lock_critical_teams)
-          ? overrides.lock_critical_teams.map((v: any) => String(v || "").trim()).filter(Boolean)
-          : []
-      });
+      setWhatIf(overridesToWhatIf(res.overrides ?? {}));
     } catch {
       setWhatIf(WHATIF_DEFAULT);
     }
@@ -2119,10 +1964,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     try {
       const res = await apiGet<any>(`/api/planning/plan/debug?plan_id=${planId}`);
       setDebugInfo(res);
-      const depChanged = Array.isArray(res?.dep_changed) ? res.dep_changed : [];
-      if (depChanged.length) {
-        setLastRecomputeCause(depChanged.map((val: any) => String(val)));
-      }
     } catch (error: any) {
       setDebugInfo(null);
       setDebugError(error?.message || "Could not load debug info.");
@@ -2308,14 +2149,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }, []);
 
   useEffect(() => {
-    if (!tables.emp?.length || rosterSnapshotRef.current) return;
-    rosterSnapshotRef.current = tables.emp.map((row) => ({ ...row }));
-  }, [tables.emp]);
-
-  useEffect(() => {
     rosterUndoRef.current = [];
     setRosterUndoCount(0);
-    rosterSnapshotRef.current = null;
     lastBulkSavedRowsRef.current = [];
     lastBulkSaveAtRef.current = null;
   }, [planId]);
@@ -2326,49 +2161,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     setDebugOpen(false);
   }, [planId, isRollup]);
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const handler = () => {
-      void computePlanTables();
-      void loadRebalancePreview();
-    };
-    window.addEventListener("settingsUpdated", handler);
-    return () => {
-      window.removeEventListener("settingsUpdated", handler);
-    };
-  }, [computePlanTables, loadRebalancePreview]);
-
-  useEffect(() => {
-    // Only schedule a timeout when there is a message to display
-    if (message) {
-      const timerId = window.setTimeout(() => {
-        setMessage("");  // Clear the message after 5 seconds
-      }, 5000);
-      // Clear the timer if the message changes or the component unmounts
-      return () => clearTimeout(timerId);
-    }
-  }, [message, setMessage]);
-
-  useEffect(() => {
-    if (saveAsMessage) {
-      const id = setTimeout(() => setSaveAsMessage(""), 5000);
-      return () => clearTimeout(id);
-    }
-  }, [saveAsMessage]);
-
-  useEffect(() => {
-    if (extendMessage) {
-      const id = setTimeout(() => setExtendMessage(""), 5000);
-      return () => clearTimeout(id);
-    }
-  }, [extendMessage]);
-
-  useEffect(() => {
-    if (nhMessage) {
-      const id = setTimeout(() => setNhMessage(""), 5000);
-      return () => clearTimeout(id);
-    }
-  }, [nhMessage]);
+  useAutoClear(message, setMessage);
+  useAutoClear(saveAsMessage, setSaveAsMessage);
+  useAutoClear(extendMessage, setExtendMessage);
+  useAutoClear(nhMessage, setNhMessage);
 
   useEffect(() => {
     if (!pendingCount) return;
@@ -2950,14 +2746,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const res = rollupBa
         ? await apiPostRaw("/api/planning/rollup/pdf", { business_area: rollupBa })
         : await apiPostRaw("/api/planning/plan/pdf", { plan_id: planId });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
       const base = (rollupBa ? `${rollupBa}_rollup` : planMeta?.plan_name || `plan_${planId}`).replace(/[^A-Za-z0-9]+/g, "_");
-      link.download = `${base}_leadership_pack.pdf`;
-      link.click();
-      URL.revokeObjectURL(url);
+      saveBlob(await res.blob(), `${base}_leadership_pack.pdf`);
     } catch (error: any) {
       notify("error", error?.message || "Could not create the PDF pack.");
     } finally {
@@ -2973,13 +2763,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       // fetch() would 401 whenever AUTH_ENABLED is set). Returns the raw
       // Response so we can read the binary workbook as a blob.
       const res = await apiPostRaw("/api/planning/plan/export", { plan_id: planId });
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `plan_${planId}_export.xlsx`;
-      link.click();
-      URL.revokeObjectURL(url);
+      saveBlob(await res.blob(), `plan_${planId}_export.xlsx`);
     } catch (error: any) {
       notify("error", error?.message || "Could not export plan.");
     } finally {
@@ -3025,9 +2809,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setPlanMeta((prev) => (prev ? { ...prev, end_week: optimisticEnd } : prev));
       }
       setExtendMessage(`Extended by ${extendWeeks} week(s).`);
-      if (setLoading) {
-        setLoading(false);
-      }
+      setLoading(false);
       void warmPlanCompute({ silent: true }).then(() => loadPlan());
     } catch (error: any) {
       setExtendMessage(error?.message || "Extend failed.");
@@ -3125,31 +2907,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     pushRosterUndo();
     lastRosterSaveAtRef.current = Date.now();
     putRoster(nextRows);
-    setRosterForm({
-      brid: "",
-      name: "",
-      ftpt_status: "Full-time",
-      role: "Agent",
-      production_start: "",
-      team_leader: "",
-      avp: "",
-      ftpt_hours: "",
-      work_status: "Production",
-      current_status: "Production",
-      hire_date: "",
-      terminate_date: "",
-      class_ref: "",
-      training_start: "",
-      training_end: "",
-      nesting_start: "",
-      nesting_end: "",
-      site: "",
-      biz_area: "",
-      sub_biz_area: "",
-      lob: "",
-      loa_date: "",
-      back_from_loa_date: ""
-    });
+    setRosterForm(ROSTER_FORM_DEFAULT);
     setRosterModalOpen(false);
   };
 
@@ -3482,6 +3240,72 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     setRosterSelected(new Set());
     setRosterAction("");
   };
+
+  /** Business area to site, the same in both transfer forms. */
+  const scopeFields = (form: Record<string, any>, setForm: React.Dispatch<React.SetStateAction<Record<string, any>>>) => (
+    <>
+      <label>
+        Business Area
+        <select
+          className="select"
+          value={form.biz_area ?? ""}
+          onChange={(event) => {
+            const val = event.target.value;
+            setForm((prev) => ({ ...prev, biz_area: val, sub_biz_area: "", lob: "", site: "" }));
+            void loadTpOptions(val);
+          }}
+        >
+          <option value="">Select</option>
+          {tpOptions.business_areas.map((ba) => (
+            <option key={ba} value={ba}>{ba}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Sub Business Area
+        <select
+          className="select"
+          value={form.sub_biz_area ?? ""}
+          onChange={(event) => {
+            const val = event.target.value;
+            setForm((prev) => ({ ...prev, sub_biz_area: val, lob: "", site: "" }));
+            void loadTpOptions(form.biz_area, val);
+          }}
+        >
+          <option value="">Select</option>
+          {tpOptions.sub_business_areas.map((sba) => (
+            <option key={sba} value={sba}>{sba}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Channel
+        <select
+          className="select"
+          value={form.lob ?? ""}
+          onChange={(event) => setForm((prev) => ({ ...prev, lob: event.target.value }))}
+        >
+          <option value="">Select</option>
+          {tpOptions.channels.map((ch) => (
+            <option key={ch} value={ch}>{ch}</option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Site
+        <select
+          className="select"
+          value={form.site ?? ""}
+          onChange={(event) => setForm((prev) => ({ ...prev, site: event.target.value }))}
+        >
+          <option value="">Select</option>
+          {tpOptions.sites.map((site) => (
+            <option key={site} value={site}>{site}</option>
+          ))}
+        </select>
+      </label>
+    </>
+  );
 
   const renderRoster = () => {
     const rosterRows = tables.emp ?? [];
@@ -3982,19 +3806,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
         {!upperCollapsed ? (
           <>
-            {/* <div className="plan-upper-card">
-              <div className="plan-meta">
-                {formatMetaRow("Business Area", planMeta?.business_area)}
-                {formatMetaRow("Sub Business Area", planMeta?.sub_business_area)}
-                {formatMetaRow("Channel", planMeta?.channel)}
-                {formatMetaRow("Location", planMeta?.location)}
-                {formatMetaRow("Site", planMeta?.site)}
-                {formatMetaRow("Plan Type", planMeta?.plan_type)}
-                {formatMetaRow("Start Week", formatDate(planMeta?.start_week))}
-                {formatMetaRow("End Week", formatDate(planMeta?.end_week))}
-              </div>
-            </div> */}
-
             {viewLevel !== "plan" && rollupInfo ? (
               <div className="plan-rollup-banner" role="status">
                 <strong>Roll-up: {rollupInfo.label} {rollupInfo.value}</strong> — {rollupInfo.plans.length} plan{rollupInfo.plans.length === 1 ? "" : "s"} combined
@@ -4231,12 +4042,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             inert={!optionsOpen} onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) setOptionsOpen(false); }}>
             <div className="plan-options-header">
               <h4>Options</h4>
-              <button type="button" className="btn btn-light closeOptions" aria-label="Close options" onClick={() => setOptionsOpen(false)}>
-                <svg width="16" height="16" viewBox="0 0 16 16">
-                  <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                  <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                </svg>
-              </button>
+              <CloseButton label="Close options" onClick={() => setOptionsOpen(false)} />
             </div>
             <div className="plan-options-meta">
               <div>
@@ -5175,11 +4981,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               {debugOpen ? (
                 <>
                   {debugError ? <div className="plan-message">{debugError}</div> : null}
-                  {lastRecomputeCause.length ? (
-                    <div className="plan-message">
-                      Last recompute cause: {lastRecomputeCause.join(", ")}
-                    </div>
-                  ) : null}
                   {debugInfo?.sources ? (
                     <table className="table plan-sources">
                       <thead>
@@ -5215,12 +5016,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-sm" onClose={() => setViewModalOpen(false)}>
                 <div className="ws-modal-header" style={{ background: "#2f3747", color: "white" }}>
                   <h3>View Plan Between Weeks</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setViewModalOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setViewModalOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   <div className="plan-modal-grid">
@@ -5273,12 +5069,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               returnFocusTo={compareScenariosRef}>
                 <div className="ws-modal-header">
                   <h3 id="scn-cmp-title">Compare scenarios</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setScenarioCompare(null)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setScenarioCompare(null)} />
                 </div>
                 <div className="ws-modal-body plan-compare">
                   <p className="forecast-muted pcmp-note">
@@ -5400,12 +5191,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-sm" onClose={() => setSaveAsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Save Plan As</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSaveAsOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setSaveAsOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   <label>
@@ -5433,12 +5219,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-sm" onClose={() => setExtendOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Extend Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setExtendOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setExtendOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   <label>
@@ -5469,12 +5250,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-sm" onClose={() => setSwitchOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Switch Plan</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setSwitchOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setSwitchOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   <label>
@@ -5512,12 +5288,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-sm" onClose={() => setCompareOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Compare Plans</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setCompareOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   <div className="compare-pick">
@@ -5584,12 +5355,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal ws-modal-xl" label="Comparison result" onClose={() => setCompareResultOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Comparison Result</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setCompareResultOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setCompareResultOpen(false)} />
                 </div>
                 <div className="ws-modal-body plan-compare">
                   <PlanCompareView
@@ -5619,12 +5385,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal" onClose={() => setNhModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add New Hire Class</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhModalOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setNhModalOpen(false)} />
                 </div>
                 <div className="ws-modal-body plan-modal-form">
                   <div className="plan-modal-grid">
@@ -5802,12 +5563,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal" onClose={() => setNhDetailsOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Training Details</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setNhDetailsOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setNhDetailsOpen(false)} />
                 </div>
                 <div className="ws-modal-body">
                   {!nhClasses.length ? (
@@ -5871,12 +5627,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal" onClose={() => setRosterAction("")}>
                 <div className="ws-modal-header">
                   <h3>Transfer & Promotion</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setRosterAction("")} />
                 </div>
                 <div className="ws-modal-body">
                   <div className="plan-subtabs">
@@ -5905,66 +5656,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
                   {tpTab === "tp-transfer" ? (
                     <div className="plan-modal-grid">
-                      <label>
-                        Business Area
-                        <select
-                          className="select"
-                          value={tpForm.biz_area ?? ""}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            setTpForm((prev) => ({ ...prev, biz_area: val, sub_biz_area: "", lob: "", site: "" }));
-                            void loadTpOptions(val);
-                          }}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.business_areas.map((ba) => (
-                            <option key={ba} value={ba}>{ba}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Sub Business Area
-                        <select
-                          className="select"
-                          value={tpForm.sub_biz_area ?? ""}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            setTpForm((prev) => ({ ...prev, sub_biz_area: val, lob: "", site: "" }));
-                            void loadTpOptions(tpForm.biz_area, val);
-                          }}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.sub_business_areas.map((sba) => (
-                            <option key={sba} value={sba}>{sba}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Channel
-                        <select
-                          className="select"
-                          value={tpForm.lob ?? ""}
-                          onChange={(event) => setTpForm((prev) => ({ ...prev, lob: event.target.value }))}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.channels.map((ch) => (
-                            <option key={ch} value={ch}>{ch}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Site
-                        <select
-                          className="select"
-                          value={tpForm.site ?? ""}
-                          onChange={(event) => setTpForm((prev) => ({ ...prev, site: event.target.value }))}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.sites.map((site) => (
-                            <option key={site} value={site}>{site}</option>
-                          ))}
-                        </select>
-                      </label>
+                      {scopeFields(tpForm, setTpForm)}
                       <label>
                         Transfer Type
                         <select
@@ -6060,7 +5752,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           onChange={(event) => setPromoForm((prev) => ({ ...prev, role: event.target.value }))}
                         >
                           <option value="">Select</option>
-                          {["Agent", "SME", "Trainer", "Team Leader", "QA", "HR", "WFM", "AVP", "VP"].map((role) => (
+                          {ROLE_OPTIONS.map((role) => (
                             <option key={role} value={role}>{role}</option>
                           ))}
                         </select>
@@ -6070,66 +5762,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
                   {tpTab === "tp-both" ? (
                     <div className="plan-modal-grid">
-                      <label>
-                        Business Area
-                        <select
-                          className="select"
-                          value={twpForm.biz_area ?? ""}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            setTwpForm((prev) => ({ ...prev, biz_area: val, sub_biz_area: "", lob: "", site: "" }));
-                            void loadTpOptions(val);
-                          }}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.business_areas.map((ba) => (
-                            <option key={ba} value={ba}>{ba}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Sub Business Area
-                        <select
-                          className="select"
-                          value={twpForm.sub_biz_area ?? ""}
-                          onChange={(event) => {
-                            const val = event.target.value;
-                            setTwpForm((prev) => ({ ...prev, sub_biz_area: val, lob: "", site: "" }));
-                            void loadTpOptions(twpForm.biz_area, val);
-                          }}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.sub_business_areas.map((sba) => (
-                            <option key={sba} value={sba}>{sba}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Channel
-                        <select
-                          className="select"
-                          value={twpForm.lob ?? ""}
-                          onChange={(event) => setTwpForm((prev) => ({ ...prev, lob: event.target.value }))}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.channels.map((ch) => (
-                            <option key={ch} value={ch}>{ch}</option>
-                          ))}
-                        </select>
-                      </label>
-                      <label>
-                        Site
-                        <select
-                          className="select"
-                          value={twpForm.site ?? ""}
-                          onChange={(event) => setTwpForm((prev) => ({ ...prev, site: event.target.value }))}
-                        >
-                          <option value="">Select</option>
-                          {tpOptions.sites.map((site) => (
-                            <option key={site} value={site}>{site}</option>
-                          ))}
-                        </select>
-                      </label>
+                      {scopeFields(twpForm, setTwpForm)}
                       <label>
                         Transfer Type
                         <select
@@ -6191,7 +5824,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           onChange={(event) => setTwpForm((prev) => ({ ...prev, role: event.target.value }))}
                         >
                           <option value="">Select</option>
-                          {["Agent", "SME", "Trainer", "Team Leader", "QA", "HR", "WFM", "AVP", "VP"].map((role) => (
+                          {ROLE_OPTIONS.map((role) => (
                             <option key={role} value={role}>{role}</option>
                           ))}
                         </select>
@@ -6222,12 +5855,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     {rosterAction === "term" && "Terminate"}
                     {rosterAction === "remove" && "Remove Employees"}
                   </h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterAction("")}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setRosterAction("")} />
                 </div>
                 <div className="ws-modal-body">
                   {rosterAction === "class" ? (
@@ -6325,12 +5953,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             <Modal className="ws-modal" onClose={() => setRosterModalOpen(false)}>
                 <div className="ws-modal-header">
                   <h3>Add Employee</h3>
-                  <button type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={() => setRosterModalOpen(false)}>
-                    <svg width="16" height="16" viewBox="0 0 16 16">
-                      <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2"/>
-                      <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2"/>
-                    </svg>
-                  </button>
+                  <CloseButton onClick={() => setRosterModalOpen(false)} />
                 </div>
                 <div className="ws-modal-body plan-modal-form">
                   <div className="plan-modal-grid">
@@ -6368,7 +5991,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         value={rosterForm.role ?? "Agent"}
                         onChange={(event) => setRosterForm((prev) => ({ ...prev, role: event.target.value }))}
                       >
-                        {["Agent", "SME", "Trainer", "Team Leader", "QA", "HR", "WFM", "AVP", "VP"].map((role) => (
+                        {ROLE_OPTIONS.map((role) => (
                           <option key={role} value={role}>
                             {role}
                           </option>
