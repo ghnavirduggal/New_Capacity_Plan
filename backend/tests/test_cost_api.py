@@ -295,13 +295,11 @@ def test_cost_tab_clips_to_exact_days(client, cost_plan, grain):  # noqa: F811
     """RD9-1: a 14-day range starting mid-week costing 140 showed 210 at Week grain and 350 at
     Month (whole edge periods counted). Only the days inside the range count, at every grain."""
     lo, hi = MON + dt.timedelta(days=2), MON + dt.timedelta(days=15)
-    full = client.post("/api/ops/hub", headers=PLANNER, json={"tab": "cost", "filters": {
-        "start_date": lo.isoformat(), "end_date": hi.isoformat(), "ba": ["CostBA"], "grain": "D"}}).json()["data"]
     d = client.post("/api/ops/hub", headers=PLANNER, json={"tab": "cost", "filters": {
         "start_date": lo.isoformat(), "end_date": hi.isoformat(), "ba": ["CostBA"], "grain": grain}}).json()["data"]
-    assert d["total_cost"] == pytest.approx(full["total_cost"], abs=0.05)
+    assert d["total_cost"] == pytest.approx(140, abs=0.05)      # 14 days x 10 FTE x 100 INR x 0.01
     total_row = next(r for r in d["rows"] if r["metric"] == "Total Cost")
-    assert sum(v for k, v in total_row.items() if k != "metric") == pytest.approx(full["total_cost"], abs=0.05)
+    assert sum(v for k, v in total_row.items() if k != "metric") == pytest.approx(140, abs=0.05)
     assert d["grain"] == {"D": "day", "W": "week", "M": "month", "Q": "quarter", "Y": "year"}[grain]
     if grain == "W":
         assert d["partial_periods"] == [MON.isoformat(), (MON + dt.timedelta(weeks=2)).isoformat()]

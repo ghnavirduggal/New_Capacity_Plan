@@ -14,6 +14,7 @@ import pytest
 from app import cron, dq
 from app.calc.util import to_hhmm
 from app.crypto import SecretsUnavailable, Vault, new_api_key, parse_api_key
+from app.domain import normalize_budget
 from app.notify import compose_digest, digest_due, merged_prefs, quiet_until, teams_payload
 
 CFG = dict(dq.DEFAULTS)
@@ -122,12 +123,8 @@ def test_clean_file_passes():
     spec = dq.spec_for("budget")
     rows = [{"week": (MON + dt.timedelta(weeks=i)).isoformat(), "budget_headcount": 40} for i in range(4)]
     assert dq.check_raw(spec, rows, CFG, TODAY) == []
-    assert dq.check_loaded(spec, dq_norm_budget(rows), dq_norm_budget(rows), CFG, TODAY) == []
-
-
-def dq_norm_budget(rows):
-    from app.domain import normalize_budget
-    return normalize_budget(rows)
+    loaded = normalize_budget(rows)
+    assert dq.check_loaded(spec, loaded, loaded, CFG, TODAY) == []
 
 
 # ---------------------------------------------------------------------------- warnings

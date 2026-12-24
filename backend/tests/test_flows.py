@@ -316,12 +316,11 @@ def test_billable_upload_keeps_volume_for_same_dates(client):  # noqa: F811
     bill = [{"date": WEEKS[0], "billable_hours": 400}]
     assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "replace", "rows": vol}).status_code == 200
     assert client.post("/api/uploads/timeseries", headers=BOSS, json={"kind": "bo_forecast", "scope_key": key, "mode": "append", "rows": bill}).status_code == 200
-    pid = plan(client, "FlowS", "Cards", "Back Office", "Leeds")
+    pid = plan(client, "FlowS", "Cards", "Back Office", "Leeds", ptype="Volume Based")
     src = client.get("/api/planning/plan/debug", headers=BOSS, params={"plan_id": pid}).json()["sources"]
     assert src["volume_aht"]["bo_forecast"] == 1
-    from app.db import Db  # noqa: F401  (row content checked via the preview below)
-    prev = client.post("/api/uploads/timeseries/preview", headers=BOSS, json={"kind": "bo_forecast", "rows": bill}).json()["rows"][0]
-    assert "items" not in prev and prev["billable_hours"] == 400
+    fw = compute(client, pid)["tables"]["fw"]
+    assert metric(fw, "Forecast")[WEEKS[0]] == 1000 and metric(fw, "Forecast AHT/SUT")[WEEKS[0]] == 300
 
 
 # --------------------------------------------------------------------------- Leaver files (attrition)

@@ -17,10 +17,8 @@ def _solve(weeks, req, sup, this_w, train_weeks=4, nest_weeks=2):
     """The hiring solve close-the-gap uses (supply_model.solve_hiring, as in the
     close-gap endpoint): no buffer, no hiring limits, no attrition."""
     shortfall = [max(req[w] - sup.get(w, 0.0), 0.0) for w in weeks]
-    out = supply_model.solve_hiring(weeks, shortfall, this_w, train_weeks, nest_weeks, supply_model.HiringLimits(),
-                                    lambda start, prod, week: 1.0)
-    return {"shortfall": shortfall, "added": out["added"], "residual": out["residual"], "classes": out["classes"],
-            "too_soon": out["too_soon"]}
+    return supply_model.solve_hiring(weeks, shortfall, this_w, train_weeks, nest_weeks, supply_model.HiringLimits(),
+                                     lambda start, prod, week: 1.0)
 
 
 @pytest.fixture(autouse=True)
@@ -34,6 +32,11 @@ def cfg(**scoped):
                 "site|Pune": [{"effective_date": "2029-01-01", "settings": {"currency": "INR", **scoped}}]}
     plan = {"business_area": "Retail", "site": "Pune"}
     return CostConfig(make_resolver(versions, cost_scope_keys(plan)), as_of=dt.date(2030, 1, 1))
+
+
+def global_cfg(**settings):
+    return CostConfig(make_resolver({"global": [{"effective_date": "2029-01-01", "settings": settings}]}, ["global"]),
+                      as_of=dt.date(2030, 1, 1))
 
 
 # Loaded annual cost 36,400 -> 100 a day (/364), 700 a week (/52), 17.50 an hour (/52/40 h).
@@ -169,10 +172,8 @@ def test_close_the_gap_worked_example():
     weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 17)]
     req = {w: (112.0 if k >= 8 else 100.0) for k, w in enumerate(weeks)}
     sup = {w: 100.0 for w in weeks}
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {
-        "reporting_currency": "GBP", "currency": "GBP", "annual_cost_per_fte": 30000, "overtime_premium": 1.5,
-        "max_overtime_pct": 10, "agency_cost_per_hour": 24, "cost_per_hire": 2500}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    c = global_cfg(reporting_currency="GBP", currency="GBP", annual_cost_per_fte=30000, overtime_premium=1.5,
+        max_overtime_pct=10, agency_cost_per_hour=24, cost_per_hire=2500)
     solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 37.5, dt.date(2030, 1, 1), solved, 4, 2)
     assert out["status"] == "ok" and out["gap_fte_weeks"] == 96 and out["weeks_short"] == 8
@@ -194,8 +195,7 @@ def test_close_the_gap_hiring_too_late_and_not_configured():
     weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 5)]
     req = {w: 110.0 for w in weeks}
     sup = {w: 100.0 for w in weeks}
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {"annual_cost_per_fte": 30000, "agency_cost_per_hour": 24}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    c = global_cfg(annual_cost_per_fte=30000, agency_cost_per_hour=24)
     solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2)
     opt = {o["key"]: o for o in out["options"]}
@@ -213,10 +213,8 @@ def test_captive_operation_without_agency_rate_is_not_offered_agency():
     weeks = [iso(this_w + dt.timedelta(weeks=k)) for k in range(1, 17)]
     req = {w: (112.0 if k >= 8 else 100.0) for k, w in enumerate(weeks)}
     sup = {w: 100.0 for w in weeks}
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {
-        "reporting_currency": "GBP", "currency": "GBP", "annual_cost_per_fte": 30000, "overtime_premium": 1.5,
-        "max_overtime_pct": 10, "cost_per_hire": 2500}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    c = global_cfg(reporting_currency="GBP", currency="GBP", annual_cost_per_fte=30000, overtime_premium=1.5,
+        max_overtime_pct=10, cost_per_hire=2500)
     out = close_gap(c, weeks, req, sup, 37.5, dt.date(2030, 1, 1), _solve(weeks, req, sup, this_w), 4, 2)
     assert out["agency_offered"] is False
     opt = {o["key"]: o for o in out["options"]}
@@ -234,8 +232,7 @@ def test_gap_cost_agrees_at_day_week_and_month():
     costed on all 7 days: 10 x 100 x 28 days = 28,000 at every grain (day grain gave
     20,000 before, because weekend days have no requirement)."""
     weeks = [dt.date(2030, 1, 21) + dt.timedelta(weeks=i) for i in range(4)]
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {"reporting_currency": "GBP", "annual_cost_per_fte": 36400}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    c = global_cfg(reporting_currency="GBP", annual_cost_per_fte=36400)
     plan = {"plan_type": "FTE Demand Based", "start_week": iso(weeks[0]), "end_week": iso(weeks[-1]), "channel": "Back Office",
             "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
     s = {"bo_shrinkage_pct": 0.3, "shrinkage_pct": 0.3}
@@ -285,8 +282,7 @@ def _gap_case(planned_ot):
     # 10 FTE contracted + planned overtime (as FTE) in supply; 20 required.
     sup = {w: 10.0 + planned_ot / 40.0 for w in weeks}
     req = {w: 20.0 for w in weeks}
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {**RATES, "max_overtime_pct": 10}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
+    c = global_cfg(**RATES, max_overtime_pct=10)
     solved = _solve(weeks, req, sup, this_w)
     out = close_gap(c, weeks, req, sup, 40, dt.date(2030, 1, 1), solved, 4, 2, {w: planned_ot for w in weeks})
     return {o["key"]: o for o in out["options"]}["overtime"]
@@ -357,10 +353,8 @@ def test_close_the_gap_prices_the_starters():
     """Close-the-gap prices the solver's starters: 28 x cost per hire, and trainee pay for
     28 x 4 training weeks + 28 x 0.8 x 2 nesting weeks = 156.8 FTE-weeks."""
     h, _ = _solver_plan({"throughput_train_pct": 80, "throughput_nest_pct": 90})
-    versions = {"global": [{"effective_date": "2029-01-01", "settings": {**RATES, "agency_cost_per_hour": 24}}]}
-    c = CostConfig(make_resolver(versions, ["global"]), as_of=dt.date(2030, 1, 1))
-    solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"], "classes": h["classes"],
-              "too_soon": h["too_soon"]}
+    c = global_cfg(**RATES, agency_cost_per_hour=24)
+    solved = {"added": h["out"]["added"], "classes": h["classes"]}
     out = close_gap(c, h["weeks"], h["req"], h["sup"], 40, dt.date(2030, 1, 1), solved, h["tw"], h["nw"], h["ot_hours"])
     hire = next(o for o in out["options"] if o["key"] == "hiring")["detail"]
     assert hire["new_hires"] == 28 and hire["expected_graduates"] == pytest.approx(20.16)
@@ -383,7 +377,6 @@ def test_scope_can_switch_agency_off_under_global_rate():
 
 
 def test_zero_agency_rate_rejected_and_flag_validated():
-    from app.calc.cost import validate_settings
     _ok, errs = validate_settings({"agency_cost_per_hour": 0}, tenant_wide=True)
     assert errs and "cannot be 0" in errs[0]
     clean, errs = validate_settings({"agency_available": "false"}, tenant_wide=False)

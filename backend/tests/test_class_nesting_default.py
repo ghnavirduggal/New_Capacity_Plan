@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import datetime as dt
 
-from app.domain import normalize_new_hire
+from app.calc import loader
+from app.domain import class_dates, current_classes, mark_classes, normalize_new_hire
 from tests.test_api_db import DAVE, client  # noqa: F401
 
 START = dt.date(2030, 3, 4)
@@ -39,16 +40,12 @@ def test_spaces_count_as_blank():
 
 
 def test_a_later_settings_change_reaches_a_saved_class():
-    from app.domain import class_dates
-
     (saved,) = normalize_new_hire([{"class_reference": "L", "training_start": START.isoformat(), "training_weeks": 4}],
                                   nesting_for=lambda r: 3)
     assert saved["nesting_from_settings"] is True
     # Settings now says 1 week: the engine (which passes the current value) follows it ...
     assert class_dates(saved, 1.0)[4] == START + dt.timedelta(weeks=5)
     # ... and so do the pages, which show the class as it is today ...
-    from app.domain import current_classes, mark_classes
-
     (shown,) = current_classes([saved], lambda: (lambda r: 1))
     assert shown["production_start"] == (START + dt.timedelta(weeks=5)).isoformat()
     # ... and a re-save of the class as shown keeps the marker.
@@ -59,8 +56,6 @@ def test_a_later_settings_change_reaches_a_saved_class():
 
 
 def test_a_changed_date_counts_as_typed():
-    from app.domain import current_classes, mark_classes
-
     (saved,) = normalize_new_hire([{"class_reference": "C", "training_start": START.isoformat(), "training_weeks": 4}],
                                   nesting_for=lambda r: 3)
     moved = {**saved, "production_start": (START + dt.timedelta(weeks=10)).isoformat()}
@@ -107,8 +102,6 @@ def test_typed_dates_are_kept():
 def test_a_copy_loaded_before_a_settings_change_keeps_following_settings():
     """Gitar on #146: a client re-sending a class loaded before a Settings change sends the
     old dates. They match the class as saved, so they are not typed: the marker stays."""
-    from app.domain import current_classes, mark_classes
-
     (saved,) = normalize_new_hire([{"class_reference": "O", "training_start": START.isoformat(), "training_weeks": 4}],
                                   nesting_for=lambda r: 3)
     stale = {**saved, "grads_needed": 9}                  # edited elsewhere, dates as loaded (3 weeks)
@@ -118,17 +111,11 @@ def test_a_copy_loaded_before_a_settings_change_keeps_following_settings():
         assert current_classes([row], lambda: (lambda r: 1))[0]["production_start"] == (START + dt.timedelta(weeks=5)).isoformat()
 
 
-def test_settings_read_once_per_scope():
-    from app.calc import loader
-
+def test_settings_read_once_per_scope(monkeypatch):
     calls = []
-    real = loader.make_settings_resolver
-    try:
-        loader.make_settings_resolver = lambda db, keys: calls.append(keys) or (lambda d: {})
-        cache: dict = {}
-        plan = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
-        loader.plan_class_nesting(None, plan, cache)
-        loader.plan_class_nesting(None, dict(plan), cache)
-        assert len(calls) == 1
-    finally:
-        loader.make_settings_resolver = real
+    monkeypatch.setattr(loader, "make_settings_resolver", lambda db, keys: calls.append(keys) or (lambda d: {}))
+    cache: dict = {}
+    plan = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
+    loader.plan_class_nesting(None, plan, cache)
+    loader.plan_class_nesting(None, dict(plan), cache)
+    assert len(calls) == 1

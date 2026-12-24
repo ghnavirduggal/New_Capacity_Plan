@@ -134,6 +134,9 @@ def test_dry_run_and_save_agree_on_a_mixed_order_file(client):  # noqa: F811
     scope = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Voice"}
     pv = client.post("/api/dq/check", headers=ALICE, json={"kind": "volume_forecast", "scope": scope, "rows": rows}).json()
     assert pv["status"] == "blocked" and any(i["check"] == "date_order" for i in pv["issues"]), pv
+    saved = client.post("/api/uploads/timeseries", headers=ALICE,
+                        json={"kind": "voice_forecast", "scope_key": "Retail|Cards|Voice", "rows": rows})
+    assert saved.status_code == 422 and "both day-first and month-first" in saved.text
 
 
 def test_plan_roster_dates_are_read_in_one_order(client):  # noqa: F811
