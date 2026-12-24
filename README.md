@@ -132,6 +132,9 @@ The web proxy's guards (client address, body cap) have Node unit tests: `cd fron
 (WCAG 2.1 A/AA) on the main pages and a plan page, light and dark, desktop and phone, against a
 running app; CI's `a11y` job builds the app, seeds a demo plan (`backend/scripts/seed_demo.py`) and
 fails on any violation.
+**A planner's journey in a browser:** `cd frontend && node scripts/e2e.mjs` (`BASE_URL`, `API_URL` as
+above) uploads, plans, compares and exports through the pages, and checks the figures against the worked
+example of spec 0006. Only for a local app with sign-in disabled. The same CI job runs it.
 The type check is `cd frontend && npx tsc --noEmit -p .`. There is no linter yet (Next.js 16 dropped
 `next lint`); adding ESLint with a flat config is a planned task.
 
@@ -164,7 +167,7 @@ images named in `ci.yml` itself (the PostgreSQL service, gitleaks, Trivy) are bu
 | `total_fte` | FTE including shrinkage |
 | `shrinkage_pct` | Optional. Falls back to the page's default |
 
-Templates for each grain can be downloaded from the **FTE Demand** page.
+Templates for each grain can be downloaded in **Settings › Data uploads** (FTE demand).
 
 ## Feeds & notifications
 
@@ -199,6 +202,9 @@ notifications). Calculated numbers do not change.
 | `FEEDS_MAX_BYTES` (20 MB), `FEEDS_TIMEOUT_SECONDS` (30, one read), `FEEDS_TOTAL_SECONDS` (120, a whole fetch) | API + worker | limits for fetched files and Teams webhooks |
 | `FEEDS_WORKERS` (2) | worker | feed pulls run at once (at most one per tenant); "Run now" is run by the worker |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
+
+The worker also deletes old records once an hour: messages after 90 days, feed and API-key run history and
+data-quality results after 12 months (the newest result of each dataset stays).
 
 Data-quality thresholds are ordinary Settings (Settings › Data-quality checks), not environment variables.
 

@@ -10,8 +10,9 @@ plan through four scopes (later ones override earlier ones):
 
 Rates (all in the plan's currency; FT = the plan's FT weekly hours):
 
-    daily cost per FTE   = loaded annual cost per FTE / 364      (52 weeks x 7 days)
     weekly cost per FTE  = loaded annual cost per FTE / 52
+    daily cost per FTE   = weekly cost / the operation's working days per week, on each of
+                           them (closed holidays are paid); 0 on the other days
     base hourly rate     = loaded annual cost per FTE / 52 / FT weekly hours
     overtime hourly rate = the overtime hourly rate if set, else base hourly rate x premium
     agency hourly rate   = agency cost per FTE-hour, or agency cost per FTE-week / FT weekly hours
@@ -208,7 +209,6 @@ class CostConfig:
 
 @dataclass
 class Rates:
-    daily: float | None
     weekly: float | None
     hourly: float | None
     overtime_hourly: float | None
@@ -231,8 +231,7 @@ def rates(s: dict, ft_hours: float) -> Rates:
     if s.get("agency_available") is False or not ag:
         ag = None            # no agency at this scope (RD9-4); a stored 0 is not "free agency"
     max_ot = to_float(s.get("max_overtime_pct"))
-    return Rates(daily=annual / 364.0 if annual is not None else None,
-                 weekly=annual / 52.0 if annual is not None else None, hourly=hourly, overtime_hourly=ot,
+    return Rates(weekly=annual / 52.0 if annual is not None else None, hourly=hourly, overtime_hourly=ot,
                  per_hire=to_float(s.get("cost_per_hire"), 0.0) or 0.0, agency_hourly=ag,
                  max_ot_pct=DEFAULT_MAX_OT_PCT if max_ot is None else max_ot,
                  agency_lead_weeks=int(to_float(s.get("agency_lead_weeks"), 0) or 0))
@@ -249,6 +248,7 @@ class CostSeries:
     period_of: Callable[[dt.date], str]
     ids: list[str]
     ft_hours: float
+    workdays: int                           # the operation's working days per week, from Monday
     production: dict[dt.date, float]
     trainees: dict[dt.date, float]          # FTE in training or nesting
     hires: dict[dt.date, float]             # people starting training
@@ -266,7 +266,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     rate_day = {d: rates(cfg.settings_for(d), cs.ft_hours) for d in cs.days}
     priced = {p: False for p in ids}
     rate_sum = {p: 0.0 for p in ids}
-    rate_to_date = {p: 0.0 for p in ids}
+    rate_to_date: dict[str, float] = {}      # only periods with a day up to today
     supply_c = {p: 0.0 for p in ids}
     ot_c = {p: 0.0 for p in ids}
     hire_c = {p: 0.0 for p in ids}
@@ -277,18 +277,19 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         if p not in priced:
             continue
         rt = rate_day[d]
-        if rt.daily is None:
+        if rt.weekly is None:
             continue
+        daily = rt.weekly / cs.workdays if d.weekday() < cs.workdays else 0.0
         priced[p] = True
-        rate_sum[p] += rt.daily
+        rate_sum[p] += daily
         if cs.today is None or d <= cs.today:
-            rate_to_date[p] += rt.daily
-        supply_c[p] += cs.production.get(d, 0.0) * rt.daily
+            rate_to_date[p] = rate_to_date.get(p, 0.0) + daily
+        supply_c[p] += cs.production.get(d, 0.0) * daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
-        hire_c[p] += cs.trainees.get(d, 0.0) * rt.daily + cs.hires.get(d, 0.0) * rt.per_hire
-        gap_c[p] += cs.gap_week.get(monday(d), 0.0) * rt.daily
+        hire_c[p] += cs.trainees.get(d, 0.0) * daily + cs.hires.get(d, 0.0) * rt.per_hire
+        gap_c[p] += cs.gap_week.get(monday(d), 0.0) * daily
         if cs.saved_week is not None:
-            saved_c[p] += cs.saved_week.get(monday(d), 0.0) * rt.daily
+            saved_c[p] += cs.saved_week.get(monday(d), 0.0) * daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 
@@ -297,7 +298,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
     # Actual cost is a flow to date (RB10-2): the period in progress counts only the days up to
     # today, so day, week and month totals agree; its budget side is taken over the same days.
     # A period with no day up to today has no actual cost yet: blank, not 0 (review on #118).
-    actual = {p: (cs.actual_fte[p] * rate_to_date[p]) if cs.actual_fte.get(p) is not None and rate_to_date[p] > 0 else None
+    actual = {p: (cs.actual_fte[p] * rate_to_date[p]) if cs.actual_fte.get(p) is not None and p in rate_to_date else None
               for p in ids}
     var = {p: (actual[p] - cs.budget_fte[p] * rate_to_date[p]) if actual[p] is not None and p in cs.budget_fte else None
            for p in ids}

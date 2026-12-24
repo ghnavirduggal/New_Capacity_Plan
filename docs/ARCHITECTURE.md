@@ -20,7 +20,7 @@ Plan types:
 
 Pages (Forecasting workspace intentionally excluded): Home, Planning Workspace, Plan Detail,
 BA roll-up, Operational Dashboard (hub; tabs Capacity, Hiring, Attrition & Shrinkage, Budget vs Actual, Cost, Data freshness), Hiring Cadence, Employee Roster, Planner Dataset,
-**FTE Demand**, **Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
+**Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
 
 ### Roles
 
@@ -299,7 +299,8 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 | Where | Rule |
 |---|---|
 | Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded`. A plan is calculated whatever its volume (`app/erlang.py`: the incomplete gamma function instead of the agent-by-agent walk for large teams); the upload check `huge` (`app/dq.py`) lists volumes that would need over 10,000 agents before they are saved. A plan that still cannot be calculated is left out of roll-ups and named in `excluded` (B21-10) |
-| Completed weeks (spec 0006) | `FTE Over/Under vs Actual` and `FTE Required @ Actual Volume`: actual volume × actual AHT ÷ (1 − actual shrinkage) per channel, `engine._actual_requirement`; a missing actual is the planned figure, named in `meta.planned_used`. Weeks from the current Monday on are the plan's own requirement |
+| Completed weeks (spec 0006) | `FTE Over/Under vs Actual` and `FTE Required @ Actual Volume`: actual volume × actual AHT ÷ (1 − actual shrinkage) per channel, `engine._actual_requirement`; a missing actual is the planned figure, named in `meta.planned_used`. A period with no completed week is blank. Handling capacity, backlog, service level and productive FTE of a completed week use its actual shrinkage too (`Ctx.worked_shrink`, spec 0008) |
+| Levels: FTE, headcount, ratios, seats (spec 0008) | the average over the period's open working days (`Ctx.level_days`); roll-ups weight each plan by the days it covers, counted on its own working days (`meta.workdays`, `_span_weights`, spec 0009). Pay is spread over `Ctx.pay_days` |
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
@@ -325,10 +326,10 @@ for planners/admins of the plan's business area (roll-ups: of every plan include
 `plan_tables` (the saved snapshot viewers read). The activity feed records that cost settings changed, never the
 figures; the audit log (tenant admins only) keeps the full before/after.
 
-**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 364;
+**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 52 ÷ the operation's working days per week, on each of them (spec 0009);
 Overtime = OT hours × OT rate (rate, or annual ÷ 52 ÷ FT hours × premium); Hiring = people hired (joined incl. early
 drop-outs, else planned) × cost per hire + trainees/nesting (who stayed) × daily cost; Total; Cost of FTE Gap = the
-week's max(required − supply, 0) × daily cost on each day of the week (netted within the week, so month = Σ weeks); Budgeted,
+week's max(required − supply, 0) × daily cost on each working day of the week (netted within the week, so month = Σ weeks); Budgeted,
 Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conversion rate into the reporting currency.
 Budgets are uploaded in Settings › Data uploads › Budget (`/budget` redirects there).
 
@@ -565,6 +566,10 @@ flowchart LR
   queued messages are deleted and `begin_request` refuses their sign-in until reactivated. Queuing happens in a savepoint so it never
   fails the triggering action; delivery retries with exponential back-off (5 attempts), defers during quiet
   hours and folds digest messages into one per person per day.
+* **Kept records.** Once an hour the worker calls `app.worker_delete_old_records` (migration 031, fixed periods, no
+  argument): messages go after 90 days, feed and key runs and data-quality results after 12 months. The newest
+  data-quality result per dataset/scope stays, and a sent alert leaves an empty mark for 12 months for the
+  de-duplication.
 
 ## 7. Threat model (STRIDE summary)
 
@@ -616,7 +621,7 @@ notification settings above for the features it runs (it decrypts feed credentia
 (`docker-compose.pilot.yml`) both services get these, with `APP_BASE_URL` set to `https://$CAP_HOST`.
 
 Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
-`NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.
+`NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`, `NEXT_PUBLIC_ORG_LOGO` (`frontend/lib/brand.ts`).
 
 Database: run `python -m scripts.init_db` with an admin DSN on install and again after every upgrade
 (creates roles, database, schema, tenant; applies pending migrations idempotently). Set the `capacity_app` password from a secrets manager, or use IAM/Entra DB auth.

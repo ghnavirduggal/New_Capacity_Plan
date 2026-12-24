@@ -316,7 +316,7 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
 
     nvar = len(cost)
     if nvar == 0:
-        return _empty(plans, levers, penalty, unmet_penalty, loan_cost, time.perf_counter() - t0)
+        return _empty(plans, levers, unmet_penalty, loan_cost, time.perf_counter() - t0)
     c = np.array(cost, dtype=float)
     integ_a = np.array(integ)
     a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr()
@@ -341,8 +341,10 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
             cap = LinearConstraint(short.reshape(1, -1), -np.inf, least + 1e-9 * max(least, 1.0))
             second = solve(c, [*constraints, cap], max(budget - (time.perf_counter() - t1), MIN_SOLVE_S), float(mip_rel_gap))
             res = second if second.x is not None else first
-            if first.status == 1:          # the least shortfall itself was not proven in time
-                res.status = 1
+            # No cheapest plan found in time, or the least shortfall itself not proven: "optimal",
+            # or a gap to the best possible cost, would claim more than is known.
+            if second.x is None or first.status == 1:
+                res.status, res.mip_gap = 1, None
     else:
         res = solve(c, constraints, budget, float(mip_rel_gap))
     fallback = None
@@ -371,20 +373,20 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
               "solve_budget_s": round(budget, 2), "variables": nvar, "constraints": len(rlo),
               "integer_variables": int(integ_a.sum()), "message": str(res.message), "note": note}
     act = a.dot(xv)
-    return _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of,
-                   loans_in, loans_out, penalty, unmet_penalty, solver, loan_cost)
+    return _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, l_of,
+                   loans_in, loans_out, unmet_penalty, solver, loan_cost)
 
 
-def _empty(plans: list[PlanModel], levers: Levers, penalty: float, unmet_penalty: float | None, loan_cost: float,
+def _empty(plans: list[PlanModel], levers: Levers, unmet_penalty: float | None, loan_cost: float,
            elapsed: float) -> dict:
     solver = {"status": "optimal", "optimal": True, "mip_gap": 0.0, "time_s": round(elapsed, 3), "variables": 0,
               "constraints": 0, "integer_variables": 0, "message": "nothing to solve"}
-    return _report(plans, {}, levers, np.zeros(0), [], np.zeros(0), [], {}, {}, {}, {}, {}, {}, {}, {}, penalty,
-                   unmet_penalty, solver, loan_cost)
+    return _report(plans, {}, levers, np.zeros(0), [], np.zeros(0), [], {}, {}, {}, {}, {}, {}, {}, unmet_penalty,
+                   solver, loan_cost)
 
 
-def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_of, l_of, loans_in, loans_out,
-            penalty, unmet_penalty, solver, loan_cost) -> dict:
+def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, l_of, loans_in, loans_out,
+            unmet_penalty, solver, loan_cost) -> dict:
     by_id = {p.plan_id: p for p in plans}
     val = lambda j: float(xv[j]) if j is not None else 0.0  # noqa: E731
     tight_pool_week: dict[tuple[str, str, str], bool] = {}
@@ -477,7 +479,7 @@ def _report(plans, pools, levers, xv, rtag, act, rhi, x_of, n_of, o_of, g_of, u_
                               "overtime_hours": round(ot * (p.avail_hours.get(w) or p.ft_hours), 1), "agency_fte": round(ag, 2),
                               "borrowed_fte": round(borrowed, 2), "lent_fte": 0.0, "unmet_fte": round(unmet, 2)})
             if unmet > 0.01:
-                unmet_weeks.append((w, unmet, _binding(p, w, levers, xv, x_of, n_of, o_of, g_of, l_of, pools, tight_pool_week,
+                unmet_weeks.append((w, unmet, _binding(p, w, levers, xv, x_of, n_of, o_of, g_of, pools, tight_pool_week,
                                                        tight_gap, tight_lend, by_id, unmet_penalty)))
         for k in pc:
             totals[k] += pc[k]
@@ -545,7 +547,7 @@ def _prev_in(weeks: list[str], w: str) -> str | None:
     return weeks[i - 1] if i > 0 else None
 
 
-def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, l_of, pools, tight_pool_week, tight_gap,
+def _binding(p: PlanModel, w: str, levers: Levers, xv, x_of, n_of, o_of, g_of, pools, tight_pool_week, tight_gap,
              tight_lend, by_id, unmet_penalty) -> list[str]:
     """Plain-language reasons each lever could not cover more of week ``w``."""
     why: list[str] = []

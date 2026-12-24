@@ -261,7 +261,7 @@ class BodySizeLimitMiddleware:
     Chunked bodies (and bodies whose Content-Length is wrong) are counted as they
     arrive: the wrapped ``receive`` raises a 413 as soon as the running total
     passes the limit, so neither JSON parsing nor multipart spooling ever holds
-    more than the limit, and this happens before authentication runs.
+    more than the limit.
     Multipart (file upload) requests get the tighter ``upload_bytes`` cap.
     """
 

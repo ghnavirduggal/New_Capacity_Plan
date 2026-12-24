@@ -22,6 +22,7 @@ class PlanSettings(RequestModel):
     max_occupancy: float = Field(0.85, gt=0, le=1)
     shrinkage: float = Field(0.30, ge=0, lt=1, description="Fraction of paid time not available for contacts")
     hours_per_fte_week: float = Field(37.5, gt=0, le=168)
+    open_days_per_week: int = Field(7, ge=1, le=7, description="Days a week the operation is open; scales a forecast shorter than a week")
     available_fte: float | None = Field(None, ge=0, le=1_000_000, description="Current headcount (FTE) for gap analysis")
 
 

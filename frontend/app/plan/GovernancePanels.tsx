@@ -35,7 +35,7 @@ type Drift = {
   grain: "week" | "month"; rows: DriftRow[]; drivers: Driver[];
   totals: { avg_d_req: number | null; avg_d_sup: number | null; avg_d_over: number | null; periods: number; periods_short_base: number; periods_short_now: number; threshold?: number };
   explanation: string[]; inputs: Array<{ key: string; label: string; baseline: any; now: any; change: number | null; changed: boolean }>;
-  changes: HistoryEntry[]; baseline: Baseline; method: string;
+  changes: HistoryEntry[]; changes_more?: boolean; baseline: Baseline; method: string;
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -150,9 +150,10 @@ function DriverBars({ drivers, field, title, threshold }: { drivers: Driver[]; f
   );
 }
 
-function HistoryList({ entries, empty }: { entries: HistoryEntry[]; empty: string }) {
+function HistoryList({ entries, empty, more }: { entries: HistoryEntry[]; empty: string; more?: string }) {
   if (!entries.length) return <p className="forecast-muted">{empty}</p>;
   return (
+    <>
     <ol className="gov-history">
       {entries.map((e) => (
         <li key={e.id}>
@@ -170,6 +171,8 @@ function HistoryList({ entries, empty }: { entries: HistoryEntry[]; empty: strin
         </li>
       ))}
     </ol>
+    {more ? <p className="forecast-muted" role="note">{more}</p> : null}
+    </>
   );
 }
 
@@ -390,7 +393,8 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
             <h5 className="gov-sub">Key inputs: baseline vs now</h5>
             <DataTable data={inputRows} />
             <h5 className="gov-sub">Changes since the baseline was taken</h5>
-            <HistoryList entries={drift.changes} empty="No recorded changes since the baseline (settings or uploads may still have changed via data refreshes)." />
+            <HistoryList entries={drift.changes} empty="No recorded changes since the baseline (settings or uploads may still have changed via data refreshes)."
+              more={drift.changes_more ? `Only the newest ${drift.changes.length} changes are shown.` : ""} />
           </>
         ) : null}
       </section>
@@ -411,7 +415,7 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
 
 /* ------------------------------------------------------------------ history */
 
-type HistoryResponse = { entries: HistoryEntry[]; users: Array<{ key: string; name: string }>; types: Array<{ key: string; label: string }>; pii_hidden: boolean };
+type HistoryResponse = { entries: HistoryEntry[]; more?: boolean; users: Array<{ key: string; name: string }>; types: Array<{ key: string; label: string }>; pii_hidden: boolean };
 
 export function HistoryPanel({ planId }: { planId: number }) {
   const [data, setData] = useState<HistoryResponse | null>(null);
@@ -473,7 +477,8 @@ export function HistoryPanel({ planId }: { planId: number }) {
         {data?.pii_hidden ? " You have view-only access to this business area: employees are numbered and only the roster fields the calculation uses (and any your system administrator made visible) are shown." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
-      {data ? <HistoryList entries={data.entries} empty="No changes match these filters." />
+      {data ? <HistoryList entries={data.entries} empty="No changes match these filters."
+          more={data.more ? `Only the newest ${data.entries.length} changes are shown. Choose dates or a type to see older ones.` : ""} />
         : !error ? <p className="plan-message plan-message--info" role="status">Loading history…</p> : null}
     </div>
   );

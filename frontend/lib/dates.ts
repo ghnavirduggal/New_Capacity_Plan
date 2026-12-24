@@ -76,6 +76,13 @@ export function hubDefaultRange(now: Date = new Date()): { start_date: string; e
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+/** The reader's own day of a stored moment ("2026-12-24T23:30:00+00:00"); its first ten letters are the UTC day. */
+export function localDayOf(value?: unknown): string {
+  const raw = String(value ?? "");
+  const d = new Date(raw);
+  return raw.length <= 10 || Number.isNaN(d.getTime()) ? raw.slice(0, 10) : localIsoDate(d);
+}
+
 /** "Mon Jan 07 2030" (the Date.toDateString format) for an ISO date, the same in every time zone. */
 export function isoDateLabel(value: string): string {
   const d = parseIsoDate(value);

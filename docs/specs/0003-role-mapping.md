@@ -1,6 +1,6 @@
 # 0003: Reading roster roles and the tenant's Role mapping
 
-Status: Agreed
+Status: Built
 <!-- Written after the fact (review RE12-4a, decision 19): #122 shipped without a spec and round 12
      found follow-ups (RB12-2/3/4), fixed in the roles PR. -->
 Owner: product owner (CAP-CONNECT)
@@ -75,7 +75,7 @@ Role changes over time for one person (one class per roster row; spec 0006 adds 
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | round-12 roles PR |
-| E1–E20: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app: 10 Agents, a Team Leader and a QA who leave: Actual Attrition HC 0 and 0 %; an agent who leaves counts 1 |
+| E1–E20: each answered row holds | Pass | Running app: plurals, SME, Coach and "Settlements Agent"; a mapping dated this week reaches a running plan; an invalid mapping is refused; a training drop-out is no attrition; both roster warnings; a viewer cannot save; the tests named above pass |
+| Behaviour not described in the spec | None found |  |
+| Help text checked | Pass | Role words, plurals, mapping date and attrition rule |

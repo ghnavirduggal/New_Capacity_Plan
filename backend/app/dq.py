@@ -133,7 +133,7 @@ SPECS: dict[str, Spec] = {
                 "attrition_pct": ("attrition_pct", "attrition %", "attrition")},
         nonneg=("leavers_fte", "avg_active_fte", "attrition_pct"), key=("program",),
         key_aliases={"program": ("program", "business area")}, identity_columns=True, dup_severity="warning",
-        dup_note="In append mode the last of them is kept; in replace mode they are averaged.",
+        dup_note="Plans use the average of a week's rows.",
         ba_fields=BA_FIELDS["attrition_weekly"]),
     "shrinkage_weekly": Spec(
         label="Shrinkage", dates=("week", "date"), weekly=True, actual=True,
@@ -275,6 +275,16 @@ def _day_spacing(all_keys: list[tuple], day: object, rest: tuple) -> int | None:
     return min(gaps) if gaps else None
 
 
+def _row_grain(row: dict) -> str:
+    """"week" or "month" for a volume row that is a total of one (domain.normalize_timeseries), else ""."""
+    typed = str(_col(row, ("grain", "_grain"))[1] or "").strip().lower()
+    if typed in ("week", "month"):
+        return typed
+    if not _blank(_col(row, ("date", "day"))[1]):
+        return ""
+    return next((g for g in ("week", "month") if not _blank(_col(row, (g,))[1])), "")
+
+
 def _clock_change(keys: list[tuple], all_keys: list[tuple] | None = None) -> str | None:
     """"<date> 01:00-01:59" when the repeated keys are ONE day's intervals forming one block of
     exactly an hour, each listed twice (the autumn clock change, RB11-2); else None. Real
@@ -389,6 +399,9 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
                 key_cols.add(c)
             ident.append(str(raw or "").strip().lower())
         extra_cols: list[str] = []
+        if spec.sums_repeats and ident:
+            # A month total dated the 1st and that day's own row are two rows, as the loader keeps them.
+            ident += [g] if (g := _row_grain(row)) else []
         if spec.identity_columns:
             # The dataset's real grain: every other non-value column present
             # (site, team, location, ...), in a stable order.
@@ -537,9 +550,13 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
     if len(periods) >= 2:
         expected: list[dt.date] = []
         cur = periods[0]
-        weekend_data = any(p.weekday() >= 5 for p in periods)
+        # A weekday with no rows in two weeks or more is a closed day of the operation (a 6-day
+        # team's Sunday), not a gap; a shorter file is read as open Monday to Friday at least.
+        open_days = {p.weekday() for p in periods}
+        if (periods[-1] - periods[0]).days < 13:
+            open_days |= set(range(5))
         while cur <= periods[-1]:
-            if step != "day" or weekend_data or cur.weekday() < 5:
+            if step != "day" or cur.weekday() in open_days:
                 expected.append(cur)
             if step == "week":
                 cur += dt.timedelta(weeks=1)
@@ -802,7 +819,7 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
     - Numeric dates in one order (RB10-8): from the file, else the organisation's setting; a
       file written in both orders is refused. A shift schedule's date headers are read too."""
     two_way = ([] if spec.personal and not spec.values else localize_numbers(raw, quote=not spec.personal))
-    dates = localize_dates(raw, date_order(db, scope_key), headers=spec.date_headers)
+    dates = localize_dates(raw, date_order(db), headers=spec.date_headers)
     issues: list[dict] = []
     if dates.get("same_day"):
         issues.append(_issue("date_order", "error", f"Two columns are the same day ({dates['same_day']}), both with values: "
@@ -877,7 +894,7 @@ def _handling_times(spec: Spec, raw: list[dict]) -> list[dict]:
     return []
 
 
-def date_order(db: Db | None, scope_key: str = "global") -> str:
+def date_order(db: Db | None) -> str:
     """The organisation's order for upload dates that fit both readings (RB10-8): "dmy"
     (day/month, the default) or "mdy"."""
     if db is None:

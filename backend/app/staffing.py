@@ -5,9 +5,11 @@ from __future__ import annotations
 import csv
 import io
 import math
+import re
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
+from .calc.util import detect_date_order
 from .erlang import MAX_WALK, required_agents
 from .schemas import (
     check_one_time_form,
@@ -180,9 +182,10 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         if any(fill_days(w) for w in weekly):
             notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
-        required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
+        open_days = max(s.open_days_per_week, len(daily))
+        required_fte = total_scheduled / len(daily) * open_days / s.hours_per_fte_week
         notes.append(f"The forecast covers {span_days} day(s), less than a week: the headline scales them to a "
-                     "7-day week. Upload a full week for a weekly figure.")
+                     f"{open_days}-day week. Upload a full week for a weekly figure.")
 
     summary = PlanSummary(
         total_calls=total_calls,
@@ -209,8 +212,9 @@ def build_plan(request: PlanRequest) -> PlanResponse:
 _START_COLS = ("start", "interval", "interval_start", "datetime", "timestamp")
 _DATE_COLS = ("date", "day")
 _TIME_COLS = ("time", "interval_time")
+_CLOCK_RE = re.compile(r"(\d{1,2}:\d{2}(:\d{2})?)?")        # a time of day alone, or blank
 _CALL_COLS = ("calls", "volume", "offered", "contacts", "calls_offered")
-_AHT_COLS = ("aht", "aht_seconds", "aht_secs", "handle_time")
+_AHT_COLS = ("aht", "aht_seconds", "aht_secs", "aht_sec", "handle_time")
 
 
 class ForecastParseError(ValueError):
@@ -224,9 +228,10 @@ def _pick(headers: dict[str, str], options: tuple[str, ...]) -> str | None:
     return None
 
 
-def _parse_datetime(text: str) -> datetime:
+def _parse_datetime(text: str, order: str = "dmy") -> datetime:
     text = text.strip()
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+    day = "%m/%d/%Y" if order == "mdy" else "%d/%m/%Y"
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", f"{day} %H:%M", f"{day} %H:%M:%S"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
@@ -237,22 +242,24 @@ def _parse_datetime(text: str) -> datetime:
         raise ForecastParseError(f"Unrecognised date/time '{text}'") from exc
 
 
-def parse_forecast_csv(content: str) -> list[IntervalInput]:
+def parse_forecast_csv(content: str, default_order: str = "dmy") -> list[IntervalInput]:
     """Parse a CSV of interval volumes.
 
     Accepts either a single ``start`` column (``2026-01-05 08:30``) or separate
     ``date`` and ``time`` columns, plus a ``calls`` column and optional ``aht``
     (seconds). Header names are case-insensitive; common synonyms are accepted.
+    Dates like 07/04/2026 are read in the order the file itself shows (a 13 or higher), else in
+    ``default_order`` (the organisation's upload date order), as in every other upload.
     """
     # newline="": csv reads \r, \n and \r\n line ends itself. restval: a short row has blank cells.
     reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff"), newline=""), restval="")
     try:
-        return _parse_rows(reader)
+        return _parse_rows(reader, default_order)
     except csv.Error as exc:
         raise ForecastParseError(f"Line {reader.reader.line_num}: could not read the CSV ({exc})") from None
 
 
-def _parse_rows(reader: csv.DictReader) -> list[IntervalInput]:
+def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInput]:
     if not reader.fieldnames:
         raise ForecastParseError("CSV has no header row")
     headers = {h.strip().lower().replace(" ", "_"): h for h in reader.fieldnames if h}
@@ -262,26 +269,31 @@ def _parse_rows(reader: csv.DictReader) -> list[IntervalInput]:
     time_col = _pick(headers, _TIME_COLS)
     calls_col = _pick(headers, _CALL_COLS)
     aht_col = _pick(headers, _AHT_COLS)
-
     if calls_col is None:
         raise ForecastParseError(f"Missing a calls column (one of: {', '.join(_CALL_COLS)})")
     if start_col is None and not (date_col and time_col):
         raise ForecastParseError("Need a 'start' column, or both 'date' and 'time' columns")
 
+    lines = [(reader.line_num, row) for row in reader]      # the file's own line: blank lines count
+    if date_col and start_col and all(_CLOCK_RE.fullmatch((row.get(start_col) or "").strip()) for _n, row in lines):
+        start_col, time_col = None, start_col               # date + interval columns, as in the volume uploads
+    days = [(row.get(start_col or date_col) or "").strip().split(" ")[0] for _n, row in lines]
+    order = detect_date_order(days) or default_order
+    if order == "conflict":
+        raise ForecastParseError("some dates are day first and others month first; write them all one way")
     out: list[IntervalInput] = []
-    for row in reader:
-        line_no = reader.line_num               # the file's own line: blank lines count
+    for line_no, row in lines:
         row.pop(None, None)                     # cells past the last header
         if not any((v or "").strip() for v in row.values()):
             continue
         try:
             if start_col:
-                stamp = _parse_datetime(row[start_col])
+                stamp = _parse_datetime(row[start_col], order)
             else:
                 day, time = row[date_col].strip(), row[time_col].strip()
                 if not day or not time:         # a date alone would read as midnight
                     raise ForecastParseError("the date or time is blank")
-                stamp = _parse_datetime(f"{day} {time}")
+                stamp = _parse_datetime(f"{day} {time}", order)
             calls = float(row[calls_col])
             aht_raw = (row.get(aht_col) or "").strip() if aht_col else ""
             aht = float(aht_raw) if aht_raw else None

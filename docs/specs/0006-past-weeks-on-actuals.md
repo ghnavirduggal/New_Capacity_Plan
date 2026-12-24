@@ -1,6 +1,6 @@
 # 0006: Completed weeks on actuals, temporary moves that end, and whole lists
 
-Status: Agreed
+Status: Built
 <!-- The product owner settled the rules on 24 December 2026, after the file-by-file check (#148). The details
      marked "chosen" were filled in while building and are for the owner to confirm. -->
 Owner: product owner (CAP-CONNECT)
@@ -112,13 +112,14 @@ ratios. When a sign-in cannot renew itself, a bar warns five minutes before it e
 ## Out of scope
 
 Adding a moved agent to the other plan's roster (each plan keeps its own); a second move remembers only the team
-before it; cost, service level and handling capacity of past weeks, which stay as planned.
+before it; cost, service level and handling capacity of past weeks, which stayed as planned here (spec 0008 changed
+service level and handling capacity).
 
 ## Review
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | |
-| E1–E22: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app: vs MTP 0, vs Actual −1.11; without shrinkage 12.70, marked "shrinkage"; the part-uploaded week is 3 × 512 + 2 × 448, marked; away Monday to Thursday, back on Friday |
+| E1–E22: each answered row holds | Pass | Running app: an uploaded 0; current week blank; plan without volume; future plan; the three dataset series; temporary promotion; another area needs its lower levels; own empty area offered; 100 rows to a page; read-only tables; Home's reasons compare the last two completed weeks; star and sentence for "planned used". By tests only: the sign-in warning, which development sign-in cannot show; the tests named above pass |
+| Behaviour not described in the spec | One, fixed | FTE Required @ Actual Volume read 0 instead of blank for weeks not yet completed. Found by the browser test after the first check; `test_the_worked_example` and `scripts/e2e.mjs` now hold it |
+| Help text checked | Pass | Past weeks, planned used, temporary moves, 100 to a page, the sign-in bar |

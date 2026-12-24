@@ -41,6 +41,7 @@ export default function AlertBell() {
       // One request however many pages mount the bell at once (RC7-4).
       const data = await singleFlight("alerts-summary", () => apiPost<Summary>("/api/alerts/summary", {}));
       setSummary(data);
+      retries.current = 0;      // a later failure gets its own tries
       try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), data })); } catch { /* storage disabled */ }
     } catch {
       // The bell is optional: never block the page. A busy server (429/503) is not "no alerts":

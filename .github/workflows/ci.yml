@@ -248,6 +248,12 @@ jobs:
           BASE_URL: http://localhost:3000
           API_URL: http://localhost:8000
         run: node scripts/chart-hover.mjs
+      - name: A planner's journey (upload, plan, compare, export)
+        working-directory: frontend
+        env:
+          BASE_URL: http://localhost:3000
+          API_URL: http://localhost:8000
+        run: node scripts/e2e.mjs
       - name: Server logs on failure
         if: failure()
         run: tail -n 80 api.log web.log || true

@@ -187,6 +187,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
     ? value.hiring_start_weekdays.map((x: any) => Number(x))
     : [0];
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
   const [previewYear, setPreviewYear] = useState<number>(new Date().getFullYear() + 1);
   const [suggest, setSuggest] = useState<Suggestion | null>(null);
   const [suggestMsg, setSuggestMsg] = useState("");
@@ -199,8 +200,12 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
     const ctl = new AbortController();
     const t = window.setTimeout(() => {
       apiPost<Preview>("/api/forecast/settings/supply-preview", previewBody, { signal: ctl.signal })
-        .then((res) => setPreview(res))
-        .catch(() => undefined);
+        .then((res) => { setPreview(res); setPreviewFailed(false); })
+        .catch(() => {
+          if (ctl.signal.aborted) return;
+          setPreview(null);           // not the chart and warnings of the figures before
+          setPreviewFailed(true);
+        });
     }, 350);
     return () => {
       window.clearTimeout(t);
@@ -395,7 +400,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
         ] as const).map(([key, label]) => (
           <div key={key}>
             <label className="label" htmlFor={`sup-${key}`}>{label}{marker?.(key)}</label>
-            <input id={`sup-${key}`} className="input" type="number" min={0} step={1} placeholder="no limit" value={show(value[key])}
+            <input id={`sup-${key}`} className="input" type="number" min={0} step={1} placeholder={key.endsWith("_weeks") || key.includes("_weeks_") ? "none" : "no limit"} value={show(value[key])}
               disabled={readOnly} onChange={(e) => set(key, numOrNull(e.target.value))} />
           </div>
         ))}
@@ -484,6 +489,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
             { key: "hours_per_week", label: "Hours / FTE / week", type: "number", step: 0.5, min: 0, max: 80 },
             { key: "share_pct", label: "% of agents", type: "number", step: 5, min: 0, max: 100 }]} />
       </div>
+      {previewFailed ? <p className="forecast-muted" role="status">The preview of these figures could not be calculated.</p> : null}
       {preview?.errors?.length ? (
         <ul className="sup-warn" role="alert">
           {preview.errors.map((e) => <li key={e}>{e}</li>)}

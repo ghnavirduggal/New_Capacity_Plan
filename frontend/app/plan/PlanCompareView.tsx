@@ -58,7 +58,6 @@ export default function PlanCompareView({
   /** Grains offered (a baseline is stored at week and month only). */
   grains?: CompareGrain[];
 }) {
-  const unit = grain;
   const [mode, setMode] = useState<"side" | "delta">("side");
   const [metric, setMetric] = useState("all");
   const [overlapOnly, setOverlapOnly] = useState(true);
@@ -105,11 +104,11 @@ export default function PlanCompareView({
 
       {!overlap.length ? (
         <div className="plan-message plan-message--error" role="status">
-          These plans share no {unit}s, so differences cannot be worked out. Both are shown {unit} by {unit}.
+          These plans share no {grain}s, so differences cannot be worked out. Both are shown {grain} by {grain}.
         </div>
       ) : overlap.length < union.length ? (
         <p className="forecast-muted pcmp-note">
-          Both plans cover {overlap.length} of {union.length} {unit}s ({span(overlap, grain)}). Averages and differences use those shared {unit}s.
+          Both plans cover {overlap.length} of {union.length} {grain}s ({span(overlap, grain)}). Averages and differences use those shared {grain}s.
         </p>
       ) : null}
 
@@ -121,7 +120,7 @@ export default function PlanCompareView({
             const d = a !== null && b !== null ? a - b : null;
             return (
               <div key={m} className="pcmp-card" title={`From the row "${m}"`}>
-                <div className="pcmp-card-title">{title} <small>avg / {unit}</small></div>
+                <div className="pcmp-card-title">{title} <small>avg / {grain}</small></div>
                 <div className="pcmp-card-vals">
                   <span><small>Current</small>{fmt(a)}</span>
                   <span><small>Comparison</small>{fmt(b)}</span>
@@ -198,7 +197,7 @@ export default function PlanCompareView({
         {overlap.length && overlap.length < union.length ? (
           <label className="pcmp-check">
             <input type="checkbox" checked={overlapOnly} onChange={(e) => setOverlapOnly(e.target.checked)} />
-            Only {unit}s both plans cover
+            Only {grain}s both plans cover
           </label>
         ) : null}
         <span className="pcmp-legend"><span className="pos">+ Current higher</span><span className="neg">− Current lower</span></span>

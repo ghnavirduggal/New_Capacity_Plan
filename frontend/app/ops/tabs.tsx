@@ -12,6 +12,7 @@ import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
 import { fmtMoney } from "../../lib/money";
+import { dialTexts } from "../../lib/whatif-dials";
 
 type Row = { metric: string; [period: string]: number | string | null };
 export type Pick = (k: keyof HubFilters, v: string) => void;
@@ -22,6 +23,20 @@ const series = (rows: Row[] | undefined, metric: string) => {
   const r = (rows ?? []).find((x) => x.metric === metric);
   return r ? Object.entries(r).filter(([k]) => k !== "metric").sort(([a], [b]) => a.localeCompare(b)) as Array<[string, number | null]> : [];
 };
+/** Plans the server could not add up, each with its reason. */
+export function LeftOut({ plans }: { plans?: Array<{ plan_id: number; plan_name: string; excluded: string }> }) {
+  if (!plans?.length) return null;
+  return (
+    <section className="section hub-card">
+      {plans.map((p) => (
+        <p key={p.plan_id} role="note" style={{ margin: "4px 0" }}>
+          <strong>Left out of the figures: <Link className="link-button" href={`/plan/${p.plan_id}`}>{p.plan_name}</Link>.</strong> {p.excluded}
+        </p>
+      ))}
+    </section>
+  );
+}
+
 /** The first of the named rows that has values: plan types name the same measure differently. */
 const firstSeries = (rows: Row[] | undefined, names: string[]) => names.map((n) => series(rows, n)).find((s) => s.length) ?? [];
 /** A row's values lined up with the periods ``x``. */
@@ -153,18 +168,6 @@ const SUMMARY_COLS: Array<[string, string, boolean]> = [
   ["avg_required", "Avg required", false], ["avg_supply", "Avg supply", true], ["avg_over_under", "Avg over / under", true],
   ["peak_hiring_need", "Peak hiring need", false], ["weeks_short", "Weeks short", false]
 ];
-const DIAL_LABEL: Record<string, string> = {
-  vol_delta: "Demand / volume", aht_delta: "AHT/SUT", shrink_delta: "Shrinkage", attr_delta: "Attrition (HC)",
-  cross_skill_efficiency_pct: "Cross-skill efficiency", max_lend_pct: "Max lend", backlog_carryover: "Backlog carry-over",
-  enable_borrowing: "Borrowing", lock_critical_teams: "Locked teams"
-};
-
-function dials(o: Record<string, unknown> | undefined) {
-  const parts = Object.entries(o ?? {}).filter(([, v]) => v !== 0 && v !== "" && v !== null && !(Array.isArray(v) && !v.length))
-    .map(([k, v]) => `${DIAL_LABEL[k] ?? k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "number" && k.endsWith("delta") && k !== "attr_delta" ? `${v > 0 ? "+" : ""}${v}%` : String(v)}`);
-  return parts.length ? parts.join(" · ") : "No changes (current plan)";
-}
-
 function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name: string }> }) {
   const { notify } = useToast();
   const [planId, setPlanId] = useState<number | "">("");
@@ -267,7 +270,7 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
                         </td>
                       );
                     })}
-                    <td className="forecast-muted">{dials(c.overrides)}</td>
+                    <td className="forecast-muted">{dialTexts(c.overrides).join(" · ") || "No changes (current plan)"}</td>
                   </tr>
                 ))}
               </tbody>

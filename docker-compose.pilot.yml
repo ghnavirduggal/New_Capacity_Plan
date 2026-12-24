@@ -70,7 +70,8 @@ services:
         NEXT_PUBLIC_OIDC_AUTHORITY: ${OIDC_ISSUER:?set OIDC_ISSUER}
         NEXT_PUBLIC_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:?set OIDC_CLIENT_ID}
         NEXT_PUBLIC_OIDC_SCOPE: ${OIDC_SCOPE:-openid profile email}
-        NEXT_PUBLIC_ORG_NAME: ${ORG_NAME:-${TENANT_NAME:-}}     # organisation written on new plans
+        NEXT_PUBLIC_ORG_NAME: ${ORG_NAME:-${TENANT_NAME:-}}     # organisation in the menu and on new plans
+        NEXT_PUBLIC_ORG_LOGO: ${ORG_LOGO:-}                     # its logo, a picture under frontend/public
 
   proxy:
     environment:

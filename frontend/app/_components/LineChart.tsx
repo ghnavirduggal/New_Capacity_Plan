@@ -10,7 +10,6 @@ type ChartData = { x: string[]; series: ChartSeries[] };
 type LineChartProps = {
   data?: ChartData | null;
   height?: number;
-  className?: string;
 };
 
 const COLORS = ["#2563eb", "#f97316", "#16a34a", "#dc2626", "#7c3aed", "#0ea5e9"];
@@ -36,7 +35,7 @@ function buildPath(points: ChartPoint[], xMap: Map<string, number>, toY: (val: n
   return path;
 }
 
-export default function LineChart({ data, height = 260, className }: LineChartProps) {
+export default function LineChart({ data, height = 260 }: LineChartProps) {
   const [tip, setTip] = useState<Tip>(null);
   const chart = useMemo(() => {
     if (!data || !data.series?.length) return null;
@@ -63,7 +62,7 @@ export default function LineChart({ data, height = 260, className }: LineChartPr
   const toY = (val: number) => padding + ((chart.maxY - val) / span) * (height - padding * 2);
 
   return (
-    <div className={`forecast-chart ${className ?? ""}`.trim()} style={{ position: "relative" }} onMouseLeave={() => setTip(null)}>
+    <div className="forecast-chart" style={{ position: "relative" }} onMouseLeave={() => setTip(null)}>
       <svg width="100%" height={height} viewBox={`0 0 ${width} ${height}`}>
         <line x1={padding} y1={height - padding} x2={width - padding} y2={height - padding} stroke="#e2e8f0" />
         <line x1={padding} y1={padding} x2={padding} y2={height - padding} stroke="#e2e8f0" />

@@ -214,3 +214,12 @@ def test_a_damaged_stored_secret_is_unavailable():
     token = v.encrypt("s", "p", "t")
     with pytest.raises(SecretsUnavailable, match="could not be decrypted"):
         v.decrypt(token.rstrip("=")[:-1], "p", "t")
+
+
+def test_a_leaver_with_no_fte_left_counts_as_nothing():
+    """Spec 0007: 0 is 0 FTE; a blank, a missing column or text still counts as one person."""
+    rows = [{**_leaver("Retail"), "FTE": v} for v in (1, 0, "", "n/a", "0")]
+    (r,) = domain.attrition_from_raw(rows, [], None)
+    assert r["leavers_fte"] == 3
+    (r,) = domain.attrition_from_raw([_leaver("Retail")], [], None)
+    assert r["leavers_fte"] == 1

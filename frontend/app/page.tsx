@@ -5,7 +5,7 @@ import {
   pickKpiColumns
 } from "../lib/home-kpi";
 import Link from "next/link";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "./_components/AppShell";
 import Sparkline from "./_components/Sparkline";
 import PersonName from "./_components/PersonName";
@@ -33,7 +33,6 @@ type PlanRecord = {
 
 // "Draft" is the approval word only (RC5-12), as on the Workspace.
 const PLAN_STATUS_LABEL: Record<string, string> = { current: "Plan of record", draft: "Alternative", history: "History" };
-
 
 type KpiCard = {
   title: string;
@@ -67,6 +66,8 @@ type OpsItem = {
   meta: string;
   cta: string;
   href?: string;
+  /** The button loads the figures again instead of opening a page. */
+  retry?: boolean;
 };
 
 type DriverItem = {
@@ -116,7 +117,6 @@ type UserInfo = {
   photo_url?: string;
   key?: string;
 };
-
 
 const chipStyle: React.CSSProperties = {
   borderRadius: "4px",
@@ -216,6 +216,19 @@ export default function HomePage() {
   // Controls visibility of the filter dropdown triggered by the three‑dots button.
   const [showFilters, setShowFilters] = useState(false);
   const toggleFilters = () => setShowFilters((v) => !v);
+  const filterWrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!showFilters) return;
+    const onDown = (e: MouseEvent) => { if (!filterWrap.current?.contains(e.target as Node)) setShowFilters(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowFilters(false); };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
+  }, [showFilters]);
+  // A failed load is said as such, never as "none".
+  const [plansFailed, setPlansFailed] = useState(false);
+  const [activitiesFailed, setActivitiesFailed] = useState(false);
+  const [loadNo, setLoadNo] = useState(0);        // Retry loads the figures again
 
   const filteredPlans = useMemo(() => {
     const fromDate = dateFrom ? new Date(`${dateFrom}T00:00:00`) : null;
@@ -307,6 +320,7 @@ export default function HomePage() {
       .catch(() => {
         if (!active) return;
         setActivities([]);
+        setActivitiesFailed(true);
       });
     return () => {
       active = false;
@@ -338,6 +352,7 @@ export default function HomePage() {
       .catch(() => {
         if (!active) return;
         setPlans([]);
+        setPlansFailed(true);
       })
       .finally(() => {
         if (!active) return;
@@ -387,12 +402,19 @@ export default function HomePage() {
       const tableRows = (planId: number | string, name: string) => readRows(`/api/planning/plan/table?plan_id=${planId}&name=${name}`);
       // First candidate whose summary has numbers; the first one if none has any yet.
       let upperRows: Array<Record<string, any>> | null = null;
+      // The planned figures each completed week uses, by the API's own rule.
+      let plannedByWeek: Record<string, string[]> = {};
+      let upperKnown = false;
       for (const cand of candidates) {
-        const rows = (await tableRows(cand.id as number, "upper")) ?? [];
+        const res = await apiGet<{ rows?: Array<Record<string, any>>; planned_used?: Record<string, string[]> }>(
+          `/api/planning/plan/table?plan_id=${cand.id}&name=upper`).catch(() => null);
+        const rows = res?.rows ?? [];
         if (!active) return;
         if (upperRows === null || hasPlanData(rows)) {
           primary = cand;
           upperRows = rows;
+          upperKnown = res !== null;
+          plannedByWeek = res?.planned_used ?? {};
         }
         if (hasPlanData(rows)) break;
       }
@@ -414,6 +436,7 @@ export default function HomePage() {
         readRows(`/api/forecast/shrinkage?plan_id=${planId}`),
         readRows(`/api/forecast/attrition?plan_id=${planId}`)
       ]);
+      if (!active) return;                 // another plan was chosen meanwhile
 
       const upper = tables.upper ?? [];
       const shr = tables.shr ?? [];
@@ -454,7 +477,7 @@ export default function HomePage() {
             kpiStatus(title, metricValue(rows, [actual], lastActualCol), metricValue(rows, [planned], lastActualCol));
 
           const staffingCard = card("Staffing Gap", "blue", upper, staffingRows, "FTE");
-          const used = lastActualCol && lastActualCol < localMondayIso() ? plannedUsed({ fw, shr }, lastActualCol) : [];
+          const used = lastActualCol && lastActualCol < localMondayIso() ? plannedByWeek[lastActualCol] ?? plannedUsed({ fw, shr }, lastActualCol) : [];
           setKpis([
             { ...staffingCard, trend: mixedSeries(upper, staffingRows, actualColumns), meta: used.length ? `${kpiMeta} · planned ${used.join(", ")} used` : kpiMeta },
             card("Hiring", "mint", nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], "starts"),
@@ -480,7 +503,7 @@ export default function HomePage() {
           const missingRoster = isEmpty(tables.emp);
           const missingFw = tables.fw !== null && !hasWorkload(fw);
           // With a check that could not run, nothing may say that all is well.
-          const unchecked = [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw]
+          const unchecked = !upperKnown || [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw]
             .some((rows) => rows === null);
           const ops: OpsItem[] = [];
           if (missingShrink) {
@@ -559,7 +582,7 @@ export default function HomePage() {
           const reason = reasonWeeks(actualColumns, localMondayIso()) ?? { current: lastActualCol, previous: prevActualCol };
           const reasonValue = metricValue(upper, staffingRows, reason.current);
           const reasonDelta = metricDelta(upper, staffingRows, reason.current, reason.previous);
-          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, reason.current, reason.previous, localIsoDate(), localMondayIso());
+          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, reason.current, reason.previous, localIsoDate(), localMondayIso(), plannedByWeek);
           // The column's own date: the last completed week when there are two to compare.
           const when = reason.current ? ` in the week of ${reason.current}` : "";
           const adverse = ranked.filter((d) => d.fte < 0);
@@ -606,7 +629,7 @@ export default function HomePage() {
             title: "Unable to load Inbox data",
             meta: "We could not retrieve plan tables right now.",
             cta: "Retry",
-            href: `/plan/${primary.id}`
+            retry: true
           }
         ]);
       })
@@ -618,7 +641,7 @@ export default function HomePage() {
       active = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chosenPlan, rankedPlans, dateFrom, dateTo, selectedChannel]);
+  }, [chosenPlan, rankedPlans, dateFrom, dateTo, selectedChannel, loadNo]);
 
   const filteredOps = useMemo(
     () => opsItems.filter((item) => item.severity === opsTab),
@@ -701,7 +724,7 @@ export default function HomePage() {
                   </label>
                 ) : null}
               </div>
-                  <div className="home-hero-actions" style={{ position: "relative" }}>
+                  <div ref={filterWrap} className="home-hero-actions" style={{ position: "relative" }}>
                     <button type="button" className="btn btn-light" aria-label="Filter plans" aria-expanded={showFilters}
                       onClick={toggleFilters}>
                       ...
@@ -857,7 +880,11 @@ export default function HomePage() {
                 <div key={item.id} className={`home-ops-item home-ops-item--${item.severity}`}>
                   <div className="home-ops-item-title">{item.title}</div>
                   <div className="home-ops-item-meta">{item.meta}</div>
-                  {item.href ? (
+                  {item.retry ? (
+                    <button type="button" className="btn btn-primary" onClick={() => setLoadNo((n) => n + 1)}>
+                      {item.cta}
+                    </button>
+                  ) : item.href ? (
                     <Link className="btn btn-primary" href={item.href}>
                       {item.cta}
                     </Link>
@@ -929,7 +956,8 @@ export default function HomePage() {
                   </div>
                 </>
               ) : (
-                <div>No plans match the current filters.</div>
+                <div>{plansFailed ? "The plans could not be loaded. Reload the page to try again."
+                  : plans.length ? "No plans match the current filters." : "No active plans yet."}</div>
               )}
             </section>
             <section className="home-card home-insight"
@@ -1038,7 +1066,7 @@ export default function HomePage() {
                   );
                 })}
                 {!activities.length ? (
-                  <div className="home-empty">No recent activity yet.</div>
+                  <div className="home-empty">{activitiesFailed ? "Recent activity could not be loaded." : "No recent activity yet."}</div>
                 ) : null}
               </div>
             </section>

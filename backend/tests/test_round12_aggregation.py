@@ -126,15 +126,15 @@ def _weighted(rows):
 def test_group_levels_own_plan_and_own_group():
     """Decision 5 (RB12-11): a plan's level is its own; a group is weighted over its own days."""
     rows = _weighted([
-        _rows(1, "A", "2030-03-01", ["2030-03-01", "2030-03-24"], 10.0),     # 24 days
-        _rows(2, "B", "2030-03-01", ["2030-03-01", "2030-03-17"], 20.0),     # 17 days
+        _rows(1, "A", "2030-03-01", ["2030-03-01", "2030-03-24"], 10.0),     # 16 working days
+        _rows(2, "B", "2030-03-01", ["2030-03-01", "2030-03-17"], 20.0),     # 11 working days
     ])
-    assert rows[1]["required_fte"] == pytest.approx(20 * 17 / 24)          # totals keep the all-plans union
+    assert rows[1]["required_fte"] == pytest.approx(20 * 11 / 16)          # totals keep the all-plans union
     own = {r["plan_id"]: r["required_fte"] for r in group_levels(rows, lambda r: r["plan_id"])}
     assert own == {1: pytest.approx(10.0), 2: pytest.approx(20.0)}
     by_sba = {r["sba"]: r["required_fte"] for r in group_levels(rows, lambda r: r["sba"])}
     assert by_sba == {"A": pytest.approx(10.0), "B": pytest.approx(20.0)}
-    assert rows[1]["required_fte"] == pytest.approx(20 * 17 / 24)          # the input rows are not changed
+    assert rows[1]["required_fte"] == pytest.approx(20 * 11 / 16)          # the input rows are not changed
 
 
 def test_capacity_tab_plan_average_is_own_level(monkeypatch):
@@ -147,7 +147,7 @@ def test_capacity_tab_plan_average_is_own_level(monkeypatch):
     for m, (c1, c2) in months.items():
         rows += [_rows(1, "A", m, c1, 10.0, 10.0), _rows(2, "B", m, c2, 20.0, 20.0)]
     rows = _weighted(rows)
-    monkeypatch.setattr(hub, "_rows", lambda db, f, g: [dict(r) for r in rows])
+    monkeypatch.setattr(hub, "_rows", lambda db, f, g, excluded=None: [dict(r) for r in rows])
     monkeypatch.setattr(hub, "ops_summary", lambda db, f, rows: {})
     out = hub.capacity_tab(None, {"grain": "M"})
     p2 = next(p for p in out["plans"] if p["plan_id"] == 2)

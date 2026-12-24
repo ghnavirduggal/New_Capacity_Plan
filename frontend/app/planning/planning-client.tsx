@@ -1,5 +1,6 @@
 "use client";
 
+import { BRAND } from "../../lib/brand";
 import { staleFirst } from "../../lib/workspace-refresh";
 import { APPROVAL_LABEL } from "../../lib/approval";
 import Link from "next/link";
@@ -54,7 +55,6 @@ type WorkspaceSummary = {
   plans: Record<string, PlanSummary>;
   business_areas: Record<string, { plans: number; short: number; pending: number }>;
 };
-
 
 /** Chip for the plan's lifecycle (RC-4): drafts sit with current plans under "Active";
  *  History plans are locked, so they show that instead of an approval state. */
@@ -145,8 +145,8 @@ const CHAN_ALIASES: Record<string, string> = {
 };
 
 const DEFAULT_NEW_PLAN = {
-  org: process.env.NEXT_PUBLIC_ORG_NAME || "Barclays",
-  business_entity: process.env.NEXT_PUBLIC_ORG_NAME || "Barclays",
+  org: BRAND.name,
+  business_entity: BRAND.name,
   business_area: "",
   sub_business_area: "",
   plan_name: "",
@@ -178,7 +178,6 @@ const sbaLabel = (sba?: string) => (sba || "").trim() || "Overall";
 // The "Active" tab lists current plans AND their Save-As alternatives ("active" in the
 // API); "current" in the API means the plan of record only, as roll-ups use it (RB6-10).
 const apiStatus = (s: "current" | "history") => (s === "current" ? "active" : s);
-
 
 export default function PlanningClient() {
   const { setLoading } = useGlobalLoader();
@@ -363,7 +362,7 @@ export default function PlanningClient() {
   }, [plans]);
 
   // Custom dimensions available to filter by (registry minus 'segment', which
-  // has its own filter) that actually appear on the loaded plans.
+  // has its own filter).
   const filterableDims = useMemo(
     () => dimRegistry.filter((d) => d.key !== "segment"),
     [dimRegistry]
@@ -495,12 +494,20 @@ export default function PlanningClient() {
     return order.length ? order : ["Overall"];
   }, [headcountSbas, visiblePlans]);
 
+  // For an area the headcount file does not know: the places other plans name.
+  const knownLocations = useMemo(() =>
+    [...new Set([...DEFAULT_LOCATIONS, ...plans.map((p) => String(p.location || "").trim()).filter(Boolean)])].sort((a, b) => a.localeCompare(b)),
+  [plans]);
+
   /** Fill in the area's only sub-area for the person? With several they choose. Not once they chose one themselves, or chose none
    * (a plan for the whole business area), nor for "+" on a column, which already says which. */
   const prefillSba = useRef(true);
+  // The same for the area's only location and site; an emptied one stays empty ("no site").
+  const prefillPlace = useRef(true);
   const openNewPlan = (sba?: string) => {
     setNewPlanMsg("");
     prefillSba.current = sba === undefined;
+    prefillPlace.current = true;
     setPlanForm({
       ...DEFAULT_NEW_PLAN,
       business_area: canPlanIn(selectedBa) ? selectedBa : "",
@@ -514,7 +521,9 @@ export default function PlanningClient() {
     setNewPlanMsg("");
   };
 
+  const optionsRun = useRef(0);      // only the latest answer fills the form
   const refreshFormOptions = useCallback(async () => {
+    const run = ++optionsRun.current;
     if (!newPlanOpen) return;
     const params = new URLSearchParams();
     if (planForm.business_area) params.set("ba", planForm.business_area);
@@ -523,12 +532,13 @@ export default function PlanningClient() {
       const res = await apiGet<HeadcountOptions>(
         `/api/forecast/headcount/options${params.toString() ? `?${params.toString()}` : ""}`
       );
+      if (run !== optionsRun.current) return;
       const headcountBas = res.business_areas ?? [];
       const unionBas = [...new Set([...businessAreas, ...headcountBas])].sort((a, b) => a.localeCompare(b));
       const hasBa = Boolean(planForm.business_area);
       const nextSubBas = hasBa ? res.sub_business_areas ?? [] : [];
       const nextLocations =
-        hasBa && (res.locations ?? []).length ? (res.locations ?? []) : DEFAULT_LOCATIONS;
+        hasBa && (res.locations ?? []).length ? (res.locations ?? []) : knownLocations;
       const nextSites = hasBa ? res.sites ?? [] : [];
       setFormOptions((prev) => ({
         ...prev,
@@ -540,17 +550,19 @@ export default function PlanningClient() {
       }));
 
       const prefill = prefillSba.current;
+      const place = prefillPlace.current;
+      if (hasBa) prefillPlace.current = false;
       setPlanForm((prev) => {
         const next = { ...prev };
         if (prev.business_area) {
           if (!nextSubBas.includes(next.sub_business_area)) {
             next.sub_business_area = (prefill && nextSubBas.length === 1 && nextSubBas[0]) || "";
           }
-          if (!next.location || !nextLocations.includes(next.location)) {
-            next.location = nextLocations[0] || "";
+          if (!nextLocations.includes(next.location)) {
+            next.location = (place && nextLocations.length === 1 && nextLocations[0]) || "";
           }
-          if (!next.site || !nextSites.includes(next.site)) {
-            next.site = nextSites[0] || "";
+          if (!nextSites.includes(next.site)) {
+            next.site = (place && nextSites.length === 1 && nextSites[0]) || "";
           }
         } else {
           next.sub_business_area = "";
@@ -560,9 +572,9 @@ export default function PlanningClient() {
         return next;
       });
     } catch (error: any) {
-      notify("error", error?.message || "Could not load headcount options.");
+      if (run === optionsRun.current) notify("error", error?.message || "Could not load headcount options.");
     }
-  }, [businessAreas, newPlanOpen, notify, planForm.business_area, planForm.location]);
+  }, [businessAreas, knownLocations, newPlanOpen, notify, planForm.business_area, planForm.location]);
 
   useEffect(() => {
     void refreshFormOptions();
@@ -944,28 +956,29 @@ export default function PlanningClient() {
               <div className="ws-modal-body">
                 <div className="ws-form-grid">
                   <div>
-                    <label className="label">Organizations</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-organizations">Organizations</label>
+                    <input id="new-plan-organizations"
                       className="input"
                       value={planForm.org}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, org: event.target.value }))}
                     />
                   </div>
                   <div>
-                    <label className="label">Business Entity</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-business-entity">Business Entity</label>
+                    <input id="new-plan-business-entity"
                       className="input"
                       value={planForm.business_entity}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, business_entity: event.target.value }))}
                     />
                   </div>
                   <div>
-                    <label className="label">Verticals (Business Area)</label>
-                    <select
+                    <label className="label" htmlFor="new-plan-verticals-business-area">Verticals (Business Area)</label>
+                    <select id="new-plan-verticals-business-area"
                       className="select"
                       value={planForm.business_area}
                       onChange={(event) => {
                         prefillSba.current = true;
+                        prefillPlace.current = true;
                         setPlanForm((prev) => ({
                           ...prev,
                           business_area: event.target.value,
@@ -983,8 +996,8 @@ export default function PlanningClient() {
                     </select>
                   </div>
                   <div>
-                    <label className="label">Sub Business Area</label>
-                    <select
+                    <label className="label" htmlFor="new-plan-sub-business-area">Sub Business Area</label>
+                    <select id="new-plan-sub-business-area"
                       className="select"
                       value={planForm.sub_business_area}
                       onChange={(event) => {
@@ -1001,16 +1014,16 @@ export default function PlanningClient() {
                     </select>
                   </div>
                   <div>
-                    <label className="label">Plan Name</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-plan-name">Plan Name</label>
+                    <input id="new-plan-plan-name"
                       className="input"
                       value={planForm.plan_name}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, plan_name: event.target.value }))}
                     />
                   </div>
                   <div>
-                    <label className="label">Plan Type</label>
-                    <select
+                    <label className="label" htmlFor="new-plan-plan-type">Plan Type</label>
+                    <select id="new-plan-plan-type"
                       className="select"
                       value={planForm.plan_type}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, plan_type: event.target.value }))}
@@ -1024,7 +1037,7 @@ export default function PlanningClient() {
                     </select>
                   </div>
                   <div>
-                    <label className="label">Channels</label>
+                    <span className="label">Channels</span>
                     <MultiSelect
                       label="Channels"
                       options={formOptions.channels.map((val) => ({ label: val, value: val }))}
@@ -1034,8 +1047,8 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">Location</label>
-                    <select
+                    <label className="label" htmlFor="new-plan-location">Location</label>
+                    <select id="new-plan-location"
                       className="select"
                       value={planForm.location}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, location: event.target.value, site: "" }))}
@@ -1049,8 +1062,8 @@ export default function PlanningClient() {
                     </select>
                   </div>
                   <div>
-                    <label className="label">Site</label>
-                    <select
+                    <label className="label" htmlFor="new-plan-site">Site</label>
+                    <select id="new-plan-site"
                       className="select"
                       value={planForm.site}
                       onChange={(event) => setPlanForm((prev) => ({ ...prev, site: event.target.value }))}
@@ -1064,8 +1077,8 @@ export default function PlanningClient() {
                     </select>
                   </div>
                   <div>
-                    <label className="label">Start Week</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-start-week">Start Week</label>
+                    <input id="new-plan-start-week"
                       className="input"
                       type="date"
                       value={planForm.start_week}
@@ -1073,8 +1086,8 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">End Week</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-end-week">End Week</label>
+                    <input id="new-plan-end-week"
                       className="input"
                       type="date"
                       value={planForm.end_week}
@@ -1082,8 +1095,8 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">Full-time Weekly Hours</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-full-time-weekly-hours">Full-time Weekly Hours</label>
+                    <input id="new-plan-full-time-weekly-hours"
                       className="input"
                       type="number"
                       min={0.5}
@@ -1096,8 +1109,8 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">Part-time Weekly Hours</label>
-                    <input
+                    <label className="label" htmlFor="new-plan-part-time-weekly-hours">Part-time Weekly Hours</label>
+                    <input id="new-plan-part-time-weekly-hours"
                       className="input"
                       type="number"
                       min={0.5}
@@ -1110,7 +1123,7 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">Upper Grid: Include</label>
+                    <span className="label">Upper Grid: Include</span>
                     <MultiSelect
                       label="Upper Grid: Include"
                       options={[{ label: "FTE Required @ Queue", value: "req_queue" }]}
@@ -1120,7 +1133,7 @@ export default function PlanningClient() {
                     />
                   </div>
                   <div>
-                    <label className="label">Lower Grid: Include</label>
+                    <span className="label">Lower Grid: Include</span>
                     <MultiSelect
                       label="Lower Grid: Include"
                       options={[

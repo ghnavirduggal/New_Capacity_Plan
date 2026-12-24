@@ -142,6 +142,18 @@ def _parse_run(payload: dict) -> dict:
             "policy": policy, "filters": filters, "cross_site": cross_site, "loan_cost": float(loan_cost)}
 
 
+def plan_lending(plan: dict, s_now: dict, policy: dict | None = None) -> dict:
+    """A team's lending rules (max_lend, efficiency, locked): the policy's where given, else its Settings."""
+    policy = policy or {}
+    names = policy["lock_critical_teams"] if isinstance(policy.get("lock_critical_teams"), list) else s_now.get("lock_critical_teams")
+    locked = {scope_norm(x) for x in (names or []) if str(x).strip()}
+
+    def share(key: str, default: float) -> float:
+        return _frac(policy[key] if policy.get(key) not in (None, "") else s_now.get(key), default)
+    return {"max_lend": share("max_lend_pct", DEFAULT_MAX_LEND), "efficiency": share("cross_skill_efficiency_pct", DEFAULT_EFFICIENCY),
+            "locked": _scope_of(plan) in locked or str(plan["plan_name"]).strip().lower() in locked}
+
+
 def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date,
                 cross_site: bool = False) -> tuple[PlanModel | None, dict]:
     """The optimiser's view of one plan, plus what the response needs about it."""
@@ -230,9 +242,6 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
                 graduates_per_starter=tp_train * tp_nest))
         s += dt.timedelta(weeks=1)
     s_now = hc["settings_now"]
-    locked_list = policy.get("lock_critical_teams") if isinstance(policy.get("lock_critical_teams"), list) \
-        else s_now.get("lock_critical_teams")
-    locked = {scope_norm(x) for x in (locked_list or []) if str(x).strip()}
     group, group_label = lending_group(plan, s_now, cross_site)
     model = PlanModel(
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
@@ -243,11 +252,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         hire_from_week=(earliest + dt.timedelta(weeks=lead)).isoformat(),
         hire_why_late="recruiting lead time" if limits.recruit_lead_weeks else "training and nesting lead time",
         blackout_weeks=blackout_weeks, pool=name_key(plan.get("site")) or f"plan:{plan['id']}",
-        group=group, locked=_scope_of(plan) in locked or str(plan["plan_name"]).strip().lower() in locked,
-        max_lend=_frac(policy.get("max_lend_pct") if policy.get("max_lend_pct") not in (None, "") else s_now.get("max_lend_pct"),
-                       DEFAULT_MAX_LEND),
-        efficiency=_frac(policy.get("cross_skill_efficiency_pct") if policy.get("cross_skill_efficiency_pct") not in (None, "")
-                         else s_now.get("cross_skill_efficiency_pct"), DEFAULT_EFFICIENCY))
+        group=group, **plan_lending(plan, s_now, policy))
     meta.update({"training_weeks": tw, "nesting_weeks": nw, "limits": limits.as_dict(), "levers": as_dict(model),
                  "group_label": group_label,
                  "_hc": hc, "_inputs": inputs, "_limits": limits, "_existing": hc["existing"], "_fx": fx})

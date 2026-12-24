@@ -1,6 +1,6 @@
 # 0002: Every uploaded row names its business area
 
-Status: Agreed
+Status: Built
 <!-- Written after the fact (review RE12-4a, decision 19): #131 shipped without a spec and round 12
      found four follow-ups (RA12-1/5/8/9, RC12-4/9), fixed in the business-area rule PR. -->
 Owner: product owner (CAP-CONNECT)
@@ -81,7 +81,7 @@ Migrating older untagged rows automatically: tenant admins fix them from the mis
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | round-12 business-area rule PR |
-| E1–E20: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app, 24 Dec 2026: the blank row is refused with "row 3" (API and Data uploads page); the corrected file saves, and a Retail-only viewer reads one row |
+| E1–E20: each answered row holds | Pass | Running app: blank, "All", `*` and two areas refused; attrition without an area refused; an API key gets the same rule; the missing-area report is for administrators; the template names the caller's area; the tests named above pass |
+| Behaviour not described in the spec | None found |  |
+| Help text checked | Pass | The data-quality topic: every row needs its business area, rows numbered as in the spreadsheet |

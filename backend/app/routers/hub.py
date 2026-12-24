@@ -1,6 +1,6 @@
 """Operational Dashboard hub: one filter set, one endpoint per tab.
 
-Tabs: capacity, hiring, attrition_shrinkage, budget, freshness (incl. alerts).
+Tabs: capacity, hiring, attrition_shrinkage, budget, cost, freshness (incl. alerts).
 Every tab reads the same filters (business area, sub business area, LOB,
 location, site, plan type, dates, grain) and only plans the caller can read
 (RLS). Numbers combine plans with the documented rules: FTE summed per period
@@ -26,7 +26,7 @@ from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _list, _rows, level_grain, ops_summary
-from .planning import combine_plan_results, group_levels, plan_dataflow
+from .planning import combine_plan_results, group_levels, left_out, plan_dataflow
 
 router = APIRouter(route_class=GuardedRoute)
 TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "cost", "freshness")
@@ -40,14 +40,16 @@ def _in_window(period: str, lo: dt.date, hi: dt.date, grain: str) -> bool:
     return start <= d <= hi
 
 
-def _plan_results(db: Db, plans: list[dict], grain: str) -> list[tuple[dict, dict]]:
+def _plan_results(db: Db, plans: list[dict], grain: str, excluded: list[dict]) -> list[tuple[dict, dict]]:
+    """Each plan with its result; plans that cannot be calculated are added to ``excluded``."""
     out = []
     for p in plans:
         try:
             out.append((p, compute(load_inputs(db, p), grain)))
         except (Busy, TooMany):
             raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
-        except Exception:  # noqa: BLE001 - one broken plan must not take the dashboard down
+        except Exception as exc:  # noqa: BLE001 - one broken plan must not take the dashboard down
+            excluded.append(left_out(p, exc))
             continue
     return out
 
@@ -72,7 +74,8 @@ def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], metrics: dict[str, t
     lo, hi = _dates(f)
     grain = "month" if _grain(f) in ("M", "Q", "Y") else "week"
     plans = _filtered_plans(db, f)
-    results = _plan_results(db, plans, grain)
+    excluded: list[dict] = []
+    results = _plan_results(db, plans, grain, excluded)
     overall = combine_plan_results([r for _, r in results]) if results else {"upper": [], "tables": {}}
     out_tables = {t: _clip(overall["tables"].get(t, []), lo, hi, grain) for t in tables}
     upper = _clip(overall["upper"], lo, hi, grain)
@@ -88,13 +91,16 @@ def _combined_tab(db: Db, f: dict, tables: tuple[str, ...], metrics: dict[str, t
             src = comb["upper"] if table == "upper" else comb["tables"].get(table, [])
             row[label] = _avg(_metric(_clip(src, lo, hi, grain), metric))
         breakdown.append(row)
-    return {"grain": grain, "tables": out_tables, "upper": upper, "breakdown": breakdown, "by": by_dim, "plans": len(plans)}
+    return {"grain": grain, "tables": out_tables, "upper": upper, "breakdown": breakdown, "by": by_dim, "plans": len(results),
+            "excluded": excluded}
 
 
 def capacity_tab(db: Db, f: dict) -> dict:
     grain = _grain(f)
-    rows = _rows(db, f, ENGINE_GRAIN[grain])
+    excluded: list[dict] = []
+    rows = _rows(db, f, ENGINE_GRAIN[grain], excluded)
     summary = ops_summary(db, f, rows)
+    summary["excluded"] = excluded
     # The plan table and the breakdowns are range averages: at Day grain they come from the week
     # figures for the same dates, as the KPI cards do (RB7-6, completing RB6-3).
     lg = level_grain(grain)
@@ -163,13 +169,15 @@ def cost_tab(db: Db, f: dict) -> dict:
     per_plan: list[dict] = []
     currency = None
     without: list[str] = []
+    excluded: list[dict] = []
     for p in shown:
         try:
             # Day grain: cost is a flow, summed over the days inside the range exactly (RD9-1).
             res = compute(load_inputs(db, p, with_cost=True), "day")
         except (Busy, TooMany):
             raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
-        except Exception:  # noqa: BLE001 - one broken plan must not take the dashboard down
+        except Exception as exc:  # noqa: BLE001 - one broken plan must not take the dashboard down
+            excluded.append(left_out(p, exc))
             continue
         cost = res.get("cost")
         currency = currency or (cost or {}).get("reporting_currency")
@@ -197,7 +205,7 @@ def cost_tab(db: Db, f: dict) -> dict:
     return {"grain": grain, "currency": currency, "rows": rows, "breakdown": breakdown,
             "partial_periods": partial_buckets(lo, hi, g),
             "plans": sorted(per_plan, key=lambda x: -x["total_cost"]), "plans_without_cost": without,
-            "hidden_business_areas": hidden, "plans_considered": len(plans),
+            "hidden_business_areas": hidden, "plans_considered": len(plans), "excluded": excluded,
             "total_cost": round(sum(b["total_cost"] for b in breakdown), 2) if breakdown else None,
             "gap_cost": round(sum(b["gap_cost"] for b in breakdown), 2) if breakdown else None}
 

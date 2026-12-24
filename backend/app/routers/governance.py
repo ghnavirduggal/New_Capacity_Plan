@@ -27,7 +27,7 @@ from ..calc import deflection as dfl
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, plan_settings_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
-from ..calc.util import to_date, to_float
+from ..calc.util import class_dropped, to_date, to_float
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..domain import current_classes
@@ -187,7 +187,8 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"))
     res = drift_for(db, plan, base, grain)
     names = user_names(db, [base["created_by"]])
     since = base["created_at"]
-    res["changes"] = _history(db, plan, date_from=since, limit=200, include_data=True)["entries"]
+    changes = _history(db, plan, date_from=since, limit=200, include_data=True)
+    res["changes"], res["changes_more"] = changes["entries"], changes["more"]
     res["baseline"] = _baseline_out(base, names)
     res["method"] = ("Sequential substitution: starting from the baseline inputs, each driver is switched to its value "
                      "now, in a fixed order, and the plan is recalculated; the change at each step is that driver's "
@@ -199,13 +200,16 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"))
 # History
 # ---------------------------------------------------------------------------
 
+HISTORY_READ = 3000      # newest activity lines read before filtering
+
+
 def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None = None,
              date_from: Any = None, date_to: Any = None, limit: int = 200, include_data: bool = False) -> dict:
     """History entries for a plan. Reference-data changes (settings and uploads feeding the plan)
     are included when asked for by type or with ``include_data``; personal what-ifs never are."""
     pid = int(plan["id"])
-    where = ["(a.plan_id = %s OR (a.plan_id IS NULL AND a.entity_type = ANY(%s)))"]
-    params: list[Any] = [pid, list(DATA_ENTITY_TYPES)]
+    where: list[str] = []
+    params: list[Any] = []
     if date_from:
         where.append("a.at >= %s")
         params.append(date_from)
@@ -216,12 +220,20 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
         where.append("a.actor_id::text = %s")
         params.append(user)
     # Only fixed clauses enter the SQL text; every value is a bound parameter.
-    rows = db.all(
-        "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
-        " u.display_name, u.idp_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
-        f" WHERE {' AND '.join(where)} ORDER BY a.at DESC, a.id DESC LIMIT 3000",  # nosec B608
-        tuple(params),
-    )
+    def newest(which: str, param: Any) -> list[dict]:
+        return db.all(
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
+            " u.display_name, u.idp_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
+            f" WHERE {' AND '.join([which, *where])} ORDER BY a.at DESC, a.id DESC LIMIT %s",  # nosec B608
+            (param, *params, HISTORY_READ),
+        )
+
+    # Read apart: the organisation's uploads (hourly feeds) must not push out the plan's own changes.
+    rows = newest("a.plan_id = %s", pid)
+    own = len(rows)
+    if include_data or (types and "data" in types):
+        rows += newest("a.plan_id IS NULL AND a.entity_type = ANY(%s)", list(DATA_ENTITY_TYPES))
+        rows.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
     keys = plan_settings_keys(plan)
     pii = _can_write_plan(db, pid)
     visible_cols = tenant_visible_columns(db)
@@ -254,9 +266,12 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
             continue
         entries.append({"id": r["id"], "at": clean(r["at"]), "actor": r["actor"], "actor_key": r["actor_key"],
                         "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"], **e})
-        if len(entries) >= limit:
+        if len(entries) > limit:
             break
-    return {"entries": entries, "users": [{"key": k, "name": v} for k, v in sorted(users.items(), key=lambda x: x[1] or "")],
+    # Older entries exist (or were not read): the page says the list is cut.
+    more = len(entries) > limit or own >= HISTORY_READ
+    entries = entries[:limit]
+    return {"entries": entries, "more": more, "users": [{"key": k, "name": v} for k, v in sorted(users.items(), key=lambda x: x[1] or "")],
             "types": [{"key": k, "label": v} for k, v in TYPE_LABELS.items()], "pii_hidden": not pii}
 
 
@@ -329,7 +344,7 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
         # Dates from Settings follow today's Settings, as in the plan (#145).
         classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
         for c in classes:
-            if not isinstance(c, dict):
+            if not isinstance(c, dict) or class_dropped(c):
                 continue
             ref = str(c.get("class_reference") or "")
             a = actuals.get((int(p["id"]), ref.strip().lower())) or {}

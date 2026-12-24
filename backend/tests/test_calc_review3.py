@@ -82,9 +82,9 @@ def test_rb9_monte_carlo_skips_past_weeks_and_well_covered_plan_is_safe():
 
 
 def test_rb10_blank_cv_is_ten_percent_and_fraction_convention():
-    assert planning._cv(None, {}) == (0.10, "default (10%)")
-    assert planning._cv(None, {"cv": 0.12})[0] == pytest.approx(0.12)
-    assert planning._cv(None, {"cv": 12})[0] == pytest.approx(0.12)   # > 1 read as a percentage
+    assert planning._cv({}) == (0.10, "default (10%)")
+    assert planning._cv({"cv": 0.12})[0] == pytest.approx(0.12)
+    assert planning._cv({"cv": 12})[0] == pytest.approx(0.12)   # > 1 read as a percentage
 
 
 # ---- RB-6: monthly volume rows keep their grain ---------------------------------------------

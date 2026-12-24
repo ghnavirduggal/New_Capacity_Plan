@@ -26,7 +26,7 @@ from ..calc import roles as role_rules
 from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
                            validate_queue_settings)
 from ..calc.cache import heavy_read
-from ..calc.loader import (attrition_rows_for, channel_label_variants, holiday_closed, make_settings_resolver, plan_settings_keys,
+from ..calc.loader import (attrition_rows_for, holiday_closed, make_settings_resolver, plan_settings_keys,
                            resolver_from_versions, settings_provenance, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -41,7 +41,7 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
+from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
 from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
@@ -500,6 +500,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     mode = str(payload.get("mode") or "append").lower()
     if kind not in domain.TS_KINDS:
         raise HTTPException(422, f"Unknown upload kind '{kind[:40]}'")
+    if key != "global" and not (3 <= len(parts) <= 4 and parts[0] and parts[2]):
+        raise HTTPException(422, "scope_key must be business area | sub business area | channel | site: "
+                                 "no plan reads any other key.")
     raw = as_rows(payload.get("rows"))
     if not raw:
         _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
@@ -623,7 +626,7 @@ def _hierarchy(db: Db) -> list[dict]:
 
 @router.get("/api/forecast/headcount/options")
 def headcount_options(ba: str | None = None, sba: str | None = None, location: str | None = None,
-                      db: Db = Depends(get_db, scope="function")) -> dict:
+                      db: Db = Depends(get_db, scope="function"), all_sites: bool = False) -> dict:
     h = _hierarchy(db)
     in_ba = [r for r in h if not ba or same_name(r["ba"], ba)]
     in_sba = [r for r in in_ba if not sba or same_name(r["sba"], sba)]
@@ -646,7 +649,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
         "business_areas": uniq([*h, *({"ba": b} for b in planner_areas(db.principal) if not any(same_name(r["ba"], b) for r in h))], "ba"),
         "sub_business_areas": uniq(in_ba, "sba") if ba else [],
         "locations": uniq(in_ba, "location"),
-        "sites": uniq(in_loc, "site") if ba else [],
+        "sites": uniq(in_loc, "site") if ba or all_sites else [],
         "channels": channels,
     }
 
@@ -773,6 +776,7 @@ def append_new_hires(payload: dict, db: Db) -> dict:
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
+    db.activity("added new hire classes", "newhire", payload={"rows": len(new), "scope": "global"})
     return {"rows": merged, "data_quality": quality}
 
 
@@ -785,7 +789,9 @@ def get_shrinkage(plan_id: int | None = None, db: Db = Depends(get_db, scope="fu
     """The weekly rows the caller may read; with ``plan_id``, only those that plan uses."""
     plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 unless the caller can read the plan
     rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)
-    return {"rows": shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows}
+    # Normalised again: an overall % saved under an earlier rule reads as the plans use it.
+    return {"rows": domain.normalize_shrink_weekly(
+        shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows)}
 
 
 @router.post("/api/forecast/shrinkage")

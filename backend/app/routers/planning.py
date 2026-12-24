@@ -13,7 +13,6 @@ from __future__ import annotations
 import bisect
 import copy
 import datetime as dt
-from collections import defaultdict
 import io
 import json
 import logging
@@ -22,6 +21,7 @@ import random
 import re
 import statistics
 import uuid
+from collections import defaultdict
 from typing import Any, Callable
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -41,7 +41,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
-from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
 from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
@@ -712,6 +712,10 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function"
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
     extra_out = {"version": table_version(db, plan_id, name)[0]} if name in NON_GRAIN else {}
+    if name == "upper":
+        # The planned figures each completed week falls back on (spec 0006), for Home's reasons.
+        meta = load_table(db, plan_id, "snapshot_meta")
+        extra_out["planned_used"] = (meta.get("planned_used") if isinstance(meta, dict) else None) or {}
     if name == "emp" and rows and not _can_write_plan(db, plan_id):
         # Viewers see only allow-listed roster columns (access.is_visible_column), RA-13.
         extra = tenant_visible_columns(db)
@@ -1107,7 +1111,8 @@ def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, start
     # the snapshot is saved unstamped, so every reader and the Workspace treat it as stale.
     if key is not None and _snapshot_key(db, plan) != key:
         key = None
-    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None,
+                                           "planned_used": (record.get("meta") or {}).get("planned_used") or {}})
 
 
 def _now(db: Db) -> dt.datetime:
@@ -1134,7 +1139,7 @@ def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> li
         # but not this plan's inputs. A refresh re-stamps it, so the card stops saying
         # "updating" (RC10-1); an ordinary read writes nothing (RC10-6).
         if restamp and _can_write_plan(db, pid):
-            save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat()})
+            save_table(db, pid, "snapshot_meta", {**meta, "key": key, "at": started.isoformat()})
         return stored
     record = _run(db, plan, "week")
     if _can_write_plan(db, pid):
@@ -1503,7 +1508,7 @@ def _series(upper: list[dict], metrics: tuple[str, ...]) -> dict[str, float]:
     return {}
 
 
-def _cv(db: Db, payload: dict) -> tuple[float, str]:
+def _cv(payload: dict) -> tuple[float, str]:
     """Demand coefficient of variation: typed as a fraction (0.12 = 12%; a value above 1 is
     read as a percentage); blank = a fixed 10% (it is not estimated from forecast accuracy)."""
     raw = to_float(payload.get("cv"))
@@ -1521,7 +1526,7 @@ def risk_band(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
 def _risk_band(payload: dict, db: Db) -> dict:
     pid = _pid(payload)
     plan = get_plan(db, pid)
-    cv, src = _cv(db, payload)
+    cv, src = _cv(payload)
     inputs = load_inputs(db, plan)
     base_upper = compute(inputs, "week")["upper"]
     base_all = _series(base_upper, REQ_METRICS)
@@ -1570,10 +1575,8 @@ def demand_multiplier(prob: float, cv: float) -> float:
 
 # Probabilities at which a queue-sized plan is recalculated for Monte Carlo (plus the plan
 # itself at P50): Erlang requirements grow less than in proportion to volume and in whole
-# agents, so scaling the requirement linearly overstated P90 and understated coverage for
-# small queues (RB8-2: 0.80 against 0.95).
-# Demand levels the plan is recalculated at (RC9-4: 10 levels made a cold run 2-11 s). The tiles'
-# own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
+# agents, so scaling the requirement linearly is wrong for small queues (RB8-2). They are the
+# tiles' own percentiles plus a far-tail probe; coverage is located by bisection (refine_curve).
 CURVE_PROBS = (0.10, 0.90, 0.95, 0.999)
 
 
@@ -1671,7 +1674,7 @@ def monte_carlo(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     pid = _pid(payload)
     plan = get_plan(db, pid)
     draws = int(min(max(to_float(payload.get("draws"), 2000) or 2000, 100), 10000))
-    cv, src = _cv(db, payload)
+    cv, src = _cv(payload)
     with analysis_lane():
         return {**plan_coverage(load_inputs(db, plan), cv, draws, pid), "cv_source": src}
 
@@ -1899,6 +1902,10 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     limits = HiringLimits.of(s_now)
 
+    def worked(week: dt.date) -> list[dt.date]:
+        """The days of a week the engine averages supply over."""
+        return ctx.level_days([week + dt.timedelta(days=i) for i in range(7)])
+
     def nest(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a starter of the class gives while nesting, as the engine
         counts it (review RB7-3): training pass rate x nesting productivity, day by day
@@ -1910,12 +1917,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
             return 0.0
         tp_train = _tp(start)[0]     # the training pass rate does not depend on nesting
-        tot = 0.0
-        for i in range(7):
-            d = week + dt.timedelta(days=i)
-            if ne_s <= d < prod_s:
-                tot += tp_train * engine._nesting_productivity(ctx, d, ne_s)
-        return tot / 7.0
+        ds = worked(week)
+        return sum(tp_train * engine._nesting_productivity(ctx, d, ne_s) for d in ds if ne_s <= d < prod_s) / len(ds)
 
     def share(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
@@ -1923,12 +1926,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         start weekday (so a mid-week start gives part of its first production week) and
         the SDA ramp-up loss applies in the first production weeks."""
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
-        tot = 0.0
-        for i in range(7):
-            d = week + dt.timedelta(days=i)
-            if d >= prod_s:
-                tot += 1.0 - engine._sda_loss(ctx, d, prod_s)
-        return tot / 7.0
+        ds = worked(week)
+        return sum(1.0 - engine._sda_loss(ctx, d, prod_s) for d in ds if d >= prod_s) / len(ds)
 
     def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
         return throughput(start) * survives(start, prod, week) * share(start, week) + nest(start, week)
@@ -1937,7 +1936,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
         production day, with no SDA ramp-up loss (people are paid in full while ramping)."""
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
-        return sum(1 for i in range(7) if week + dt.timedelta(days=i) >= prod_s) / 7.0
+        ds = ctx.pay_days([week + dt.timedelta(days=i) for i in range(7)])
+        return sum(1 for d in ds if d >= prod_s) / len(ds)
 
     def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
         """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
@@ -1951,7 +1951,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         ramp_weeks += 1
     existing = []
     for c in inputs.classes:
-        if str(c.get("status") or "").strip().lower() in {"cancelled", "canceled", "closed"}:
+        if class_dropped(c):
             continue
         cd = engine._class_dates(ctx, c)
         size = to_float(c.get("grads_needed"), 0.0) or 0.0
@@ -2095,7 +2095,10 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     before = copy.deepcopy(classes)
     from ..domain import auto_dates
 
-    for c in list_param(payload, "classes", (dict,))[:100]:
+    asked = list_param(payload, "classes", (dict,))
+    if len(asked) + len(classes) > 1000:
+        raise HTTPException(422, "A plan can hold at most 1,000 classes.")
+    for c in asked:
         start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
         grads = int(to_float(c.get("grads_needed"), 0) or 0)
         if not start or grads <= 0:
@@ -2171,6 +2174,9 @@ def add_class(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     classes = classes if isinstance(classes, list) else []
     row = normalize_new_hire([{**data, "class_reference": data.get("class_reference") or _next_class_ref(db, classes, pid)}],
                              nesting_for=_plan_class_nesting(db, plan))[0]
+    ref = str(row["class_reference"]).strip()
+    if any(str(c.get("class_reference") or "").strip().lower() == ref.lower() for c in classes):
+        raise HTTPException(409, f"This plan already has a class with the reference {ref}. Use another one.")
     row["created_by"], row["created_by_id"] = _actor_name(db), db.user_id
     row["created_ts"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     classes.append(row)
@@ -2193,7 +2199,7 @@ def confirm_classes(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     changed = False
     before = copy.deepcopy(classes)
     for c in classes:
-        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed":
+        if str(c.get("class_reference") or "").strip().lower() in refs and c.get("status") != "confirmed" and not class_dropped(c):
             c["status"] = "confirmed"
             changed = True
     if changed:
@@ -2327,9 +2333,20 @@ def compare(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
     else:
         b = get_plan(db, payload.get("compare_id"))
     # Costs only plan-to-plan (a baseline stores no costs), for people allowed to see both.
-    show_cost = grain != "interval" and b is not None and can_see_costs_for(db, [a, b])
-    res_a = compute(load_inputs(db, a, with_cost=show_cost), grain, interval_date=ivl_date)
-    res_b = None if baseline else compute(load_inputs(db, b, with_cost=show_cost), grain, interval_date=ivl_date)
+    # A History plan is compared on its frozen figures, which hold no costs.
+    frozen = "history" in (a["status"], (b or {}).get("status"))
+    show_cost = grain != "interval" and b is not None and not frozen and can_see_costs_for(db, [a, b])
+
+    def figures(p: dict) -> dict:
+        if p["status"] != "history":
+            return compute(load_inputs(db, p, with_cost=show_cost), grain, interval_date=ivl_date)
+        res = frozen_result(db, p, grain, ivl_date)
+        if res is None:
+            raise HTTPException(409, f"{p['plan_name']}: {_no_frozen(grain)}")
+        return res
+
+    res_a = figures(a)
+    res_b = None if baseline else figures(b)
     ua = res_a["upper"]
     ub = baseline_upper(baseline, grain) if baseline else res_b["upper"]
     delta = []
@@ -2394,6 +2411,30 @@ def left_out(plan: dict, exc: Exception) -> dict:
             "excluded": str(exc) if isinstance(exc, TooManyAgents) else "The plan could not be calculated."}
 
 
+def frozen_result(db: Db, plan: dict, grain: str, interval_date: Any = None) -> dict | None:
+    """A History plan's saved figures at one grain, in the shape compute() returns (no costs: they
+    are not frozen), or None when none were saved at that grain."""
+    suffix = _suffix(grain, interval_date, plan)
+    upper = load_table(db, int(plan["id"]), f"upper{suffix}")
+    if not upper:
+        return None
+    days: dict[str, list[str]] = {}
+    for d in engine.Span.of(plan).days:
+        days.setdefault(engine.period_of(d, grain), [d.isoformat(), ""])[1] = d.isoformat()
+    tables = {k: load_table(db, int(plan["id"]), f"{k}{suffix}") for k in GRID_KEYS}
+    day = to_date(interval_date) or engine.Span.of(plan).days[0]
+    return {"upper": upper, "tables": {k: v if isinstance(v, list) else [] for k, v in tables.items()},
+            "meta": {"plan_type": plan["plan_type"], "period_days": days, "periods": list(days),
+                     "workdays": engine.workdays_of(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
+                                                    engine.plan_channels(plan.get("channel"))[0]),
+                     **({"interval_date": day.isoformat()} if grain == "interval" else {})}}
+
+
+def _no_frozen(grain: str) -> str:
+    return (f"This plan is locked (history) and has no figures saved by {grain}."
+            + ("" if grain == "week" else " Choose Week."))
+
+
 def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = False) -> tuple[list[dict], list[list[dict]], list[dict]]:
     """Each plan at the given grains, for a roll-up: (plans counted, their results per grain,
     plans left out). One plan that cannot be calculated (TooManyAgents: a volume that is no number) used to fail the
@@ -2403,6 +2444,15 @@ def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = Fal
     results: list[list[dict]] = [[] for _ in grains]
     excluded: list[dict] = []
     for p in plans:
+        if p.get("status") == "history":
+            frozen = [frozen_result(db, p, g) for g in grains]
+            if missing := next((g for g, r in zip(grains, frozen) if r is None), None):
+                excluded.append({"plan_id": p["id"], "plan_name": p["plan_name"], "excluded": _no_frozen(missing)})
+                continue
+            used.append(p)
+            for out, r in zip(results, frozen):
+                out.append(r)
+            continue
         inputs = load_inputs(db, p, with_cost=with_cost)
         try:
             res = [compute(inputs, g) for g in grains]
@@ -2459,6 +2509,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                             "aht": fw.get("Actual AHT/SUT", {}).get(period),
                             "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
+                        "workdays": res["meta"].get("workdays", 5),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
         _weight_levels(out)
@@ -2469,10 +2520,8 @@ _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 
 
 def _day_weights(rows: list[dict]) -> list[float]:
-    """Each row's days covered over the days any of the rows covers (rows of one period)."""
-    spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rows]
-    union = _union_days(spans)
-    return [((b - a).days + 1) / union if union else 1.0 for a, b in spans]
+    """Each row's part of the days any of the rows covers (rows of one period)."""
+    return _span_weights([r["covered"] for r in rows], [r.get("workdays", 5) for r in rows])
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2481,7 +2530,7 @@ def _weight_levels(rows: list[dict]) -> None:
     by: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         by[r["date"]].append(r)
-    for _period, rs in by.items():
+    for rs in by.values():
         if not all(r.get("covered") for r in rs):
             # A period with a row of unknown coverage is left whole: weighting only some rows
             # would mix weighted and unweighted levels (review on #126), as combine_plan_results does.
@@ -2514,16 +2563,21 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
     return out
 
 
-def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
-    union, last = 0, None
-    for a, b in sorted(spans):
-        if last is None or a > last:
-            union += (b - a).days + 1
-            last = b
-        elif b > last:
-            union += (b - last).days
-            last = b
-    return union
+def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
+    """The part of the days any span covers that each span covers itself, counted on that plan's
+    OWN working days, as its level is an average over those (specs 0008 and 0009): a 5-day and a
+    6-day team that both cover the whole month both count in full. Every day counts where the
+    plan has no working day in them (a weekend)."""
+    each = []
+    for a, b in spans:
+        first, last = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        each.append({first + dt.timedelta(days=i) for i in range((last - first).days + 1)})
+    union = set().union(*each)
+    out = []
+    for days, wd in zip(each, workdays):
+        work = {d for d in union if d.weekday() < wd} or union
+        out.append(len(days & work) / len(work))
+    return out
 
 
 # How a metric combines across plans in a business-area roll-up.
@@ -2629,18 +2683,13 @@ FLOW_METRICS = frozenset({
 })
 
 
-def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period: str) -> float:
-    """Σ level × days covered / days any plan covers, for one period."""
-    spans = []
-    for i, _v in vals:
-        c = covered[i].get(period)
-        if c:
-            spans.append((dt.date.fromisoformat(c[0]), dt.date.fromisoformat(c[1])))
-    if len(spans) != len(vals) or not spans:
+def level_over_union(vals: list[tuple[int, float]], metas: list[dict], period: str) -> float:
+    """Σ level × the part of the days any plan covers that the plan covers, for one period."""
+    spans = [metas[i]["period_days"].get(period) for i, _v in vals]
+    if not all(spans):
         return sum(v for _, v in vals)
-    num = sum(v * ((b - a).days + 1) for (_, v), (a, b) in zip(vals, spans))
-    union = _union_days(spans)
-    return num / union if union else sum(v for _, v in vals)
+    weights = _span_weights(spans, [metas[i].get("workdays", 5) for i, _v in vals])
+    return sum(v * w for (_, v), w in zip(vals, weights))
 
 
 def _weighted_mean(pairs: list[tuple[float, float]]) -> float:
@@ -2662,8 +2711,8 @@ def combine_plan_results(results: list[dict]) -> dict:
 
     weights = [_series(res["upper"], REQ_METRICS) for res in results]
     # The days each plan covers per period (engine meta), when every plan reports them.
-    covered = [(res.get("meta") or {}).get("period_days") for res in results]
-    covered = covered if covered and all(isinstance(c, dict) for c in covered) else None
+    metas = [res.get("meta") or {} for res in results]
+    covered = metas if metas and all(isinstance(m.get("period_days"), dict) for m in metas) else None
     tables = sorted({t for res in results for t in res["tables"]})
     fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
     all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)
@@ -2861,8 +2910,16 @@ def lending_groups(db: Db, plans: list[dict], cross_site: bool = False) -> dict[
     return out
 
 
+def lending_rules(db: Db, plans: list[dict]) -> dict[Any, dict]:
+    """Each plan's own lending Settings, read as the cost optimiser reads them."""
+    from .optimiser import plan_lending
+
+    today_w = monday(engine.TODAY())
+    return {p["id"]: plan_lending(p, make_settings_resolver(db, plan_settings_keys(p))(today_w) or {}) for p in plans}
+
+
 def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None,
-                      groups: dict[Any, str] | None = None) -> dict:
+                      groups: dict[Any, str] | None = None, rules: dict[Any, dict] | None = None) -> dict:
     """Cross-skill rebalancing, week by week (review RB-13).
 
     In every period, teams with spare FTE lend to teams that are short IN THAT PERIOD: a
@@ -2871,6 +2928,8 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     donors in the same business area, then the same channel, then the largest spare first.
     With ``groups`` (plan id -> lending group, the optimiser's rule, RB5-2) a team lends only
     to teams in its own group: same channel and site, or a named cross-skill group.
+    With ``rules`` (plan id -> lending_rules) each team's own Settings apply, as in the optimiser:
+    the donor's Max Lend % and lock, the borrower's efficiency; else ``policy`` applies to all.
     Moves are then summarised per donor -> receiver pair: average lend over all periods
     (lend_fte), the peak weekly lend and the number of weeks. Shortfall, hiring saved and the
     post-rebalance shortfall are averages over the periods of the weekly figures (peaks too).
@@ -2888,25 +2947,28 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     for period in sorted(by_period):
         prs = by_period[period]
         gap = {r["plan_id"]: r["supply_fte"] - r["required_fte"] for r in prs}
-        donors = [r for r in prs if gap[r["plan_id"]] > 0 and scope_norm(_scope_of(r)) not in locked]
+        donors = [r for r in prs if gap[r["plan_id"]] > 0
+                  and not (rules[r["plan_id"]]["locked"] if rules else scope_norm(_scope_of(r)) in locked)]
         receivers = sorted([r for r in prs if gap[r["plan_id"]] < 0], key=lambda r: gap[r["plan_id"]])
-        capacity = {d["plan_id"]: gap[d["plan_id"]] * max_lend for d in donors}
+        capacity = {d["plan_id"]: gap[d["plan_id"]] * (rules[d["plan_id"]]["max_lend"] if rules else max_lend) for d in donors}
         short = sum(-gap[r["plan_id"]] for r in receivers)
         saved = 0.0
         for rcv in receivers:
             need = -gap[rcv["plan_id"]]
+            eff_here = rules[rcv["plan_id"]]["efficiency"] if rules else eff
             eligible = [d for d in donors if groups is None or groups.get(d["plan_id"]) == groups.get(rcv["plan_id"])]
             for d in sorted(eligible, key=lambda d: (d["ba"] != rcv["ba"], d["ch"] != rcv["ch"], -capacity[d["plan_id"]])):
                 if need <= 0.01:
                     break
-                give = min(capacity[d["plan_id"]], need / eff if eff else 0)
+                give = min(capacity[d["plan_id"]], need / eff_here if eff_here else 0)
                 if give <= 0.01:
                     continue
                 capacity[d["plan_id"]] -= give
-                need -= give * eff
-                saved += give * eff
-                m = pairs.setdefault((d["plan_id"], rcv["plan_id"]), {"lend": 0.0, "peak": 0.0, "weeks": 0})
+                need -= give * eff_here
+                saved += give * eff_here
+                m = pairs.setdefault((d["plan_id"], rcv["plan_id"]), {"lend": 0.0, "effective": 0.0, "peak": 0.0, "weeks": 0})
                 m["lend"] += give
+                m["effective"] += give * eff_here
                 m["peak"] = max(m["peak"], give)
                 m["weeks"] += 1
         short_w.append(short)
@@ -2917,7 +2979,7 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
     for (src, dst), m in sorted(pairs.items(), key=lambda kv: -kv[1]["lend"]):
         d, rcv = plans[src], plans[dst]
         moves.append({"from": d["plan_name"], "from_scope": _scope_of(d), "to": rcv["plan_name"], "to_scope": _scope_of(rcv),
-                      "lend_fte": round(m["lend"] / n, 2), "effective_fte": round(m["lend"] * eff / n, 2),
+                      "lend_fte": round(m["lend"] / n, 2), "effective_fte": round(m["effective"] / n, 2),
                       "peak_lend_fte": round(m["peak"], 2), "weeks": m["weeks"],
                       "same_ba": d["ba"] == rcv["ba"], "same_channel": d["ch"] == rcv["ch"]})
     req = sum(r["required_fte"] for r in rows) / n
@@ -2933,8 +2995,10 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                        "peak_shortfall_fte": round(max(short_w, default=0.0), 2),
                        "peak_post_rebalance_shortfall_fte": round(max(post, default=0.0), 2),
                        "periods": n, "method": "weekly",
-                       "cross_skill_efficiency_pct": round(eff * 100, 1), "max_lend_pct": round(max_lend * 100, 1),
-                       "locked_critical_scope_count": len(locked),
+                       # Each team's own Settings have no single figure.
+                       "cross_skill_efficiency_pct": None if rules else round(eff * 100, 1),
+                       "max_lend_pct": None if rules else round(max_lend * 100, 1),
+                       "locked_critical_scope_count": sum(1 for r in rules.values() if r["locked"]) if rules else len(locked),
                        "lending_rule": "open" if groups is None else "optimiser groups"},
         "scope_balance": balance,
         "rebalancing": moves,

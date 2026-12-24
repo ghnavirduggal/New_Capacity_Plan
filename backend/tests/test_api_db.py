@@ -318,7 +318,7 @@ def test_scope_options_cover_whole_business_area(client):
 
 def test_compare_plans_at_other_grains(client):
     a = new_plan(client, DAVE, name="cmp A").json()["id"]
-    b = new_plan(client, DAVE, name="cmp B").json()["id"]
+    b = new_plan(client, DAVE, name="cmp B", channel="Voice", ptype="Volume Based").json()["id"]
     for grain, key in (("day", MON), ("month", MON[:8] + "01"), ("week", MON)):
         r = client.post("/api/planning/plan/compare", headers=DAVE, json={"plan_id": a, "compare_id": b, "grain": grain}).json()
         assert r["grain"] == grain

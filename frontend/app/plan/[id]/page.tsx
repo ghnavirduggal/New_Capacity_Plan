@@ -1,3 +1,4 @@
+import { notFound } from "next/navigation";
 import PlanDetailClient from "../plan-detail-client";
 
 type PageProps = {
@@ -7,8 +8,6 @@ type PageProps = {
 export default async function PlanDetailPage({ params }: PageProps) {
   const { id } = await params;
   const planId = Number(id);
-  if (!Number.isFinite(planId)) {
-    return <PlanDetailClient />;
-  }
+  if (!Number.isInteger(planId) || planId < 1) notFound();
   return <PlanDetailClient planId={planId} />;
 }

@@ -215,6 +215,15 @@ summary:focus-visible,
   flex: 0 0 auto;
 }
 
+/* An organisation without a logo: its name, or its initials in the collapsed rail. */
+.sidebar .brand .brand-name {
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* When collapsed, tighten the clip window to the eagle only. The eagle ends at
    ~16% of the lockup width (≈30px at this height); the visible logo width is
    (brand width − left padding), so 46 − 14 = 32px shows the eagle plus a sliver
@@ -395,12 +404,6 @@ summary:focus-visible,
   color: var(--text);
   font-weight: 700;
   padding: 2px 4px;
-}
-
-.crumb-icon {
-  font-size: 18px;
-  display: inline-flex;
-  align-items: center;
 }
 
 .topbar-user {
@@ -844,7 +847,7 @@ summary:focus-visible,
   background-position: center;
 }
 
-/* Auto-dismiss progress bar (matches the 4s timeout in ToastProvider). */
+/* Auto-dismiss progress bar (the message's own time, set by ToastProvider). */
 .toast::after {
   content: "";
   position: absolute;
@@ -853,7 +856,7 @@ summary:focus-visible,
   height: 3px;
   width: 100%;
   transform-origin: left;
-  animation: toast-progress 4s linear forwards;
+  animation: toast-progress var(--toast-ms, 4s) linear forwards;
   opacity: 0.7;
 }
 
@@ -1826,13 +1829,6 @@ fieldset {
   gap: 16px;
   margin-left: 10px;
   margin-right: 10px;
-}
-
-.shrinkage-action-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
 }
 
 .dataset-date-row {

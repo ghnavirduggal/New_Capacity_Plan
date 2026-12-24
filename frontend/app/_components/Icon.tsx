@@ -32,7 +32,6 @@ const PATHS = {
   menu: "M3 6h18 M3 12h18 M3 18h18",
   user: "M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0-8 0",
   logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
-  home: "M3 11l9-8 9 8 M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9",
   save: "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z M17 21v-8H7v8 M7 3v5h8",
   refresh: "M23 4v6h-6 M1 20v-6h6 M3.51 9a9 9 0 0 1 14.85-3.36L23 10 M1 14l4.64 4.36A9 9 0 0 0 20.49 15",
   download: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
@@ -47,13 +46,11 @@ export type IconName = keyof typeof PATHS;
 type IconProps = {
   name: IconName;
   size?: number;
-  strokeWidth?: number;
-  className?: string;
   style?: CSSProperties;
   title?: string;
 };
 
-export default function Icon({ name, size = 18, strokeWidth = 2, className, style, title }: IconProps) {
+export default function Icon({ name, size = 18, style, title }: IconProps) {
   const d = PATHS[name];
   return (
     <svg
@@ -62,10 +59,9 @@ export default function Icon({ name, size = 18, strokeWidth = 2, className, styl
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={strokeWidth}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
-      className={className}
       style={style}
       role={title ? "img" : "presentation"}
       aria-hidden={title ? undefined : true}

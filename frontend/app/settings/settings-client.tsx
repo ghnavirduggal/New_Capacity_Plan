@@ -12,6 +12,7 @@ import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../li
 import { pct2, settingChanged, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
+import NumberBox from "../_components/NumberBox";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { localMondayIso } from "../../lib/dates";
@@ -219,9 +220,13 @@ function toStringList(value: any): string[] {
   return text ? [text] : [];
 }
 
+const MAX_WEEKS = 52;        // nesting and SDA, as the API allows
+
+/** One value per week, as the plans read a shorter list: its last value goes on, and ``fallback``
+ * where there is none (nesting counts at 50% when nothing is set). */
 function ensureLength(values: number[], length: number, fallback: number) {
   const next = [...values];
-  while (next.length < length) next.push(fallback);
+  while (next.length < length) next.push(next[next.length - 1] ?? fallback);
   return next.slice(0, length);
 }
 
@@ -314,7 +319,7 @@ export default function SettingsClient() {
     setSettings((prev) => {
       return {
         ...prev,
-        nestingLoginPct: ensureLength(prev.nestingLoginPct, prev.nestingWeeks, 100),
+        nestingLoginPct: ensureLength(prev.nestingLoginPct, prev.nestingWeeks, 50),
         nestingAhtPct: ensureLength(prev.nestingAhtPct, prev.nestingWeeks, 0),
         sdaLoginPct: ensureLength(prev.sdaLoginPct, prev.sdaWeeks, 100),
         sdaAhtPct: ensureLength(prev.sdaAhtPct, prev.sdaWeeks, 0)
@@ -382,6 +387,7 @@ export default function SettingsClient() {
   const loadSettings = async () => {
     const run = ++settingsRun.current;
     setSettingsLoad("loading");
+    setSettingsMessage("");
     setLoading(true);
     try {
       const query = new URLSearchParams();
@@ -409,7 +415,7 @@ export default function SettingsClient() {
       // Do NOT reset the form to defaults on a failed read — a subsequent Save
       // would then overwrite the real saved settings. Flag it and block Save.
       setSettingsLoad("failed");
-      setSettingsMessage("Could not load saved settings — saving is disabled until reload to avoid overwriting them.");
+      setSettingsMessage("Could not load saved settings — saving is off until they load, so that they are not overwritten.");
       notify("error", error?.message || "Could not load saved settings.");
     } finally {
       if (run === settingsRun.current) setLoading(false);
@@ -438,7 +444,7 @@ export default function SettingsClient() {
   const applySettings = (data: Record<string, any>) => {
     const nestingWeeks = Number(data.nesting_weeks ?? data.default_nesting_weeks ?? DEFAULT_SETTINGS.nestingWeeks) || 0;
     const sdaWeeks = Number(data.sda_weeks ?? data.default_sda_weeks ?? DEFAULT_SETTINGS.sdaWeeks) || 0;
-    const nestingLogin = ensureLength(toNumberList(data.nesting_productivity_pct), nestingWeeks, 100);
+    const nestingLogin = ensureLength(toNumberList(data.nesting_productivity_pct), nestingWeeks, 50);
     const nestingAht = ensureLength(toNumberList(data.nesting_aht_uplift_pct), nestingWeeks, 0);
     const sdaLogin = ensureLength(toNumberList(data.sda_productivity_pct), sdaWeeks, 100);
     const sdaAht = ensureLength(toNumberList(data.sda_aht_uplift_pct), sdaWeeks, 0);
@@ -613,7 +619,7 @@ export default function SettingsClient() {
     if (!validateScope()) return;
     if (settingsLoad !== "ready") {
       notify("error", settingsLoad === "failed"
-        ? "Settings failed to load for this scope — reload before saving to avoid overwriting saved values."
+        ? "Settings failed to load for this scope — use Try again next to Save first, so that saved values are not overwritten."
         : "The settings for this scope are still loading. Try again in a moment.");
       return;
     }
@@ -667,8 +673,8 @@ export default function SettingsClient() {
       });
       notify("success", "Settings saved.");
       if (run !== settingsRun.current) return;
-      setSettingsMessage("Settings saved.");
       await loadSettings();   // refresh what this scope sets itself (RC6-1), under the loading overlay
+      setSettingsMessage((m) => m || "Settings saved.");
     } catch (error: any) {
       if (run === settingsRun.current) setSettingsMessage("Save failed.");
       notify("error", error?.message || "Save failed.");
@@ -736,10 +742,10 @@ export default function SettingsClient() {
           {label}{opts.hint ? <span className="forecast-muted"> · {opts.hint}</span> : null}
           {api ? sourceMarker(api) : null}
         </div>
-        <input className="input" type="number" step={opts.step ?? 1} min={b.min} max={b.max}
-          value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
+        <NumberBox className="input" step={opts.step ?? 1} min={b.min} max={b.max}
+          value={settings[key] as number}
           aria-invalid={problem ? true : undefined} title={problem ?? undefined}
-          onChange={(event) => setSettings({ ...settings, [key]: event.target.value === "" ? 0 : Number(event.target.value) })} />
+          onValue={(n) => setSettings({ ...settings, [key]: n })} />
         {problem ? <div className="field-problem" role="note">{problem}</div> : null}
       </div>
     );
@@ -750,16 +756,11 @@ export default function SettingsClient() {
     settings[field].map((val, idx) => (
       <div key={`${field}-${idx}`} style={{ marginTop: 8 }}>
         <div className="label">Week {idx + 1} {caption}{idx === 0 ? marker : null}</div>
-        <input
+        <NumberBox
           className="input"
-          type="number"
           step={1}
           value={val}
-          onChange={(event) => {
-            const next = [...settings[field]];
-            next[idx] = Number(event.target.value) || 0;
-            setSettings({ ...settings, [field]: next });
-          }}
+          onValue={(n) => setSettings({ ...settings, [field]: settings[field].map((v, i) => (i === idx ? n : v)) })}
         />
       </div>
     ));
@@ -816,9 +817,9 @@ export default function SettingsClient() {
                   data-tooltip={tip} aria-label={`What is patience? ${tip}`}>?</button>
                 {sourceMarker(ch === "voice" ? "patience_sec_voice" : "patience_sec_chat")}
               </label>
-              <input id={`patience-${ch}`} className="input" type="number" min={1} step={5} value={settings[k.patience]}
+              <NumberBox id={`patience-${ch}`} className="input" min={1} step={5} value={settings[k.patience]}
                 aria-describedby={tipId} aria-invalid={!(settings[k.patience] > 0)}
-                onChange={(event) => setSettings({ ...settings, [k.patience]: Number(event.target.value) || 0 })} />
+                onValue={(n) => setSettings({ ...settings, [k.patience]: n })} />
               <div id={tipId} className="forecast-muted" style={{ fontSize: 12, marginTop: 4 }}>
                 {settings[k.patience] > 0 ? "Average abandon time ÷ abandon rate, from your ACD." : "Must be more than 0 seconds."}
               </div>
@@ -926,7 +927,7 @@ export default function SettingsClient() {
               <select
                 className="select"
                 value={scope.subBusinessArea}
-                onChange={(event) => setScope({ ...scope, subBusinessArea: event.target.value })}
+                onChange={(event) => setScope({ ...scope, subBusinessArea: event.target.value, site: "" })}
               >
                 <option value="">Sub Business Area</option>
                 {options.subBusinessAreas.map((sba) => (
@@ -1028,7 +1029,7 @@ export default function SettingsClient() {
               </div>
               {numField("boTatDays", "TAT (working days)", { min: 1, hint: "items must be worked within this many working days; also the Projected Service Level target" })}
               {numField("boOpeningBacklog", "Opening backlog (items)", { min: 0, hint: "waiting at plan start; cleared within the TAT. 0 = not set" })}
-              {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
+              {numField("boWorkdaysPerWeek", "Working days per week", { min: 1, max: 7, hint: "counted from Monday: 6 = Monday to Saturday" })}
               {numField("boHoursPerDay", "Operating hours per day", { step: 0.25, min: 0, hint: "Erlang model: hours items arrive and are worked each day" })}
               {settings.boCapacityModel === "erlang"
                 ? numField("targetSlPct", "Service level % (items started within the TAT)", { min: 0, max: 100, hint: "Erlang model" })
@@ -1074,26 +1075,26 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
             <div className="label">Nesting (OJT) Weeks{sourceMarker("nesting_weeks")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               min={0}
               step={1}
               value={settings.nestingWeeks}
-              onChange={(event) => setSettings({ ...settings, nestingWeeks: Number(event.target.value) || 0 })}
+              max={MAX_WEEKS} onLeave
+              onValue={(n) => setSettings({ ...settings, nestingWeeks: Math.min(Math.max(Math.trunc(n), 0), MAX_WEEKS) })}
             />
             {weekInputs("nestingLoginPct", "productivity % of contracted hours", sourceMarker("nesting_productivity_pct"))}
             {weekInputs("nestingAhtPct", "AHT uplift %", sourceMarker("nesting_aht_uplift_pct"))}
           </div>
           <div>
             <div className="label">SDA (Phase 2) Weeks, after nesting{sourceMarker("sda_weeks")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               min={0}
               step={1}
               value={settings.sdaWeeks}
-              onChange={(event) => setSettings({ ...settings, sdaWeeks: Number(event.target.value) || 0 })}
+              max={MAX_WEEKS} onLeave
+              onValue={(n) => setSettings({ ...settings, sdaWeeks: Math.min(Math.max(Math.trunc(n), 0), MAX_WEEKS) })}
             />
             {weekInputs("sdaLoginPct", "productivity % of contracted hours", sourceMarker("sda_productivity_pct"))}
             {weekInputs("sdaAhtPct", "AHT uplift %", sourceMarker("sda_aht_uplift_pct"))}
@@ -1103,26 +1104,20 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
             <div className="label">Throughput Train %{sourceMarker("throughput_train_pct")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               step={1}
               value={settings.throughputTrainPct}
-              onChange={(event) =>
-                setSettings({ ...settings, throughputTrainPct: Number(event.target.value) || 0 })
-              }
+              onValue={(n) => setSettings({ ...settings, throughputTrainPct: n })}
             />
           </div>
           <div>
             <div className="label">Throughput Nest %{sourceMarker("throughput_nest_pct")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               step={1}
               value={settings.throughputNestPct}
-              onChange={(event) =>
-                setSettings({ ...settings, throughputNestPct: Number(event.target.value) || 0 })
-              }
+              onValue={(n) => setSettings({ ...settings, throughputNestPct: n })}
             />
           </div>
         </div>
@@ -1137,23 +1132,23 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
             <div className="label">Hiring achievement alert below (%){sourceMarker("alert_achievement_pct")}</div>
-            <input className="input" type="number" step={1} min={0} max={100} value={settings.alertAchievementPct}
-              onChange={(event) => setSettings({ ...settings, alertAchievementPct: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={1} min={0} max={100} value={settings.alertAchievementPct}
+              onValue={(n) => setSettings({ ...settings, alertAchievementPct: n })} />
           </div>
           <div>
             <div className="label">Shortfall alert above (FTE){sourceMarker("alert_shortfall_fte")}</div>
-            <input className="input" type="number" step={0.5} min={0} value={settings.alertShortfallFte}
-              onChange={(event) => setSettings({ ...settings, alertShortfallFte: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={0.5} min={0} value={settings.alertShortfallFte}
+              onValue={(n) => setSettings({ ...settings, alertShortfallFte: n })} />
           </div>
           <div>
             <div className="label">Budget variance alert above (%){sourceMarker("alert_budget_variance_pct")}</div>
-            <input className="input" type="number" step={1} min={0} value={settings.alertBudgetVariancePct}
-              onChange={(event) => setSettings({ ...settings, alertBudgetVariancePct: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={1} min={0} value={settings.alertBudgetVariancePct}
+              onValue={(n) => setSettings({ ...settings, alertBudgetVariancePct: n })} />
           </div>
           <div>
             <div className="label">Upload is stale after (days){sourceMarker("alert_stale_days")}</div>
-            <input className="input" type="number" step={1} min={1} value={settings.alertStaleDays}
-              onChange={(event) => setSettings({ ...settings, alertStaleDays: Number(event.target.value) || 14 })} />
+            <NumberBox className="input" step={1} min={1} value={settings.alertStaleDays}
+              onValue={(n) => setSettings({ ...settings, alertStaleDays: n })} />
           </div>
         </div>
         <div id="settings-dq" style={{ marginTop: 18 }} className="forecast-section-title">
@@ -1166,33 +1161,33 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
             <div className="label">Outlier: robust z-score above{sourceMarker("dq_outlier_z")}</div>
-            <input className="input" type="number" step={0.5} min={0} value={settings.dqOutlierZ}
-              onChange={(event) => setSettings({ ...settings, dqOutlierZ: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={0.5} min={0} value={settings.dqOutlierZ}
+              onValue={(n) => setSettings({ ...settings, dqOutlierZ: n })} />
           </div>
           <div>
             <div className="label">Outlier: change vs history above (%){sourceMarker("dq_outlier_pct")}</div>
-            <input className="input" type="number" step={5} min={0} value={settings.dqOutlierPct}
-              onChange={(event) => setSettings({ ...settings, dqOutlierPct: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={5} min={0} value={settings.dqOutlierPct}
+              onValue={(n) => setSettings({ ...settings, dqOutlierPct: n })} />
           </div>
           <div>
             <div className="label">Actuals are stale after (days){sourceMarker("dq_stale_days_actual")}</div>
-            <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysActual}
-              onChange={(event) => setSettings({ ...settings, dqStaleDaysActual: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={1} min={0} value={settings.dqStaleDaysActual}
+              onValue={(n) => setSettings({ ...settings, dqStaleDaysActual: n })} />
           </div>
           <div>
             <div className="label">Forecast is stale when it ended more than (days) ago{sourceMarker("dq_stale_days_forecast")}</div>
-            <input className="input" type="number" step={1} min={0} value={settings.dqStaleDaysForecast}
-              onChange={(event) => setSettings({ ...settings, dqStaleDaysForecast: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={1} min={0} value={settings.dqStaleDaysForecast}
+              onValue={(n) => setSettings({ ...settings, dqStaleDaysForecast: n })} />
           </div>
           <div>
             <div className="label">Totals must reconcile within (%){sourceMarker("dq_reconcile_tolerance_pct")}</div>
-            <input className="input" type="number" step={0.5} min={0} value={settings.dqReconcileTolerancePct}
-              onChange={(event) => setSettings({ ...settings, dqReconcileTolerancePct: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={0.5} min={0} value={settings.dqReconcileTolerancePct}
+              onValue={(n) => setSettings({ ...settings, dqReconcileTolerancePct: n })} />
           </div>
           <div>
             <div className="label">Reject dates more than (years) ahead{sourceMarker("dq_max_years_ahead")}</div>
-            <input className="input" type="number" step={1} min={0} value={settings.dqMaxYearsAhead}
-              onChange={(event) => setSettings({ ...settings, dqMaxYearsAhead: Number(event.target.value) || 0 })} />
+            <NumberBox className="input" step={1} min={0} value={settings.dqMaxYearsAhead}
+              onValue={(n) => setSettings({ ...settings, dqMaxYearsAhead: n })} />
           </div>
           {scopeMode === "global" ? (
             <div>
@@ -1214,24 +1209,22 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
             <div className="label">Planned attrition (annualised %){sourceMarker("planned_attrition_annual_pct")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               step={0.5}
               min={0}
               value={settings.plannedAttritionAnnualPct}
-              onChange={(event) => setSettings({ ...settings, plannedAttritionAnnualPct: Number(event.target.value) || 0 })}
+              onValue={(n) => setSettings({ ...settings, plannedAttritionAnnualPct: n })}
             />
           </div>
           <div>
             <div className="label">Agents per team leader{sourceMarker("tl_agent_ratio")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               step={1}
               min={0}
               value={settings.tlAgentRatio}
-              onChange={(event) => setSettings({ ...settings, tlAgentRatio: Number(event.target.value) || 0 })}
+              onValue={(n) => setSettings({ ...settings, tlAgentRatio: n })}
             />
           </div>
           <div style={{ gridColumn: "1 / -1" }}>
@@ -1256,36 +1249,35 @@ export default function SettingsClient() {
             </p>
           </div>
           <div>
-            <div className="label">Working days per week (voice/chat){sourceMarker("workdays_per_week")}</div>
-            <input
+            <div className="label">Working days per week, from Monday <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own</span>{sourceMarker("workdays_per_week")}</div>
+            <NumberBox
               className="input"
-              type="number"
               step={1}
-              min={0}
+              min={1}
+              max={7}
               value={settings.workdaysPerWeek}
-              onChange={(event) => setSettings({ ...settings, workdaysPerWeek: Number(event.target.value) || 0 })}
+              onValue={(n) => setSettings({ ...settings, workdaysPerWeek: n })}
             />
           </div>
           <div>
-            <div className="label">Open hours per day{sourceMarker("open_hours_per_day")}</div>
-            <input
+            <div className="label">Open hours per day <span className="forecast-muted">· Voice/Chat; Back Office and Outbound use their own</span>{sourceMarker("open_hours_per_day")}</div>
+            <NumberBox
               className="input"
-              type="number"
               step={0.5}
               min={0}
+              max={24}
               value={settings.openHoursPerDay}
-              onChange={(event) => setSettings({ ...settings, openHoursPerDay: Number(event.target.value) || 0 })}
+              onValue={(n) => setSettings({ ...settings, openHoursPerDay: n })}
             />
           </div>
           <div>
             <div className="label">Default AHT (sec) <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own SUT</span>{sourceMarker("default_aht_sec")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               step={1}
               min={0}
               value={settings.defaultAhtSec}
-              onChange={(event) => setSettings({ ...settings, defaultAhtSec: Number(event.target.value) || 0 })}
+              onValue={(n) => setSettings({ ...settings, defaultAhtSec: n })}
             />
           </div>
         </div>
@@ -1305,36 +1297,24 @@ export default function SettingsClient() {
         <div className="grid grid-2" style={{ marginTop: 8 }}>
           <div>
             <div className="label">Cross-skill Efficiency %{sourceMarker("cross_skill_efficiency_pct")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               min={0}
               max={100}
               step={1}
               value={settings.crossSkillEfficiencyPct}
-              onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  crossSkillEfficiencyPct: Number(event.target.value) || 0
-                })
-              }
+              onValue={(n) => setSettings({ ...settings, crossSkillEfficiencyPct: n })}
             />
           </div>
           <div>
             <div className="label">Max Lend % (donor cap){sourceMarker("max_lend_pct")}</div>
-            <input
+            <NumberBox
               className="input"
-              type="number"
               min={0}
               max={100}
               step={1}
               value={settings.maxLendPct}
-              onChange={(event) =>
-                setSettings({
-                  ...settings,
-                  maxLendPct: Number(event.target.value) || 0
-                })
-              }
+              onValue={(n) => setSettings({ ...settings, maxLendPct: n })}
             />
           </div>
         </div>
@@ -1388,6 +1368,7 @@ export default function SettingsClient() {
             </span>
           ) : null}
           {settingsMessage ? <span className="forecast-muted">{settingsMessage}</span> : null}
+          {settingsLoad === "failed" ? <button type="button" className="btn btn-light" onClick={() => void loadSettings()}>Try again</button> : null}
         </div>
       </section>
 

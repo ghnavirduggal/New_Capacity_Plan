@@ -1,6 +1,6 @@
 # 0005: What an upload does, plan names, large plans and what the optimiser covers first
 
-Status: Agreed
+Status: Built
 <!-- The product owner settled the rules on 24 December 2026, after the file-by-file check (#148). The details
      marked "chosen" were filled in while building and are for the owner to confirm. -->
 Owner: product owner (CAP-CONNECT)
@@ -107,7 +107,7 @@ Bringing back what a Replace deleted (the file has to be uploaded again); renami
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked examples reproduced in the app | pending | |
-| E1–E20: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked examples reproduced in the app | Pass | Running app: 3,000,000 calls of 300 s calculate in under a second; 52,000 a year from week 3 also prices weeks 1 and 2; 0.5 hours = 30 minutes |
+| E1–E20: each answered row holds | Pass | Running app: Append and Replace for volume, budget and the shift schedule; the Replace warning; budget and billable open on Append; a used plan name is refused with a free one; Save As copies hiring results; role names in English letters; the optimiser covers first unless a price decides; removed routes give 404. By tests only: an old setting outside its range, two cost rows for one scope, `.xls`, the limit of concurrent classes; the tests named above pass |
+| Behaviour not described in the spec | One, described in Help | Raw shrinkage files follow their own Replace and Append: Replace covers only the weeks and teams in the file, Append adds its hours to the saved ones |
+| Help text checked | Pass | Reading a file, Replace and Append, mistyped volumes, names |

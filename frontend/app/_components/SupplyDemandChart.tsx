@@ -121,13 +121,15 @@ export default function SupplyDemandChart({
     const i = n === 1 ? 0 : Math.round((rel / plotW) * (n - 1));
     setActive(Math.min(Math.max(i, 0), n - 1));
   };
+  /** Supply minus requirement; no figure where either is missing. */
+  const over = (i: number) => (sup[i] === null || req[i] === null ? null : sup[i] - req[i]);
   /** What a period reads out for the keyboard: its name, then each figure of the tip. */
   const readout = (i: number): Array<[string, string]> => [
     [`${label(periods[i], dateMode)}${dateMode === "week" ? " (week)" : ""}`, ""],
     [reqLabel, fmt(req[i])],
     ...(prod ? [["Productive required", fmt(prod[i])] as [string, string]] : []),
     [supLabel, fmt(sup[i])],
-    ...(demandOnly ? [] : [["Over / under", fmt((sup[i] ?? 0) - (req[i] ?? 0))], ["Hiring need", fmt(need[i])]] as Array<[string, string]>),
+    ...(demandOnly ? [] : [["Over / under", fmt(over(i))], ["Hiring need", fmt(need[i])]] as Array<[string, string]>),
     ...(extras ?? []).map((ex): [string, string] => [ex.label, `${fmt(ex.values[i], ex.digits ?? 1)}${ex.values[i] !== null && ex.values[i] !== undefined ? ex.suffix ?? "" : ""}`])
   ];
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -201,7 +203,7 @@ export default function SupplyDemandChart({
         {a !== null ? (
           <div className="sd-tip" style={{ left: tipLeft, top: PAD.top }}>
             {readout(a).map(([name, value], i) => (i === 0 ? <strong key={name}>{name}</strong> : (
-              <div key={name} className={name === "Over / under" ? ((sup[a] ?? 0) - (req[a] ?? 0) < 0 ? "neg" : "pos") : undefined}>
+              <div key={name} className={name === "Over / under" && over(a) !== null ? ((over(a) ?? 0) < 0 ? "neg" : "pos") : undefined}>
                 <span>{name}</span><b>{value}</b>
               </div>
             )))}

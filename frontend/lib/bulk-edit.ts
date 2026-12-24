@@ -333,7 +333,7 @@ export function headerDate(h: string): string | null {
 }
 
 /** Every reading of a header as a date, day-first first ("04/01/2027": 4 Jan, then 1 Apr). */
-function headerDates(h: string): string[] {
+export function headerDates(h: string): string[] {
   const t = String(h).trim();
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(t) || /^(\d{4})\/(\d{1,2})\/(\d{1,2})$/.exec(t);
   if (m) return [iso(+m[1], +m[2], +m[3])].filter(Boolean) as string[];
@@ -347,8 +347,8 @@ function headerDates(h: string): string[] {
 
 function legacyHeaderDate(t: string): string | null {
   let m: RegExpExecArray | null;
-  m = /^(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s](\d{4})$/.exec(t);
-  if (m && MONTHS.includes(m[2].toLowerCase())) return iso(+m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]);
+  m = /^(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s](\d{4}|\d{2})$/.exec(t);
+  if (m && MONTHS.includes(m[2].toLowerCase())) return iso(m[3].length === 2 ? 2000 + Number(m[3]) : +m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, +m[1]);
   if (/^\d{5}$/.test(t)) {
     const serial = Number(t);
     if (serial > 20000 && serial < 80000) return new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10);

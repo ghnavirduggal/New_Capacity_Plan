@@ -784,7 +784,10 @@ test("RE12-1: every TypeScript file is type-checked and every test script runs",
   const run = pkg.scripts.test;
   const runner = readFileSync(join(FRONT, "scripts/run-tz-tests.mjs"), "utf8");
   // Browser checks run by their own CI job are not unit tests.
-  const browser = new Set(["a11y.mjs", "chart-hover.mjs", "run-tz-tests.mjs"]);
+  const ci = readFileSync(join(FRONT, "../.github/workflows/ci.yml"), "utf8");
+  const inBrowser = ["a11y.mjs", "chart-hover.mjs", "e2e.mjs"];
+  for (const f of inBrowser) assert.ok(ci.includes(`node scripts/${f}`), `${f} is not run by CI`);
+  const browser = new Set([...inBrowser, "run-tz-tests.mjs"]);
   for (const f of readdirSync(join(FRONT, "scripts")).filter((f) => f.endsWith(".mjs") && !browser.has(f))) {
     assert.ok(run.includes(`scripts/${f}`) || runner.includes(f), `${f} is not run by npm test`);
   }
@@ -926,7 +929,7 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   // A note cannot be typed on a read-only plan; what-ifs and scenarios are personal, closed only on History.
   assert.match(src, /readOnly=\{editLocked\}\s*aria-readonly=\{editLocked\}\s*onChange=\{\(event\) => setNoteText/);
   assert.match(src, /onClick=\{\(\) => void handleApplyScenario\(scenario\)\}\s*disabled=\{scenarioBusy \|\| isHistory\}/);
-  assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory\}/);
+  assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory \|\| whatIfFailed\}/);
 });
 
 test("B13-28: typing in a field cancels its reset; other edits do not", async () => {
@@ -1010,7 +1013,7 @@ test("Settings › Cost: a save's reply never shows under a scope chosen meanwhi
   const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
   assert.match(src, /useEffect\(\(\) => \{\s*scopeRun\.current \+= 1;/);
   assert.equal((src.match(/const run = scopeRun\.current;/g) ?? []).length, 2, "save and remove");
-  assert.equal((src.match(/if \(run === scopeRun\.current\) setVersions\(r\.versions/g) ?? []).length, 2);
+  assert.equal((src.match(/if \(run === scopeRun\.current\) (?:setVersions|\{[^}]*setVersions)\(/g) ?? []).length, 2);
 });
 
 test("Home cards use the first metric that has a value, value and change from one row (B16-7)", async () => {
@@ -1089,7 +1092,7 @@ test("Shrinkage chart: one line per sub-area, no figure is a gap (B16-40)", asyn
 
 test("Pages drop a late reply for filters, an area or a scope left since (B16-2/27/37/39)", () => {
   const data = readFileSync(join(FRONT, "app/dataset/page.tsx"), "utf8");
-  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 2);
+  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 3);
   assert.doesNotMatch(data, /toISOString/);                                          // B16-1: the user's own day
   assert.doesNotMatch(data, /channelsInitialized/);                                  // B16-3: no channel chosen = all
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
@@ -1103,7 +1106,9 @@ test("Pages drop a late reply for filters, an area or a scope left since (B16-2/
   assert.match(shr, /scopeRun\.current \+= 1;[^]{0,160}setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setAttrForecast\(null\);/);
   assert.match(shr, /if \(run === scopeRun\.current\) setAttrRows\(res\.rows \?\? \[\]\);/);
   const upload = shr.slice(shr.indexOf("const handleAttritionUpload"), shr.indexOf("const saveAttrition"));
-  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
+  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 3);
+  // A second file that fails must not leave the first one's rows to be saved.
+  assert.match(upload, /setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setLoading\(true\);/);
   assert.match(shr, /Every other week is kept, so past weeks stay available for an audit\./);   // B16-38 (owner decision)
 });
 
@@ -1415,4 +1420,92 @@ test("Uploads: MessageUs volume is Chat, and a holiday file asks before it repla
   const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
   assert.match(up, /MessageUs: "chat"/);
   assert.match(up, /const replaces = \(!supportsMode \|\| mode === "replace"\)/);
+});
+
+test("Home compares a week with volume on some days only as planned", async () => {
+  const { gapDrivers, SOME_DAYS } = await import("../lib/home-kpi.ts");
+  const [w1, w2] = ["2030-01-07", "2030-01-14"];
+  const row = (metric, a, b) => ({ metric, [w1]: a, [w2]: b });
+  const tables = { upper: [row("FTE Required @ Actual Volume", 100, 100)], fw: [row("Forecast", 4000, 4400), row("Actual Volume", 4000, 1000)], shr: [], attr: [], nh: [] };
+  const run = (used) => gapDrivers(tables, w2, w1, "2030-01-21", "2030-01-21", used).map((d) => [d.title, Math.round(d.fte), d.detail]);
+  assert.deepEqual(run({}), [["Volume", 75, "4000 → 1000 contacts"]]);
+  const planned = [["Volume", -10, "4000 → 4400 contacts, planned used"]];
+  assert.deepEqual(run({ [w2]: [SOME_DAYS] }), planned);
+  assert.deepEqual(run({ [w1]: [SOME_DAYS] }), planned);
+  assert.deepEqual(run({ [w2]: ["shrinkage"] }), run({}));
+});
+
+test("a date heading with a two-digit year is read", async () => {
+  const { headerDates } = await import("../lib/bulk-edit.ts");
+  assert.deepEqual(headerDates("4-Jan-27"), ["2027-01-04"]);
+  assert.deepEqual(headerDates("4-Jan-2027"), ["2027-01-04"]);
+});
+
+test("a chart keeps the axis style it sets itself", async () => {
+  const { withOwn } = await import("../lib/with-own.ts");
+  const theme = { axisLabel: { show: true, color: "grey" }, splitLine: { lineStyle: { color: "grid" } } };
+  assert.deepEqual(withOwn(theme, { type: "value", axisLabel: { show: false } }), { axisLabel: { show: false, color: "grey" }, splitLine: { lineStyle: { color: "grid" } } });
+  assert.deepEqual(withOwn(theme, undefined), theme);
+});
+
+test("a refused sign-in is not repeated without end", async () => {
+  const store = new Map();
+  const had = globalThis.window;
+  globalThis.window = { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) } };
+  try {
+    const { tokenRefused, tokenAccepted } = await import("../lib/auth.ts?refused=1");
+    assert.equal(tokenRefused(), true);
+    assert.equal(tokenRefused(), true);                              // another request of the same page
+    const next = await import("../lib/auth.ts?refused=2");            // the page after the sign-in
+    assert.equal(next.tokenRefused(), false);
+    tokenAccepted();
+    assert.equal(next.tokenRefused(), true);
+  } finally {
+    globalThis.window = had;
+  }
+});
+
+test("an emptied number box is never read as 0", () => {
+  const box = readFileSync(join(FRONT, "app/_components/NumberBox.tsx"), "utf8");
+  assert.match(box, /t\.trim\(\) !== ""/);
+  const page = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  assert.doesNotMatch(page, /Number\(event\.target\.value\) \|\| \d/);
+  assert.doesNotMatch(page, /type="number"/);
+});
+
+test("every heading of the roster template is a roster column the upload reads", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+  const labels = [...part("const ROSTER_COLUMNS = [", "\n];").matchAll(/label: "([^"]+)"/g)].map((m) => m[1]);
+  const heads = [...part("const ROSTER_BULK_TEMPLATE_ROWS = [", "\n];").matchAll(/^    (?:"([^"]+)"|(\w+)): /gm)].map((m) => m[1] ?? m[2]);
+  assert.ok(heads.includes("Hire Date") && heads.length > 40);
+  for (const h of heads) assert.ok(labels.includes(h), `${h} is not a roster column`);   // labels are read as headings
+});
+
+test("What-If dials read the same wherever a saved scenario is shown", async () => {
+  const { dialTexts } = await import("../lib/whatif-dials.ts");
+  assert.deepEqual(dialTexts({ vol_delta: 10, aht_delta: -5, shrink_delta: 2, attr_delta: 0.5, fte_delta: 3, deflection_delta: 0,
+    cross_skill_efficiency_pct: 0.8, max_lend_pct: 0, rebalance_enabled: true, backlog_carryover: false, lock_critical_teams: [] }), [
+    "Demand / volume: +10%", "AHT/SUT: -5%", "Shrinkage: +2 % pts", "Attrition per week: +0.5 % pts", "Demand: +3 FTE",
+    "Cross-skill efficiency: 80%", "Borrow and lend: on"]);
+  assert.deepEqual(dialTexts(undefined), []);
+});
+
+test("Undo never brings back a roster from before a colleague's version was loaded", () => {
+  const plan = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  assert.match(plan, /noteSync\("emp", rows, res\.version\);\n      clearRosterUndo\(\);/);
+  assert.match(plan, /loaded\.emp\.version !== tableVersionRef\.current\.emp\) \{[^]{0,200}clearRosterUndo\(\)/);
+});
+
+test("the menu shows CAP-CONNECT unless an organisation is set, and Barclays' pictures only for Barclays (spec 0007)", async () => {
+  const { brandOf } = await import("../lib/brand.ts");
+  const plain = { name: "CAP-CONNECT", initials: "CC", logo: "", icon: "/assets/cap-connect.svg" };
+  assert.deepEqual(brandOf(), plain);
+  assert.deepEqual(brandOf("  ", " "), plain);
+  for (const name of ["Barclays", "Barclays UK"]) {
+    const b = brandOf(name);
+    assert.deepEqual([b.name, b.logo, b.icon], [name, "/assets/logo2.png", "/assets/icon.png"]);
+  }
+  assert.deepEqual(brandOf("Acme Services"), { name: "Acme Services", initials: "AS", logo: "", icon: "/assets/cap-connect.svg" });
+  assert.deepEqual(brandOf("Acme", "/assets/acme.svg"), { name: "Acme", initials: "A", logo: "/assets/acme.svg", icon: "/assets/acme.svg" });
 });

@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import AuthGate from "./_components/AuthGate";
 import { GlobalLoaderProvider } from "./_components/GlobalLoader";
 import ToastProvider from "./_components/ToastProvider";
+import { BRAND } from "../lib/brand";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/space-grotesk";
 import "./globals.css";
@@ -12,13 +13,9 @@ import "./globals.css";
 const THEME_BOOT = `(function(){try{var t=localStorage.getItem("cap.theme")||"light";if(t==="system"){t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`;
 
 export const metadata = {
-  title: "CAP-CONNECT",
+  // No title here: it would replace the page's own one (AppShell) after a direct load.
   description: "Capacity planning",
-  icons: {
-    icon: [{ url: "/assets/icon.png", type: "image/png" }],
-    shortcut: ["/assets/icon.png"],
-    apple: ["/assets/icon.png"]
-  }
+  icons: { icon: [BRAND.icon], shortcut: [BRAND.icon], apple: [BRAND.icon] }
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

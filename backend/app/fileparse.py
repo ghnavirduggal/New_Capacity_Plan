@@ -193,6 +193,14 @@ def parse_upload(who: str, data: bytes, fmt: str) -> list[dict]:
             _PARSING.discard(who)
 
 
+def _refuse_repeated_headings(header) -> None:
+    """Two columns with one heading: the last would win without a word, even when it is blank."""
+    names = [str(h or "").strip() for h in header]
+    twice = sorted({n for n in names if n and names.count(n) > 1})
+    if twice:
+        raise HTTPException(422, f"More than one column is called '{twice[0][:60]}'. Rename or remove one of them.")
+
+
 def parse_table(data: bytes, fmt: str) -> list[dict]:
     fmt = (fmt or "").lower()
     if fmt == "csv":
@@ -210,6 +218,7 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
             width = len(reader.fieldnames or [])
             if width > MAX_COLUMNS:
                 raise _too_big(f"{width:,} columns")
+            _refuse_repeated_headings(reader.fieldnames or [])
             out, cells = [], 0
             for r in reader:
                 cells += max(width, 1)
@@ -267,6 +276,7 @@ def _read_xlsx(data: bytes) -> list[dict]:
         header = [str(h).strip() if h is not None else f"col{i}" for i, h in enumerate(next(it, []) or [])]
         if len(header) > MAX_COLUMNS:
             raise _too_big(f"{len(header):,} columns")
+        _refuse_repeated_headings(header)
         rows = []
         cells = 0
         for values in it:

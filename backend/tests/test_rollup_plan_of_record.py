@@ -84,6 +84,8 @@ def test_save_as_alternative_is_listed_but_never_added_up(client):
 def test_history_plan_view_takes_the_place_of_the_new_plan_of_record(client):
     """RB7-4: viewing a history plan rolled up added it on top of the scope's new current plan."""
     old = new_plan(client, ALICE, ba="Retail", name="Mortgages BO old").json()["id"]
+    saved = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": old, "grain": "week"})
+    assert saved.status_code == 200          # the figures it keeps as a history plan
     new = new_plan(client, ALICE, name="Cards BO new")
     assert new.status_code == 200, new.text
     new_id = new.json()["id"]

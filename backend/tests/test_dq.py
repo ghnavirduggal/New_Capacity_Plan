@@ -264,7 +264,7 @@ def test_digest_summary_text():
     items = [{"event_type": "plan_submitted", "subject": "Plan awaiting your approval: A", "link": "/plan/1"},
              {"event_type": "plan_submitted", "subject": "Plan awaiting your approval: B", "link": "/plan/2"},
              {"event_type": "alert", "subject": "Cards Voice short by 12 FTE from week 14 (2027-04-05)", "link": "/plan/3"}]
-    subject, body = compose_digest(items, "")
+    subject, body = compose_digest(items)
     assert subject == "2 plans awaiting your approval; Cards Voice short by 12 FTE from week 14 (2027-04-05)"
     assert "Awaiting your approval:" in body and "/plan/2" in body
 

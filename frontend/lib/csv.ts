@@ -39,7 +39,8 @@ export function toCsv(rows: Array<Record<string, any>>, columnsOverride?: string
 export function downloadCsv(filename: string, rows: Array<Record<string, any>>, columnsOverride?: string[]) {
   const csv = toCsv(rows, columnsOverride);
   if (!csv) return;
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  // The mark at the start tells Excel the file is UTF-8 ("José", "£"), as our readers expect it may.
+  const blob = new Blob(["\uFEFF", csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

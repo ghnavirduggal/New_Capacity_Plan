@@ -64,6 +64,9 @@ export default function DatasetPage() {
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [chartRows, setChartRows] = useState<Array<Record<string, any>>>([]);
 
+  const [shownFor, setShownFor] = useState("");       // the series and dates of the rows on screen
+  const [failed, setFailed] = useState(false);
+
   const filterKey = JSON.stringify(filters);
 
   // A reply for filters that have changed since is dropped: it could land after the newer one.
@@ -100,6 +103,7 @@ export default function DatasetPage() {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setFailed(false);
     apiPost<DatasetResponse>("/api/forecast/dataset", {
       start_date: filters.startDate,
       end_date: filters.endDate,
@@ -114,8 +118,15 @@ export default function DatasetPage() {
         if (!active) return;
         setRows(res.rows ?? []);
         setChartRows(res.chart ?? []);
+        setShownFor(`${filters.series}_${filters.startDate}_${filters.endDate}`);
       })
-      .catch((error: any) => active && notify("error", error?.message || "Could not load dataset snapshot."))
+      .catch((error: any) => {
+        if (!active) return;
+        setRows([]);               // not the previous filters' figures under these filters
+        setChartRows([]);
+        setFailed(true);
+        notify("error", error?.message || "Could not load dataset snapshot.");
+      })
       .finally(() => active && setLoading(false));
     return () => { active = false; setLoading(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -218,11 +229,11 @@ export default function DatasetPage() {
         <section className="section">
           <div className="table-footer" style={{ margin: "0 0 8px" }}>
             <button type="button" className="btn" disabled={!rows.length}
-              onClick={() => downloadCsv(`planner_dataset_${filters.series}_${filters.startDate}_${filters.endDate}.csv`, rows)}>
+              onClick={() => downloadCsv(`planner_dataset_${shownFor}.csv`, rows)}>
               Download all rows
             </button>
           </div>
-          <DataTable data={pageRows} maxRows={0} emptyLabel={filters.series === "actual" ? "No completed weeks in these dates." : undefined} />
+          <DataTable data={pageRows} maxRows={0} emptyLabel={failed ? "The dataset could not be loaded. Change a filter or reload the page to try again." : filters.series === "actual" ? "No completed weeks in these dates." : undefined} />
           {pager}
           {plannedInPast ? (
             <p className="forecast-muted">planned_used names the figures with no actual uploaded: the planned one is used for them.</p>

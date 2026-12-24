@@ -6,9 +6,6 @@ import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-win
 
 type EditableTableProps = {
   data?: Array<Record<string, any>>;
-  emptyLabel?: string;
-  maxRows?: number;
-  className?: string;
   editableColumns?: string[];
   /** Only these rows get inputs (e.g. planner inputs); other rows are calculated and read-only. */
   isRowEditable?: (row: Record<string, any>) => boolean;
@@ -54,12 +51,8 @@ function headerLabel(col: string) {
   return col;
 }
 
-
 export default function EditableTable({
   data,
-  emptyLabel = "No data",
-  maxRows,
-  className,
   editableColumns,
   isRowEditable,
   cellLockReason,
@@ -68,13 +61,12 @@ export default function EditableTable({
   wrapperRef
 }: EditableTableProps) {
   const rows = data ?? [];
-  const visibleRows = maxRows ? rows.slice(0, maxRows) : rows;
-  const columns = useMemo(() => buildColumns(visibleRows), [visibleRows]);
+  const columns = useMemo(() => buildColumns(rows), [rows]);
   // Wide grids (a 3-year plan by day): only the columns in view are drawn (lib/use-column-window).
   const scrollKeys = useMemo(() => columns.slice(1), [columns]);
   const { window: win, ref: wrapRef } = useColumnWindow(scrollKeys, wrapperRef);
   if (!rows.length) {
-    return <div className="forecast-muted">{emptyLabel}</div>;
+    return <div className="forecast-muted">No data</div>;
   }
   const drawn = win.active ? [columns[0], ...scrollKeys.slice(win.start, win.end)] : columns;
   const editableSet = new Set(editableColumns ?? []);
@@ -92,7 +84,7 @@ export default function EditableTable({
   };
 
   return (
-    <div className={`table-wrap ${className ?? ""}`.trim()} ref={wrapRef}>
+    <div className="table-wrap" ref={wrapRef}>
       <table className={`table${win.active ? " table-windowed" : ""}`} style={windowStyle(win) as CSSProperties | undefined} aria-colcount={win.active ? columns.length : undefined}>
         <thead>
           <tr>
@@ -106,7 +98,7 @@ export default function EditableTable({
           </tr>
         </thead>
         <tbody>
-          {visibleRows.map((row, idx) => {
+          {rows.map((row, idx) => {
             const rowEditable = isRowEditable ? isRowEditable(row) : true;
             return (
             <tr key={`${idx}-${columns[0] || "row"}`} className={isRowEditable && rowEditable ? "row-input" : undefined}>
@@ -143,9 +135,6 @@ export default function EditableTable({
           })}
         </tbody>
       </table>
-      {maxRows && rows.length > maxRows ? (
-        <div className="forecast-muted">Showing {maxRows} of {rows.length} rows.</div>
-      ) : null}
     </div>
   );
 }

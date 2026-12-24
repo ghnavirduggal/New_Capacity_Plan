@@ -27,7 +27,8 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { currentUser as fetchCurrentUser } from "../../lib/me";
-import { addDaysIso, isoDateLabel, localIsoDate, planDays } from "../../lib/dates";
+import { addDaysIso, isoDateLabel, localDayOf, localIsoDate, planDays } from "../../lib/dates";
+import { dialTexts } from "../../lib/whatif-dials";
 import PersonName from "../_components/PersonName";
 import { parseFile } from "../../lib/parse";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
@@ -87,12 +88,22 @@ type PlanTableConfig = {
   description?: string;
 };
 
-/** The Cost tab filtered to a plan's scope and dates (RD9-2), or to a business area. */
-function costLink(plan: PlanRecord | null, ba?: string | null): string {
+/** The fields each roll-up view adds plans together on (ROLLUP_LEVELS in routers/planning.py). */
+const LEVEL_FILTERS: Record<string, Array<[string, "business_area" | "sub_business_area" | "location" | "site"]>> = {
+  sba: [["ba", "business_area"], ["sba", "sub_business_area"]],
+  ba: [["ba", "business_area"]],
+  location: [["loc", "location"]],
+  site: [["loc", "location"], ["site", "site"]]
+};
+
+/** The Cost tab filtered to what the page shows: a plan's scope and dates (RD9-2), a roll-up view of it, or a business area. */
+function costLink(plan: PlanRecord | null, level: string, ba?: string | null): string {
   const q = new URLSearchParams({ tab: "cost" });
   const set = (k: string, v?: string | null) => { if (v && String(v).trim()) q.set(k, String(v).split(",")[0].trim()); };
-  set("ba", plan?.business_area ?? ba);
-  if (plan) {
+  if (!plan) set("ba", ba);
+  else if (level !== "plan") LEVEL_FILTERS[level].forEach(([k, field]) => set(k, plan[field]));
+  else {
+    set("ba", plan.business_area);
     set("sba", plan.sub_business_area);
     set("ch", plan.channel);
     set("site", plan.site);
@@ -294,49 +305,51 @@ const ROSTER_BULK_TEMPLATE_ROWS = [
   {
     BRID: "IN0001",
     Name: "Asha Rao",
-    "Class Ref": "NH-2024-1",
-    "Work Stat": "Production",
+    "Class Reference": "NH-2024-1",
+    "Work Status": "Production",
     Role: "Agent",
-    "FT/PT Stat": "Full-time",
-    "FT/PT Hou": 40,
-    "Current St": "Production",
-    "Training St": "2024-01-08",
-    "Training E": "2024-01-22",
-    "Nesting St": "2024-01-23",
-    "Nesting Er": "2024-01-29",
-    Production: "2024-01-30",
-    Terminate: "",
-    "Team Lead": "Priyanka",
+    "FT/PT Status": "Full-time",
+    "FT/PT Hours": 40,
+    "Current Status": "Production",
+    "Hire Date": "2024-01-08",
+    "Training Start": "2024-01-08",
+    "Training End": "2024-01-22",
+    "Nesting Start": "2024-01-23",
+    "Nesting End": "2024-01-29",
+    "Production Start": "2024-01-30",
+    "Terminate Date": "",
+    "Team Leader": "Priyanka",
     AVP: "Anil Sharma",
-    "Business A": "Bereavement",
-    "Sub Busin": "Bereavement",
+    "Business Area": "Bereavement",
+    "Sub Business Area": "Bereavement",
     LOB: "Back Office",
     "LOA Date": "",
-    "Back from": "",
+    "Back From LOA Date": "",
     Site: "Candor Techspace, Noida"
   },
   {
     BRID: "UK0002",
     Name: "Alex Doe",
-    "Class Ref": "",
-    "Work Stat": "Production",
+    "Class Reference": "",
+    "Work Status": "Production",
     Role: "CSA",
-    "FT/PT Stat": "Part-time",
-    "FT/PT Hou": 20,
-    "Current St": "Production",
-    "Training St": "",
-    "Training E": "",
-    "Nesting St": "",
-    "Nesting Er": "",
-    Production: "",
-    Terminate: "",
-    "Team Lead": "Chris Lee",
+    "FT/PT Status": "Part-time",
+    "FT/PT Hours": 20,
+    "Current Status": "Production",
+    "Hire Date": "2021-06-14",
+    "Training Start": "",
+    "Training End": "",
+    "Nesting Start": "",
+    "Nesting End": "",
+    "Production Start": "",
+    "Terminate Date": "",
+    "Team Leader": "Chris Lee",
     AVP: "Samantha",
-    "Business A": "Retail",
-    "Sub Busin": "Cards",
+    "Business Area": "Retail",
+    "Sub Business Area": "Cards",
     LOB: "Voice",
     "LOA Date": "",
-    "Back from": "",
+    "Back From LOA Date": "",
     Site: "Manchester"
   }
 ];
@@ -671,7 +684,6 @@ function addWeeksToDate(value: string, weeks: number) {
   return addDaysIso(value, Math.max(0, Number(weeks || 0)) * 7);
 }
 
-
 function toIsoDate(value?: Date | null) {
   // Dates here are local midnights (toDate, getYesterdayDate): read them with local getters.
   if (!value) return "";
@@ -790,7 +802,8 @@ function applyAutoDates(input: Record<string, any>) {
 function filterRowsByDateRange(
   rows: Array<Record<string, any>>,
   from?: string,
-  to?: string
+  to?: string,
+  grain?: string
 ): Array<Record<string, any>> {
   if (!from || !to) return rows;
   const fromDate = toDate(from);
@@ -808,7 +821,11 @@ function filterRowsByDateRange(
         next[key] = row[key];
         return;
       }
-      if (keyDate >= fromDate && keyDate <= toDateValue) {
+      // A week or month counts when any day of it is in the range.
+      const last = new Date(keyDate);
+      if (grain === "month") last.setMonth(last.getMonth() + 1, 0);
+      else if (grain === "week") last.setDate(last.getDate() + 6);
+      if (last >= fromDate && keyDate <= toDateValue) {
         next[key] = row[key];
       }
     });
@@ -941,6 +958,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 // A plan a roll-up could not calculate, with the reason (B21-10).
 type LeftOut = { plan_id: number; plan_name: string; excluded: string };
 
+/** Rows of the scenario comparison where a rise is bad news. */
+const MORE_IS_WORSE = /required|hiring need/i;
+
 // Roll-ups add up the plan of record per scope only (RB6-10).
 const alternativesNote = (n: number) =>
   `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
@@ -1009,6 +1029,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const viewLevelRef = useRef(viewLevel);
   viewLevelRef.current = viewLevel;
   const rollupRunRef = useRef(0);
+  // What a business-area roll-up does not count, and why.
+  const [areaNotes, setAreaNotes] = useState<{ alternatives: number; excluded: LeftOut[] }>({ alternatives: 0, excluded: [] });
   const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }>; alternatives?: number; excluded?: LeftOut[]; replaces?: { id: number; plan_name: string } | null } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const activeTabRef = useRef(activeTab);
@@ -1177,6 +1199,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     rosterUndoRef.current = [...rosterUndoRef.current, (latestRosterRef.current ?? []).map((row) => ({ ...row }))].slice(-10);
     setRosterUndoCount(rosterUndoRef.current.length);
   };
+  // A colleague's roster was loaded: undoing to the rows before it would save their changes away.
+  const clearRosterUndo = () => {
+    rosterUndoRef.current = [];
+    setRosterUndoCount(0);
+  };
   // RC5-5: the version of each list the page last read or saved, and the roster as it was
   // then. A roster save sends that version; the server refuses it (409) when a colleague
   // saved in between, instead of deleting their changes.
@@ -1290,11 +1317,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
   const activeRows = tables[activeConfig.key] ?? [];
   const filteredRows = useMemo(
-    () => filterRowsByDateRange(activeRows, viewFrom, viewTo),
+    () => filterRowsByDateRange(activeRows, viewFrom, viewTo, grain),
     [activeRows, viewFrom, viewTo]
   );
   const filteredUpperRows = useMemo(
-    () => filterRowsByDateRange(upperRows, viewFrom, viewTo),
+    () => filterRowsByDateRange(upperRows, viewFrom, viewTo, grain),
     [upperRows, viewFrom, viewTo]
   );
   // Summary card view: "table" (with per-row trend lines) or "chart". Remembered per browser.
@@ -1365,9 +1392,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // Nothing until the plan is loaded: a missing plan is not an "Alternative" (RC11-4).
   const planStatus = planMeta?.status || (isRollup ? "rollup" : "");
   const breadcrumbBa = planMeta?.business_area || rollupBa || "";
-  const breadcrumbText = breadcrumbBa
-    ? `CAP-CONNECT / Planning Workspace / ${breadcrumbBa}`
-    : "CAP-CONNECT / Planning Workspace";
+  const breadcrumbs = ["CAP-CONNECT", "Planning Workspace", ...(breadcrumbBa ? [breadcrumbBa] : [])];
   const breadcrumbLinks = breadcrumbBa
     ? { [breadcrumbBa]: `/plan/ba/${encodeURIComponent(breadcrumbBa)}` }
     : undefined;
@@ -1477,7 +1502,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         if (loaded.emp) {
           setRosterPiiHidden(Boolean(loaded.emp.piiHidden));
           // Ticks are row positions: a colleague's save may have moved the rows (B11-7).
-          if (loaded.emp.version !== tableVersionRef.current.emp) setRosterSelected(new Set());
+          if (loaded.emp.version !== tableVersionRef.current.emp) {
+            setRosterSelected(new Set());
+            if (!rosterTypedRef.current && !rosterQueuedRef.current && !rosterSavingRef.current) clearRosterUndo();
+          }
         }
         setTables((prev) => {
           const merged = { ...prev, ...next };
@@ -1641,7 +1669,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[] };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[]; alternatives_excluded?: number };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so the rebalance-preview table (xskill)
       // written into the same map isn't clobbered.
@@ -1649,7 +1677,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setUpperRows(res.data?.upper ?? []);
       setPlannedUsed((res.data as any)?.planned_used ?? {});
       setRollupCost(res.data?.cost ?? null);
-      for (const x of res.data?.excluded ?? []) notify("warning", `Left out of the totals: ${x.plan_name}. ${x.excluded}`);
+      setAreaNotes({ alternatives: res.data?.alternatives_excluded ?? 0, excluded: res.data?.excluded ?? [] });
     } catch (error: any) {
       notify("error", error?.message || "Could not load rollup data.");
     }
@@ -1713,7 +1741,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     } catch {
       setCriticalTeamOptions([]);
     }
-  }, [planMeta?.business_area, planMeta?.channel, planMeta?.location, planMeta?.site, planMeta?.sub_business_area]);
+  }, [planMeta?.business_area]);
 
   /** The request of the borrow / lend preview and of the optimiser. */
   const rebalancePayload = useCallback((dials: WhatIfState): Record<string, any> => ({
@@ -1729,18 +1757,21 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     ...(planId ? { plan_id: planId } : { rollup_ba: rollupBa })
   }), [grain, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, xskillCrossSite]);
 
+  const rebalanceRun = useRef(0);       // only the latest answer is shown
   const loadRebalancePreview = useCallback(
     async (policy?: Partial<WhatIfState>) => {
       if (!planId && !rollupBa) return;
       // Only the Borrow / Lend tab shows it: computing every plan in scope on each plan
       // open kept the server busy for seconds (RC-3). Opening the tab loads it.
       if (activeTabRef.current !== "xskill") return;
+      const run = ++rebalanceRun.current;
       setXskillLoading(true);
       try {
         const res = await apiPost<{ status?: string; workforce?: WorkforcePreview }>(
           "/api/planning/plan/rebalancing",
           rebalancePayload({ ...whatIf, ...policy })
         );
+        if (run !== rebalanceRun.current) return;
         const workforce = res.workforce ?? {};
         setXskillPreview(workforce);
         setTables((prev) => ({
@@ -1748,9 +1779,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           xskill: workforce.rebalancing ?? []
         }));
       } catch (error: any) {
+        if (run !== rebalanceRun.current) return;
+        setXskillPreview(null);
+        setTables((prev) => ({ ...prev, xskill: [] }));
         notify("error", error?.message || "Could not load rebalancing preview.");
       } finally {
-        setXskillLoading(false);
+        if (run === rebalanceRun.current) setXskillLoading(false);
       }
     },
     [notify, planId, rebalancePayload, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct]
@@ -1776,6 +1810,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  // The dials are not the saved what-if: Apply would overwrite it unseen.
+  const [whatIfFailed, setWhatIfFailed] = useState(false);
   const loadWhatIf = useCallback(async () => {
     if (!planId || isRollup) return;
     try {
@@ -1783,8 +1819,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         `/api/planning/plan/whatif?plan_id=${planId}`
       );
       setWhatIf(overridesToWhatIf(res.overrides ?? {}));
+      setWhatIfFailed(false);
     } catch {
       setWhatIf(WHATIF_DEFAULT);
+      setWhatIfFailed(true);
     }
   }, [isRollup, planId]);
 
@@ -1850,6 +1888,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const rows = res.rows ?? [];
       clearTypedRoster();
       noteSync("emp", rows, res.version);
+      clearRosterUndo();
       setFailedLists((prev) => prev.filter((name) => name !== "emp"));
       latestRosterRef.current = rows;
       setTables((prev) => ({ ...prev, emp: rows }));
@@ -2017,7 +2056,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   useEffect(() => {
     if (!planMeta && !isRollup) return;
     if (activeTab !== "xskill") return;
-    void loadRebalancePreview();
+    // A dial changes at each key typed; the preview covers every plan in scope, so it waits for a pause.
+    const t = window.setTimeout(() => void loadRebalancePreview(), 300);
+    return () => window.clearTimeout(t);
   }, [activeTab, isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
 
   useEffect(() => {
@@ -2306,6 +2347,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         action: "clear"
       });
       setWhatIf(WHATIF_DEFAULT);
+      setWhatIfFailed(false);
       await refreshAll();
       await loadRebalancePreview(WHATIF_DEFAULT);
       setMessage("What-if cleared.");
@@ -2425,6 +2467,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         scenario_id: scenario.scenario_id
       });
       setWhatIf(overridesToWhatIf(scenario.overrides || {}));
+      setWhatIfFailed(false);
       await refreshAll();
       await loadRebalancePreview();
       setMessage(`Scenario "${scenario.name}" applied.`);
@@ -2650,7 +2693,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const res = await apiPost<DemandByDimension>("/api/planning/plan/scope-balance-by-dimension", {
         plan_id: planId,
         rollup_ba: rollupBa,
-        grain,
         dimension: demandDim
       });
       setDemandRollup(res);
@@ -2666,8 +2708,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     <div className="plan-options-demanddim">
       <h5>Demand by Dimension</h5>
       <p className="plan-scenarios-hint">
-        Re-bucket the per-scope FTE balance by a custom dimension (tagged on scopes via ingest or the
-        scope-dimensions API). This only groups already-computed numbers — it does not change any calculation.
+        Group the FTE balance of each scope by a dimension. Scopes are tagged in Settings › Plan dimensions (Scope tags).
+        This only groups figures already calculated; it changes none.
       </p>
       <div className="plan-alloc-controls">
         <label>
@@ -2825,7 +2867,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         setPlanMeta((prev) => (prev ? { ...prev, end_week: optimisticEnd } : prev));
       }
       setExtendMessage(`Extended by ${extendWeeks} week(s).`);
-      setLoading(false);
       void warmPlanCompute({ silent: true }).then(() => loadPlan());
     } catch (error: any) {
       setExtendMessage(error?.message || "Extend failed.");
@@ -2910,6 +2951,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterAdd = () => {
+    // Neither a BRID nor a name: nobody in particular, who would count as supply.
+    if (!rosterForm.brid.trim() && !rosterForm.name.trim()) {
+      notify("warning", "Enter a BRID or a name.");
+      return;
+    }
+    if (rosterForm.current_status === "Terminated" && !rosterForm.terminate_date) {
+      notify("warning", "Enter the terminate date: without one the person is left out of every week.");
+      return;
+    }
     const nextRows = [
       ...(tables.emp ?? []),
       {
@@ -3004,12 +3054,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         : rosterRows.length === 0
           ? "Invalid format (no valid roster rows found)"
           : "Invalid format (BRID column/value missing)";
+      const merged = validUpload ? mergeRoster(latestRosterRef.current ?? [], rosterRows) : null;
       const bulkEntry = {
         file_name: file.name,
         ext,
         size_kb: Math.round(file.size / 1024),
         is_valid: validUpload ? "Yes" : "No",
-        status: validUpload ? `Uploaded (${rosterRows.length} rows)` : invalidStatus
+        // What the file held; the roster itself is saved after this line and may still be refused.
+        status: merged ? `File read: ${merged.added} added, ${merged.updated} updated` : invalidStatus
       };
       let nextBulkRows = [...(tables.bulk_files ?? []), bulkEntry];
       lastBulkSavedRowsRef.current = nextBulkRows;
@@ -3036,16 +3088,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         }
       }
       if (bulkSaveFailed) {
-        notify("warning", "Bulk upload audit could not be persisted. Please save the plan.");
+        notify("warning", "The upload could not be written to the upload log.");
       }
 
-      if (!validUpload) {
+      if (!merged) {
         markLocalEdit("bulk_files");
         setTables((prev) => ({ ...prev, bulk_files: nextBulkRows }));
         notify("error", "Upload failed. Please upload the correct roster template format.");
         return;
       }
 
+      // Once more, on the roster as it is now: it can have changed while the log line was saved.
       const { rows: nextRows, added, updated } = mergeRoster(latestRosterRef.current ?? [], rosterRows);
       pushRosterUndo();
       markLocalEdit("bulk_files");
@@ -3169,6 +3222,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         notify("warning", problem);
         return;
       }
+    }
+    const dated = ({ loa: ["loa_date", "LOA date"], back: ["back_from_loa_date", "date they are back"], term: ["terminate_date", "terminate date"] } as Record<string, [string, string]>)[rosterAction];
+    if (dated && !rosterActionValue[dated[0]] && [...rosterSelected].some((idx) => tables.emp?.[idx] && !tables.emp[idx][dated[0]])) {
+      notify("warning", `Enter the ${dated[1]}: the plan counts people by date.`);
+      return;
     }
     const rows = [...(tables.emp ?? [])];
     rosterSelected.forEach((idx) => {
@@ -3518,7 +3576,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const renderNewHire = () => {
     const nhRows = tables.nh ?? [];
     const recentClasses = nhClasses.slice(0, 10);
-    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo);
+    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo, grain);
 
     return (
       <div className="plan-nh">
@@ -3558,7 +3616,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const notes = (tables.notes ?? []).map((n) => ({
       ...n,
       user: UUID_RE.test(String(n?.user ?? "")) ? userName(n?.user) : "Unverified author",
-      when: String(n?.when ?? "").slice(0, 10)
+      when: localDayOf(n?.when)
     }));
     return (
       <div className="plan-notes">
@@ -3629,7 +3687,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   if (planMissing && !isRollup) {
     return (
-      <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+      <AppShell crumbs={breadcrumbs} crumbLinks={breadcrumbLinks}>
         <section className="card plan-missing" role="alert">
           <h1>Plan not found</h1>
           <p>This plan does not exist, or you do not have access to it.</p>
@@ -3640,7 +3698,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }
 
   return (
-    <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+    <AppShell crumbs={breadcrumbs} title={planMeta?.plan_name} crumbLinks={breadcrumbLinks}>
       {leaveDialog}
       {scenarioDeleteDialog}
       {conflictAsk ? (
@@ -3734,8 +3792,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-upper-card plan-controls">
             <div className="plan-controls-row">
               <div>
-                <label className="label">Interval Date</label>
+                <label className="label" htmlFor="plan-interval-date">Interval Date</label>
                 <select
+                  id="plan-interval-date"
                   className="select"
                   value={intervalDate}
                   onChange={(event) => {
@@ -3783,6 +3842,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
         {!upperCollapsed ? (
           <>
+            {isRollup && (areaNotes.alternatives || areaNotes.excluded.length) ? (
+              <div className="plan-rollup-banner" role="status">
+                {areaNotes.alternatives ? alternativesNote(areaNotes.alternatives) : ""}
+                {areaNotes.excluded.map((x) => <span key={x.plan_id}> <strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</span>)}
+              </div>
+            ) : null}
             {viewLevel !== "plan" && rollupInfo ? (
               <div className="plan-rollup-banner" role="status">
                 <strong>Roll-up: {rollupInfo.label} {rollupInfo.value}</strong> — {rollupInfo.plans.length} plan{rollupInfo.plans.length === 1 ? "" : "s"} combined
@@ -3859,7 +3924,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   // Dashboards cover plans of record only (RD9-2): no link that cannot show this plan.
                   <>shown on Operational Dashboard › Cost once this plan is the plan of record</>
                 ) : (
-                  <Link className="link-button" href={costLink(viewLevel === "plan" && !isRollup ? planMeta : null, rollupBa)}>
+                  <Link className="link-button" href={costLink(isRollup ? null : planMeta, viewLevel, rollupBa)}>
                     Operational Dashboard › Cost
                   </Link>
                 )}
@@ -3926,16 +3991,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
               <div className="plan-meta" style={{ marginBottom: 12 }}>
-                {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? 0))}
-                {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? 0))}
-                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? 0))}
-                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? 0))}
-                {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? 0))}
-                {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? 0))}
-                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
-                {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? 0))}
-                {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? 0))}
-                {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? 0))}
+                {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? "—"))}
+                {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? "—"))}
+                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? "—"))}
+                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? "—"))}
+                {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? "—"))}
+                {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? "—"))}
+                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? "—"))}
+                {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? "—"))}
+                {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? "—"))}
+                {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? "—"))}
               </div>
               {xskillLoading ? <div className="plan-message plan-message--info">Loading rebalancing preview…</div> : null}
               <div style={{ marginBottom: 12 }}>
@@ -4117,7 +4182,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </button>
             </div>
 
-
             <div className="plan-options-whatif">
               <h5>Live What-If</h5>
               <p className="plan-scenarios-hint plan-whatif-personal" role="note">
@@ -4135,10 +4199,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   />
                   <small id="aht-hint" className="forecast-muted">
                     {ahtApplies
-                      ? isBackOffice ? "Changes the SUT (minutes per item)" : "Changes the handling time"
+                      ? isBackOffice ? "Changes the time per item (SUT)" : "Changes the handling time"
                       : "More time per item = proportionally more FTE"}
                   </small>
-                </label>                <label>
+                </label>
+                <label>
                   Shrink Delta (%)
                   <SignedNumberInput
                     value={whatIf.shrinkDelta}
@@ -4243,6 +4308,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   placeholder="Select protected teams"
                 />
               </div>
+              {whatIfFailed ? (
+                <p className="plan-message plan-message--error" role="alert">
+                  Your saved what-if could not be loaded, so the dials show the defaults.{" "}
+                  <button type="button" className="link-button" onClick={() => void loadWhatIf()}>Try again</button>
+                </p>
+              ) : null}
               <div className="plan-whatif-actions">
                 <button
                   type="button"
@@ -4252,12 +4323,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 >
                   Preview Rebalance
                 </button>
-                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf} disabled={isHistory}
+                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf} disabled={isHistory || whatIfFailed}
                   title={isHistory ? lockedReason : undefined}>
                   Apply What-If
                 </button>
-                <button type="button" className="btn btn-light" onClick={handleClearWhatIf} disabled={isHistory}
-                  title={isHistory ? lockedReason : undefined}>
+                <button type="button" className="btn btn-light" onClick={handleClearWhatIf} disabled={isHistory || whatIfFailed}
+                  title={isHistory ? lockedReason : whatIfFailed ? "Your saved what-if could not be loaded; try again first." : undefined}>
                   Clear
                 </button>
               </div>
@@ -4293,7 +4364,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       <div className="plan-scenario-meta">
                         <span className="plan-scenario-name">{scenario.name}</span>
                         {scenario.updated_ts ? (
-                          <span className="plan-scenario-ts">{String(scenario.updated_ts).slice(0, 10)}</span>
+                          <span className="plan-scenario-ts">{localDayOf(scenario.updated_ts)}</span>
                         ) : null}
                       </div>
                       <div className="plan-scenario-actions">
@@ -4731,7 +4802,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   {approval.actor ? (
                     <span className="plan-approval-meta">
                       by <PersonName name={approval.actor} renamed={approval.actor_renamed} idpName={approval.actor_idp_name} />
-                      {approval.ts ? ` · ${String(approval.ts).slice(0, 10)}` : ""}
+                      {approval.ts ? ` · ${localDayOf(approval.ts)}` : ""}
                     </span>
                   ) : null}
                 </div>
@@ -4782,7 +4853,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <span>{h.action === "edited" ? String(h.note || "edited → draft") : String(h.action || "")}</span>
                         <span className="plan-approval-meta">
                           <PersonName name={String(h.actor || "")} renamed={Boolean(h.actor_renamed)} idpName={String(h.actor_idp_name || "")} />
-                          {h.ts || h.created_at ? ` · ${String(h.ts || h.created_at).slice(0, 10)}` : ""}
+                          {h.ts || h.created_at ? ` · ${localDayOf(h.ts || h.created_at)}` : ""}
                         </span>
                       </li>
                     ))}
@@ -5059,14 +5130,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           {scenarioCompare.map((col) => (
                             <th key={col.scenario_id} scope="col">
                               {col.name}
-                              {col.overrides && Object.keys(col.overrides).length ? (
+                              {dialTexts(col.overrides).length ? (
                                 <div className="scn-dials">
-                                  {Object.entries(col.overrides)
-                                    .filter(([, v]) => v !== null && v !== "" && v !== 0 && v !== false)
-                                    .slice(0, 4)
-                                    .map(([k, v]) => (
-                                      <span key={k}>{k.replace(/_/g, " ")}: {String(v)}</span>
-                                    ))}
+                                  {dialTexts(col.overrides).map((t) => <span key={t}>{t}</span>)}
                                 </div>
                               ) : null}
                             </th>
@@ -5093,7 +5159,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                     <td key={col.scenario_id}>
                                       {fmtScenarioNum(v)}
                                       {d !== null ? (
-                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 ? "pos" : "neg"}`}>
+                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 === MORE_IS_WORSE.test(metric) ? "neg" : "pos"}`}>
                                           {d > 0 ? "+" : ""}{fmtScenarioNum(d)}
                                         </div>
                                       ) : null}
@@ -5219,7 +5285,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             </Modal>
           ) : null}
 
-
           {switchOpen ? (
             <Modal className="ws-modal ws-modal-sm" onClose={() => setSwitchOpen(false)}>
                 <div className="ws-modal-header">
@@ -5303,7 +5368,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                           <optgroup label="Baselines of this plan">
                             {compareBaselines.map((b) => (
                               <option key={`b:${b.id}`} value={`b:${b.id}`}>
-                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {String(b.created_at).slice(0, 10)})
+                                {b.name} ({b.kind === "approval" ? "approval" : "manual"} baseline, {localDayOf(b.created_at)})
                               </option>
                             ))}
                           </optgroup>
@@ -5586,6 +5651,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   )}
                 </div>
                 <div className="ws-modal-footer">
+                  {nhMessage ? <span className="plan-message" role="alert">{nhMessage}</span> : null}
                   <button type="button" className="btn btn-primary" onClick={handleConfirmNhClasses} disabled={editLocked || !nhDetailsSelection.size}
                     title={editLocked ? lockedReason : undefined}>
                     Confirm Selected

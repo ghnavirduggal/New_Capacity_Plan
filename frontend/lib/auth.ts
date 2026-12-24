@@ -104,8 +104,33 @@ export async function signInAgain(): Promise<void> {
   await ensureSignedIn();
 }
 
-export function forgetSession(): void {
+const REFUSED_KEY = "cap.auth.refused";
+let refusedHere = false;       // the mark was set by this page load
+
+/**
+ * The API refused the token (401). True: sign in once more. False: a token from a sign-in just
+ * made for this reason was refused too, so another one cannot help; the caller shows the error
+ * (it sent the page to the sign-in page and back without end).
+ */
+export function tokenRefused(): boolean {
+  try {
+    if (window.sessionStorage.getItem(REFUSED_KEY) && !refusedHere) return false;
+    window.sessionStorage.setItem(REFUSED_KEY, "1");
+    refusedHere = true;
+  } catch {
+    /* storage disabled */
+  }
   currentUser = null;
+  return true;
+}
+
+/** The API accepted the token: a later 401 may sign in again. */
+export function tokenAccepted(): void {
+  try {
+    if (window.sessionStorage.getItem(REFUSED_KEY)) window.sessionStorage.removeItem(REFUSED_KEY);
+  } catch {
+    /* storage disabled */
+  }
 }
 
 export async function signOut(): Promise<void> {

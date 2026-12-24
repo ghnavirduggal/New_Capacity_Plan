@@ -69,7 +69,6 @@ export function saveBodies(planId: number, grain: string, pending: PendingEdits)
     }));
 }
 
-
 /**
  * Typed values that could be read two ways ("1.250": 1.25 or 1250) or are not numbers, named
  * before Save (RC9-8): the same rule as paste, CSV and the server. "12,5" is 12.5, "12%" is

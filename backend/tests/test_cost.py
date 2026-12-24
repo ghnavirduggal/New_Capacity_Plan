@@ -39,7 +39,7 @@ def global_cfg(**settings):
                       as_of=dt.date(2030, 1, 1))
 
 
-# Loaded annual cost 36,400 -> 100 a day (/364), 700 a week (/52), 17.50 an hour (/52/40 h).
+# Loaded annual cost 36,400 -> 700 a week (/52), 140 a working day (/5), 17.50 an hour (/52/40 h).
 # Overtime = 17.50 x premium 1.5 = 26.25 an hour. Cost per hire 1,000.
 RATES = {"annual_cost_per_fte": 36400, "overtime_premium": 1.5, "cost_per_hire": 1000}
 
@@ -64,13 +64,13 @@ def crow(res, metric):
 def test_cost_rows_week_grain_hand_checked():
     res = compute(plan_inputs(cfg(**RATES), budget=[{"week": iso(W0), "budget_fte": 15}]), "week")
     w0, w1 = iso(W0), iso(W1)
-    # Supply: W0 10 FTE x 7 days x 100 = 7,000; W1 the class has graduated: 12 x 700 = 8,400.
+    # Supply: W0 10 FTE x 5 days x 140 = 7,000; W1 the class has graduated: 12 x 700 = 8,400.
     assert crow(res, "Supply Cost")[w0] == pytest.approx(7000)
     assert crow(res, "Supply Cost")[w1] == pytest.approx(8400)
     # Overtime: 80 h x 26.25 = 2,100.
     assert crow(res, "Overtime Cost")[w0] == pytest.approx(2100)
     assert crow(res, "Overtime Cost")[w1] == pytest.approx(0)
-    # Hiring: 2 hires x 1,000 + 2 trainees x 7 days x 100 = 3,400.
+    # Hiring: 2 hires x 1,000 + 2 trainees x 5 days x 140 = 3,400.
     assert crow(res, "Hiring Cost")[w0] == pytest.approx(3400)
     assert crow(res, "Total Cost")[w0] == pytest.approx(7000 + 2100 + 3400)
     assert crow(res, "Total Cost")[w1] == pytest.approx(8400)
@@ -90,11 +90,11 @@ def test_day_and_month_add_up_to_the_week():
     week = compute(plan_inputs(cfg(**RATES)), "week")
     day = compute(plan_inputs(cfg(**RATES)), "day")
     month = compute(plan_inputs(cfg(**RATES)), "month")
-    # Monday: supply 10 x 100 = 1,000; overtime 80 h over 5 days = 16 h x 26.25 = 420;
-    # hiring 2 x 1,000 + 2 x 100 = 2,200.
-    assert crow(day, "Supply Cost")[iso(W0)] == pytest.approx(1000)
+    # Monday: supply 10 x 140 = 1,400; overtime 80 h over 5 days = 16 h x 26.25 = 420;
+    # hiring 2 x 1,000 + 2 x 140 = 2,280.
+    assert crow(day, "Supply Cost")[iso(W0)] == pytest.approx(1400)
     assert crow(day, "Overtime Cost")[iso(W0)] == pytest.approx(420)
-    assert crow(day, "Hiring Cost")[iso(W0)] == pytest.approx(2200)
+    assert crow(day, "Hiring Cost")[iso(W0)] == pytest.approx(2280)
     for m in ("Supply Cost", "Overtime Cost", "Hiring Cost", "Total Cost"):
         days = sum(crow(day, m)[iso(W0 + dt.timedelta(days=i))] for i in range(7))
         assert days == pytest.approx(crow(week, m)[iso(W0)])
@@ -124,7 +124,7 @@ def test_no_cost_settings_leaves_rows_empty_and_plan_numbers_unchanged():
 
 
 def test_effective_dated_cost_applies_from_its_date():
-    # From W1 the loaded cost rises to 72,800 (200 a day): W1 supply = 12 x 1,400 = 16,800.
+    # From W1 the loaded cost rises to 72,800 (1,400 a week): W1 supply = 12 x 1,400 = 16,800.
     versions = {"global": [{"effective_date": "2029-01-01", "settings": {"reporting_currency": "GBP"}}],
                 "Retail": [{"effective_date": "2029-01-01", "settings": RATES},
                            {"effective_date": iso(W1), "settings": {**RATES, "annual_cost_per_fte": 72800}}]}
@@ -228,8 +228,8 @@ def test_captive_operation_without_agency_rate_is_not_offered_agency():
 
 def test_gap_cost_agrees_at_day_week_and_month():
     """R2-2: 4 weeks across a month boundary (21 Jan - 17 Feb 2030), 20 FTE required, 10 in
-    supply, 36,400 a year (100 a day). The 10-FTE gap is netted within each week and
-    costed on all 7 days: 10 x 100 x 28 days = 28,000 at every grain (day grain gave
+    supply, 36,400 a year (140 a working day). The 10-FTE gap is netted within each week and
+    costed on its 5 working days: 10 x 140 x 20 days = 28,000 at every grain (day grain gave
     20,000 before, because weekend days have no requirement)."""
     weeks = [dt.date(2030, 1, 21) + dt.timedelta(weeks=i) for i in range(4)]
     c = global_cfg(reporting_currency="GBP", annual_cost_per_fte=36400)
@@ -245,9 +245,9 @@ def test_gap_cost_agrees_at_day_week_and_month():
         row = crow(compute(inp(), g), "Cost of FTE Gap")
         tot[g] = sum(v for k, v in row.items() if k != "metric" and v is not None)
     assert tot["day"] == pytest.approx(28000) and tot["week"] == pytest.approx(28000) and tot["month"] == pytest.approx(28000)
-    # January holds 21 Jan - 3 Feb minus 1-3 Feb: 11 days x 10 x 100 = 11,000; February 17 days = 17,000.
+    # January holds 21-25 and 28-31: 9 working days x 10 x 140 = 12,600; February 11 days = 15,400.
     month = crow(compute(inp(), "month"), "Cost of FTE Gap")
-    assert month["2030-01-01"] == pytest.approx(11000) and month["2030-02-01"] == pytest.approx(17000)
+    assert month["2030-01-01"] == pytest.approx(12600) and month["2030-02-01"] == pytest.approx(15400)
 
 
 def test_gap_cost_month_is_the_sum_of_its_weeks():
@@ -397,10 +397,10 @@ def test_actual_cost_is_a_flow_to_date(monkeypatch):
         var = crow(res, "Actual vs Budget Cost")
         totals[grain] = (sum(v for k, v in act.items() if k != "metric" and v),
                          sum(v for k, v in var.items() if k != "metric" and v))
-    # 10 FTE x 100 a day x 3 days (Mon-Wed) = 3,000; budget 12 over the same days = 3,600.
+    # 10 FTE x 140 a day x 3 days (Mon-Wed) = 4,200; budget 12 over the same days = 5,040.
     for grain in totals:
-        assert totals[grain][0] == pytest.approx(3000, abs=0.5), (grain, totals)
-        assert totals[grain][1] == pytest.approx(3000 - 3600, abs=0.5), (grain, totals)
+        assert totals[grain][0] == pytest.approx(4200, abs=0.5), (grain, totals)
+        assert totals[grain][1] == pytest.approx(4200 - 5040, abs=0.5), (grain, totals)
 
 
 def test_a_period_after_today_has_no_actual_cost():
@@ -408,12 +408,12 @@ def test_a_period_after_today_has_no_actual_cost():
     from app.calc.cost import CostSeries, plan_cost
     days = [W0 + dt.timedelta(days=i) for i in range(14)]
     ids = [iso(W0), iso(W1)]
-    cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, ft_hours=40,
+    cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, ft_hours=40, workdays=5,
                     production={d: 10.0 for d in days}, trainees={}, hires={}, ot_hours={}, gap_week={},
                     budget_fte={p: 12.0 for p in ids}, actual_fte={p: 10.0 for p in ids},
                     today=W0 + dt.timedelta(days=2))
     rows = {r["metric"]: r for r in plan_cost(cfg(**RATES), cs)["rows"]}
-    assert rows["Actual Cost"][iso(W0)] == pytest.approx(3000) and rows["Actual Cost"][iso(W1)] is None
+    assert rows["Actual Cost"][iso(W0)] == pytest.approx(4200) and rows["Actual Cost"][iso(W1)] is None
     assert rows["Actual vs Budget Cost"][iso(W1)] is None
 
 

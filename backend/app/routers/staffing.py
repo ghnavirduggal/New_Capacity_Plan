@@ -15,7 +15,8 @@ from ..schemas import (
     SingleIntervalResponse,
 )
 from ..api_route import GuardedRoute
-from ..db import active_viewer_if_db
+from ..db import active_viewer_if_db, session
+from ..dq import date_order
 from ..security import Principal
 from ..staffing import ForecastParseError, build_plan, parse_forecast_csv, sample_forecast
 
@@ -51,7 +52,7 @@ def staffing_sample(req: SampleForecastRequest, _: Principal = Depends(viewer)):
 
 
 @router.post("/api/staffing/upload", response_model=list[IntervalInput])
-async def staffing_upload(request: Request, file: UploadFile, _: Principal = Depends(viewer)):
+async def staffing_upload(request: Request, file: UploadFile, principal: Principal = Depends(viewer)):
     if not (file.filename or "").lower().endswith(".csv"):
         raise HTTPException(415, "Only .csv files are accepted")
     limit = request.app.state.settings.max_upload_bytes
@@ -65,8 +66,15 @@ async def staffing_upload(request: Request, file: UploadFile, _: Principal = Dep
         content = b"".join(chunks).decode("utf-8")
     except UnicodeDecodeError:
         raise HTTPException(422, "File must be UTF-8 encoded CSV") from None
+    def read() -> list[IntervalInput]:
+        pool, order = request.app.state.pool, "dmy"
+        if pool is not None:
+            with session(pool, principal) as db:
+                order = date_order(db)
+        return parse_forecast_csv(content, order)
+
     try:
-        rows = await run_in_threadpool(parse_forecast_csv, content)   # off the event loop (RA-7)
+        rows = await run_in_threadpool(read)   # off the event loop (RA-7)
     except ForecastParseError as exc:
         raise HTTPException(422, str(exc)) from None
     if len(rows) > 20_000:

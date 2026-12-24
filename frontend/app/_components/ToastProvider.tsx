@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { createContext, useCallback, useContext, useMemo, useRef, useState } from "react";
 import { toastKey } from "../../lib/toast-key";
 
@@ -19,6 +19,10 @@ type ToastContextValue = {
 const ToastContext = createContext<ToastContextValue>({
   notify: () => {}
 });
+
+/** How long a message stays: an error has more to read and to act on, so it stays for longer. */
+const showMs = (type: ToastType, message: string) =>
+  type === "success" ? 4000 : Math.min(30_000, Math.max(10_000, message.length * 80));
 
 function buildId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -55,7 +59,7 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
     else if (same.message !== message) update(toastsRef.current.map((t) => (t.id === same.id ? { ...t, message } : t)));
     const old = timers.current.get(key);
     if (old) window.clearTimeout(old);
-    timers.current.set(key, window.setTimeout(() => { timers.current.delete(key); removeToast(key); }, 4000));
+    timers.current.set(key, window.setTimeout(() => { timers.current.delete(key); removeToast(key); }, showMs(type, message)));
   }, [removeToast, update]);
 
   const value = useMemo(() => ({ notify }), [notify]);
@@ -65,7 +69,8 @@ export default function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div className="toast-container" role="status" aria-live="polite">
         {toasts.map((toast) => (
-          <div key={toast.id} className={`toast toast-${toast.type}`}>
+          <div key={toast.id} className={`toast toast-${toast.type}`}
+            style={{ "--toast-ms": `${showMs(toast.type, toast.message)}ms` } as CSSProperties}>
             <div className="toast-message">{toast.message}</div>
             <button
               className="toast-close"

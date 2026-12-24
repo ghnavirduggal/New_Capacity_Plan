@@ -16,17 +16,18 @@ import { watchAccessibleNames } from "../../lib/a11y";
 import { currentUser, forgetCurrentUser, useMe } from "../../lib/me";
 
 interface AppShellProps {
-  crumbs?: string;
-  crumbIcon?: ReactNode;
+  /** "A / B", or a list when a name may hold a slash itself. */
+  crumbs?: string | string[];
+  /** The tab title; the last crumb when not given. */
+  title?: string;
   crumbLinks?: Record<string, string>;
   children: ReactNode;
 }
 
 const initialsOf = (name: string) => name.split(/\s+/).map((s) => s[0]?.toUpperCase() || "").slice(0, 2).join("");
 
-export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children }: AppShellProps) {
-  const crumbParts = crumbs
-    .split("/")
+export default function AppShell({ crumbs = "", title, crumbLinks, children }: AppShellProps) {
+  const crumbParts = (Array.isArray(crumbs) ? crumbs : crumbs.split("/"))
     .map((part) => part.trim())
     .filter(Boolean);
   const [collapsed, setCollapsed] = useState<boolean>(true);
@@ -61,6 +62,8 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
     return () => mq.removeEventListener("change", onChange);
   }, [theme]);
   useEffect(() => watchAccessibleNames(), []);
+  // Each page (and plan) has its own tab title; they were all "CAP-CONNECT".
+  const pageName = title || (crumbParts[crumbParts.length - 1] ?? "");
   const chooseTheme = (t: ThemeChoice) => {
     setTheme(t);
     setThemeState(t);
@@ -97,14 +100,14 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
       .then((data) => {
         if (!active) return;
         const nextName = data?.name?.trim?.() || data?.email?.trim?.();
-        setResolvedUser(nextName || "system");
+        setResolvedUser(nextName || "");
         setResolvedEmail((data?.email || "").trim());
         setResolvedPhoto((data?.photo_url || "").trim());
         setUserInfo(data && typeof data === "object" ? data : {});
       })
       .catch(() => {
         if (!active) return;
-        setResolvedUser("system");
+        setResolvedUser("");
         setResolvedEmail("");
         setResolvedPhoto("");
         setUserInfo({});
@@ -121,7 +124,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
     setCollapsed((prev: boolean) => !prev);
   };
   
-  const effectiveName = resolvedUser || "system";
+  const effectiveName = resolvedUser || "Signed in";
 
   const onPickPhoto = async (file?: File | null) => {
     if (!file) return;
@@ -151,7 +154,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
         photo_url: localPhoto
       });
       // Reflect the server's persisted truth in the topbar immediately.
-      setResolvedUser((updated?.name || localName || resolvedUser || "system").trim());
+      setResolvedUser((updated?.name || localName || resolvedUser).trim());
       setResolvedPhoto((updated?.photo_url || "").trim());
       forgetCurrentUser();
       if (updated && typeof updated === "object") setUserInfo(updated);
@@ -175,6 +178,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
 
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`}>
+      <title>{pageName && pageName !== "CAP-CONNECT" ? `${pageName} | CAP-CONNECT` : "CAP-CONNECT"}</title>
       <Sidebar collapsed={collapsed} onNavigate={isPhone ? () => setCollapsed(true) : undefined} />
       {drawerOpen ? <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setCollapsed(true)} /> : null}
       <div className="main">
@@ -186,7 +190,6 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
             </button>
             <div>
               <div className="crumbs-line">
-                {crumbIcon ? <span className="crumb-icon">{crumbIcon}</span> : null}
                 {crumbParts.length === 0 ? (
                   <Link className="crumbs-link" href="/">
                     CAP-CONNECT
@@ -251,7 +254,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
                     </Link>
                   ) : null}
                   <Link className="user-menu-item" href="/settings#settings-notifications" onClick={() => setMenuOpen(false)}>
-                    <span className="user-menu-icon"><Icon name="user" size={16} /></span> Notifications
+                    <span className="user-menu-icon"><Icon name="alert" size={16} /></span> Notifications
                   </Link>
                   <div className="user-menu-theme" role="group" aria-label="Theme">
                     <span>Theme</span>

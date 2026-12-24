@@ -6,11 +6,12 @@ import AppShell from "../_components/AppShell";
 import HiringCadence from "../_components/HiringCadence";
 import HubFilterBar, { type HubFilters } from "../_components/HubFilterBar";
 import { useGlobalLoader } from "../_components/GlobalLoader";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
 import { apiPost } from "../../lib/api";
 import { hubDefaultRange } from "../../lib/dates";
 import { isFilterValue } from "../../lib/hub-filters";
-import { BudgetTab, CapacityTab, CostTab, FreshnessTab, MixTab } from "./tabs";
+import { BudgetTab, CapacityTab, CostTab, FreshnessTab, LeftOut, MixTab } from "./tabs";
 
 /**
  * Operational Dashboard: the hub. One filter bar drives every tab; clicking a
@@ -51,6 +52,7 @@ function OpsHub() {
   const [failed, setFailed] = useState<{ key: string; text: string } | null>(null);
   const [views, setViews] = useState<SavedView[]>([]);
   const [viewName, setViewName] = useState("");
+  const [removing, setRemoving] = useState<SavedView[]>([]);      // asked about before they go
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const go = useCallback((next: { tab?: string; filters?: HubFilters; by?: string }) => {
@@ -104,6 +106,12 @@ function OpsHub() {
 
   return (
     <AppShell crumbs="CAP-CONNECT / Operational Dashboard">
+      {removing.length ? (
+        <ConfirmDialog title={removing.length === 1 ? "Remove this saved view?" : `Remove ${removing.length} saved views?`}
+          body="It is removed from this browser and cannot be brought back." lines={removing.map((v) => v.name)}
+          confirmLabel="Remove" onCancel={() => setRemoving([])}
+          onConfirm={() => { persistViews(views.filter((v) => !removing.includes(v))); setRemoving([]); }} />
+      ) : null}
       <div className="hub-page">
         <section className="section hub-card">
           <div className="hub-toolbar">
@@ -128,7 +136,14 @@ function OpsHub() {
                 notify("success", `Saved view “${name}”.`);
               }}>Save view</button>
               {views.length ? (
-                <button type="button" className="btn btn-light" onClick={() => persistViews([])} title="Remove all saved views from this browser">Clear views</button>
+                <select className="select" value="" aria-label="Remove a saved view" onChange={(e) => {
+                  const i = e.target.value;
+                  setRemoving(i === "all" ? views : views.filter((_v, n) => String(n) === i));
+                }}>
+                  <option value="">Remove a view…</option>
+                  {views.map((v, i) => <option key={v.name} value={i}>{v.name}</option>)}
+                  {views.length > 1 ? <option value="all">All saved views</option> : null}
+                </select>
               ) : null}
               <button type="button" className="btn btn-light" onClick={() => {
                 const href = window.location.href;
@@ -156,6 +171,7 @@ function OpsHub() {
         <div id="hub-panel" role="tabpanel" aria-labelledby={`hub-tab-${tab}`}>
           {tab === "hiring" ? <HiringCadence filters={filters} onFilter={pick} /> : null}
           {tab !== "hiring" && !data ? <div className="forecast-muted">{failed?.key === reqKey ? failed.text : "Loading…"}</div> : null}
+          {tab !== "hiring" && data ? <LeftOut plans={data.excluded} /> : null}
           {tab === "capacity" && data?.kpis ? <CapacityTab data={data} pick={pick} /> : null}
           {tab === "attrition_shrinkage" && data?.tables ? <MixTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}
           {tab === "budget" && data?.tables ? <BudgetTab data={data} pick={pick} by={by} setBy={(b) => go({ by: b })} /> : null}

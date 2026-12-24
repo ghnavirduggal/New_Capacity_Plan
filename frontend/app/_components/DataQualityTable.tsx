@@ -45,9 +45,9 @@ export function DqIssues({ issues }: { issues: DqIssue[] }) {
   );
 }
 
-export default function DataQualityTable({ rows, empty }: { rows: DqDataset[]; empty?: string }) {
+export default function DataQualityTable({ rows }: { rows: DqDataset[] }) {
   const [open, setOpen] = useState<string>("");
-  if (!rows.length) return <p className="forecast-muted">{empty ?? "No loads have been checked yet."}</p>;
+  if (!rows.length) return <p className="forecast-muted">No loads have been checked yet.</p>;
   return (
     <div className="table-wrap">
       <table className="table">
