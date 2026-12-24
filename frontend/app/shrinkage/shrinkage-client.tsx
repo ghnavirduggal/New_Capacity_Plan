@@ -11,6 +11,7 @@ import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { blockingText, type DqResult } from "../../lib/dq-text";
+import { localIsoDate } from "../../lib/dates";
 import { lineFromRows } from "../../lib/line-rows";
 import { parseFile } from "../../lib/parse";
 
@@ -65,7 +66,7 @@ const ATTRITION_SAMPLE_ROWS = [
     Name: "Asha Rao",
     "Supervisor BRID": "IN9999",
     "Supervisor Name": "Priyanka Menon",
-    "Termination Date": new Date().toISOString().slice(0, 10),
+    "Termination Date": localIsoDate(),
     "Business Area": "Retail Banking",
     "Sub Business Area": "Cards",
     Channel: "Voice",
