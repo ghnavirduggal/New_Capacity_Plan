@@ -178,7 +178,7 @@ def test_a_card_refreshed_by_another_tab_meanwhile_is_not_written_again(client, 
     _demand(client, 43)
     calls = []
     real = P.current_snapshot
-    monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2000, 1, 1, tzinfo=P.dt.timezone.utc))  # stored "at" is later
+    monkeypatch.setattr(P, "_now", lambda db: P.dt.datetime(2000, 1, 1, tzinfo=P.dt.timezone.utc))  # stored "at" is later
     monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
     out = client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).json()
     assert out["refreshed_ids"] == [pid] and calls == []
@@ -193,7 +193,7 @@ def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa
     assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
     _demand(client, 44)
     real_load = P.load_table
-    monkeypatch.setattr(P, "_now", lambda: P.dt.datetime(2030, 1, 1, 0, 0, 0, 500000, tzinfo=P.dt.timezone.utc))
+    monkeypatch.setattr(P, "_now", lambda db: P.dt.datetime(2030, 1, 1, 0, 0, 0, 500000, tzinfo=P.dt.timezone.utc))
     monkeypatch.setattr(P, "load_table", lambda db, p, name: ({**(real_load(db, p, name) or {}), "at": "2030-01-01T00:00:00Z"}
                                                             if name == "snapshot_meta" else real_load(db, p, name)))
     calls = []
@@ -201,3 +201,21 @@ def test_refresh_compares_stamps_as_times_not_text(client, monkeypatch):  # noqa
     monkeypatch.setattr(P, "current_snapshot", lambda *a, **k: calls.append(1) or real(*a, **k))
     assert client.post("/api/planning/workspace-refresh", headers=ALICE, json={"plan_ids": [pid]}).status_code == 200
     assert calls == [1]
+
+
+def test_a_fast_app_clock_does_not_hide_a_change(client, monkeypatch):  # noqa: F811
+    """The card's time came from the app server's clock and was compared with the database's: an
+    upload made within the difference left the card with old numbers and no "updating"."""
+    from types import SimpleNamespace
+
+    from app.routers import planning as P
+
+    class Fast(P.dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return super().now(tz) + P.dt.timedelta(minutes=30)
+    monkeypatch.setattr(P, "dt", SimpleNamespace(**{**vars(P.dt), "datetime": Fast}))
+    pid = new_plan(client, ALICE, name="fast clock").json()["id"]
+    assert client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"}).status_code == 200
+    _demand(client, 45)
+    assert _card(client, pid)["stale"] is True

@@ -163,7 +163,7 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     never waits for the rest of the batch. Plans the caller cannot write and History plans are
     skipped and returned as such (RC10-1)."""
     ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
-    started = _now()
+    started = _now(db)
     done: list[int] = []
     skipped: list[int] = []
     for pid in ids:
@@ -1098,8 +1098,10 @@ def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, start
     save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
 
 
-def _now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+def _now(db: Db) -> dt.datetime:
+    """The database's clock: snapshot times are compared with the updated_at it stamps, and the
+    app server's clock may be ahead (a card then missed the uploads made just after it)."""
+    return db.one("SELECT clock_timestamp() AS at")["at"]
 
 
 def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> list:
@@ -1112,7 +1114,7 @@ def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> li
     stored = load_table(db, pid, name)
     if plan.get("status") == "history":
         return stored if isinstance(stored, list) else []
-    started = _now()
+    started = _now(db)
     key = _snapshot_key(db, plan)
     meta = load_table(db, pid, "snapshot_meta")
     if key and isinstance(meta, dict) and meta.get("key") == key and isinstance(stored, list) and stored:
@@ -1187,7 +1189,7 @@ def compute_detail(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     show_cost = can_see_costs(db, plan["business_area"]) and grain != "interval"
     # The snapshot key is taken BEFORE the run: an input that changes meanwhile then makes the
     # saved snapshot stale (recalculated on the next read), never wrongly "fresh".
-    started = _now()
+    started = _now(db)
     key_before = _snapshot_key(db, plan) if suffix == "" else None
     result = _run(db, plan, grain, whatif, interval_date, with_cost=show_cost)
     # A week snapshot whose key still matches is current: opening the plan writes nothing and
