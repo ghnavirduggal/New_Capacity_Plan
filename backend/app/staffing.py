@@ -182,9 +182,10 @@ def build_plan(request: PlanRequest) -> PlanResponse:
         if any(fill_days(w) for w in weekly):
             notes.append("Weeks cut off by the start or end of the forecast are scaled up to its working days.")
     else:
-        required_fte = total_scheduled / len(daily) * 7 / s.hours_per_fte_week
+        open_days = max(s.open_days_per_week, len(daily))
+        required_fte = total_scheduled / len(daily) * open_days / s.hours_per_fte_week
         notes.append(f"The forecast covers {span_days} day(s), less than a week: the headline scales them to a "
-                     "7-day week. Upload a full week for a weekly figure.")
+                     f"{open_days}-day week. Upload a full week for a weekly figure.")
 
     summary = PlanSummary(
         total_calls=total_calls,

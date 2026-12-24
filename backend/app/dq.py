@@ -550,9 +550,13 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
     if len(periods) >= 2:
         expected: list[dt.date] = []
         cur = periods[0]
-        weekend_data = any(p.weekday() >= 5 for p in periods)
+        # A weekday with no rows in two weeks or more is a closed day of the operation (a 6-day
+        # team's Sunday), not a gap; a shorter file is read as open Monday to Friday at least.
+        open_days = {p.weekday() for p in periods}
+        if (periods[-1] - periods[0]).days < 13:
+            open_days |= set(range(5))
         while cur <= periods[-1]:
-            if step != "day" or weekend_data or cur.weekday() < 5:
+            if step != "day" or cur.weekday() in open_days:
                 expected.append(cur)
             if step == "week":
                 cur += dt.timedelta(weeks=1)

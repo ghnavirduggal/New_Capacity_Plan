@@ -157,6 +157,12 @@ def is_percent_metric(metric: str) -> bool:
     return m in PERCENT_METRICS or m.endswith("%") or "%)" in m
 
 
+def workdays_of(settings: dict, channel: str) -> int:
+    """The operation's working days per week (1 to 7, counted from Monday) for a channel."""
+    n = to_float(settings.get("bo_workdays_per_week" if channel == "Back Office" else "workdays_per_week"), 5)
+    return min(max(int(n or 5), 1), 7)
+
+
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
     "shrinkage_pct": 0.30,
@@ -413,10 +419,9 @@ class Ctx:
         # Working days per week are read from the plan's first week (review RB6-11): say so
         # when Settings change them inside the plan.
         for ch in dict.fromkeys(self.channels):
-            key = "bo_workdays_per_week" if ch == "Back Office" else "workdays_per_week"
             used = self.workdays(ch)
             for w in self.span.weeks[1:]:
-                n = min(max(int(to_float(self.settings(w).get(key), 5) or 5), 1), 7)
+                n = workdays_of(self.settings(w), ch)
                 if n != used:
                     msg = (f"Working days per week change to {n} from the week of {w.isoformat()}; this plan uses "
                            f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
@@ -442,6 +447,12 @@ class Ctx:
         wd = self.workdays()
         return ([d for d in days if self.is_workday(d, wd)] or [d for d in days if d.weekday() < wd] or list(days))
 
+    def pay_days(self, days: list[dt.date]) -> list[dt.date]:
+        """The days pay is spread over: the working weekdays, a closed holiday included (it is
+        paid); all the days where there is none."""
+        wd = self.workdays()
+        return [d for d in days if d.weekday() < wd] or list(days)
+
     def actual_shrink(self, d: dt.date, channel: str | None = None) -> float | None:
         """The uploaded shrinkage (0 to 0.95) of a completed week, or None: not uploaded, or the
         week of ``d`` is not over."""
@@ -458,10 +469,7 @@ class Ctx:
         return self.shrink(d, channel) if real is None else real
 
     def workdays(self, channel: str | None = None) -> int:
-        s = self.settings(self.span.weeks[0])
-        key = "bo_workdays_per_week" if (channel or self.channels[0]) == "Back Office" else "workdays_per_week"
-        n = int(to_float(s.get(key), 5) or 5)
-        return min(max(n, 1), 7)
+        return workdays_of(self.settings(self.span.weeks[0]), channel or self.channels[0])
 
     def day_hours(self, d: dt.date) -> float:
         """Paid hours per FTE per day: the plan's FT weekly hours / working days per week,
@@ -2986,15 +2994,15 @@ def period_days(ctx: Ctx, grain: str) -> dict[str, list[str]]:
 
 
 def _mean(bucket: dict[dt.date, float], ctx: Ctx, ids: list[str], grain: str, upto: dt.date | None = None,
-          every_day: bool = False) -> dict[str, float]:
+          paid: bool = False) -> dict[str, float]:
     """Average over each period's working days (``Ctx.level_days``); with ``upto``, over those up
     to then only (the period in progress gives the average so far, a completed period is
-    unchanged). ``every_day``: over all its days, for pay, which runs through the weekend."""
+    unchanged). ``paid``: over its ``Ctx.pay_days``, for cost."""
     days_in = ctx.days_in(grain)
     out = {}
     for i in ids:
         ds = [d for d in days_in.get(i, []) if upto is None or d <= upto]
-        ds = ds if every_day else ctx.level_days(ds)
+        ds = ctx.pay_days(ds) if paid else ctx.level_days(ds)
         out[i] = sum(bucket.get(d, 0.0) for d in ds) / len(ds) if ds else 0.0
     return out
 
@@ -3028,15 +3036,15 @@ def _grid(spec: list[str], data: dict[str, dict[str, Any]], ids: list[str]) -> l
 
 def _level_with_overrides(ctx: Ctx, grain: str,
                           base: Callable[[dt.date, str], float | None], *layers: tuple[str, str],
-                          every_day: bool = False) -> dict[str, float]:
+                          paid: bool = False) -> dict[str, float]:
     """A level (headcount, ratio, seats) at the requested grain: the mean over each period's
-    working days (``every_day``: all its days, for cost) of the typed week value for that day's week (first of ``layers`` that has one) or
+    working days (``paid``: its ``Ctx.pay_days``, for cost) of the typed week value for that day's week (first of ``layers`` that has one) or
     else ``base(day, period)``. Days with neither are left out. A typed week therefore
     counts for its own days only: one typed week no longer becomes the whole month
     (review RB5-8). At week grain this is the typed value itself."""
     tot: dict[str, float] = {}
     cnt: dict[str, int] = {}
-    for d, p in [(d, p) for p, ds in ctx.days_in(grain).items() for d in (ds if every_day else ctx.level_days(ds))]:
+    for d, p in [(d, p) for p, ds in ctx.days_in(grain).items() for d in (ctx.pay_days(ds) if paid else ctx.level_days(ds))]:
         w = monday(d)
         v = None
         for table, metric in layers:
@@ -3368,7 +3376,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
                  "tenure_attrition": sup.tenure_on, "warnings": [m for _t, m in notes], "warning_topics": [t for t, _m in notes],
-                 "period_days": period_days(ctx, grain),
+                 "period_days": period_days(ctx, grain), "workdays": ctx.workdays(),
                  # Past periods whose "vs Actual" figure uses planned volume, AHT or shrinkage.
                  "planned_used": planned_used},
     }
@@ -3378,23 +3386,22 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         out["meta"]["queue_model"] = queue
     if inputs.cost is not None:
         # The FTE gap is netted within each week (the plan's unit) and costed on every
-        # day of that week, so day, week and month totals agree (review R2-2).
+        # working day of that week, so day, week and month totals agree (review R2-2).
         wids = period_ids(ctx.span, "week")
         req_w = req_total if grain == "week" else _fte(_sum(total_hours, wids, "week"), ctx, "week")
         sup_w = supply if grain == "week" else _week_supply(ctx, sup, ot_day, wids)
         gap_week = {dt.date.fromisoformat(w): max(req_w.get(w, 0.0) - sup_w.get(w, 0.0), 0.0) for w in wids}
         saved_week = None
         if gross_dem is not None:
-            # Like the gap: the week's FTE saved, costed on every day of that week.
+            # Like the gap: the week's FTE saved, costed on every working day of that week.
             saved_h = _sum(_saved_hours(dem, gross_dem), wids, "week")
             saved_week = {dt.date.fromisoformat(w): saved_h[w] / ctx.avail_hours(w, "week") for w in wids}
-        # People are paid for the days they are employed, weekends included, so the days of a
-        # week or month add up to its cost.
+        # Averaged over the same days the pay is spread over, so days add up to weeks and months.
         budget_paid = _level_with_overrides(ctx, grain, bud_base, ("bva", "Budgeted FTE (#)"), ("hc", "Budgeted HC (#)"),
-                                            every_day=True)
-        actual_paid = _mean(sup.actual_hc, ctx, ids, grain, ctx.today, every_day=True)
+                                            paid=True)
+        actual_paid = _mean(sup.actual_hc, ctx, ids, grain, ctx.today, paid=True)
         out["cost"] = plan_cost(inputs.cost, CostSeries(
-            days=ctx.span.days, period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
+            days=ctx.span.days, workdays=ctx.workdays(), period_of=lambda d: period_of(d, grain), ids=ids, ft_hours=ctx.ft_hours,
             production=sup.production,
             trainees={d: sup.training.get(d, 0.0) + sup.nesting.get(d, 0.0) for d in ctx.span.days},
             hires=sup.events.get(HIRES_EVENT, {}), ot_hours=ot_day,

@@ -199,7 +199,7 @@ export default function CostSettings() {
   const preview = useMemo(() => {
     const annual = Number(form.annual_cost_per_fte);
     if (!form.annual_cost_per_fte || !Number.isFinite(annual)) return null;
-    return { weekly: annual / 52, daily: annual / 364 };
+    return { weekly: annual / 52 };
   }, [form.annual_cost_per_fte]);
 
   if (me && !canSeeAny) {
@@ -302,7 +302,7 @@ export default function CostSettings() {
           </div>
           {preview ? (
             <p className="forecast-muted" style={{ margin: "8px 0 0" }}>
-              = {scopeMoney(preview.weekly, cur, 2)} a week, {scopeMoney(preview.daily, cur, 2)} a calendar day per FTE{cur ? "" : " in the inherited currency"} (annual ÷ 52, ÷ 364).
+              = {scopeMoney(preview.weekly, cur, 2)} a week per FTE{cur ? "" : " in the inherited currency"} (annual ÷ 52), spread over the operation&apos;s working days per week.
               Trainees and nesting agents are paid this rate too (Hiring cost).
             </p>
           ) : null}

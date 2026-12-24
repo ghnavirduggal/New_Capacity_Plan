@@ -108,8 +108,8 @@ def test_fte_demand():
         "FTE Over/Under (#)": [0, -0.8, -4, -4, -8, -8],
         "Hiring Need (#)": [0, 0.8, 4, 4, 8, 8],
         "Actual TL/Agent Ratio": [10, 9.6, 10, 10, 10, 10],
-        # 1,000 a week each; pay runs on every calendar day, so the lent agent costs 3 of 7 days
-        "Supply Cost": [20000, 19428.57, 20000, 20000, 20000, 20000],
+        # FTE x 1,000 a week, as the FTE is averaged: the lent agent costs 1 of 5 days (spec 0009)
+        "Supply Cost": [20000, 19200, 20000, 20000, 20000, 20000],
         "Cost of FTE Gap": [0, 800, 4000, 4000, 8000, 8000],
     })
 

@@ -11,6 +11,7 @@ export const STAFFING_LIMITS: Record<string, Limit> = {
   max_occupancy: { label: "Max occupancy", min: 0, max: 100, minOpen: true, unit: "%", scale: 100 },
   shrinkage: { label: "Shrinkage", min: 0, max: 100, maxOpen: true, unit: "%", scale: 100 },
   hours_per_fte_week: { label: "Hours per FTE", min: 0, max: 168, minOpen: true, unit: "h/week" },
+  open_days_per_week: { label: "Open days per week", min: 1, max: 7, unit: "days" },
   available_fte: { label: "Current headcount", min: 0, max: 1000000, unit: "FTE" },
   calls: { label: "Calls", min: 0, max: 1000000, unit: "" },
 };

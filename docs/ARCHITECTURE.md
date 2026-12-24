@@ -300,7 +300,7 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 |---|---|
 | Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded`. A plan is calculated whatever its volume (`app/erlang.py`: the incomplete gamma function instead of the agent-by-agent walk for large teams); the upload check `huge` (`app/dq.py`) lists volumes that would need over 10,000 agents before they are saved. A plan that still cannot be calculated is left out of roll-ups and named in `excluded` (B21-10) |
 | Completed weeks (spec 0006) | `FTE Over/Under vs Actual` and `FTE Required @ Actual Volume`: actual volume × actual AHT ÷ (1 − actual shrinkage) per channel, `engine._actual_requirement`; a missing actual is the planned figure, named in `meta.planned_used`. A period with no completed week is blank. Handling capacity, backlog, service level and productive FTE of a completed week use its actual shrinkage too (`Ctx.worked_shrink`, spec 0008) |
-| Levels: FTE, headcount, ratios, seats (spec 0008) | the average over the period's open working days (`Ctx.level_days`); roll-ups weight each plan by the Monday to Friday days it covers. Pay runs on every calendar day |
+| Levels: FTE, headcount, ratios, seats (spec 0008) | the average over the period's open working days (`Ctx.level_days`); roll-ups weight each plan by the days it covers, counted on its own working days (`meta.workdays`, `_span_weights`, spec 0009). Pay is spread over `Ctx.pay_days` |
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
@@ -326,10 +326,10 @@ for planners/admins of the plan's business area (roll-ups: of every plan include
 `plan_tables` (the saved snapshot viewers read). The activity feed records that cost settings changed, never the
 figures; the audit log (tenant admins only) keeps the full before/after.
 
-**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 364;
+**Cost rows** (plan currency, summed day by day so day/week/month agree): Supply = FTE in production × annual ÷ 52 ÷ the operation's working days per week, on each of them (spec 0009);
 Overtime = OT hours × OT rate (rate, or annual ÷ 52 ÷ FT hours × premium); Hiring = people hired (joined incl. early
 drop-outs, else planned) × cost per hire + trainees/nesting (who stayed) × daily cost; Total; Cost of FTE Gap = the
-week's max(required − supply, 0) × daily cost on each day of the week (netted within the week, so month = Σ weeks); Budgeted,
+week's max(required − supply, 0) × daily cost on each working day of the week (netted within the week, so month = Σ weeks); Budgeted,
 Actual and Actual vs Budget. Roll-ups and plan compare convert with today's conversion rate into the reporting currency.
 Budgets are uploaded in Settings › Data uploads › Budget (`/budget` redirects there).
 

@@ -24,7 +24,7 @@ from ..scope import name_key, scope_norm
 from ..calc import deflection as dfl
 from ..calc import engine
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import load_inputs
+from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
 from ..calc.util import monday, plan_channels, to_date, to_float
 from ..db import Db, get_db
 from ..security import ROLE_PLANNER, require_role
@@ -164,11 +164,13 @@ def preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
     start = monday(to_date(init["start_date"]))
     weeks = int(min(max(to_float(payload.get("weeks"), 0) or (init["ramp_weeks"] + 6), 4), 156))
     vol = max(to_float(payload.get("volume"), 0.0) or 0.0, 0.0)
+    keys = settings_scope_keys("", init["business_area"], init["sub_business_area"], init["channel"], init["site"])
+    wd = engine.workdays_of(make_settings_resolver(db, keys)(start), init["channel"])
     pts = []
     for i in range(-1, weeks):   # from the week before the start
-        # Weekly average of the daily rate over Monday-Friday (as a 5-day week is spread).
+        # Weekly average of the daily rate over the operation's working days, as a week is spread.
         d0 = start + dt.timedelta(weeks=i)
-        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=k)) for k in range(5)) / 5.0
+        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=k)) for k in range(wd)) / wd
         pt = {"week": d0.isoformat(), "pct": round(avg * 100, 3)}
         if vol:
             pt["deflected"] = round(vol * avg, 2)

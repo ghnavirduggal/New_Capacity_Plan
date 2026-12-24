@@ -74,8 +74,7 @@ required 284.44 ÷ (40 × 0.8 × 0.8) = 11.11; handled 10 × 40 × 0.8 × 0.8 ×
 
 ## Out of scope
 
-Pay: people are paid for every calendar day they are employed, so Supply Cost of a week in which someone leaves is
-2 ÷ 7 of theirs, and the days of a month add up to its cost.
+Pay: moved to working days by [0009](0009-operating-days-and-hours.md).
 
 ## Review
 

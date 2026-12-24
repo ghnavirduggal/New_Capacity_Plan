@@ -21,6 +21,7 @@ type Settings = {
   max_occupancy: number;
   shrinkage: number;
   hours_per_fte_week: number;
+  open_days_per_week: number;
   available_fte: number | null;
 };
 
@@ -41,7 +42,7 @@ type Single = { workload_erlangs: number; agents_required: number; agents_schedu
 
 const DEFAULTS: Settings = {
   interval_minutes: 30, aht_seconds: 300, sl_target: 0.8, sl_seconds: 20, max_occupancy: 0.85, shrinkage: 0.3,
-  hours_per_fte_week: 37.5, available_fte: null
+  hours_per_fte_week: 37.5, open_days_per_week: 7, available_fte: null
 };
 
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
@@ -189,6 +190,7 @@ export default function StaffingPage() {
             <Field error={errors.max_occupancy} label="Max occupancy" suffix="%" value={shownPct(s.max_occupancy)} onChange={(v) => set("max_occupancy", v / 100)} />
             <Field error={errors.shrinkage} label="Shrinkage" suffix="%" value={shownPct(s.shrinkage)} onChange={(v) => set("shrinkage", v / 100)} />
             <Field error={errors.hours_per_fte_week} label="Hours per FTE" suffix="h/week" step={0.5} value={s.hours_per_fte_week} onChange={(v) => set("hours_per_fte_week", v)} />
+            <Field error={errors.open_days_per_week} label="Open days per week" suffix="1 to 7" value={s.open_days_per_week} onChange={(v) => set("open_days_per_week", v)} />
             <Field error={errors.available_fte} label="Current headcount" suffix="FTE" step={0.5} value={s.available_fte ?? ""} onChange={(v) => set("available_fte", Number.isNaN(v) ? null : v)} />
           </div>
 

@@ -1936,7 +1936,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
         production day, with no SDA ramp-up loss (people are paid in full while ramping)."""
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
-        return sum(1 for i in range(7) if week + dt.timedelta(days=i) >= prod_s) / 7.0
+        ds = ctx.pay_days([week + dt.timedelta(days=i) for i in range(7)])
+        return sum(1 for d in ds if d >= prod_s) / len(ds)
 
     def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
         """Graduates paid in production in week ``week`` (RB11-5): survivors, no nesting output
@@ -2424,6 +2425,8 @@ def frozen_result(db: Db, plan: dict, grain: str, interval_date: Any = None) -> 
     day = to_date(interval_date) or engine.Span.of(plan).days[0]
     return {"upper": upper, "tables": {k: v if isinstance(v, list) else [] for k, v in tables.items()},
             "meta": {"plan_type": plan["plan_type"], "period_days": days, "periods": list(days),
+                     "workdays": engine.workdays_of(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
+                                                    engine.plan_channels(plan.get("channel"))[0]),
                      **({"interval_date": day.isoformat()} if grain == "interval" else {})}}
 
 
@@ -2506,6 +2509,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                             "aht": fw.get("Actual AHT/SUT", {}).get(period),
                             "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
+                        "workdays": res["meta"].get("workdays", 5),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
         _weight_levels(out)
@@ -2516,10 +2520,8 @@ _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 
 
 def _day_weights(rows: list[dict]) -> list[float]:
-    """Each row's days covered over the days any of the rows covers (rows of one period)."""
-    spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rows]
-    days, union = _span_days(spans)
-    return [n / union if union else 1.0 for n in days]
+    """Each row's part of the days any of the rows covers (rows of one period)."""
+    return _span_weights([r["covered"] for r in rows], [r.get("workdays", 5) for r in rows])
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2561,13 +2563,21 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
     return out
 
 
-def _span_days(spans: list[tuple[dt.date, dt.date]]) -> tuple[list[int], int]:
-    """Each span's days, and the days any of them covers: Monday to Friday, as a level is a
-    plan's average over its working days (spec 0008); every day where no span has a weekday."""
-    each = [{a + dt.timedelta(days=i) for i in range((b - a).days + 1)} for a, b in spans]
-    if any(d.weekday() < 5 for days in each for d in days):
-        each = [{d for d in days if d.weekday() < 5} for days in each]
-    return [len(days) for days in each], len(set().union(*each))
+def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
+    """The part of the days any span covers that each span covers itself, counted on that plan's
+    OWN working days, as its level is an average over those (specs 0008 and 0009): a 5-day and a
+    6-day team that both cover the whole month both count in full. Every day counts where the
+    plan has no working day in them (a weekend)."""
+    each = []
+    for a, b in spans:
+        first, last = dt.date.fromisoformat(a), dt.date.fromisoformat(b)
+        each.append({first + dt.timedelta(days=i) for i in range((last - first).days + 1)})
+    union = set().union(*each)
+    out = []
+    for days, wd in zip(each, workdays):
+        work = {d for d in union if d.weekday() < wd} or union
+        out.append(len(days & work) / len(work))
+    return out
 
 
 # How a metric combines across plans in a business-area roll-up.
@@ -2673,18 +2683,13 @@ FLOW_METRICS = frozenset({
 })
 
 
-def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period: str) -> float:
-    """Σ level × days covered / days any plan covers, for one period."""
-    spans = []
-    for i, _v in vals:
-        c = covered[i].get(period)
-        if c:
-            spans.append((dt.date.fromisoformat(c[0]), dt.date.fromisoformat(c[1])))
-    if len(spans) != len(vals) or not spans:
+def level_over_union(vals: list[tuple[int, float]], metas: list[dict], period: str) -> float:
+    """Σ level × the part of the days any plan covers that the plan covers, for one period."""
+    spans = [metas[i]["period_days"].get(period) for i, _v in vals]
+    if not all(spans):
         return sum(v for _, v in vals)
-    days, union = _span_days(spans)
-    num = sum(v * n for (_, v), n in zip(vals, days))
-    return num / union if union else sum(v for _, v in vals)
+    weights = _span_weights(spans, [metas[i].get("workdays", 5) for i, _v in vals])
+    return sum(v * w for (_, v), w in zip(vals, weights))
 
 
 def _weighted_mean(pairs: list[tuple[float, float]]) -> float:
@@ -2706,8 +2711,8 @@ def combine_plan_results(results: list[dict]) -> dict:
 
     weights = [_series(res["upper"], REQ_METRICS) for res in results]
     # The days each plan covers per period (engine meta), when every plan reports them.
-    covered = [(res.get("meta") or {}).get("period_days") for res in results]
-    covered = covered if covered and all(isinstance(c, dict) for c in covered) else None
+    metas = [res.get("meta") or {} for res in results]
+    covered = metas if metas and all(isinstance(m.get("period_days"), dict) for m in metas) else None
     tables = sorted({t for res in results for t in res["tables"]})
     fw_lookup = [{r["metric"]: r for r in res["tables"].get("fw", [])} for res in results]
     all_billable_hours = all((res.get("meta") or {}).get("plan_type") == "Billable Hours Based" for res in results)

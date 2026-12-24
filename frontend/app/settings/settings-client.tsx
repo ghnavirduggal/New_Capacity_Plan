@@ -1029,7 +1029,7 @@ export default function SettingsClient() {
               </div>
               {numField("boTatDays", "TAT (working days)", { min: 1, hint: "items must be worked within this many working days; also the Projected Service Level target" })}
               {numField("boOpeningBacklog", "Opening backlog (items)", { min: 0, hint: "waiting at plan start; cleared within the TAT. 0 = not set" })}
-              {numField("boWorkdaysPerWeek", "Workdays per week", { min: 1, max: 7 })}
+              {numField("boWorkdaysPerWeek", "Working days per week", { min: 1, max: 7, hint: "counted from Monday: 6 = Monday to Saturday" })}
               {numField("boHoursPerDay", "Operating hours per day", { step: 0.25, min: 0, hint: "Erlang model: hours items arrive and are worked each day" })}
               {settings.boCapacityModel === "erlang"
                 ? numField("targetSlPct", "Service level % (items started within the TAT)", { min: 0, max: 100, hint: "Erlang model" })
@@ -1249,21 +1249,23 @@ export default function SettingsClient() {
             </p>
           </div>
           <div>
-            <div className="label">Working days per week (voice/chat){sourceMarker("workdays_per_week")}</div>
+            <div className="label">Working days per week, from Monday <span className="forecast-muted">· Voice/Chat/Outbound; Back Office uses its own</span>{sourceMarker("workdays_per_week")}</div>
             <NumberBox
               className="input"
               step={1}
-              min={0}
+              min={1}
+              max={7}
               value={settings.workdaysPerWeek}
               onValue={(n) => setSettings({ ...settings, workdaysPerWeek: n })}
             />
           </div>
           <div>
-            <div className="label">Open hours per day{sourceMarker("open_hours_per_day")}</div>
+            <div className="label">Open hours per day <span className="forecast-muted">· Voice/Chat; Back Office and Outbound use their own</span>{sourceMarker("open_hours_per_day")}</div>
             <NumberBox
               className="input"
               step={0.5}
               min={0}
+              max={24}
               value={settings.openHoursPerDay}
               onValue={(n) => setSettings({ ...settings, openHoursPerDay: n })}
             />
