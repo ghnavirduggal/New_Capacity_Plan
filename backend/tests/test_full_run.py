@@ -102,3 +102,6 @@ def test_the_workspace_gap_is_rounded_once():
     from app.routers.planning import _gap_next_weeks
     got = _gap_next_weeks([{"metric": "FTE Over/Under (#)", W(0): 6.25, W(1): 6.25}], dt.date.today())
     assert (got["gap"], got["worst"]) == (6.25, 6.25)
+    # 6.2475 is 6.2; rounded to 6.25 on the way it would show 6.3.
+    four = {W(k): v for k, v in enumerate([6.25, 6.25, 6.24, 6.25])}
+    assert _gap_next_weeks([{"metric": "FTE Over/Under (#)", **four}], dt.date.today())["gap"] == 6.2475
