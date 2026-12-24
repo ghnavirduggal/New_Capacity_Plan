@@ -19,9 +19,11 @@ from .planning import group_levels, lending_groups, portfolio, workforce_preview
 router = APIRouter(route_class=GuardedRoute)
 
 
-def _list(v: Any) -> list[str]:
+def _list(v: Any, split: bool = False) -> list[str]:
+    """The names in a filter value: a string is one name, which may contain a comma
+    ("Cards, UK"); a list is several. ``split``: "A,B" is several too."""
     if isinstance(v, str):
-        return [x.strip() for x in v.split(",") if x.strip()]
+        v = v.split(",") if split else [v]
     if isinstance(v, list):
         return [str(x).strip() for x in v if str(x).strip()][:200]
     return []
@@ -33,7 +35,8 @@ def _filtered_plans(db: Db, f: dict) -> list[dict]:
 
 def _filtered_plans_from(plans: list[dict], f: dict) -> list[dict]:
     """The plans that match the dashboard filters (one rule for the figures and the choices)."""
-    bas, sbas, chs, locs, sites, types = (name_set(_list(f.get(k))) for k in ("ba", "sba", "ch", "loc", "site", "plan_type"))
+    bas, sbas, locs, sites, types = (name_set(_list(f.get(k))) for k in ("ba", "sba", "loc", "site", "plan_type"))
+    chs = name_set(_list(f.get("ch"), split=True))        # a plan's own channels are stored as "Voice, Chat"
     out = []
     for p in plans:
         if bas and name_key(p["business_area"]) not in bas:

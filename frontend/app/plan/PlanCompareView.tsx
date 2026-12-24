@@ -10,7 +10,6 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 
 const isPeriod = (k: string) => /^\d{4}-\d{2}(-\d{2})?$/.test(k) || /^\d{2}:\d{2}$/.test(k);
 export type CompareGrain = "interval" | "day" | "week" | "month";
-const GRAIN_LABEL: Record<CompareGrain, string> = { interval: "interval", day: "day", week: "week", month: "month" };
 const num = (v: any) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const fmt = (v: number | null, signed = false) =>
   v === null ? "—" : `${signed && v > 0 ? "+" : ""}${v.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })}`;
@@ -18,9 +17,9 @@ const fmt = (v: number | null, signed = false) =>
 function weekLabel(k: string, grain: CompareGrain = "week") {
   if (/^\d{2}:\d{2}$/.test(k)) return k;
   const d = new Date(`${k.length === 7 ? `${k}-01` : k}T00:00:00`);
-  if (!Number.isNaN(d.getTime()) && grain === "month") return `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
   if (Number.isNaN(d.getTime())) return k;
-  return k.length === 7 ? `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+  const month = `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
+  return grain === "month" || k.length === 7 ? month : `${d.getDate()} ${month}`;
 }
 
 function span(keys: string[], grain: CompareGrain = "week") {
@@ -59,22 +58,14 @@ export default function PlanCompareView({
   /** Grains offered (a baseline is stored at week and month only). */
   grains?: CompareGrain[];
 }) {
-  const unit = GRAIN_LABEL[grain];
+  const unit = grain;
   const [mode, setMode] = useState<"side" | "delta">("side");
   const [metric, setMetric] = useState("all");
   const [overlapOnly, setOverlapOnly] = useState(true);
 
   const curByMetric = useMemo(() => new Map(current.map((r) => [String(r.metric), r])), [current]);
   const cmpByMetric = useMemo(() => new Map(compare.map((r) => [String(r.metric), r])), [compare]);
-  const metrics = useMemo(() => {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    [...current, ...compare].forEach((r) => {
-      const m = String(r.metric ?? "");
-      if (m && !seen.has(m)) { seen.add(m); out.push(m); }
-    });
-    return out;
-  }, [current, compare]);
+  const metrics = useMemo(() => [...new Set([...current, ...compare].map((r) => String(r.metric ?? "")).filter(Boolean))], [current, compare]);
 
   const periodsOf = (rows: Row[]) => {
     const s = new Set<string>();
@@ -98,7 +89,9 @@ export default function PlanCompareView({
     return xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : null;
   };
 
-  const shown = metric === "all" ? metrics : [metric];
+  // The chosen row may not exist at this grain (an interval row at Week): show all of them then.
+  const picked = metrics.includes(metric) ? metric : "all";
+  const shown = picked === "all" ? metrics : [picked];
   const cards = compareCards((m) => curByMetric.has(m) || cmpByMetric.has(m));
   const tone = (v: number | null) => (v === null || Math.abs(v) < 0.05 ? "" : v > 0 ? "pos" : "neg");
 
@@ -197,7 +190,7 @@ export default function PlanCompareView({
         </div>
         <label className="pcmp-field">
           <span>Metric</span>
-          <select className="select" value={metric} onChange={(e) => setMetric(e.target.value)}>
+          <select className="select" value={picked} onChange={(e) => setMetric(e.target.value)}>
             <option value="all">All metrics</option>
             {metrics.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>

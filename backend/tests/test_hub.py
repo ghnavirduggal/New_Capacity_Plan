@@ -148,3 +148,22 @@ def test_demand_runs_out_on_the_last_day_it_covers(client):  # noqa: F811
         texts = [a["text"] for a in d["alerts"] if a["kind"] == "stale_demand"]
         assert len(texts) == 1 and texts[0].endswith(f"runs out on {last.isoformat()}"), (ba, texts)
         assert [p["status"] for p in d["plans"]] == ["stale"]
+
+
+def test_filters_take_names_with_commas(client):  # noqa: F811
+    """B15-V1: a name may contain a comma, so a filter string is one name; it was split, and
+    "Cards, UK" matched no plan while "Leeds, North" also matched "Leeds"."""
+    plan(client, "Comma, UK", "Loans, B", "Voice", "Leeds, North")
+    plan(client, "Comma, UK", "Cards", "Voice, Chat", "Leeds")
+
+    def sites(**q):
+        return sorted(p["site"] for p in hub(client, "capacity", **{"ba": "Comma, UK", **q})["plans"])
+    assert sites() == ["Leeds", "Leeds, North"]
+    assert sites(site="Leeds, North") == sites(sba="Loans, B") == ["Leeds, North"]
+    assert sites(site="Leeds") == ["Leeds"]
+    # Several names are sent as a list; LOBs, whose names have no commas, also as "Voice, Chat".
+    assert sites(site=["Leeds", "Leeds, North"]) == sites(ba=["Comma, UK"]) == ["Leeds", "Leeds, North"]
+    assert sites(ch="Voice, Email") == sites(ch=["Voice"]) == ["Leeds", "Leeds, North"]
+    assert sites(ch="Chat") == ["Leeds"]
+    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "Comma, UK"})
+    assert r.json()["sites"] == ["Leeds", "Leeds, North"] and r.json()["channels"] == ["Chat", "Voice"]

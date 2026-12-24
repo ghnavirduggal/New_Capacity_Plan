@@ -72,13 +72,12 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
   const max = Math.max(1, ...vals.map((v) => Math.abs(v)));
   const lo = Math.min(0, ...vals) < 0 ? -max : 0, hi = Math.max(0, ...vals) > 0 ? max : (lo < 0 ? 0 : 1);
   const y = (v: number) => pad.top + ((hi - v) / (hi - lo || 1)) * plotH;
-  const step = rows.length ? plotW / rows.length : plotW;
+  const step = plotW / rows.length;
   const bw = Math.max(2, Math.min(14, step * 0.32));
   const x = (i: number) => pad.left + step * (i + 0.5);
   const line = rows.map((r, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(r.d_over).toFixed(1)}`).join(" ");
   const skip = Math.max(1, Math.ceil(rows.length / 10));
   const onKey = (e: KeyboardEvent<SVGSVGElement>) => {
-    if (!rows.length) return;
     if (e.key === "ArrowRight") { setActive((a) => Math.min((a ?? -1) + 1, rows.length - 1)); e.preventDefault(); }
     if (e.key === "ArrowLeft") { setActive((a) => Math.max((a ?? rows.length) - 1, 0)); e.preventDefault(); }
     if (e.key === "Escape") setActive(null);
@@ -108,7 +107,7 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
             {i % skip === 0 ? <text className="sd-axis" x={x(i)} y={height - 8} textAnchor="middle">{periodLabel(r.period, grain)}</text> : null}
           </g>
         ))}
-        {rows.length ? <path className="gov-line-over" d={line} /> : null}
+        <path className="gov-line-over" d={line} />
         {a ? <line className="sd-cursor" x1={x(active!)} x2={x(active!)} y1={pad.top} y2={pad.top + plotH} /> : null}
       </svg>
       <div className="gov-chart-readout" aria-live="polite">
@@ -183,6 +182,7 @@ function HistoryList({ entries, empty }: { entries: HistoryEntry[]; empty: strin
 export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: number; isHistory: boolean; canWrite: boolean }) {
   const { notify } = useToast();
   const [list, setList] = useState<Baseline[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [canTake, setCanTake] = useState(false);
   const [canDelete, setCanDelete] = useState(false);
   const [selected, setSelected] = useState<number | "">("");
@@ -200,6 +200,7 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
     try {
       const res = await apiGet<{ baselines: Baseline[]; can_take: boolean; can_delete_manual: boolean }>(`/api/planning/plan/baselines?plan_id=${planId}`);
       setList(res.baselines);
+      setLoaded(true);
       setCanTake(res.can_take);
       setCanDelete(res.can_delete_manual);
       setSelected((cur) => {
@@ -312,9 +313,9 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
               </tbody>
             </table>
           </div>
-        ) : (
+        ) : loaded ? (
           <p className="plan-message plan-message--info">No baselines yet. {canTake && canWrite && !isHistory ? "Take one below, or approve the plan." : "One is taken when the plan is approved."}</p>
-        )}
+        ) : null}
         {canTake && canWrite && !isHistory ? (
           <form className="gov-take" onSubmit={(e) => { e.preventDefault(); void take(); }}>
             <label>
@@ -373,7 +374,7 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
               {drift.explanation.map((s, i) => <p key={i}>{s}</p>)}
             </div>
             {view === "chart" ? <DriftChart rows={drift.rows} grain={grain} /> : (
-              <DataTable data={periodRows} valueTone="signed" emptyLabel="No periods to compare." />
+              <DataTable data={periodRows} emptyLabel="No periods to compare." />
             )}
             <h5 className="gov-sub">What changed: change attributed to each driver</h5>
             <div className="gov-driver-grid">
@@ -383,9 +384,9 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
             <details className="gov-details">
               <summary>Driver table and method</summary>
               <p className="forecast-muted">{drift.method} Order: plan dates and hours, volume / FTE demand, AHT/SUT, shrinkage,
-                occupancy and model settings, roster, hiring classes, attrition, overtime, other. &quot;Passage of time&quot; is the
+                occupancy and model settings, deflection, roster, hiring classes, attrition, overtime, other. &quot;Passage of time&quot; is the
                 baseline recalculated today minus the baseline as stored (weeks that became actuals, calculation updates).</p>
-              <DataTable data={driverRows} valueTone="signed" />
+              <DataTable data={driverRows} />
             </details>
             <h5 className="gov-sub">Key inputs: baseline vs now</h5>
             <DataTable data={inputRows} />
@@ -473,7 +474,8 @@ export function HistoryPanel({ planId }: { planId: number }) {
         {data?.pii_hidden ? " You have view-only access to this business area: employees are numbered and only the roster fields the calculation uses (and any your system administrator made visible) are shown." : ""}
       </p>
       {error ? <p className="plan-message plan-message--error" role="alert">{error}</p> : null}
-      {data ? <HistoryList entries={data.entries} empty="No changes match these filters." /> : <p className="plan-message plan-message--info" role="status">Loading history…</p>}
+      {data ? <HistoryList entries={data.entries} empty="No changes match these filters." />
+        : !error ? <p className="plan-message plan-message--info" role="status">Loading history…</p> : null}
     </div>
   );
 }

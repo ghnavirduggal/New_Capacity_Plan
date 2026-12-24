@@ -132,6 +132,12 @@ export function cleanNumber(raw: string): string | null {
   return Number.isFinite(n) ? String(n) : null;
 }
 
+/** A number typed in the Fill dialog, by the same rule; NaN when blank or not a number. */
+export function typedNumber(raw: string): number {
+  const c = cleanNumber(raw);
+  return c ? Number(c) : NaN;
+}
+
 /**
  * Which decimal separator a pasted block or uploaded file uses, from evidence in the block itself
  * (RB9-7): a semicolon CSV, d.m.yyyy column headers, or a value that can only be a decimal comma

@@ -77,10 +77,15 @@ function RollupView() {
     setLoading(true);
     apiPost<Rollup>("/api/planning/rollup/hierarchy", { dimension, grain, path })
       .then((res) => active && setData(res))
-      .catch((e) => active && notify("error", e?.message || "Could not load the roll-up."))
+      .catch((e) => {
+        if (!active) return;
+        setData(null);               // not the previous level's figures under this level's labels
+        notify("error", e?.message || "Could not load the roll-up.");
+      })
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
+      setLoading(false);             // leaving while it loads must clear the full-page loader too
     };
   }, [dimension, grain, path, notify, setLoading]);
 
@@ -188,7 +193,7 @@ function RollupView() {
                 <thead>
                   <tr>
                     <th>{data.child_level.label}</th><th>Plans</th><th>Avg required</th><th>Avg supply</th>
-                    <th>Avg over / under</th><th>Peak hiring need{data ? sinceLabel(data.summary) : ""}</th><th>{grain === "month" ? "Months" : "Weeks"} short</th>
+                    <th>Avg over / under</th><th>Peak hiring need{sinceLabel(data.summary)}</th><th>{grain === "month" ? "Months" : "Weeks"} short{sinceLabel(data.summary)}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -217,6 +222,9 @@ function RollupView() {
                 {data.summary.alternatives_excluded} alternative{data.summary.alternatives_excluded === 1 ? "" : "s"} not included
                 (roll-ups add up current plans only).
               </p>
+            ) : null}
+            {data.plan_list.length > 200 ? (
+              <p className="forecast-muted" role="note">Showing the first 200 of {data.plan_list.length} plans.</p>
             ) : null}
             <div className="table-wrap">
               <table className="table rollup-table">

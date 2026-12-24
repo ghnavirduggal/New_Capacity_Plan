@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
 import { fmtMoney } from "../../lib/money";
@@ -59,7 +59,6 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [res, setRes] = useState<GapResult | null>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
 
   const run = async (training: number | null = tw, nesting: number | null = nw) => {
     setBusy(true);
@@ -79,14 +78,13 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
     }
   };
   useEffect(() => {
-    closeRef.current?.focus();
     void run(null, null);     // the plan's own defaults
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planId]);
 
   const cur = res?.currency || "GBP";
   const rep = res?.reporting_currency || cur;
-  const options = useMemo(() => res?.options ?? [], [res]);
+  const options = res?.options ?? [];
   const rows: Array<[string, (o: GapOption) => ReactNode]> = [
     [`Cost (${cur})`, (o) => (o.available ? fmtMoney(o.cost, cur) : "—")],
     ...(rep !== cur ? [[`Cost (${rep})`, (o: GapOption) => (o.available ? fmtMoney(o.cost_reporting, rep) : "—")] as [string, (o: GapOption) => ReactNode]] : []),
@@ -103,7 +101,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
     <Modal className="ws-modal ws-modal-xl" labelledBy="gap-title" onClose={onClose}>
         <div className="ws-modal-header">
           <h3 id="gap-title">Close the gap: hiring vs overtime{res?.agency_offered ? " vs agency" : ""}</h3>
-          <button ref={closeRef} type="button" className="btn btn-light closeOptions" aria-label="Close" onClick={onClose}>
+          <button type="button" className="btn btn-light closeOptions" data-autofocus aria-label="Close" onClick={onClose}>
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <line x1="2" y1="2" x2="14" y2="14" stroke="white" strokeWidth="2" />
               <line x1="14" y1="2" x2="2" y2="14" stroke="white" strokeWidth="2" />
@@ -119,11 +117,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
           <div className="hub-actions" style={{ marginBottom: 10, alignItems: "flex-end" }}>
             <label>
               <span className="label">Training weeks</span>
-              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={tw ?? ""} placeholder="4" disabled={busy} onChange={(e) => setTw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <label>
               <span className="label">Nesting weeks</span>
-              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
+              <input className="input" type="number" min={0} max={52} value={nw ?? ""} placeholder="Settings" disabled={busy} onChange={(e) => setNw(Math.max(0, Math.min(52, Number(e.target.value) || 0)))} />
             </label>
             <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run()}>
               {busy ? "Comparing…" : "Compare"}

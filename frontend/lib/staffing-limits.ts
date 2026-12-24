@@ -15,6 +15,9 @@ export const STAFFING_LIMITS: Record<string, Limit> = {
   calls: { label: "Calls", min: 0, max: 1000000, unit: "" },
 };
 
+/** A stored fraction as the percentage to show: as typed (27.35), without floating-point noise (57.00000001). */
+export const shownPct = (v: number) => Math.round(v * 1e6) / 1e4;
+
 /** Why a value is out of range, in the units on screen; "" when it is fine. */
 export function limitMessage(key: string, stored: number | null): string {
   const l = STAFFING_LIMITS[key];

@@ -3,7 +3,7 @@
 import { approvalLabel } from "../../../lib/approval";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../../_components/AppShell";
 import BarChart from "../../_components/BarChart";
 import Modal from "../../_components/Modal";
@@ -115,6 +115,8 @@ function OptimiseView() {
   // Set once a result has been applied (or the server says the plans changed): Apply is
   // off until the optimiser runs again, so one run is applied at most once.
   const [stale, setStale] = useState<string | null>(null);
+  // Raised by every run and input change, so a late answer for older inputs is dropped.
+  const seq = useRef(0);
   const coverage = clampNum(coverageText, 50, 100, 100);
   const penalty = clampNum(penaltyText, 0, 10000000, 0);
   const loanCost = clampNum(loanCostText, 0, 1000000, 0);
@@ -122,6 +124,7 @@ function OptimiseView() {
   // Any change to the inputs makes the current result describe other settings: drop it
   // (it could otherwise be applied for a scope the form no longer shows).
   useEffect(() => {
+    seq.current += 1;
     setResult(null);
     setStale(null);
     setConfirm(false);
@@ -132,8 +135,13 @@ function OptimiseView() {
       .then((r) => setBas(r.business_areas ?? []))
       .catch(() => setBas([]));
   }, []);
+  // The URL sets the scope (first load, Back, another business area); choices made here are kept until it changes.
   useEffect(() => {
-    setResult(null);
+    setSba(params.get("sba") ?? "");
+    setChannel(params.get("channel") ?? "");
+    setSite(params.get("site") ?? "");
+  }, [params]);
+  useEffect(() => {
     setError(null);
     setApplied(null);
     setAgencyKnown(null);
@@ -141,9 +149,11 @@ function OptimiseView() {
       setPlans([]);
       return;
     }
+    let live = true;
     apiGet<{ plans: PlanRow[] }>(`/api/planning/plan?ba=${encodeURIComponent(ba)}&status=current`)
-      .then((r) => setPlans(r.plans ?? []))
-      .catch(() => setPlans([]));
+      .then((r) => { if (live) setPlans(r.plans ?? []); })
+      .catch(() => { if (live) setPlans([]); });
+    return () => { live = false; };
   }, [ba]);
 
   const options = useMemo(() => {
@@ -158,6 +168,7 @@ function OptimiseView() {
 
   const run = useCallback(async () => {
     if (!ba) return;
+    const id = ++seq.current;
     setBusy(true);
     setLoading(true);
     setError(null);
@@ -171,6 +182,7 @@ function OptimiseView() {
         unmet: unmetMode === "priced" ? { mode: "priced", penalty_per_fte_week: penalty } : { mode: "cover_all" }
       };
       const res = await apiPost<Result>("/api/planning/optimiser/run", body);
+      if (id !== seq.current) return;
       if (res.status !== "ok") {
         setResult(null);
         setError(res.reason || "Nothing to optimise.");
@@ -179,6 +191,7 @@ function OptimiseView() {
         if (typeof res?.agency_offered === "boolean") setAgencyKnown(res.agency_offered);
       }
     } catch (e: any) {
+      if (id !== seq.current) return;
       setResult(null);
       setError(e?.message || "The optimiser could not run.");
     } finally {
@@ -285,10 +298,7 @@ function OptimiseView() {
           <div className="opt-filters">
             <label className="opt-field">
               <span>Business area</span>
-              <select className="input" value={ba} onChange={(e) => {
-                setSba(""); setChannel(""); setSite("");
-                router.push(`/rollup/optimise?ba=${encodeURIComponent(e.target.value)}`);
-              }}>
+              <select className="input" value={ba} onChange={(e) => router.push(`/rollup/optimise?ba=${encodeURIComponent(e.target.value)}`)}>
                 <option value="">Choose…</option>
                 {bas.map((b) => <option key={b} value={b}>{b}</option>)}
               </select>
@@ -474,7 +484,8 @@ function OptimiseView() {
                   <button type="button" className="btn btn-light" onClick={exportCsv}>Export CSV</button>
                   <button type="button" className="btn btn-primary" disabled={!candidates.length || !!stale}
                     onClick={() => setConfirm(true)}
-                    title={stale ? "Already applied: run the optimiser again first." : candidates.length ? undefined : "Nothing to apply: no classes or overtime recommended."}>
+                    title={stale === "applied" ? "Already applied: run the optimiser again first."
+                      : stale ? "The plans changed: run the optimiser again first." : candidates.length ? undefined : "Nothing to apply: no classes or overtime recommended."}>
                     {stale === "applied" ? "Applied" : "Apply…"}
                   </button>
                 </div>
@@ -596,7 +607,7 @@ function OptimiseView() {
                     <li key={p.plan_id}>
                       <Link href={`/plan/${p.plan_id}`} className="link-button">{p.plan_name}</Link>: {p.classes_added.length} tentative
                       class{p.classes_added.length === 1 ? "" : "es"}{p.overtime_weeks_changed.length ? `, overtime in ${p.overtime_weeks_changed.length} week(s)` : ""}
-                      {p.status_before !== p.status_after ? ` · ${p.status_before} → ${p.status_after}` : ""}
+                      {p.status_before !== p.status_after ? ` · ${approvalLabel(p.status_before)} → ${approvalLabel(p.status_after)}` : ""}
                     </li>
                   ))}
                 </ul>

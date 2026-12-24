@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { addDaysIso, isoDateLabel, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
+import { addDaysIso, hubDefaultRange, isoDateLabel, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
 
 test("one option per plan day, Monday to Sunday", () => {
   const days = planDays("2030-01-07", "2030-01-07");
@@ -33,4 +33,15 @@ test("settings effective date is the Monday of the user's local week", () => {
   assert.equal(localMondayIso(new Date(2026, 11, 14, 1, 0)), "2026-12-14");
   assert.equal(localIsoDate(new Date(2026, 11, 14, 0, 30)), "2026-12-14");
   assert.equal(localMondayIso(new Date(2026, 11, 14, 1, 0), 1), "2026-12-21");
+});
+
+test("B15-3: the dashboard range and the calculator's next Monday follow the local calendar", () => {
+  // Monday 28 Dec 2026, 02:00 local time: was 29 Nov (a Sunday) to 20 Mar in Kolkata.
+  const early = new Date(2026, 11, 28, 2, 0);
+  assert.deepEqual(hubDefaultRange(early), { start_date: "2026-11-30", end_date: "2027-03-21" });
+  assert.equal(localMondayIso(early, 1), "2027-01-04");
+  // Sunday evening belongs to the week that is ending.
+  const late = new Date(2027, 0, 3, 23, 0);
+  assert.deepEqual(hubDefaultRange(late), { start_date: "2026-11-30", end_date: "2027-03-21" });
+  assert.equal(localMondayIso(late, 1), "2027-01-04");
 });

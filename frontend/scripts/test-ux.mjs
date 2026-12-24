@@ -1143,3 +1143,21 @@ test("Pages drop a late reply for filters, an area or a scope left since (B16-2/
   assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
   assert.match(shr, /Replace deletes all attrition saved for this scope and keeps\s+only these rows\./);   // B16-38
 });
+
+test("B15-16: the Fill dialog reads numbers by the grid's rule", async () => {
+  const { typedNumber } = await import("../lib/bulk-edit.ts");
+  assert.deepEqual(["1,250", "1,25,000", "-1.5", "0", "2%"].map(typedNumber), [1250, 125000, -1.5, 0, 2]);
+  for (const bad of ["", "  ", "%", "1e3", "0x10", "12,5", "abc"]) assert.ok(Number.isNaN(typedNumber(bad)), bad);
+});
+
+test("B15-11: a chart label that is not a filter value does not filter the dashboard", async () => {
+  const { isFilterValue } = await import("../lib/hub-filters.ts");
+  for (const [k, v] of [["ba", "(none)"], ["site", "(no site)"], ["loc", "(not set)"], ["ch", "Voice, Chat"]]) assert.ok(!isFilterValue(k, v), v);
+  // Names other than an LOB may contain a comma, and "" clears a filter.
+  for (const [k, v] of [["ba", "Cards, UK"], ["ch", "Voice"], ["site", ""]]) assert.ok(isFilterValue(k, v), v);
+});
+
+test("B15-41: the staffing calculator shows the percentage it calculates with", async () => {
+  const { shownPct } = await import("../lib/staffing-limits.ts");
+  assert.deepEqual([0.2735, 0.2995, 0.8, 0.57, 1 / 3].map(shownPct), [27.35, 29.95, 80, 57, 33.3333]);
+});

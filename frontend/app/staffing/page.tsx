@@ -8,7 +8,8 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiPost, apiPostForm } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
-import { limitMessage } from "../../lib/staffing-limits";
+import { isoDateLabel, localMondayIso } from "../../lib/dates";
+import { limitMessage, shownPct } from "../../lib/staffing-limits";
 
 /** Staffing Calculator: interval-level Erlang C requirement for a call forecast. */
 
@@ -46,18 +47,12 @@ const DEFAULTS: Settings = {
 const pct = (v: number) => `${(v * 100).toFixed(1)}%`;
 const n = (v: number, d = 0) => v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
 
-function nextMonday() {
-  const d = new Date();
-  d.setDate(d.getDate() + (((8 - d.getDay()) % 7) || 7));
-  return d.toISOString().slice(0, 10);
-}
-
 function Field({ label, value, onChange, step = 1, suffix, error }: { label: string; value: number | ""; onChange: (v: number) => void; step?: number; suffix?: string; error?: string }) {
   const id = `f-${label.replace(/\W+/g, "-").toLowerCase()}`;
   return (
     <div>
-      <div className="label">{label}{suffix ? ` (${suffix})` : ""}</div>
-      <input className="input" type="number" step={step} value={value} aria-invalid={error ? true : undefined}
+      <label className="label" htmlFor={id} style={{ display: "block" }}>{label}{suffix ? ` (${suffix})` : ""}</label>
+      <input id={id} className="input" type="number" step={step} value={value} aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-err` : undefined}
         onChange={(e) => onChange(e.target.value === "" ? NaN : Number(e.target.value))} />
       {error ? <div id={`${id}-err`} className="uploads-warn" role="alert" style={{ fontSize: 12 }}>{error}</div> : null}
@@ -69,7 +64,7 @@ export default function StaffingPage() {
   const { setLoading } = useGlobalLoader();
   const { notify } = useToast();
   const [s, setS] = useState<Settings>(DEFAULTS);
-  const [sample, setSample] = useState({ start_date: nextMonday(), days: 7, weekly_calls: 12000, open_hour: 8, close_hour: 20 });
+  const [sample, setSample] = useState({ start_date: localMondayIso(new Date(), 1), days: 7, weekly_calls: 12000, open_hour: 8, close_hour: 20 });
   const [forecast, setForecast] = useState<Interval[]>([]);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
   const [day, setDay] = useState("");
@@ -100,47 +95,41 @@ export default function StaffingPage() {
     }
   }, [notify, setLoading]);
 
-  const generate = async () => {
+  const load = async (fetchRows: () => Promise<Interval[]>, failText: string) => {
     setLoading(true);
     try {
-      const rows = await apiPost<Interval[]>("/api/staffing/sample", { ...sample, interval_minutes: s.interval_minutes, aht_seconds: s.aht_seconds });
+      const rows = await fetchRows();
       setForecast(rows);
       await run(rows, s);
     } catch (e: any) {
-      notify("error", e?.message || "Could not generate a sample.");
+      notify("error", e?.message || failText);
     } finally {
       setLoading(false);
     }
   };
-
+  const generate = () => load(
+    () => apiPost<Interval[]>("/api/staffing/sample", { ...sample, interval_minutes: s.interval_minutes, aht_seconds: s.aht_seconds }),
+    "Could not generate a sample.");
   const upload = async (file?: File | null) => {
     if (!file) return;
     const form = new FormData();
     form.append("file", file);
-    setLoading(true);
-    try {
-      const rows = await apiPostForm<Interval[]>("/api/staffing/upload", form);
-      setForecast(rows);
-      await run(rows, s);
-    } catch (e: any) {
-      notify("error", e?.message || "Upload failed.");
-    } finally {
-      setLoading(false);
-    }
+    await load(() => apiPostForm<Interval[]>("/api/staffing/upload", form), "Upload failed.");
   };
 
   useEffect(() => {
     const bad = limitMessage("calls", calls) || limitMessage("aht_seconds", aht) || (!valid ? "Fix the settings above first." : "");
     if (bad) { setQuickError(bad); return; }
+    let live = true;                 // a slow answer for older inputs must not replace the newest
     const t = setTimeout(() => {
       apiPost<Single>("/api/staffing/interval", {
         calls, aht_seconds: aht, interval_minutes: s.interval_minutes, sl_target: s.sl_target, sl_seconds: s.sl_seconds,
         max_occupancy: s.max_occupancy, shrinkage: s.shrinkage
-      }).then((r) => { setSingle(r); setQuickError(""); })
+      }).then((r) => { if (live) { setSingle(r); setQuickError(""); } })
         // Keep the last result (greyed) and say why, instead of blanking (RC10-3).
-        .catch((e: any) => setQuickError(e?.message || "Could not calculate this interval."));
+        .catch((e: any) => { if (live) setQuickError(e?.message || "Could not calculate this interval."); });
     }, 300);
-    return () => clearTimeout(t);
+    return () => { live = false; clearTimeout(t); };
   }, [calls, aht, s, valid]);
 
   const chart = useMemo(() => {
@@ -178,16 +167,16 @@ export default function StaffingPage() {
           <div className="label" style={{ fontWeight: 600, marginBottom: 8 }}>Assumptions</div>
           <div className="budget-scope-row">
             <div>
-              <div className="label">Interval length</div>
-              <select className="select" value={s.interval_minutes} onChange={(e) => set("interval_minutes", Number(e.target.value) as 15 | 30 | 60)}>
+              <label className="label" htmlFor="f-interval" style={{ display: "block" }}>Interval length</label>
+              <select id="f-interval" className="select" value={s.interval_minutes} onChange={(e) => set("interval_minutes", Number(e.target.value) as 15 | 30 | 60)}>
                 <option value={15}>15 minutes</option><option value={30}>30 minutes</option><option value={60}>60 minutes</option>
               </select>
             </div>
             <Field error={errors.aht_seconds} label="Default AHT" suffix="sec" value={s.aht_seconds} onChange={(v) => set("aht_seconds", v)} />
-            <Field error={errors.sl_target} label="Service level target" suffix="%" step={0.5} value={Math.round(s.sl_target * 1000) / 10} onChange={(v) => set("sl_target", v / 100)} />
+            <Field error={errors.sl_target} label="Service level target" suffix="%" step={0.5} value={shownPct(s.sl_target)} onChange={(v) => set("sl_target", v / 100)} />
             <Field error={errors.sl_seconds} label="Answered within" suffix="sec" value={s.sl_seconds} onChange={(v) => set("sl_seconds", v)} />
-            <Field error={errors.max_occupancy} label="Max occupancy" suffix="%" value={Math.round(s.max_occupancy * 1000) / 10} onChange={(v) => set("max_occupancy", v / 100)} />
-            <Field error={errors.shrinkage} label="Shrinkage" suffix="%" value={Math.round(s.shrinkage * 1000) / 10} onChange={(v) => set("shrinkage", v / 100)} />
+            <Field error={errors.max_occupancy} label="Max occupancy" suffix="%" value={shownPct(s.max_occupancy)} onChange={(v) => set("max_occupancy", v / 100)} />
+            <Field error={errors.shrinkage} label="Shrinkage" suffix="%" value={shownPct(s.shrinkage)} onChange={(v) => set("shrinkage", v / 100)} />
             <Field error={errors.hours_per_fte_week} label="Hours per FTE" suffix="h/week" step={0.5} value={s.hours_per_fte_week} onChange={(v) => set("hours_per_fte_week", v)} />
             <Field error={errors.available_fte} label="Current headcount" suffix="FTE" step={0.5} value={s.available_fte ?? ""} onChange={(v) => set("available_fte", Number.isNaN(v) ? null : v)} />
           </div>
@@ -195,8 +184,8 @@ export default function StaffingPage() {
           <div className="label" style={{ fontWeight: 600, margin: "16px 0 8px" }}>Call forecast</div>
           <div className="budget-row">
             <div>
-              <div className="label">Week starting</div>
-              <input className="input" type="date" value={sample.start_date} onChange={(e) => setSample({ ...sample, start_date: e.target.value })} />
+              <label className="label" htmlFor="f-week" style={{ display: "block" }}>Week starting</label>
+              <input id="f-week" className="input" type="date" value={sample.start_date} onChange={(e) => setSample({ ...sample, start_date: e.target.value })} />
             </div>
             <Field label="Days" value={sample.days} onChange={(v) => setSample({ ...sample, days: v })} />
             <Field label="Calls per week" step={500} value={sample.weekly_calls} onChange={(v) => setSample({ ...sample, weekly_calls: v })} />
@@ -204,8 +193,8 @@ export default function StaffingPage() {
             <Field label="Close" suffix="hour" value={sample.close_hour} onChange={(v) => setSample({ ...sample, close_hour: v })} />
             <div><button className="btn btn-primary" type="button" disabled={!valid} onClick={generate}>Generate sample</button></div>
             <div>
-              <label className="upload-box budget-upload">
-                <input type="file" accept=".csv" style={{ display: "none" }} onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
+              <label className="upload-box budget-upload hub-upload">
+                <input type="file" accept=".csv" className="visually-hidden" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
                 <span>⬆️ Upload interval CSV</span>
               </label>
             </div>
@@ -238,7 +227,7 @@ export default function StaffingPage() {
               <div className="budget-row" style={{ alignItems: "center" }}>
                 <div className="label" style={{ fontWeight: 600 }}>Intraday requirement</div>
                 <select className="select" value={day} onChange={(e) => setDay(e.target.value)} aria-label="Day">
-                  {plan.daily.map((d) => <option key={d.date} value={d.date}>{new Date(`${d.date}T00:00:00`).toDateString()}</option>)}
+                  {plan.daily.map((d) => <option key={d.date} value={d.date}>{isoDateLabel(d.date)}</option>)}
                 </select>
               </div>
               <LineChart data={chart} />

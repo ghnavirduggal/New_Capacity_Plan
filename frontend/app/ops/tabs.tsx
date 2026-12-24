@@ -4,7 +4,7 @@ import DataQualityTable from "../_components/DataQualityTable";
 import { alertHref } from "../_components/AlertBell";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import DataTable from "../_components/DataTable";
 import EChart from "../_components/EChart";
 import type { HubFilters } from "../_components/HubFilterBar";
@@ -21,6 +21,13 @@ const fmt = (v: number | null | undefined, d = 1) =>
 const series = (rows: Row[] | undefined, metric: string) => {
   const r = (rows ?? []).find((x) => x.metric === metric);
   return r ? Object.entries(r).filter(([k]) => k !== "metric").sort(([a], [b]) => a.localeCompare(b)) as Array<[string, number | null]> : [];
+};
+/** The first of the named rows that has values: plan types name the same measure differently. */
+const firstSeries = (rows: Row[] | undefined, names: string[]) => names.map((n) => series(rows, n)).find((s) => s.length) ?? [];
+/** A row's values lined up with the periods ``x``. */
+const valuesAt = (rows: Row[], metric: string, x: string[]) => {
+  const s = new Map(series(rows, metric));
+  return x.map((p) => s.get(p) ?? null);
 };
 const lineOpt = (x: string[], lines: Array<{ name: string; data: Array<number | null>; type?: "line" | "bar"; stack?: string; yAxisIndex?: number }>,
   opts: { percent?: boolean; dual?: boolean } = {}) => ({
@@ -165,35 +172,40 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
   const [picked, setPicked] = useState<string[]>(["baseline"]);
   const [metric, setMetric] = useState("over_under");
   const [cols, setCols] = useState<any[] | null>(null);
+  // Only the latest request may fill the card: an answer for the plan chosen before is dropped.
+  const seq = useRef(0);
   useEffect(() => {
+    const id = ++seq.current;
     setCols(null);
     setScenarios([]);
     setPicked(["baseline"]);
     if (!planId) return;
     apiGet<{ scenarios: any[] }>(`/api/planning/plan/scenarios?plan_id=${planId}`)
       .then((r) => {
+        if (id !== seq.current) return;
         setScenarios(r.scenarios ?? []);
         setPicked(["baseline", ...(r.scenarios ?? []).slice(0, 1).map((x: any) => x.scenario_id)]);
       })
-      .catch((e) => notify("error", e?.message || "Could not load scenarios."));
+      .catch((e) => { if (id === seq.current) notify("error", e?.message || "Could not load scenarios."); });
   }, [planId, notify]);
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : p.length >= 4 ? p : [...p, id]));
   const run = async () => {
+    const id = ++seq.current;
     try {
       const res = await apiPost<{ columns: any[] }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: picked });
-      setCols(res.columns);
+      if (id === seq.current) setCols(res.columns);
     } catch (e: any) {
-      notify("error", e?.message || "Could not compare scenarios.");
+      if (id === seq.current) notify("error", e?.message || "Could not compare scenarios.");
     }
   };
-  const names = SC_METRICS.find(([k]) => k === metric)?.[2] ?? [];
+  const rowsOf = (key: string) => SC_METRICS.find(([k]) => k === key)?.[2] ?? [];
   const pickSeries = (upper: Row[]) => {
-    for (const n of names) { const sr = series(upper, n); if (sr.length) return sr; }
-    if (metric === "need") {
-      const req = new Map(series(upper, "FTE Required (#)").length ? series(upper, "FTE Required (#)") : series(upper, "FTE Required @ Forecast Volume"));
+    const own = firstSeries(upper, rowsOf(metric));
+    if (!own.length && metric === "need") {
+      const req = new Map(firstSeries(upper, rowsOf("required")));
       return series(upper, "Projected Supply HC").map(([p, v]) => [p, Math.max(((req.get(p) as number) ?? 0) - ((v as number) ?? 0), 0)] as [string, number]);
     }
-    return [];
+    return own;
   };
   const option = useMemo(() => {
     if (!cols?.length) return null;
@@ -269,45 +281,54 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
 
 // ---------------------------------------------------------------------------- Attrition & shrinkage
 
+const DIMS: Array<[keyof HubFilters, string]> = [["ba", "Business area"], ["sba", "Sub business area"], ["ch", "LOB"], ["site", "Site"]];
+
+function BreakdownCard({ by, setBy, pick, option, rows, filename }: {
+  by: string; setBy: (b: string) => void; pick: Pick; option: any; rows: any[]; filename: string;
+}) {
+  const dim = DIMS.find(([k]) => k === by)?.[0];       // a hand-typed ?by= may be none of them
+  return (
+    <section className="section hub-card">
+      <div className="hub-toolbar">
+        <span className="echart-title">Breakdown</span>
+        <label className="hub-filter hub-filter-inline"><span>By</span>
+          <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
+            {DIMS.map(([k, label]) => <option key={k} value={k}>{label}</option>)}
+          </select>
+        </label>
+      </div>
+      <EChart option={option} height={280} onSelect={(n) => { if (dim) pick(dim, n); }} csv={{ filename, rows }} />
+    </section>
+  );
+}
+
 export function MixTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: string; setBy: (b: string) => void }) {
   const shr = data.tables.shr as Row[];
   const attr = data.tables.attr as Row[];
   const x = series(shr, "Planned Shrinkage %").map(([p]) => p);
-  const vals = (rows: Row[], m: string) => { const s = new Map(series(rows, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
   const shrOpt = useMemo(() => lineOpt(x, [
-    { name: "OOO hours", data: vals(shr, "OOO Shrink Hours (#)"), type: "bar", stack: "h" },
-    { name: "In-office hours", data: vals(shr, "In-Office Shrink Hours (#)"), type: "bar", stack: "h" },
-    { name: "Actual shrinkage %", data: vals(shr, "Overall Shrinkage %"), yAxisIndex: 1 },
-    { name: "Planned shrinkage %", data: vals(shr, "Planned Shrinkage %"), yAxisIndex: 1 }
+    { name: "OOO hours", data: valuesAt(shr, "OOO Shrink Hours (#)", x), type: "bar", stack: "h" },
+    { name: "In-office hours", data: valuesAt(shr, "In-Office Shrink Hours (#)", x), type: "bar", stack: "h" },
+    { name: "Actual shrinkage %", data: valuesAt(shr, "Overall Shrinkage %", x), yAxisIndex: 1 },
+    { name: "Planned shrinkage %", data: valuesAt(shr, "Planned Shrinkage %", x), yAxisIndex: 1 }
   ], { dual: true }), [data]);
   const attrOpt = useMemo(() => lineOpt(x, [
-    { name: "Planned leavers", data: vals(attr, "Planned Attrition HC (#)"), type: "bar" },
-    { name: "Actual leavers", data: vals(attr, "Actual Attrition HC (#)"), type: "bar" },
-    { name: "Planned attrition %", data: vals(attr, "Planned Attrition %"), yAxisIndex: 1 },
-    { name: "Actual attrition %", data: vals(attr, "Actual Attrition %"), yAxisIndex: 1 }
+    { name: "Planned leavers", data: valuesAt(attr, "Planned Attrition HC (#)", x), type: "bar" },
+    { name: "Actual leavers", data: valuesAt(attr, "Actual Attrition HC (#)", x), type: "bar" },
+    { name: "Planned attrition %", data: valuesAt(attr, "Planned Attrition %", x), yAxisIndex: 1 },
+    { name: "Actual attrition %", data: valuesAt(attr, "Actual Attrition %", x), yAxisIndex: 1 }
   ], { dual: true }), [data]);
   const rows = data.breakdown as any[];
   const bd = useMemo(() => barOpt(rows.map((r) => r.name), [
     { name: "Actual shrinkage %", data: rows.map((r) => r.overall_shrinkage_pct) }, { name: "Planned shrinkage %", data: rows.map((r) => r.planned_shrinkage_pct) },
     { name: "Actual attrition %", data: rows.map((r) => r.actual_attrition_pct) }]), [data]);
-  const dimKey = ({ ba: "ba", sba: "sba", ch: "ch", site: "site" } as Record<string, keyof HubFilters>)[by];
   return (
     <div className="hub-tabpanel">
       <div className="hub-grid">
         <section className="section hub-card"><EChart title="Shrinkage: hours and %" option={shrOpt} height={300} csv={{ filename: "shrinkage.csv", rows: shr as any }} /></section>
         <section className="section hub-card"><EChart title="Attrition: leavers and %" option={attrOpt} height={300} csv={{ filename: "attrition.csv", rows: attr as any }} /></section>
       </div>
-      <section className="section hub-card">
-        <div className="hub-toolbar">
-          <span className="echart-title">Breakdown</span>
-          <label className="hub-filter hub-filter-inline"><span>By</span>
-            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
-              <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
-            </select>
-          </label>
-        </div>
-        <EChart option={bd} height={280} onSelect={(n) => pick(dimKey, n)} csv={{ filename: "attrition_shrinkage_breakdown.csv", rows }} />
-      </section>
+      <BreakdownCard by={by} setBy={setBy} pick={pick} option={bd} rows={rows} filename="attrition_shrinkage_breakdown.csv" />
       <p className="forecast-muted hub-hint">Hours and leavers are summed across plans; percentages are weighted by each plan&apos;s required FTE.</p>
     </div>
   );
@@ -318,14 +339,13 @@ export function MixTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: s
 export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by: string; setBy: (b: string) => void }) {
   const bva = data.tables.bva as Row[];
   const x = series(bva, "Budgeted FTE (#)").map(([p]) => p);
-  const vals = (m: string) => { const s = new Map(series(bva, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
+  const vals = (m: string) => valuesAt(bva, m, x);
   const opt = useMemo(() => lineOpt(x, [
     { name: "Budgeted FTE", data: vals("Budgeted FTE (#)"), type: "bar" }, { name: "Actual FTE", data: vals("Actual FTE (#)"), type: "bar" },
     { name: "Variance", data: vals("Variance (#)") }]), [data]);
   const rows = data.breakdown as any[];
   const bd = useMemo(() => barOpt(rows.map((r) => r.name), [
     { name: "Budgeted FTE", data: rows.map((r) => r.budgeted_fte) }, { name: "Actual FTE", data: rows.map((r) => r.actual_fte) }]), [data]);
-  const dimKey = ({ ba: "ba", sba: "sba", ch: "ch", site: "site" } as Record<string, keyof HubFilters>)[by];
   const avg = (m: string) => { const v = vals(m).filter((n): n is number => typeof n === "number"); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
   return (
     <div className="hub-tabpanel">
@@ -335,17 +355,7 @@ export function BudgetTab({ data, pick, by, setBy }: { data: any; pick: Pick; by
         <div className={`rollup-tile ${(avg("Variance (#)") ?? 0) < 0 ? "neg" : "pos"}`}><span>Avg variance</span><strong>{fmt(avg("Variance (#)"))}</strong></div>
       </div>
       <section className="section hub-card"><EChart title="Budget vs actual FTE" option={opt} height={300} csv={{ filename: "budget_vs_actual.csv", rows: bva as any }} /></section>
-      <section className="section hub-card">
-        <div className="hub-toolbar">
-          <span className="echart-title">Breakdown</span>
-          <label className="hub-filter hub-filter-inline"><span>By</span>
-            <select className="select" aria-label="Break down by" value={by} onChange={(e) => setBy(e.target.value)}>
-              <option value="ba">Business area</option><option value="sba">Sub business area</option><option value="ch">LOB</option><option value="site">Site</option>
-            </select>
-          </label>
-        </div>
-        <EChart option={bd} height={280} onSelect={(n) => pick(dimKey, n)} csv={{ filename: "budget_breakdown.csv", rows }} />
-      </section>
+      <BreakdownCard by={by} setBy={setBy} pick={pick} option={bd} rows={rows} filename="budget_breakdown.csv" />
     </div>
   );
 }
@@ -359,7 +369,7 @@ export function CostTab({ data, pick }: { data: any; pick: Pick }) {
   const cur = data.currency as string | null;
   const money = (v: number | null | undefined) => fmtMoney(v, cur);
   const x = series(rows, "Total Cost").map(([p]) => p);
-  const vals = (m: string) => { const s = new Map(series(rows, m)); return x.map((p) => (s.get(p) as number | null) ?? null); };
+  const vals = (m: string) => valuesAt(rows, m, x);
   const opt = useMemo(() => lineOpt(x, [
     { name: "Supply cost", data: vals("Supply Cost"), type: "bar", stack: "cost" },
     { name: "Overtime cost", data: vals("Overtime Cost"), type: "bar", stack: "cost" },
@@ -403,7 +413,7 @@ export function CostTab({ data, pick }: { data: any; pick: Pick }) {
       {notes}
       {(data.partial_periods ?? []).length ? (
         <p className="forecast-muted hub-hint" role="note">
-          Only the days inside the date range are costed, so {(data.partial_periods as string[]).join(" and ")} {(data.partial_periods as string[]).length === 1 ? "is a part" : "are part"} {data.grain === "week" ? "week" : data.grain}s; totals are the same at every grain.
+          Only the days inside the date range are costed, so {(data.partial_periods as string[]).join(" and ")} {(data.partial_periods as string[]).length === 1 ? `is a part ${data.grain}` : `are part ${data.grain}s`}; totals are the same at every grain.
         </p>
       ) : null}
       <section className="section hub-card"><EChart title={`Cost by ${data.grain || "week"}`} option={opt} height={300}
@@ -456,7 +466,8 @@ export function FreshnessTab({ data }: { data: any }) {
   useEffect(() => { setActive(data.alerts); setSnoozed(data.snoozed ?? []); }, [data]);
   const t = data.thresholds;
   const kinds = [...new Set(active.map((a) => a.kind))];
-  const shown = kind ? active.filter((a) => a.kind === kind) : active;
+  const picked = kinds.includes(kind) ? kind : "";      // its last alert may have been snoozed
+  const shown = picked ? active.filter((a) => a.kind === picked) : active;
   const changed = () => window.dispatchEvent(new Event("cap:alerts-changed"));
   const snooze = async (a: AlertRow, days: number) => {
     try {
@@ -478,7 +489,6 @@ export function FreshnessTab({ data }: { data: any }) {
       notify("error", e?.message || "Could not restore the alert.");
     }
   };
-  const href = (a: AlertRow) => alertHref(a);
   return (
     <div className="hub-tabpanel">
       <section className="section hub-card">
@@ -493,9 +503,9 @@ export function FreshnessTab({ data }: { data: any }) {
         </p>
         {kinds.length > 1 ? (
           <div className="hub-alert-kinds" role="group" aria-label="Filter alerts by type">
-            <button type="button" className="hub-chip" aria-pressed={!kind} onClick={() => setKind("")}>All ({active.length})</button>
+            <button type="button" className="hub-chip" aria-pressed={!picked} onClick={() => setKind("")}>All ({active.length})</button>
             {kinds.map((k) => (
-              <button key={k} type="button" className="hub-chip" aria-pressed={kind === k} onClick={() => setKind(k)}>
+              <button key={k} type="button" className="hub-chip" aria-pressed={picked === k} onClick={() => setKind(k)}>
                 {KIND_LABEL[k] ?? k} ({active.filter((a) => a.kind === k).length})
               </button>
             ))}
@@ -508,7 +518,7 @@ export function FreshnessTab({ data }: { data: any }) {
                 <span className={a.level === "red" ? "alert-red" : "alert-amber"}>{a.level === "red" ? "Action" : "Check"}</span>
                 <span className="alert-text">{a.text}</span>
                 <span className="alert-acts">
-                  <Link className="link-button" href={href(a)}>Open</Link>
+                  <Link className="link-button" href={alertHref(a)}>Open</Link>
                   <button type="button" className="link-button" onClick={() => void snooze(a, 7)} aria-label={`Snooze for 7 days: ${a.text}`}>Snooze 7d</button>
                   <button type="button" className="link-button" onClick={() => void snooze(a, 30)} aria-label={`Snooze for 30 days: ${a.text}`}>30d</button>
                 </span>
