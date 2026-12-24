@@ -189,8 +189,9 @@ def test_soft_delete_rules(db):
         pid = insert_plan(s, name="mine")
         assert s.one("SELECT app.soft_delete_plan(%s)", (pid,)) is True
         assert pid not in {r[0] for r in s.q("SELECT id FROM app.plans")}
-    with Session(db, "erin") as s:  # hard delete is admin-only (silently no rows)
-        assert s.q("DELETE FROM app.plans WHERE id=%s RETURNING id", (db["ids"]["retail"],)) == []
+    with Session(db, "dave") as s:  # plans are never hard-deleted, whatever the role
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("DELETE FROM app.plans WHERE id=%s", (db["ids"]["retail"],))
 
 
 def test_history_plans_are_locked(db):

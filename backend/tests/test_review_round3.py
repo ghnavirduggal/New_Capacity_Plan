@@ -4,7 +4,6 @@ PostgreSQL with RLS. Converted from the review's probes (teams3/sec_scripts)."""
 from __future__ import annotations
 
 import base64
-import datetime as dt
 import io
 import json
 import os

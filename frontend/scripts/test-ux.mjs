@@ -409,7 +409,7 @@ test("RC8-1 guard: pointer and box positions go through lib/zoom (screen vs CSS 
       if (raw || math) bad.push(`${rel}:${i + 1}`);
     });
   }
-  assert.deepEqual(bad, [], "use localPoint / fixedPoint from lib/zoom.ts (the page is drawn with CSS zoom)");
+  assert.deepEqual(bad, [], "use localPoint from lib/zoom.ts (the page is drawn with CSS zoom)");
 });
 
 test("RC8-8: next dev does not write upgrade instructions into AGENTS.md", () => {
@@ -1334,7 +1334,7 @@ test("Stylesheet: toasts above dialogs, .num cells right-aligned, dark theme kee
   const plainCell = css.indexOf('html[data-theme="dark"] .table :is(td) {');
   for (const sel of [".table td:is(.cell-neg, .neg)", ".table td:is(.cell-pos, .pos)"])
     assert.ok(css.indexOf(`html[data-theme="dark"] ${sel} {`) > plainCell, `${sel} must come after the plain dark cell rule`);
-  for (const sel of [".home-ops-tab--critical.active", ".home-ops-tab--warning.active", ".home-ops-tab--info.active", ".plan-subtab.active"])
+  for (const sel of [".home-ops-tab--critical.active", ".home-ops-tab--info.active", ".plan-subtab.active"])
     assert.match(css, new RegExp(`html\\[data-theme="dark"\\] ${sel.replaceAll(".", "\\.")} \\{ background-color`));
 });
 

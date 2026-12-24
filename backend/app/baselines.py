@@ -373,7 +373,6 @@ def decompose(base_inputs: PlanInputs | None, now_inputs: PlanInputs, base_upper
             "req_base": _r(rb), "req_now": _r(rn), "d_req": _r((rn or 0.0) - (rb or 0.0)),
             "sup_base": _r(sb), "sup_now": _r(sn), "d_sup": _r((sn or 0.0) - (sb or 0.0)),
             "over_base": _r(ob), "over_now": _r(on), "d_over": _r((on or 0.0) - (ob or 0.0)),
-            "in_baseline": p in req_b or p in sup_b, "in_plan": p in req_n or p in sup_n,
         })
 
     drivers: list[dict] = []
@@ -470,11 +469,6 @@ def summarize(inputs: PlanInputs, result: dict) -> dict:
     agents = sum(1 for r in roster
                  if classify(pick(r, "role", "position", "job_role")) in (role_rules.AGENT, role_rules.SME))
     plan = inputs.plan
-    versions = {}
-    for k, vs in (inputs.settings_versions or {}).items():
-        eff = [str(v.get("effective_date") or "") for v in vs if isinstance(v, dict)]
-        if eff:
-            versions[k] = {"versions": len(eff), "latest_effective": max(eff)}
     fw = tables.get("fw") or []
     return {
         "plan": {k: plan.get(k) for k in ("plan_type", "start_week", "end_week", "ft_weekly_hours", "pt_weekly_hours")},
@@ -496,8 +490,6 @@ def summarize(inputs: PlanInputs, result: dict) -> dict:
         "avg_planned_shrinkage_pct": _row_avg(tables.get("shr") or [], "Planned Shrinkage %"),
         "avg_planned_attrition_pct": _row_avg(tables.get("attr") or [], "Planned Attrition %"),
         "planned_leavers": _row_sum(tables.get("attr") or [], "Planned Attrition HC (#)"),
-        "settings_version": versions,
-        "grid_inputs": {t: sum(len(v) for v in (m or {}).values()) for t, m in (inputs.overrides or {}).items()},
     }
 
 

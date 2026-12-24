@@ -11,7 +11,7 @@ import pytest
 from app.calc.engine import history_attrition_weekly, shrinkage_rows_for
 from app.calc.loader import schedule_rows_for
 from app.scope import row_in_scope
-from tests.test_api_db import ALICE, BOB, DAVE, MALLORY, MON, as_, client, new_plan, upper  # noqa: F401
+from tests.test_api_db import ALICE, BOB, DAVE, MALLORY, MON, as_, client, new_plan  # noqa: F401
 
 PLAN = {"business_area": "Retail Banking", "sub_business_area": "Cards", "channel": "Voice", "site": "Glasgow"}
 

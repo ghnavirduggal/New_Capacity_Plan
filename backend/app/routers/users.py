@@ -22,12 +22,11 @@ MAX_PHOTO_BYTES = 256 * 1024
 
 def _me(db: Db) -> dict:
     row = db.one(
-        "SELECT id::text AS id, display_name, idp_name, email, photo_url, profile, created_at FROM app.users WHERE id = app.current_user_id()"
+        "SELECT id::text AS id, display_name, idp_name, email, photo_url, created_at FROM app.users WHERE id = app.current_user_id()"
     )
     if not row:
         raise HTTPException(404, "User not found")
     roles = db.all("SELECT business_area, role FROM app.memberships WHERE user_id = app.current_user_id() ORDER BY business_area")
-    profile = row.get("profile") or {}
     return {
         "key": row["id"],
         "id": row["id"],
@@ -38,7 +37,6 @@ def _me(db: Db) -> dict:
         "photo_url": row["photo_url"],
         "roles": [{"business_area": r["business_area"], "role": r["role"]} for r in roles],
         "is_admin": any(r["business_area"] == "*" and r["role"] == "capacity.admin" for r in roles),
-        **{k: v for k, v in profile.items() if k in {"business_area", "sub_business_area", "role", "manager", "location", "brid"}},
     }
 
 

@@ -33,8 +33,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
   const [resolvedUser, setResolvedUser] = useState<string>("");
   const [resolvedEmail, setResolvedEmail] = useState<string>("");
   const [resolvedPhoto, setResolvedPhoto] = useState<string>("");
-  // Full /api/user payload so the profile panel can show org details that were
-  // populated at onboarding (business area, role, location, manager, …).
+  // The /api/user answer: the profile panel shows the name the sign-in gave (idp_name).
   const [userInfo, setUserInfo] = useState<Record<string, any>>({});
   // The profile dialog's edit buffer (name and photo), saved with PATCH /api/user.
   const [localPhoto, setLocalPhoto] = useState<string>("");
@@ -123,15 +122,6 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
   };
   
   const effectiveName = resolvedUser || "system";
-
-  // Org details captured at onboarding, shown read-only in the profile panel.
-  const orgFields: Array<{ label: string; value: string }> = [
-    { label: "Business Area", value: userInfo.business_area },
-    { label: "Sub Business Area", value: userInfo.sub_business_area },
-    { label: "Role", value: userInfo.role },
-    { label: "Manager", value: userInfo.manager },
-    { label: "Location", value: userInfo.location }
-  ].filter((f) => String(f.value || "").trim());
 
   const onPickPhoto = async (file?: File | null) => {
     if (!file) return;
@@ -338,20 +328,6 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
                 Email
                 <input className="input" value={resolvedEmail} readOnly disabled />
               </label>
-
-              {orgFields.length ? (
-                <div className="profile-org">
-                  <div className="profile-org-title">From your organization (onboarding)</div>
-                  {orgFields.map((f) => (
-                    <div className="profile-org-row" key={f.label}>
-                      <span className="profile-org-label">{f.label}</span>
-                      <span className="profile-org-value">{f.value}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="profile-org-empty">Organization details will appear here once provided at onboarding.</div>
-              )}
             </div>
             <div className="ws-modal-footer">
               {profileError ? <span className="plan-message plan-message--error">{profileError}</span> : null}

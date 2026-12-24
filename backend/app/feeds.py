@@ -122,10 +122,6 @@ def resolve_checked(url: str, settings, allowed_hosts: list[str] | None = None) 
     return u, ips
 
 
-def check_url(url: str, settings, allowed_hosts: list[str] | None = None) -> urllib.parse.SplitResult:
-    return resolve_checked(url, settings, allowed_hosts)[0]
-
-
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     """Connects to a pre-validated address; the Host header stays the name."""
 

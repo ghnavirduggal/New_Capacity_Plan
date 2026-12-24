@@ -308,7 +308,7 @@ def test_feed_urls_to_private_hosts_are_refused_in_production(env):
     strict = Settings(**{**env.settings.__dict__, "feeds_allow_private": False, "feeds_allow_http": False})
     for url in ("http://127.0.0.1/x", "https://127.0.0.1/x", "https://10.1.2.3/x", "https://169.254.169.254/latest"):
         with pytest.raises(feeds.FetchError):
-            feeds.check_url(url, strict)
+            feeds.resolve_checked(url, strict)
 
 
 # ---------------------------------------------------------------------------- notifications

@@ -9,7 +9,7 @@ import pytest
 from app.calc import engine
 from app.calc.engine import PlanInputs, compute
 from app.calc.util import monday
-from tests.test_api_db import as_, client, new_plan  # noqa: F401  (module-scoped fixture)
+from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
 
 W1, W2, W3 = (dt.date(2030, 1, 7) + dt.timedelta(weeks=k) for k in range(3))
 ROW = "FTE Over/Under vs Actual"

@@ -54,7 +54,7 @@ PII_EXTRA_EXACT = {"dob", "nino", "ssn", "nin", "tl", "coach", "buddy", "mentor"
 ROSTER_SAFE_FIELDS = {
     # shift schedule (long form) and headcount hierarchy columns
     "date", "entry", "isleave", "country", "week", "level0", "level1", "level2", "level4", "level5", "level6",
-    "hours", "ftpt", "ba", "interval", "time", "dateofjoining",
+    "hours", "ftpt", "ba", "interval", "time",
     "positiondescription", "positiongroup", "headcountoperationalstatusdescription", "employeegroupdescription",
     "currentorganisationunit", "currentorganisationunitdescription", "positionlocationcountry", "positionlocationcity",
     "positionlocationbuildingdescription", "ccid", "ccname", "classtype", "classlevel", "trainingweeks", "nestingweeks",

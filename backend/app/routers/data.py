@@ -144,7 +144,7 @@ def get_settings(scope_type: str = "global", location: str | None = None, ba: st
 
 
 ALLOWED_SETTINGS = {
-    "interval_minutes", "hours_per_fte", "shrinkage_pct", "target_sl", "sl_seconds", "occupancy_cap_voice", "util_bo",
+    "interval_minutes", "shrinkage_pct", "target_sl", "sl_seconds", "occupancy_cap_voice", "util_bo",
     "util_ob", "chat_shrinkage_pct", "ob_shrinkage_pct", "util_chat", "chat_concurrency", "bo_capacity_model",
     "bo_tat_days", "bo_workdays_per_week", "bo_hours_per_day", "bo_shrinkage_pct", "nesting_weeks", "sda_weeks",
     "nesting_productivity_pct", "nesting_aht_uplift_pct", "sda_productivity_pct", "sda_aht_uplift_pct",
@@ -647,8 +647,7 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
 
 
 @router.get("/api/forecast/settings/critical-team-options")
-def critical_team_options(ba: str | None = None, sba: str | None = None, ch: str | None = None, location: str | None = None,
-                          site: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
+def critical_team_options(ba: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     opts = sorted({f"{r['ba']}|{r['sba']}|{r['channel']}" for r in _hierarchy(db)
                    if r.get("ba") and (not ba or same_name(r["ba"], ba))})
     return {"options": opts[:500]}
@@ -845,8 +844,6 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
             raise HTTPException(403, "Insufficient permissions")
         if new_rows:
             dq.start(db, "shrinkage_weekly", "global", new_rows).finish(new_rows, combined)
-        stored_as = {"bo": "bo", "back office": "bo", "backoffice": "bo", "chat": "chat", "ob": "ob"}.get(kind, "voice")
-        ds_put(db, f"shrinkage_raw_{stored_as}", "global", result["raw"])
         ds_put(db, "shrinkage_weekly", "global", combined)
         db.activity("uploaded shrinkage", "shrinkage", payload={"rows": len(result["raw"]), "kind": kind, "scope": "global"})
     # The merged view includes stored rows of every business area: return only the
@@ -954,8 +951,7 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         ds_put(db, "attrition_raw", key, raw)
         ds_put(db, "attrition_weekly", key, combined)
         db.activity("uploaded attrition", "attrition", payload={"rows": sent_rows, "scope": key})
-    return {"weekly": weekly, "combined": combined, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
-            "data_quality": ba_check or db.dq_last}
+    return {"weekly": weekly, "combined": combined, "data_quality": ba_check or db.dq_last}
 
 
 # ---------------------------------------------------------------------------
@@ -1039,7 +1035,7 @@ def demand_template(grain: str = "week", channel: str = "Voice", _db: Db = Depen
         raise HTTPException(422, "grain must be interval, day, week or month")
     if grain == "interval" and canon_channel(channel) == "Back Office":
         raise HTTPException(422, "Back office demand is not provided at interval level")
-    return {"rows": domain.demand_template(grain, channel, dt.date.today())}
+    return {"rows": domain.demand_template(grain, dt.date.today())}
 
 
 # ---------------------------------------------------------------------------

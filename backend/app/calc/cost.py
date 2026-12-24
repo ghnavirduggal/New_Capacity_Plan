@@ -208,7 +208,6 @@ class CostConfig:
 
 @dataclass
 class Rates:
-    annual: float | None
     daily: float | None
     weekly: float | None
     hourly: float | None
@@ -232,7 +231,7 @@ def rates(s: dict, ft_hours: float) -> Rates:
     if s.get("agency_available") is False or not ag:
         ag = None            # no agency at this scope (RD9-4); a stored 0 is not "free agency"
     max_ot = to_float(s.get("max_overtime_pct"))
-    return Rates(annual=annual, daily=annual / 364.0 if annual is not None else None,
+    return Rates(daily=annual / 364.0 if annual is not None else None,
                  weekly=annual / 52.0 if annual is not None else None, hourly=hourly, overtime_hourly=ot,
                  per_hire=to_float(s.get("cost_per_hire"), 0.0) or 0.0, agency_hourly=ag,
                  max_ot_pct=DEFAULT_MAX_OT_PCT if max_ot is None else max_ot,

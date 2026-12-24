@@ -150,12 +150,11 @@ PERCENT_METRICS = frozenset({"Shrinkage", "Efficiency", "Planned Shrinkage %", "
 
 def is_percent_metric(metric: str) -> bool:
     m = str(metric).strip()
-    return m in PERCENT_METRICS or m.endswith("%") or "(%)" in m or "%)" in m
+    return m in PERCENT_METRICS or m.endswith("%") or "%)" in m
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
-    "hours_per_fte": None,          # not used for FTE: a day is plan FT weekly hours / working days
     "shrinkage_pct": 0.30,
     "target_sl": 0.80,
     "sl_seconds": 20,
@@ -440,7 +439,7 @@ class Ctx:
 
     def day_hours(self, d: dt.date) -> float:
         """Paid hours per FTE per day: the plan's FT weekly hours / working days per week,
-        so day, week and month views agree (Settings 'hours_per_fte' is not used)."""
+        so day, week and month views agree."""
         return self.ft_hours / self.workdays()
 
     def is_workday(self, d: dt.date, workdays: int) -> bool:
@@ -738,7 +737,6 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
     **{k: (1, 86_400, "num", "1-86400 seconds") for k in ("default_aht_sec", "bo_default_sut_sec")},
     **{k: (0.0, 24.0, "num_pos", "more than 0 and at most 24 hours") for k in
        ("open_hours_per_day", "bo_hours_per_day", "ob_hours_per_day")},
-    "hours_per_fte": (0.0, 24.0, "num", "0-24 hours"),
     **{k: (1, 7, "int", "a whole number of days from 1 to 7") for k in ("workdays_per_week", "bo_workdays_per_week")},
     # The engine works a TAT of at most 60 working days (tat_window); longer was accepted and
     # silently capped (RB11-11, decision: the rule says 60).
@@ -1883,7 +1881,6 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     for d, ivl, row, grain, spacing, finer in parsed:
         start = _period_start(d, grain)
         channel = canon_channel(pick(row, "channel") or ctx.channels[0])
-        s = ctx.settings(start)
         shr = ctx.shrink(start, channel)
         prod = to_float(pick(row, *PROD_FTE_KEYS))
         total = to_float(pick(row, *TOTAL_FTE_KEYS))
@@ -3819,9 +3816,8 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     return out
 
 
-# Count rows of an interval slot (contacts): split between the slots a coarser row covers.
-# Level rows (agents, FTE, traffic) apply in each of them (RB9-4, RB10-4).
-INTERVAL_COUNT_ROWS = ("Forecast", "Gross Forecast Volume", "Deflected Volume (#)")
+# Level rows of an interval slot (agents, FTE, traffic): they apply in each slot a coarser row
+# covers, while its contacts are split between them (RB9-4, RB10-4).
 _LEVEL_ROWS = ("Productive FTE Demand (#)", "Total FTE Demand (#)", "FTE Required (#)", "Deflected FTE Demand (#)")
 
 
@@ -3980,7 +3976,6 @@ def _interval_grid(ctx: Ctx, dem: Demand, day: dt.date) -> int:
 
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
-    s = ctx.settings(day)
     ivl_min = _interval_grid(ctx, dem, day)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
     slots = _weighted_slot_aht(_spread_coarse_queues(_add_day_queues(ctx, dem, day), ivl_min))

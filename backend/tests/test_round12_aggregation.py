@@ -10,7 +10,7 @@ import pytest
 from app.calc import engine
 from app.calc.engine import PlanInputs, compute
 from app.routers import hub
-from app.routers.planning import FLOW_METRICS, _combine_kind, combine_plan_results, group_levels, portfolio  # noqa: F401
+from app.routers.planning import FLOW_METRICS, _combine_kind, combine_plan_results, group_levels  # noqa: F401
 
 iso = dt.date.isoformat
 BASE = {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.3, "hours_per_fte": 8}

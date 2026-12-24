@@ -138,7 +138,7 @@ code cannot expose another tenant's or business area's data.
 |---|---|
 | RLS **enabled and forced** on every table (owner included) | ✅ tested |
 | RESTRICTIVE tenant isolation on every table | ✅ tested |
-| Business-area policies per command: SELECT viewer · INSERT/UPDATE planner · DELETE admin | ✅ tested |
+| Business-area policies per command: SELECT viewer · INSERT/UPDATE planner · DELETE admin (plans: nobody, only the soft delete) | ✅ tested |
 | Soft delete only via `app.soft_delete_plan()`: admin of the BA or the creating planner | ✅ tested |
 | History plans and their tables are immutable (trigger) | ✅ tested |
 | Ownership columns immutable; `tenant_id` and `updated_by` server-stamped | ✅ tested |

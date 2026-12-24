@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from app.calc import cache, loader
 from app.calc.engine import PlanInputs
-from tests.test_pool_cache import ADMIN, PLANNER, env  # noqa: F401 - module fixture (own database)
+from tests.test_pool_cache import ADMIN, env  # noqa: F401 - module fixture (own database)
 
 
 def test_alert_bell_loads_each_plans_inputs_once(env, monkeypatch):

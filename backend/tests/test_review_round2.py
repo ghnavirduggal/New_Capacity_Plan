@@ -233,7 +233,7 @@ def test_nat64_and_ipv4_compatible_urls_refused(env):
     strict = Settings(**{**env.settings.__dict__, "feeds_allow_private": False, "feeds_allow_http": False})
     for url in ("https://[64:ff9b::a9fe:a9fe]/latest", "https://[::127.0.0.1]/x", "https://[::ffff:10.0.0.1]/x"):
         with pytest.raises(feeds.FetchError):
-            feeds.check_url(url, strict)
+            feeds.resolve_checked(url, strict)
 
 
 def test_connection_is_pinned_to_the_checked_address(env, monkeypatch):

@@ -420,15 +420,7 @@ export default function SettingsClient() {
     const run = ++criticalTeamsRun.current;
     try {
       const query = new URLSearchParams();
-      if (scopeMode === "location" && scope.location.trim()) {
-        query.set("location", scope.location.trim());
-      }
-      if (scopeMode === "hier") {
-        if (scope.businessArea.trim()) query.set("ba", scope.businessArea.trim());
-        if (scope.subBusinessArea.trim()) query.set("sba", scope.subBusinessArea.trim());
-        if (scope.channel.trim()) query.set("ch", scope.channel.trim());
-        if (scope.site.trim()) query.set("site", scope.site.trim());
-      }
+      if (scopeMode === "hier" && scope.businessArea.trim()) query.set("ba", scope.businessArea.trim());
       const res = await apiGet<{ options?: string[] }>(
         `/api/forecast/settings/critical-team-options${query.toString() ? `?${query.toString()}` : ""}`
       );

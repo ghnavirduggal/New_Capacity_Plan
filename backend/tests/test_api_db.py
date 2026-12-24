@@ -351,7 +351,7 @@ def test_saveas_starts_as_unapproved_draft(client):
     new = client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": "approved copy"}).json()["id"]
     st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
     assert st["status"] == "draft" and st["history"] == []
-    assert client.get(f"/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
+    assert client.get("/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
     # A what-if is a personal view of the source plan (decision R-18): the copy starts without one.
     assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {}
 

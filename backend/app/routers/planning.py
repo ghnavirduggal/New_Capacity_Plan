@@ -1297,7 +1297,6 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
                                  "grads": sum(to_float(c.get("grads_needed"), 0.0) or 0.0 for c in inp.classes)},
             "grid_overrides": {"page": "Plan grid edits", **{t: sum(len(v) for v in m.values()) for t, m in inp.overrides.items()}},
         },
-        "dep_changed": [],
     }
 
 
@@ -2950,7 +2949,6 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                        "lending_rule": "open" if groups is None else "optimiser groups"},
         "scope_balance": balance,
         "rebalancing": moves,
-        "rebalancing_optimized": moves,
         "optimizer_summary": {"total_lend_fte": round(sum(m["lend_fte"] for m in moves), 2),
                               "peak_lend_fte": round(max((m["peak_lend_fte"] for m in moves), default=0.0), 2),
                               "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),

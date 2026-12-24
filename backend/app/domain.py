@@ -162,7 +162,7 @@ def _ts_grain_class(r: dict) -> str:
 
 
 def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
-    """Merge volume rows field by field (like :func:`merge_fields`), keyed by date,
+    """Merge volume rows field by field, keyed by date,
     interval and grain class, so a monthly row dated the 1st and a daily row for the
     1st are different rows. Stored rows from before rows carried a grain (no
     ``_grain``) are replaced by any new row for the same date and interval, as before."""
@@ -176,16 +176,6 @@ def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
         k = (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r))
         index[k] = {**index.get(k, {}), **r}
     return sorted(index.values(), key=lambda r: (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r)))
-
-
-def merge_fields(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
-    """Like merge_rows, but a new row only overwrites the fields it carries, so
-    volume and billable figures for the same dates can be uploaded separately."""
-    index = {tuple(str(r.get(k, "")) for k in keys): dict(r) for r in existing}
-    for r in new:
-        k = tuple(str(r.get(x, "")) for x in keys)
-        index[k] = {**index.get(k, {}), **r}
-    return sorted(index.values(), key=lambda r: tuple(str(r.get(x, "")) for x in keys))
 
 
 def merge_rows(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
@@ -272,7 +262,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
     return out, grain
 
 
-def demand_template(grain: str, channel: str, start: dt.date) -> list[dict]:
+def demand_template(grain: str, start: dt.date) -> list[dict]:
     base = monday(start)
     if grain == "interval":
         return [{"date": base.isoformat(), "interval": f"{h:02d}:{m:02d}", "productive_fte": 10 + h % 3, "total_fte": "", "shrinkage_pct": 30}

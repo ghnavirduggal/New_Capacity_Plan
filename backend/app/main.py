@@ -19,7 +19,6 @@ from .routers import (alerts, cost, data, deflection, governance, hiring, hub, i
                       staffing, users)
 from .api_route import GuardedRoute
 from .security import (
-    ROLE_VIEWER,
     BodySizeLimitMiddleware,
     JsonTooLargeMiddleware,
     FixedWindowLimiter,
@@ -29,7 +28,6 @@ from .security import (
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
-    require_role,
     security_headers,
 )
 
