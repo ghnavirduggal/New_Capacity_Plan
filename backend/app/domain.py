@@ -28,6 +28,7 @@ from .calc.util import (
     to_date,
     to_float,
     to_hhmm,
+    week_name,
 )
 
 # ---------------------------------------------------------------------------
@@ -343,7 +344,7 @@ def is_voice_like(rows: list[dict]) -> bool:
     return bool(rows) and pick(rows[0], "superstate") is not None and pick(rows[0], "hours") is not None
 
 
-def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
+def shrinkage_from_raw(kind: str, rows: list[dict], shift_of: Callable[[Any], int] = lambda _ba: 0) -> dict[str, list[dict]]:
     """Raw activity rows -> normalised raw, daily summary and weekly %."""
     channel = {"bo": "Back Office", "back office": "Back Office", "backoffice": "Back Office", "chat": "Chat",
                "ob": "Outbound", "outbound": "Outbound"}.get(kind, "Voice")
@@ -391,14 +392,14 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
             ttw = base - ooo + v.get("flextime", 0.0) + v.get("overtime", 0.0) + v.get("borrowed_staff", 0.0) - v.get("lend_staff", 0.0)
         daily_rows.append({"date": d, "Business Area": ba, "Sub Business Area": sba, "Channel": ch,
                            "OOO Hours": round(ooo, 4), "In Office Hours": round(ino, 4), "Base Hours": round(base, 4), "TTW Hours": round(ttw, 4)})
-    weekly = weekly_from_daily(daily_rows, voice)
+    weekly = weekly_from_daily(daily_rows, voice, shift_of)
     return {"raw": raw, "daily": daily_rows, "weekly": weekly}
 
 
-def weekly_from_daily(daily_rows: list[dict], voice: bool) -> list[dict]:
+def weekly_from_daily(daily_rows: list[dict], voice: bool, shift_of: Callable[[Any], int] = lambda _ba: 0) -> list[dict]:
     agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in daily_rows:
-        w = monday(to_date(r["date"])).isoformat()
+        w = week_name(to_date(r["date"]), shift_of(r.get("Business Area"))).isoformat()
         a = agg[(w, r.get("Business Area") or "All", r.get("Sub Business Area") or "All", r.get("Channel") or "")]
         a["ooo"] += r["OOO Hours"]
         a["ino"] += r["In Office Hours"]
@@ -544,20 +545,22 @@ def replace_attrition_weeks(existing: list[dict], new: list[dict]) -> list[dict]
     return sorted([r for r in existing if key(r) not in sent] + new, key=key)
 
 
-def leaver_week(row: dict, scope_ba: str = "") -> tuple[str, str] | None:
+def leaver_week(row: dict, scope_ba: str = "", shift_of: Callable[[Any], int] = lambda _ba: 0) -> tuple[str, str] | None:
     """The (week, program) a leaver is counted in, or None without a readable leaving date."""
     term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))
     if term is None:
         return None
-    return monday(term).isoformat(), str(ba_of(row, BA_FIELDS["attrition_raw"])[0] or scope_ba or "All").strip() or "All"
+    program = str(ba_of(row, BA_FIELDS["attrition_raw"])[0] or scope_ba or "All").strip() or "All"
+    return week_name(term, shift_of(scope_ba or program)).isoformat(), program
 
 
-def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | None) -> list[dict]:
+def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | None,
+                       shift_of: Callable[[Any], int] = lambda _ba: 0) -> list[dict]:
     """Leavers (one row per leaver) -> weekly leavers FTE and annualised %."""
     leavers: dict[tuple, float] = defaultdict(float)
     scope_ba = str((scope or {}).get("business_area") or "").strip()
     for row in rows:
-        key = leaver_week(row, scope_ba)
+        key = leaver_week(row, scope_ba, shift_of)
         if key is None:
             continue
         leavers[key] += to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0)
@@ -565,22 +568,24 @@ def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | 
     # with any non-leave entry), else unknown.
     # A leaver's rate uses the headcount of their own business area; people on roster rows
     # naming none count in every area, and leavers of "All" are measured against everyone.
-    active: dict[tuple[str, str], set] = defaultdict(set)      # (week, business area; "" = everyone)
-    untagged: dict[str, set] = defaultdict(set)
+    shifts = {program: shift_of(scope_ba or program) for _w, program in leavers}
+    active: dict[tuple, set] = defaultdict(set)      # (week shift, week, business area; "" = everyone)
+    untagged: dict[tuple, set] = defaultdict(set)
     for r in roster_wide:
         ba = name_key(pick(r, "business area"))
         brid = str(pick(r, "brid") or "").strip()
         for k, v in r.items():
             d = to_date(k) if isinstance(k, str) and k[:2] in ("19", "20") else None
             if d and str(v or "").strip() and str(v).strip().lower() not in LEAVE:
-                w = monday(d).isoformat()
-                active[(w, "")].add(brid)
-                (active[(w, ba)] if ba else untagged[w]).add(brid)
+                for s in set(shifts.values()):
+                    w = week_name(d, s).isoformat()
+                    active[(s, w, "")].add(brid)
+                    (active[(s, w, ba)] if ba else untagged[(s, w)]).add(brid)
     out = []
     for (w, program), fte in sorted(leavers.items()):
         area = name_key(scope_ba or program)
         area = "" if area in NOT_A_BUSINESS_AREA else area
-        den = len(active.get((w, area), set()) | untagged.get(w, set())) or None
+        den = len(active.get((shifts[program], w, area), set()) | untagged.get((shifts[program], w), set())) or None
         pct = (fte / den * 52 * 100) if den else None
         out.append({"week": w, "program": program, "leavers_fte": round(fte, 4), "avg_active_fte": den,
                     "attrition_pct": None if pct is None else round(pct, 2)})

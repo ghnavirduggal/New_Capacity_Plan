@@ -21,7 +21,7 @@ from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.periods import flow_in_range, forward_start, partial_buckets
-from ..calc.util import demand_runs_out, monday, to_date
+from ..calc.util import demand_runs_out, monday, to_date, week_shift
 from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
@@ -185,7 +185,7 @@ def cost_tab(db: Db, f: dict) -> dict:
         if rep is None:
             without.append(p["plan_name"])
             continue
-        rep = {m: flow_in_range(vals, lo, hi, g) for m, vals in rep.items()}
+        rep = {m: flow_in_range(vals, lo, hi, g, week_shift(p)) for m, vals in rep.items()}
         for m, vals in rep.items():
             bucket = totals.setdefault(m, {})
             for k, v in vals.items():

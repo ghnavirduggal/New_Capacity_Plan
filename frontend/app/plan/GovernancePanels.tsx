@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { apiGet, apiPost } from "../../lib/api";
+import { addDaysIso } from "../../lib/dates";
 import DataTable from "../_components/DataTable";
 import PersonName from "../_components/PersonName";
 import { useToast } from "../_components/ToastProvider";
@@ -39,8 +40,8 @@ type Drift = {
 };
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-function periodLabel(p: string, grain: "week" | "month" = "week") {
-  const d = new Date(`${p.slice(0, 10)}T00:00:00`);
+function periodLabel(p: string, grain: "week" | "month", weekShift: number) {
+  const d = new Date(`${addDaysIso(p, grain === "week" ? weekShift : 0).slice(0, 10)}T00:00:00`);
   if (Number.isNaN(d.getTime())) return p;
   return grain === "month" ? `${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}`;
 }
@@ -59,7 +60,7 @@ const reqTone = (v: number | null | undefined) => tone(v === null || v === undef
 /* ------------------------------------------------------------------ chart */
 
 /** Per-period change in FTE Required and Projected Supply (bars) and in Over/Under (line). */
-export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | "month" }) {
+export function DriftChart({ rows, grain, weekShift }: { rows: DriftRow[]; grain: "week" | "month"; weekShift: number }) {
   const [active, setActive] = useState<number | null>(null);
   if (isFlat(rows)) {
     // Right after a baseline nothing has moved: a sentence, not an empty chart (RC-7).
@@ -103,7 +104,7 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
             <rect x={pad.left + step * i} y={pad.top} width={step} height={plotH} fill="transparent" />
             <rect className="gov-bar-req" x={x(i) - bw - 1} width={bw} y={Math.min(y(0), y(r.d_req))} height={Math.max(Math.abs(y(r.d_req) - y(0)), 0.5)} rx={2} />
             <rect className="gov-bar-sup" x={x(i) + 1} width={bw} y={Math.min(y(0), y(r.d_sup))} height={Math.max(Math.abs(y(r.d_sup) - y(0)), 0.5)} rx={2} />
-            {i % skip === 0 ? <text className="sd-axis" x={x(i)} y={height - 8} textAnchor="middle">{periodLabel(r.period, grain)}</text> : null}
+            {i % skip === 0 ? <text className="sd-axis" x={x(i)} y={height - 8} textAnchor="middle">{periodLabel(r.period, grain, weekShift)}</text> : null}
           </g>
         ))}
         <path className="gov-line-over" d={line} />
@@ -112,7 +113,7 @@ export function DriftChart({ rows, grain }: { rows: DriftRow[]; grain: "week" | 
       <div className="gov-chart-readout" aria-live="polite">
         {a ? (
           <>
-            <strong>{periodLabel(a.period, grain)}</strong>: FTE Required {fmt(a.req_base)} → {fmt(a.req_now)} ({fmt(a.d_req, true)}),
+            <strong>{periodLabel(a.period, grain, weekShift)}</strong>: FTE Required {fmt(a.req_base)} → {fmt(a.req_now)} ({fmt(a.d_req, true)}),
             supply {fmt(a.sup_base)} → {fmt(a.sup_now)} ({fmt(a.d_sup, true)}), over/under {fmt(a.over_base, true)} → {fmt(a.over_now, true)} ({fmt(a.d_over, true)})
           </>
         ) : <span className="forecast-muted">Hover or focus the chart and use the arrow keys to read a {grain}.</span>}
@@ -181,7 +182,7 @@ function HistoryList({ entries, empty, more }: { entries: HistoryEntry[]; empty:
 /** ``isHistory``: a frozen plan (no drift, no new baselines). ``canWrite``: may this user change
  * the plan (take baselines). Readers of a current plan see drift (RC12-3: one flag answered both
  * questions, so viewers were told the plan was "locked (history)"). */
-export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: number; isHistory: boolean; canWrite: boolean }) {
+export function BaselinesDriftPanel({ planId, weekShift, isHistory, canWrite }: { planId: number; weekShift: number; isHistory: boolean; canWrite: boolean }) {
   const { notify } = useToast();
   const [list, setList] = useState<Baseline[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -258,11 +259,11 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
   };
 
   const periodRows = useMemo(() => (drift?.rows ?? []).map((r) => ({
-    [grain === "month" ? "Month" : "Week"]: periodLabel(r.period, grain),
+    [grain === "month" ? "Month" : "Week"]: periodLabel(r.period, grain, weekShift),
     "Required (baseline)": r.req_base, "Required (now)": r.req_now, "Required change": r.d_req,
     "Supply (baseline)": r.sup_base, "Supply (now)": r.sup_now, "Supply change": r.d_sup,
     "Over/Under (baseline)": r.over_base, "Over/Under (now)": r.over_now, "Over/Under change": r.d_over,
-  })), [drift, grain]);
+  })), [drift, grain, weekShift]);
   const driverRows = useMemo(() => (drift?.drivers ?? []).map((d) => ({
     Driver: d.label, "FTE Required (avg per period)": d.avg_d_req, "Projected Supply (avg per period)": d.avg_d_sup,
     "Over/Under (avg per period)": d.avg_d_sup !== null && d.avg_d_req !== null ? Math.round((d.avg_d_sup - d.avg_d_req) * 100) / 100 : null,
@@ -375,7 +376,7 @@ export function BaselinesDriftPanel({ planId, isHistory, canWrite }: { planId: n
             <div className="gov-explain" role="note">
               {drift.explanation.map((s, i) => <p key={i}>{s}</p>)}
             </div>
-            {view === "chart" ? <DriftChart rows={drift.rows} grain={grain} /> : (
+            {view === "chart" ? <DriftChart rows={drift.rows} grain={grain} weekShift={weekShift} /> : (
               <DataTable data={periodRows} emptyLabel="No periods to compare." />
             )}
             <h5 className="gov-sub">What changed: change attributed to each driver</h5>

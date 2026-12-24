@@ -1,4 +1,5 @@
 /** Opening and closing times per weekday (spec 0010), as backend app/calc/hours.py reads them. */
+export const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 export const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type OpeningTable = Record<string, [string, string]>;
 

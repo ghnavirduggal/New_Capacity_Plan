@@ -22,7 +22,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .util import monday, to_date, to_float
+from .util import to_date, to_float, week_name
 
 
 def class_phase_defaults(settings: dict) -> tuple[int, int]:
@@ -367,6 +367,7 @@ class HiringLimits:
     recruit_lead_weeks: int = 0                # requisition -> class start
     start_weekdays: list[int] = field(default_factory=lambda: [0])
     blackouts: list[tuple[dt.date, dt.date, str]] = field(default_factory=list)
+    shift: int = 0                             # calc.util.week_shift of the business area
 
     @staticmethod
     def of(s: dict) -> "HiringLimits":
@@ -400,7 +401,9 @@ class HiringLimits:
         }
 
     def start_date(self, week: dt.date) -> dt.date:
-        return week + dt.timedelta(days=self.start_weekdays[0])
+        """The first allowed start weekday in the week named ``week``."""
+        first = week + dt.timedelta(days=self.shift)
+        return first + dt.timedelta(days=min((d - first.weekday()) % 7 for d in self.start_weekdays))
 
     def blackout(self, day: dt.date) -> str | None:
         for a, b, lbl in self.blackouts:
@@ -452,9 +455,10 @@ class ExistingClass:
     size: float
 
 
-def _week_label(weeks: list[dt.date]) -> str:
+def _week_label(weeks: list[dt.date], shift: int = 0) -> str:
     a, b = weeks[0], weeks[-1]
     wa, wb = a.isocalendar()[1], b.isocalendar()[1]
+    a, b = a + dt.timedelta(days=shift), b + dt.timedelta(days=shift)      # shown by their first day
     if a == b:
         return f"week {wa} ({a.isoformat()})"
     return f"weeks {wa}–{wb} ({a.isoformat()} to {b.isoformat()})"
@@ -505,7 +509,7 @@ def solve_hiring(
     nclasses: dict[dt.date, int] = {}
     starts: list[dt.date] = []
     for ex in existing or []:
-        starts.append(monday(ex.start))
+        starts.append(week_name(ex.start, limits.shift))
         for t in ex.train_weeks:
             trainees[t] = trainees.get(t, 0.0) + ex.size
             nclasses[t] = nclasses.get(t, 0) + 1
@@ -593,7 +597,7 @@ def solve_hiring(
                     top["grads_needed"] += size
                 else:
                     if c < ideal:
-                        notes.append(f"brought forward {(ideal - c).days // 7} week(s) from {ideal.isoformat()}")
+                        notes.append(f"brought forward {(ideal - c).days // 7} week(s) from {ideal + dt.timedelta(days=limits.shift)}")
                     top = {"_week": c, "start_week": c.isoformat(), "start_date": limits.start_date(c).isoformat(),
                            "production_week": prod.isoformat(), "grads_needed": size, "addresses_week": weeks[i],
                            "uncoverable_in_time": False, "notes": notes}
@@ -634,7 +638,7 @@ def solve_hiring(
     for g in groups:
         ws = [dt.date.fromisoformat(x) for x in g["weeks"]]
         unclosed.append({"constraint": g["constraint"], "weeks": g["weeks"], "peak_gap_fte": round(g["gap_fte"], 2),
-                         "message": f"{g['constraint']} in {_week_label(ws)}"})
+                         "message": f"{g['constraint']} in {_week_label(ws, limits.shift)}"})
     for k in classes:
         k.pop("_week", None)
     return {"classes": classes, "residual": residual, "too_soon": too_soon, "unclosed": unclosed,

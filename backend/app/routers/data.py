@@ -42,12 +42,12 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float
+from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float, given_week, week_name
 from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
-from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, row_in_scope, same_name
-from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, get_plan, list_plans, lock_scope, load_table, scope_key, text
+from ..scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, is_org_wide_key, name_key, row_in_scope, same_name
+from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, get_plan, list_plans, lock_scope, load_table, scope_key, text, week_shifts, week_starts
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -168,6 +168,35 @@ ALLOWED_SETTINGS = {
 }
 
 
+def _settings_week(db: Db, key: str, d: dt.date) -> dt.date:
+    """The week (by its name) a settings version of this scope applies from."""
+    return monday(d) if is_org_wide_key(key) else given_week(d, week_shifts(db)(key.split("|")[0]))
+
+
+@router.get("/api/forecast/week-start")
+def get_week_starts(db: Db = Depends(get_db, scope="function")) -> dict:
+    """The business areas whose week does not start on Monday (spec 0011): {name: 0 (Monday) to 6}."""
+    names = {name_key(r["scope_key"]): r["scope_key"] for r in ds_scopes(db, "week_start")}
+    return {"week_starts": {names[k]: v[-1]["day"] for k, v in week_starts(db).items() if v and v[-1]["day"]}}
+
+
+@router.post("/api/forecast/week-start")
+def save_week_start(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+    """The day a business area's week starts on. Saved weeks keep their names and figures; only
+    the seven days each one holds change."""
+    ba, day = text(payload.get("business_area")), payload.get("day")
+    if is_org_wide_key(ba) or name_key(ba) in NOT_A_BUSINESS_AREA or "|" in ba:
+        raise HTTPException(422, "Choose the business area the week start is for.")
+    if isinstance(day, bool) or not isinstance(day, int) or not 0 <= day <= 6:
+        raise HTTPException(422, "day must be a whole number from 0 (Monday) to 6 (Sunday)")
+    lock_scope(db, "week_start", ba)
+    stored = ds_get(db, "week_start", ba)
+    if (stored[-1]["day"] if stored else 0) != day:
+        ds_put(db, "week_start", ba, [*stored, {"day": day, "at": dt.datetime.now(dt.timezone.utc).isoformat()}])
+        db.activity("changed the week start", "settings", payload={"scope": ba, "day": f"{dt.date(2024, 1, 1 + day):%A}"})
+    return {"status": "saved", "business_area": ba, "day": day}
+
+
 @router.post("/api/forecast/settings")
 def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     key = _scope_from_payload(payload.get("scope") or {})
@@ -179,14 +208,15 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     unknown = set(body) - ALLOWED_SETTINGS
     if unknown:
         raise HTTPException(422, f"Unknown settings: {', '.join(sorted(unknown))[:300]}")
-    # Settings apply per week (the engine reads them on Mondays), so an effective date is
+    # Settings apply per week (the engine reads them by the week's name, its Monday), so an effective date is
     # snapped to the Monday of its week: a Tuesday date would otherwise leave the current
     # week on the old settings (review RB-17).
     raw_eff = payload.get("effective_date")
-    eff = to_date(raw_eff) if raw_eff else dt.date.today()
+    shift = 0 if is_org_wide_key(key) else week_shifts(db)(key.split("|")[0])
+    eff = to_date(raw_eff) if raw_eff else week_name(dt.date.today(), shift)
     if eff is None:
         raise HTTPException(422, "effective_date must be a date (YYYY-MM-DD)")
-    eff = monday(eff)
+    eff = _settings_week(db, key, eff)
     lock_scope(db, "settings", key)
     stored = ds_get(db, "settings", key)
     # Merge over the version in force for this scope on that date (review RC5-10): keys not
@@ -248,12 +278,12 @@ def delete_settings_version(payload: dict = Body(...), db: Db = Depends(get_db, 
         raise HTTPException(422, "effective_date is required")
     lock_scope(db, "settings", key)
     stored = ds_get(db, "settings", key)
-    kept = [v for v in stored if str(v.get("effective_date")) != monday(eff).isoformat()]
+    kept = [v for v in stored if str(v.get("effective_date")) != _settings_week(db, key, eff).isoformat()]
     if len(kept) == len(stored):
         raise HTTPException(404, "No settings version on that date for this scope.")
     ds_put(db, "settings", key, kept)
-    db.activity("deleted settings version", "settings", payload={"scope": key, "effective_date": monday(eff).isoformat()})
-    return {"status": "deleted", "effective_date": monday(eff).isoformat(), "versions": len(kept)}
+    db.activity("deleted settings version", "settings", payload={"scope": key, "effective_date": _settings_week(db, key, eff).isoformat()})
+    return {"status": "deleted", "effective_date": _settings_week(db, key, eff).isoformat(), "versions": len(kept)}
 
 
 @router.post("/api/forecast/settings/supply-preview")
@@ -301,9 +331,10 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
         out["tenure"] = {"bands": [{"label": b.label, "weekly_pct": round(b.weekly_pct, 4),
                                     "annual_pct": round(b.weekly_pct * 52, 2)} for b in bands], "curve": curve}
     if calendar_configured(settings):
+        shift = week_shifts(db)(scope.get("business_area") or scope.get("ba"))
         ly = leave_year({**settings}, year_of, workdays, holidays)
         weeks = []
-        w = monday(ly.start)
+        w = week_name(ly.start, shift) + dt.timedelta(days=shift)
         while w <= ly.end:
             days = [w + dt.timedelta(days=i) for i in range(7)]
             leave_days = sum(ly.daily.get(d, 0.0) for d in days)
@@ -526,6 +557,9 @@ def preview_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope
     """Planners only, like the upload it previews (RA10-2: viewers never save uploads)."""
     raw = _localized(as_rows(payload.get("rows")), db)
     dq._handling_times(dq.spec_for("ts_forecast"), raw)      # "05:30" and "AHT (min)" as the save reads them (B17-V3)
+    ba = str(payload.get("scope_key") or "").split("|")[0]
+    shift = week_shifts(db)(ba)
+    dq.name_weeks(raw, lambda _r: shift)
     rows = domain.normalize_timeseries(str(payload.get("kind") or ""), raw)
     return {"rows": rows[:200], "count": len(rows)}
 
@@ -834,7 +868,7 @@ def shrinkage_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     ba_check = dq.raw_business_area_check("shrinkage_raw", "global", raw_rows)
     if ba_check and payload.get("save"):
         raise dq.DQBlocked(ba_check)
-    result = domain.shrinkage_from_raw(kind, raw_rows)
+    result = domain.shrinkage_from_raw(kind, raw_rows, week_shifts(db))
     new_rows = domain.normalize_shrink_weekly(result["weekly"])
     if payload.get("save"):
         lock_scope(db, "shrinkage_weekly", "global")
@@ -932,11 +966,12 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         raise dq.DQBlocked(ba_check)
     # Active headcount comes from the tenant-wide roster: only rows of business
     # areas the caller may read count (RA-8).
+    shift_of = week_shifts(db)
     with heavy_read():          # the whole schedule, decoded in the fair read lane (RA12-6)
         stored = ds_get(db, "roster_wide", "global")
         db.release()            # no pooled connection held while it decodes (review on #137)
         roster = visible_rows(stored, acc, ROSTER_BA_FIELDS, mask=False)[0]
-        weekly = domain.attrition_from_raw(raw, roster, scope)
+        weekly = domain.attrition_from_raw(raw, roster, scope, shift_of)
     combined = weekly
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
@@ -952,7 +987,7 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
             ba = (scope or {}).get("business_area") or ""
 
             def booked(r: dict) -> tuple[str, str] | None:
-                at = domain.leaver_week(r, ba)
+                at = domain.leaver_week(r, ba, shift_of)
                 return (at[0], name_key(at[1])) if at else None
             sent = {(r["week"], name_key(r["program"])) for r in weekly}
             raw = [r for r in ds_get(db, "attrition_raw", key) if booked(r) not in sent] + raw
@@ -1034,7 +1069,10 @@ def preview_demand(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
         raise HTTPException(422, "scope must be an object")
     ch = text(scope.get("channel")) or "Voice"
     default_shrink = _default_shrink(payload)
-    rows, grain = domain.normalize_demand(_localized(as_rows(payload.get("rows")), db), ch, default_shrink)
+    raw = _localized(as_rows(payload.get("rows")), db)
+    shift = week_shifts(db)(text(scope.get("business_area")))
+    dq.name_weeks(raw, lambda _r: shift, detect=True)
+    rows, grain = domain.normalize_demand(raw, ch, default_shrink)
     return {"rows": rows[:5000], "grain": grain, "count": len(rows)}
 
 

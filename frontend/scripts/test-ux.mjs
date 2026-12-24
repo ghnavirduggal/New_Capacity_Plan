@@ -651,7 +651,7 @@ test("RC11-10: a running plan with a future date range is a forecast week, not '
   assert.ok(/forecast/.test(r.label) && !/not started/.test(r.label));
   const notYet = pickKpiColumns(["2027-01-04"], today, ["2027-01-04", "2027-01-11"]);
   assert.ok(/not started/.test(notYet.label));
-  assert.match(readFileSync(join(FRONT, "app/page.tsx"), "utf8"), /pickKpiColumns\(actualColumns, new Date\(\), actualColumnsAll\)/);
+  assert.match(readFileSync(join(FRONT, "app/page.tsx"), "utf8"), /pickKpiColumns\(actualColumns, new Date\(\), actualColumnsAll, shift\)/);
 });
 
 test("RC11-4: a missing plan shows one panel; the same toast is not shown twice", () => {
@@ -742,7 +742,7 @@ test("A plan the caller cannot change is read-only (RC11-3)", () => {
 
 test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
   const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
-  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isHistory=\{isHistory\} canWrite=\{canWrite\} \/>/);
+  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} weekShift=\{planShift\} isHistory=\{isHistory\} canWrite=\{canWrite\} \/>/);
   for (const h of ["handleApplyWhatIf = async () => {", "handleClearWhatIf = async () => {", "handleApplyScenario = async (scenario: SavedScenario) => {"]) {
     const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
     assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);

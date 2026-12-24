@@ -5,6 +5,7 @@ import CostSettings from "./CostSettings";
 import DeflectionSettings from "./DeflectionSettings";
 import DimensionSettings from "./DimensionSettings";
 import OpeningHours from "./OpeningHours";
+import WeekStart from "./WeekStart";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import NotificationPrefs from "./NotificationPrefs";
 
@@ -17,7 +18,7 @@ import MultiSelect from "../_components/MultiSelect";
 import NumberBox from "../_components/NumberBox";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
-import { localMondayIso } from "../../lib/dates";
+import { addDaysIso, isoDateLabel, localIsoDate, weekNameOf, weekShift } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { formatRoleMapping, parseRoleMapping } from "../../lib/roster-rules";
 
@@ -321,6 +322,21 @@ export default function SettingsClient() {
   const canSaveScope = scopeMode === "hier" ? canPlanIn(scope.businessArea) : isTenantAdmin;
 
   const scopePayload = useMemo(() => settingsScope(scopeMode, scope), [scopeMode, scope]);
+
+  // The day each business area's week starts on (null until read); areas not listed start on Monday.
+  const [weekStarts, setWeekStarts] = useState<Record<string, number> | null>(null);
+  const loadWeekStarts = async () => {
+    const res = await apiGet<{ week_starts?: Record<string, number> }>("/api/forecast/week-start");
+    setWeekStarts(Object.fromEntries(Object.entries(res.week_starts ?? {}).map(([ba, day]) => [ba.trim().toLowerCase(), day])));
+  };
+  useEffect(() => {
+    loadWeekStarts().catch(() => notify("error", "Could not load the week starts. Refresh to try again."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const weekArea = scopeMode === "hier" ? scope.businessArea.trim() : "";
+  const weekDay = weekStarts && (weekStarts[weekArea.toLowerCase()] ?? 0);
+  // This week, by its stored name (a Monday), from the user's own calendar.
+  const thisWeek = () => weekNameOf(localIsoDate(), weekShift(weekDay));
 
   useEffect(() => {
     setSettings((prev) => {
@@ -677,8 +693,7 @@ export default function SettingsClient() {
       return;
     }
 
-    // Monday of the user's current week, from the local calendar (the server snaps to Monday too).
-    const effectiveDate = localMondayIso();
+    const effectiveDate = thisWeek();
     const run = settingsRun.current;   // moves on when the scope changes while saving
     setLoading(true);
     try {
@@ -985,8 +1000,10 @@ export default function SettingsClient() {
           </div>
         ) : null}
 
+        {weekArea ? <WeekStart businessArea={weekArea} day={weekDay} canSave={canPlanIn(weekArea)} onSaved={loadWeekStarts} /> : null}
+
         <div className="forecast-muted" style={{ marginTop: 12 }}>
-          {scopeNote} Settings changes apply from Monday {localMondayIso()}, the start of this week.
+          {scopeNote} Settings changes apply from {isoDateLabel(addDaysIso(thisWeek(), weekShift(weekDay)))}, the start of this week.
         </div>
       </section>
 

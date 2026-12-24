@@ -2,9 +2,7 @@
 
 import type { ReactNode } from "react";
 
-import { DAY_KEYS, hoursOpen, startingHours, weekHours, type OpeningTable } from "../../lib/opening-hours";
-
-const DAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+import { DAY_KEYS, DAY_NAMES, hoursOpen, startingHours, weekHours, type OpeningTable } from "../../lib/opening-hours";
 
 /** Opening and closing time per weekday (spec 0010). Off (null) = the same number of days and hours every week. */
 export default function OpeningHours({ value, onChange, days, hours, marker }: {

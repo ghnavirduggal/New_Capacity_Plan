@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, type ChangeEvent, type CSSProperties, type ReactNode, type Ref } from "react";
 import { isTextCell } from "../../lib/cell-text";
+import { addDaysIso } from "../../lib/dates";
 import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type EditableTableProps = {
@@ -15,6 +16,8 @@ type EditableTableProps = {
   /** A block pasted into a cell (several cells copied from Excel): the page applies it from
    * this cell down and right. A single value pastes into the cell as usual. */
   onPasteBlock?: (metric: string, col: string, text: string) => void;
+  /** Weekly columns: days from a column's name (a Monday) to the week's first day, shown in its header. */
+  weekShift?: number;
   wrapperRef?: Ref<HTMLDivElement>;
 };
 
@@ -46,9 +49,9 @@ function buildColumns(rows: Array<Record<string, any>>) {
   return columns;
 }
 
-function headerLabel(col: string) {
+function headerLabel(col: string, weekShift: number) {
   if (col.trim().toLowerCase() === "metric") return "Metric";
-  return col;
+  return addDaysIso(col, weekShift);
 }
 
 export default function EditableTable({
@@ -58,6 +61,7 @@ export default function EditableTable({
   cellLockReason,
   onChange,
   onPasteBlock,
+  weekShift = 0,
   wrapperRef
 }: EditableTableProps) {
   const rows = data ?? [];
@@ -90,7 +94,7 @@ export default function EditableTable({
           <tr>
             {drawn.map((col, i) => (
               <Fragment key={col}>
-                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col)}</th>
+                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, weekShift)}</th>
                 {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
               </Fragment>
             ))}
@@ -111,7 +115,7 @@ export default function EditableTable({
                   {rowEditable && editableSet.has(col) && !locked ? (
                     <input
                       className="table-input"
-                      aria-label={`${row?.metric ?? "Row " + (idx + 1)} ${col}`}
+                      aria-label={`${row?.metric ?? "Row " + (idx + 1)} ${headerLabel(col, weekShift)}`}
                       value={row?.[col] ?? ""}
                       onChange={(event) => handleChange(idx, col, event)}
                       onPaste={onPasteBlock ? (event) => {

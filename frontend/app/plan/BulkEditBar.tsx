@@ -11,6 +11,7 @@
 import { useMemo, useRef, useState } from "react";
 import Modal from "../_components/Modal";
 import { downloadCsv } from "../../lib/csv";
+import { addDaysIso } from "../../lib/dates";
 import { applyCsv, decimalPointHint, applyValues, fillValues, inputsForCsv, misplacedPercent, periodsOf, typedNumber, type CellCheck, type FillRule, type Row } from "../../lib/bulk-edit";
 
 type Props = {
@@ -18,6 +19,8 @@ type Props = {
   inputMetrics: Set<string>;
   canEdit: CellCheck;
   grain: string;
+  /** At week grain: lib/dates weekShift of the plan's business area, else 0. */
+  weekShift?: number;
   tableLabel: string;
   fileStem: string;
   onApply: (rows: Row[], message: string) => void;
@@ -28,7 +31,7 @@ type Kind = FillRule["kind"];
 const PER = (grain: string) => (grain === "month" ? "month" : grain === "day" ? "day" : "week");
 const LAST_YEAR = (grain: string) => (grain === "month" ? 12 : grain === "day" ? 364 : 52);
 
-export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableLabel, fileStem, onApply, onProblem }: Props) {
+export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, weekShift = 0, tableLabel, fileStem, onApply, onProblem }: Props) {
   const periods = useMemo(() => periodsOf(rows), [rows]);
   const inputs = useMemo(() => rows.map((r) => String(r.metric ?? "")).filter((m) => inputMetrics.has(m)), [rows, inputMetrics]);
   const [open, setOpen] = useState(false);
@@ -89,14 +92,14 @@ export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableL
   };
 
   const download = () => {
-    const out = inputsForCsv(rows, inputMetrics);
+    const out = inputsForCsv(rows, inputMetrics, weekShift);
     downloadCsv(`${fileStem}_${grain}_inputs.csv`, out.rows, out.columns);
   };
 
   const upload = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) { onProblem("That file is larger than 2 MB; download the inputs again and edit that file."); return; }
-    const res = applyCsv(rows, await file.text(), canEdit);
+    const res = applyCsv(rows, await file.text(), canEdit, weekShift);
     if (res.ambiguousDates) {
       onProblem("Nothing loaded: the date headers could be day/month or month/day. Save the file with dates as yyyy-mm-dd (as downloaded) and upload it again.");
       return;
@@ -114,7 +117,7 @@ export default function BulkEditBar({ rows, inputMetrics, canEdit, grain, tableL
     onApply(res.rows, `${res.changed} cell(s) loaded from ${file.name}.${notes.length ? ` Left out: ${notes.join("; ")}.` : ""} Review them and Save.`);
   };
 
-  const label = (p: string) => (grain === "month" ? p.slice(0, 7) : p);
+  const label = (p: string) => (grain === "month" ? p.slice(0, 7) : addDaysIso(p, weekShift));
   const periodSelect = (id: string, v: string, set: (x: string) => void) => (
     <select id={id} className="select" value={v} onChange={(e) => set(e.target.value)}>
       {periods.map((p) => <option key={p} value={p}>{label(p)}</option>)}

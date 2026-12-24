@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { addDaysIso, hubDefaultRange, isoDateLabel, localDayOf, localIsoDate, localMondayIso, mondayOfIso, planDays } from "../lib/dates.ts";
+import { addDaysIso, hubDefaultRange, isoDateLabel, localDayOf, localIsoDate, localMondayIso, mondayOfIso, planDays, weekNameOf, weekShift } from "../lib/dates.ts";
+import { applyCsv, inputsForCsv } from "../lib/bulk-edit.ts";
 
 test("one option per plan day, Monday to Sunday", () => {
   const days = planDays("2030-01-07", "2030-01-07");
@@ -51,4 +52,25 @@ test("a stored moment shows the reader's own day", () => {
   assert.equal(localDayOf(at.toISOString()), "2026-12-24");
   assert.equal(localDayOf("2026-12-24"), "2026-12-24");       // a plain day stays as it is
   assert.equal(localDayOf(undefined), "");
+});
+
+test("a week of an area starting on another day: name, first day and plan days", () => {
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(weekShift), [0, 1, 2, 3, -3, -2, -1]);
+  // Sunday 6 January opens the week named Monday 7 January; Saturday 12 closes it.
+  assert.equal(weekNameOf("2030-01-06", -1), "2030-01-07");
+  assert.equal(weekNameOf("2030-01-12", -1), "2030-01-07");
+  assert.equal(weekNameOf("2030-01-08", 2), "2029-12-31");          // Tuesday, before a Wednesday start
+  const days = planDays("2030-01-07", "2030-01-07", -1);
+  assert.equal(days[0], "2030-01-06");
+  assert.equal(days[6], "2030-01-12");
+});
+
+test("the inputs CSV heads a week with its first day and reads it back", () => {
+  const rows = [{ metric: "Overtime Hours (#)", "2030-01-07": 5, "2030-01-14": 6 }];
+  const out = inputsForCsv(rows, new Set(["Overtime Hours (#)"]), -1);
+  assert.deepEqual(out.columns, ["Metric", "2030-01-06", "2030-01-13"]);
+  for (const head of ["2030-01-06,2030-01-13", "2030-01-07,2030-01-14", "06/01/2030,13/01/2030"]) {
+    const res = applyCsv(rows, `Metric,${head}\nOvertime Hours (#),50,60\n`, () => true, -1);
+    assert.deepEqual([res.rows[0]["2030-01-07"], res.rows[0]["2030-01-14"]], ["50", "60"], head);
+  }
 });

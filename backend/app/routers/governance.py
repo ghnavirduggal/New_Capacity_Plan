@@ -27,7 +27,7 @@ from ..calc import deflection as dfl
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import hiring_actuals_for, load_inputs, plan_class_nesting, plan_settings_keys
 from ..calc.periods import portfolio_shortfall, shortfall_stats
-from ..calc.util import class_dropped, to_date, to_float
+from ..calc.util import class_dropped, to_date, to_float, monday, week_shift
 from ..downloads import content_disposition
 from ..db import Db, get_db, jsonb
 from ..domain import current_classes
@@ -302,7 +302,7 @@ def _kpis(week_upper: list[dict], today: dt.date, short: dict[str, float] | None
     req, sup = bl.req_supply(week_upper)
     weeks = sorted(req)
     gaps = {w: sup.get(w, 0.0) - req[w] for w in weeks}
-    nxt = [w for w in weeks if w >= (today - dt.timedelta(days=today.weekday())).isoformat()][:12] or weeks[-12:]
+    nxt = [w for w in weeks if w >= monday(today).isoformat()][:12] or weeks[-12:]
     return {
         "weeks": len(weeks),
         "avg_required": bl._avg([req[w] for w in weeks]),
@@ -326,6 +326,17 @@ def _risks(week_upper: list[dict], today: dt.date, limit: int = 12, short: dict[
     st = shortfall_stats(short if short is not None else {w: req[w] - sup.get(w, 0.0) for w in req}, "week", today)
     return [{"week": w, "gap": round(-g, 2), "required": round(req[w], 2), "supply": round(sup.get(w, 0.0), 2)}
             for w, g in st["worst"][:limit]]
+
+
+def _by_first_day(pack: dict, shift: int) -> dict:
+    """The pack's weeks under their first day in the business area (names are Mondays, spec 0011)."""
+    def day(w: str) -> str:
+        return (dt.date.fromisoformat(w) + dt.timedelta(days=shift)).isoformat()
+    chart, short_from = pack["chart"], pack["kpis"]["short_from"]
+    return {**pack, "chart": {"periods": [day(w) for w in chart["periods"]],
+                              **{k: {day(w): v for w, v in chart[k].items()} for k in ("required", "supply")}},
+            "kpis": {**pack["kpis"], "short_from": day(short_from) if short_from else short_from},
+            "risks": [{**r, "week": day(r["week"])} for r in pack["risks"]]}
 
 
 def _monthly(month_upper: list[dict]) -> list[dict]:
@@ -426,6 +437,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
         week, month = compute(inputs, "week"), compute(inputs, "month")
     appr = _approval(db, pid)
     today = dt.date.today()
+    week_day = today - dt.timedelta(days=week_shift(plan))      # its Monday names this week
     # Only while the plan is approved: after an edit it is a Draft nobody has approved.
     approved = next((h for h in reversed(appr.get("history") or []) if h.get("action") == "approve"), None) \
         if appr.get("status") == "approved" else None
@@ -435,7 +447,7 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
         "kind": "plan",
         "scope": [("Business area", plan["business_area"]), ("Sub business area", plan["sub_business_area"]),
                   ("Channel", plan["channel"]), ("Location", plan["location"]), ("Site", plan["site"]),
-                  ("Plan type", plan["plan_type"]), ("Weeks", f"{plan['start_week']} to {plan['end_week']}"),
+                  ("Plan type", plan["plan_type"]), ("Weeks", " to ".join((to_date(plan[k]) + dt.timedelta(days=week_shift(plan))).isoformat() for k in ("start_week", "end_week"))),
                   # "Draft" is kept for approval only (review RC5-12): the lifecycle is a plain answer.
                   ("Plan of record", {"current": "Yes", "history": "No (history, locked)"}.get(plan["status"],
                                                                                             "No (alternative)")),
@@ -443,17 +455,17 @@ def plan_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
         "approval": {"status": appr.get("status") or "draft",
                      "by": _colleague((approved or {}).get("actor")) if (approved or {}).get("actor") else None,
                      "at": (approved or {}).get("ts"), "note": (approved or {}).get("note")},
-        "kpis": _kpis(week["upper"], today),
+        "kpis": _kpis(week["upper"], week_day),
         "chart": {"periods": sorted(req), "required": req, "supply": sup},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, [plan]),
-        "risks": _risks(week["upper"], today),
+        "risks": _risks(week["upper"], week_day),
         "drift": _drift_section(db, plan, decompose=True, fallback=True),
         "notes": _notes(db, plan),
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "generated_by": _colleague(db.principal.name),
     }
-    data = build_pack(pack)
+    data = build_pack(_by_first_day(pack, week_shift(plan)))
     db.activity("exported PDF leadership pack", "export", pid)
     safe = "".join(ch if ch.isalnum() else "_" for ch in plan["plan_name"])[:60] or f"plan_{pid}"
     return _pdf_response(data, f"{safe}_leadership_pack.pdf")
@@ -477,11 +489,12 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     week = {"upper": _total_rows(combine_plan_results(weeks)["upper"])}
     short = _plans_shortfall(weeks)
     month = {"upper": _total_rows(combine_plan_results(months)["upper"])}
-    today = dt.date.today()
+    shift = week_shift(plans[0])          # one business area
+    week_day = dt.date.today() - dt.timedelta(days=shift)
     approvals = {int(p["id"]): (_approval(db, int(p["id"])).get("status") or "draft") for p in plans}
     per_plan = []
     for p, w in zip(plans, weeks):
-        k = _kpis(w["upper"], today)
+        k = _kpis(w["upper"], week_day)
         d = _drift_section(db, p, decompose=False)
         per_plan.append({"plan": p["plan_name"], "approval": approvals[int(p["id"])], "avg_over_under": k["avg_over_under"],
                          "weeks_short": k["weeks_short"],  # guard: forward (from _kpis)
@@ -497,18 +510,18 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
                   *[("Plan left out", f"{x['plan_name']}: {x['excluded']}") for x in excluded],
                   ("Approval", ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))],
         "approval": None,
-        "kpis": _kpis(week["upper"], today, short),
+        "kpis": _kpis(week["upper"], week_day, short),
         "chart": {"periods": sorted(req), "required": req, "supply": sup},
         "monthly": _monthly(month["upper"]),
         "hiring": _hiring_rows(db, plans),
-        "risks": _risks(week["upper"], today, short=short),
+        "risks": _risks(week["upper"], week_day, short=short),
         "plans": per_plan,
         "drift": None,
         "notes": [],
         "generated": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "generated_by": _colleague(db.principal.name),
     }
-    data = build_pack(pack)
+    data = build_pack(_by_first_day(pack, shift))
     # Scoped to the business area (RA11-6: an unscoped line was readable by every viewer).
     db.activity(f"exported PDF leadership pack for {ba}", "export", None, {"business_area": ba, "scope": ba})
     safe = "".join(ch if ch.isalnum() else "_" for ch in ba)[:60]

@@ -73,8 +73,7 @@ the Day view needs 15 on a weekday and 9.64 on Saturday. 11 people, two to a des
 
 ## Out of scope
 
-The day a week starts on. Weeks run Monday to Sunday everywhere: plans, uploads, roll-ups. A Sunday to Thursday team's
-Sunday therefore counts in the week of the Monday before it.
+The day a week starts on: see [0011](0011-week-start.md).
 
 ## Review
 

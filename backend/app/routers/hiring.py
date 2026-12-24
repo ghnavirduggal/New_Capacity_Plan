@@ -25,7 +25,7 @@ from .. import dq
 from ..api_route import GuardedRoute
 from ..calc.loader import hiring_actuals_for, plan_class_nesting
 from ..calc.periods import forward_start
-from ..calc.util import class_dropped, monday, to_date, to_float
+from ..calc.util import class_dropped, monday, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
 from ..domain import current_classes
 from ..security import ROLE_RECRUITER, require_role
@@ -106,10 +106,10 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
                 "started": started, "achievement_pct": pct, "rag": rag,
                 "updated_at": a["updated_at"].isoformat(timespec="minutes") if a.get("updated_at") else None,
             })
-            weekly[monday(tr_s).isoformat()]["planned"] += planned
+            weekly[week_name(tr_s, week_shift(p)).isoformat()]["planned"] += planned
             if joined is not None:
                 jd = a.get("join_date") or tr_s
-                weekly[monday(jd).isoformat()]["joined"] += joined
+                weekly[week_name(jd, week_shift(p)).isoformat()]["joined"] += joined
     # Remaining hiring need after the classes already planned (gross: per plan).
     # The weekly chart shows the whole window; the remaining need counts the current week and
     # later only (RB7-11): a shortfall in a week already gone is no longer a hiring need.

@@ -246,6 +246,7 @@ class CostSeries:
     """Daily and period figures the engine hands over (see engine.compute)."""
     days: list[dt.date]
     period_of: Callable[[dt.date], str]
+    week_of: Callable[[dt.date], dt.date]   # the first day of a day's week
     ids: list[str]
     ft_hours: float
     workdays: frozenset[int]                # the weekdays the operation works
@@ -255,8 +256,8 @@ class CostSeries:
     ot_hours: dict[dt.date, float]
     budget_fte: dict[str, float]
     actual_fte: dict[str, float | None]
-    gap_week: dict[dt.date, float]   # max(required - supply, 0) per week (keyed by Monday)
-    saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week (keyed by Monday)
+    gap_week: dict[dt.date, float]   # max(required - supply, 0) per week (keyed by its first day)
+    saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week, likewise
     today: dt.date | None = None            # actual cost counts days up to and including today
 
 
@@ -287,9 +288,9 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         supply_c[p] += cs.production.get(d, 0.0) * daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
         hire_c[p] += cs.trainees.get(d, 0.0) * daily + cs.hires.get(d, 0.0) * rt.per_hire
-        gap_c[p] += cs.gap_week.get(monday(d), 0.0) * daily
+        gap_c[p] += cs.gap_week.get(cs.week_of(d), 0.0) * daily
         if cs.saved_week is not None:
-            saved_c[p] += cs.saved_week.get(monday(d), 0.0) * daily
+            saved_c[p] += cs.saved_week.get(cs.week_of(d), 0.0) * daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 

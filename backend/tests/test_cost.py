@@ -408,7 +408,7 @@ def test_a_period_after_today_has_no_actual_cost():
     from app.calc.cost import CostSeries, plan_cost
     days = [W0 + dt.timedelta(days=i) for i in range(14)]
     ids = [iso(W0), iso(W1)]
-    cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, ft_hours=40, workdays=frozenset(range(5)),
+    cs = CostSeries(days=days, period_of=lambda d: iso(d - dt.timedelta(days=d.weekday())), ids=ids, week_of=lambda d: d - dt.timedelta(days=d.weekday()), ft_hours=40, workdays=frozenset(range(5)),
                     production={d: 10.0 for d in days}, trainees={}, hires={}, ot_hours={}, gap_week={},
                     budget_fte={p: 12.0 for p in ids}, actual_fte={p: 10.0 for p in ids},
                     today=W0 + dt.timedelta(days=2))
