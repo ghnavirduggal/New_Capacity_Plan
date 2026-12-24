@@ -97,12 +97,15 @@ export default function DeflectionSettings() {
   const [errors, setErrors] = useState<string[]>([]);
   const [points, setPoints] = useState<Point[]>([]);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const load = useCallback(async () => {
     try {
       const res = await apiGet<{ initiatives: Initiative[] }>("/api/deflection/initiatives");
       setItems(res.initiatives ?? []);
+      setFailed(false);
     } catch (e) {
+      setFailed(true);
       notify("error", errText(e));
     }
   }, [notify]);
@@ -236,7 +239,9 @@ export default function DeflectionSettings() {
                 </td>
               </tr>
             )) : (
-              <tr><td colSpan={9} className="forecast-muted">No initiatives yet: plans use their full forecast.</td></tr>
+              <tr><td colSpan={9} className="forecast-muted">{failed
+                ? <>The initiatives could not be loaded. <button type="button" className="link-button" onClick={() => void load()}>Try again</button></>
+                : "No initiatives yet: plans use their full forecast."}</td></tr>
             )}
           </tbody>
         </table>

@@ -1010,7 +1010,7 @@ test("Settings › Cost: a save's reply never shows under a scope chosen meanwhi
   const src = readFileSync(join(FRONT, "app/settings/CostSettings.tsx"), "utf8");
   assert.match(src, /useEffect\(\(\) => \{\s*scopeRun\.current \+= 1;/);
   assert.equal((src.match(/const run = scopeRun\.current;/g) ?? []).length, 2, "save and remove");
-  assert.equal((src.match(/if \(run === scopeRun\.current\) setVersions\(r\.versions/g) ?? []).length, 2);
+  assert.equal((src.match(/if \(run === scopeRun\.current\) (?:setVersions|\{[^}]*setVersions)\(/g) ?? []).length, 2);
 });
 
 test("Home cards use the first metric that has a value, value and change from one row (B16-7)", async () => {
@@ -1089,7 +1089,7 @@ test("Shrinkage chart: one line per sub-area, no figure is a gap (B16-40)", asyn
 
 test("Pages drop a late reply for filters, an area or a scope left since (B16-2/27/37/39)", () => {
   const data = readFileSync(join(FRONT, "app/dataset/page.tsx"), "utf8");
-  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 2);
+  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 3);
   assert.doesNotMatch(data, /toISOString/);                                          // B16-1: the user's own day
   assert.doesNotMatch(data, /channelsInitialized/);                                  // B16-3: no channel chosen = all
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
@@ -1415,4 +1415,55 @@ test("Uploads: MessageUs volume is Chat, and a holiday file asks before it repla
   const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
   assert.match(up, /MessageUs: "chat"/);
   assert.match(up, /const replaces = \(!supportsMode \|\| mode === "replace"\)/);
+});
+
+test("Home compares a week with volume on some days only as planned", async () => {
+  const { gapDrivers, SOME_DAYS } = await import("../lib/home-kpi.ts");
+  const [w1, w2] = ["2030-01-07", "2030-01-14"];
+  const row = (metric, a, b) => ({ metric, [w1]: a, [w2]: b });
+  const tables = { upper: [row("FTE Required @ Actual Volume", 100, 100)], fw: [row("Forecast", 4000, 4400), row("Actual Volume", 4000, 1000)], shr: [], attr: [], nh: [] };
+  const run = (used) => gapDrivers(tables, w2, w1, "2030-01-21", "2030-01-21", used).map((d) => [d.title, Math.round(d.fte), d.detail]);
+  assert.deepEqual(run({}), [["Volume", 75, "4000 → 1000 contacts"]]);
+  const planned = [["Volume", -10, "4000 → 4400 contacts, planned used"]];
+  assert.deepEqual(run({ [w2]: [SOME_DAYS] }), planned);
+  assert.deepEqual(run({ [w1]: [SOME_DAYS] }), planned);
+  assert.deepEqual(run({ [w2]: ["shrinkage"] }), run({}));
+});
+
+test("a date heading with a two-digit year is read", async () => {
+  const { headerDates } = await import("../lib/bulk-edit.ts");
+  assert.deepEqual(headerDates("4-Jan-27"), ["2027-01-04"]);
+  assert.deepEqual(headerDates("4-Jan-2027"), ["2027-01-04"]);
+});
+
+test("a chart keeps the axis style it sets itself", async () => {
+  const { withOwn } = await import("../lib/with-own.ts");
+  const theme = { axisLabel: { show: true, color: "grey" }, splitLine: { lineStyle: { color: "grid" } } };
+  assert.deepEqual(withOwn(theme, { type: "value", axisLabel: { show: false } }), { axisLabel: { show: false, color: "grey" }, splitLine: { lineStyle: { color: "grid" } } });
+  assert.deepEqual(withOwn(theme, undefined), theme);
+});
+
+test("a refused sign-in is not repeated without end", async () => {
+  const store = new Map();
+  const had = globalThis.window;
+  globalThis.window = { sessionStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v), removeItem: (k) => store.delete(k) } };
+  try {
+    const { tokenRefused, tokenAccepted } = await import("../lib/auth.ts?refused=1");
+    assert.equal(tokenRefused(), true);
+    assert.equal(tokenRefused(), true);                              // another request of the same page
+    const next = await import("../lib/auth.ts?refused=2");            // the page after the sign-in
+    assert.equal(next.tokenRefused(), false);
+    tokenAccepted();
+    assert.equal(next.tokenRefused(), true);
+  } finally {
+    globalThis.window = had;
+  }
+});
+
+test("an emptied number box is never read as 0", () => {
+  const box = readFileSync(join(FRONT, "app/_components/NumberBox.tsx"), "utf8");
+  assert.match(box, /t\.trim\(\) !== ""/);
+  const page = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
+  assert.doesNotMatch(page, /Number\(event\.target\.value\) \|\| \d/);
+  assert.doesNotMatch(page, /type="number"/);
 });

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EChartsCoreOption, ECharts } from "echarts/core";
 import { downloadCsv } from "../../lib/csv";
+import { withOwn } from "../../lib/with-own";
 import { localPoint, zoomOf } from "../../lib/zoom";
 
 /**
@@ -119,7 +120,8 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
       // Axis colours follow the theme unless the option set them.
       const axisStyle = { axisLine: { lineStyle: { color: t.grid } }, axisLabel: { show: true, color: t.muted }, splitLine: { lineStyle: { color: t.grid } } };
       const opt = c.getOption() as { xAxis?: unknown[]; yAxis?: unknown[] };
-      if (opt.xAxis?.length) c.setOption({ xAxis: opt.xAxis.map(() => axisStyle), yAxis: (opt.yAxis ?? []).map(() => axisStyle) });
+      const styled = (axes: unknown[] | undefined, own: unknown) => (axes ?? []).map((_axis, i) => withOwn(axisStyle, Array.isArray(own) ? own[i] : own));
+      if (opt.xAxis?.length) c.setOption({ xAxis: styled(opt.xAxis, option.xAxis), yAxis: styled(opt.yAxis, option.yAxis) });
       c.on("click", (params: any) => {
         const name = String(params?.name ?? "");
         if (name && selectRef.current) selectRef.current(name, { seriesName: params?.seriesName, dataIndex: params?.dataIndex, data: params?.data });

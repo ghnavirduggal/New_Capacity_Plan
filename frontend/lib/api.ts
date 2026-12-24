@@ -4,7 +4,7 @@
  * no CORS is needed. Every request carries the OIDC access token as a Bearer
  * header and a request ID for tracing; cookies are never sent.
  */
-import { accessToken, ensureSignedIn, forgetSession } from "./auth";
+import { accessToken, ensureSignedIn, tokenAccepted, tokenRefused } from "./auth";
 import { plainErrorText } from "./error-text";
 import { createGate, retryDelayMs } from "./request-gate";
 
@@ -74,9 +74,9 @@ async function send(path: string, init: RequestInit): Promise<Response> {
     return fetch(path, { ...init, headers, credentials: "omit", cache: "no-store" });
   });
   let res = await attempt();
-  if (res.status === 401 && typeof window !== "undefined") {
-    forgetSession();
-    if (await ensureSignedIn()) res = await attempt();
+  if (typeof window !== "undefined") {
+    if (res.status !== 401) tokenAccepted();
+    else if (tokenRefused() && (await ensureSignedIn())) res = await attempt();
   }
   // A short "busy / too many in progress" refusal (another tab, the alert bell) is tried again.
   for (let n = 0; ; n += 1) {

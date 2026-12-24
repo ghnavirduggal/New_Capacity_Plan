@@ -16,6 +16,10 @@ const navItems: { href: string; label: string; icon: IconName }[] = [
   { href: "/help", label: "Help & Docs", icon: "info" }
 ];
 
+/** The menu item a page belongs to: its own, or its parent's ("/plan/12" is under Planning). */
+const isUnder = (pathname: string, href: string) =>
+  pathname === href || pathname.startsWith(`${href}/`) || (href === "/planning" && pathname.startsWith("/plan/"));
+
 export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
@@ -32,9 +36,9 @@ export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean;
           <Link
             key={item.href}
             href={item.href}
-            className={`nav-item${pathname === item.href ? " active" : ""}`}
+            className={`nav-item${isUnder(pathname, item.href) ? " active" : ""}`}
             title={item.label}
-            aria-current={pathname === item.href ? "page" : undefined}
+            aria-current={pathname === item.href ? "page" : isUnder(pathname, item.href) ? true : undefined}
             onClick={onNavigate}
           >
             <span className="nav-icon" aria-hidden>

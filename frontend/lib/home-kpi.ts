@@ -164,6 +164,9 @@ export function plannedUsed(tables: { fw: MetricRow[]; shr: MetricRow[] }, colum
   return out;
 }
 
+/** What the API calls a completed week whose actual volume is there for some of its days only. */
+export const SOME_DAYS = "volume on some days";
+
 export type GapDriver = { title: string; fte: number; detail: string };
 
 export const fmtShort = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1));
@@ -178,6 +181,9 @@ export const fmtShort = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.to
  * A completed week (before ``thisWeek``, a Monday) is explained by its actual volume, AHT,
  * shrinkage and attrition; a figure without actuals in both weeks is compared as planned and
  * says so. The current week and later weeks use the planned figures.
+ *
+ * ``plannedByWeek`` is the API's list of planned figures used per week. Volume uploaded for only
+ * some days is no weekly total (it read as a large fall), so such a week is compared as planned.
  */
 export function gapDrivers(
   tables: { upper: MetricRow[]; fw: MetricRow[]; shr: MetricRow[]; attr: MetricRow[]; nh: MetricRow[] },
@@ -185,6 +191,7 @@ export function gapDrivers(
   previous: string | null,
   today: string,
   thisWeek: string = today,
+  plannedByWeek: Record<string, string[]> = {},
 ): GapDriver[] {
   const { upper, fw, shr, attr, nh } = tables;
   const num = (rows: MetricRow[], names: string[], column: string | null) => toNumber(metricValue(rows, names, column));
@@ -207,7 +214,8 @@ export function gapDrivers(
   const supply = num(upper, ["Projected Supply HC"], current) ?? 0;
 
   // Volume and AHT/SUT: required FTE scales ~linearly with each.
-  const vol = pair(fw, ["Actual Volume"], ["Forecast"], true);
+  const partVolume = [current, previous].some((w) => w && plannedByWeek[w]?.includes(SOME_DAYS));
+  const vol = pair(fw, partVolume ? [] : ["Actual Volume"], ["Forecast"], true);
   if (vol?.before) add("Volume", -required * ((vol.now - vol.before) / vol.before), `${fmtShort(vol.before)} → ${fmtShort(vol.now)} contacts${vol.note}`);
   const aht = pair(fw, ["Actual AHT/SUT"], ["Forecast AHT/SUT", "AHT/SUT"], true);
   if (aht?.before) add("AHT/SUT", -required * ((aht.now - aht.before) / aht.before), `${fmtShort(aht.before)} → ${fmtShort(aht.now)} sec${aht.note}`);

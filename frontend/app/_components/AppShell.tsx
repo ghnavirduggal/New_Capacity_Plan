@@ -61,6 +61,11 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
     return () => mq.removeEventListener("change", onChange);
   }, [theme]);
   useEffect(() => watchAccessibleNames(), []);
+  // Each page (and plan) has its own tab title; they were all "CAP-CONNECT".
+  const pageName = crumbParts[crumbParts.length - 1] ?? "";
+  useEffect(() => {
+    document.title = pageName && pageName !== "CAP-CONNECT" ? `${pageName} | CAP-CONNECT` : "CAP-CONNECT";
+  }, [pageName]);
   const chooseTheme = (t: ThemeChoice) => {
     setTheme(t);
     setThemeState(t);
@@ -97,14 +102,14 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
       .then((data) => {
         if (!active) return;
         const nextName = data?.name?.trim?.() || data?.email?.trim?.();
-        setResolvedUser(nextName || "system");
+        setResolvedUser(nextName || "");
         setResolvedEmail((data?.email || "").trim());
         setResolvedPhoto((data?.photo_url || "").trim());
         setUserInfo(data && typeof data === "object" ? data : {});
       })
       .catch(() => {
         if (!active) return;
-        setResolvedUser("system");
+        setResolvedUser("");
         setResolvedEmail("");
         setResolvedPhoto("");
         setUserInfo({});
@@ -121,7 +126,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
     setCollapsed((prev: boolean) => !prev);
   };
   
-  const effectiveName = resolvedUser || "system";
+  const effectiveName = resolvedUser || "Signed in";
 
   const onPickPhoto = async (file?: File | null) => {
     if (!file) return;
@@ -151,7 +156,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
         photo_url: localPhoto
       });
       // Reflect the server's persisted truth in the topbar immediately.
-      setResolvedUser((updated?.name || localName || resolvedUser || "system").trim());
+      setResolvedUser((updated?.name || localName || resolvedUser).trim());
       setResolvedPhoto((updated?.photo_url || "").trim());
       forgetCurrentUser();
       if (updated && typeof updated === "object") setUserInfo(updated);

@@ -87,7 +87,13 @@ function formatMonthLabel(dt: Date) {
   return `${month}-${year}`;
 }
 
-function headerLabel(col: string, dateMode: "auto" | "day" | "month") {
+/** Days a date column stands for: 7 when the columns are a week apart, else 1. */
+function columnDays(columns: string[]): number {
+  const days = columns.map((c) => c.trim()).filter((c) => DATE_COL.test(c)).map((c) => Date.parse(`${c}T00:00:00Z`));
+  return days.length > 1 && days.every((d, i) => i === 0 || (d - days[i - 1]) % 604_800_000 === 0) ? 7 : 1;
+}
+
+function headerLabel(col: string, dateMode: "auto" | "day" | "month", periodDays: number) {
   const trimmed = col.trim();
   if (trimmed.toLowerCase() === "metric") return "Metric";
   if (DATE_COL.test(trimmed)) {
@@ -95,20 +101,15 @@ function headerLabel(col: string, dateMode: "auto" | "day" | "month") {
     if (!Number.isNaN(dt.getTime())) {
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      // Tag each column "Actual" once its period has reached/passed today,
-      // else "Plan". Comparing the period boundary to `today` (rather than a
-      // fixed this-week window) keeps month columns from being mis-tagged and
-      // stops future days within the current week from showing as "Actual".
-      let tag: "Actual" | "Plan";
+      // "Actual" once the period is over, "Current" while it runs, else "Plan": a week or month in
+      // progress holds planned figures for its days ahead.
       if (dateMode === "month") {
         const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-        tag = dt <= monthStart ? "Actual" : "Plan";
-        return `${formatMonthLabel(dt)} ${tag}`;
+        return `${formatMonthLabel(dt)} ${dt < monthStart ? "Actual" : dt.getTime() === monthStart.getTime() ? "Current" : "Plan"}`;
       }
-      // day / week grain: the column id is the day (day grain) or the week's
-      // Monday (week grain); either is "Actual" once it is on/before today.
-      tag = dt <= today ? "Actual" : "Plan";
-      return `${trimmed} ${tag}`;
+      // The column id is the day (day grain) or the week's Monday (week grain).
+      const next = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + periodDays);
+      return `${trimmed} ${next <= today ? "Actual" : dt <= today ? "Current" : "Plan"}`;
     }
   }
   return trimmed;
@@ -136,6 +137,7 @@ export default function DataTable({
     return !showAll && effectiveMax ? all.slice(0, effectiveMax) : all;
   }, [data, showAll, effectiveMax]);
   const columns = useMemo(() => buildColumns(visibleRows), [visibleRows]);
+  const periodDays = useMemo(() => columnDays(columns), [columns]);
   // Wide grids (a 3-year plan by day): only the columns in view are drawn (lib/use-column-window).
   const scrollKeys = useMemo(() => columns.slice(1), [columns]);
   const { window: win, ref: wrapRef } = useColumnWindow(scrollKeys, wrapperRef);
@@ -153,7 +155,7 @@ export default function DataTable({
           <tr>
             {drawn.map((col, i) => (
               <Fragment key={col}>
-                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, dateMode)}</th>
+                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, dateMode, periodDays)}</th>
                 {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
               </Fragment>
             ))}

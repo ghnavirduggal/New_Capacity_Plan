@@ -23,6 +23,20 @@ const series = (rows: Row[] | undefined, metric: string) => {
   return r ? Object.entries(r).filter(([k]) => k !== "metric").sort(([a], [b]) => a.localeCompare(b)) as Array<[string, number | null]> : [];
 };
 /** The first of the named rows that has values: plan types name the same measure differently. */
+/** Plans the server could not add up, each with its reason. */
+export function LeftOut({ plans }: { plans?: Array<{ plan_id: number; plan_name: string; excluded: string }> }) {
+  if (!plans?.length) return null;
+  return (
+    <section className="section hub-card">
+      {plans.map((p) => (
+        <p key={p.plan_id} role="note" style={{ margin: "4px 0" }}>
+          <strong>Left out of the figures: <Link className="link-button" href={`/plan/${p.plan_id}`}>{p.plan_name}</Link>.</strong> {p.excluded}
+        </p>
+      ))}
+    </section>
+  );
+}
+
 const firstSeries = (rows: Row[] | undefined, names: string[]) => names.map((n) => series(rows, n)).find((s) => s.length) ?? [];
 /** A row's values lined up with the periods ``x``. */
 const valuesAt = (rows: Row[], metric: string, x: string[]) => {

@@ -153,3 +153,23 @@ def test_the_organisations_uploads_do_not_push_out_a_plans_own_history(client, m
     monkeypatch.setattr(governance, "HISTORY_READ", 2)          # 3 newer lines of the organisation
     d = client.get(f"/api/planning/plan/history?plan_id={pid}&type=plan,data", headers=DAVE).json()
     assert {e["type"] for e in d["entries"]} == {"plan", "data"}
+
+
+def test_home_is_told_which_planned_figures_a_week_uses(client, monkeypatch):  # noqa: F811
+    from app.routers import planning
+    pid = new_plan(client, DAVE, ba="MinorHome", name="Home").json()["id"]
+    used = {MON: ["volume on some days"]}
+    real = planning.compute
+    monkeypatch.setattr(planning, "compute", lambda *a, **k: (r := real(*a, **k)) and {**r, "meta": {**r["meta"], "planned_used": used}})
+    url = f"/api/planning/plan/table?plan_id={pid}&name="
+    assert client.get(url + "upper", headers=DAVE).json()["planned_used"] == used
+    assert client.get(url + "upper", headers=DAVE).json()["planned_used"] == used     # from the saved snapshot
+    assert "planned_used" not in client.get(url + "fw", headers=DAVE).json()
+
+
+def test_every_site_can_be_listed_for_site_costs(client):  # noqa: F811
+    assert new_plan(client, DAVE, ba="MinorSites", name="Sites").status_code == 200
+    url = "/api/forecast/headcount/options"
+    every = client.get(url, headers=DAVE, params={"all_sites": True}).json()["sites"]
+    own = client.get(url, headers=DAVE, params={"ba": "MinorSites"}).json()["sites"]
+    assert set(own) <= set(every) and client.get(url, headers=DAVE).json()["sites"] == []

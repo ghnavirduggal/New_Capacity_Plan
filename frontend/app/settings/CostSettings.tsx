@@ -72,6 +72,7 @@ export default function CostSettings() {
   const [scopeType, setScopeType] = useState<ScopeType>("global");
   const [ba, setBa] = useState("");
   const [site, setSite] = useState("");
+  const [scopesFailed, setScopesFailed] = useState(false);
   const [versions, setVersions] = useState<Version[]>([]);
   const [canEdit, setCanEdit] = useState(false);
   const [eff, setEff] = useState(mondayIso());
@@ -84,7 +85,8 @@ export default function CostSettings() {
   const [askReplace, setAskReplace] = useState<string | null>(null);
 
   const loadScopes = useCallback(() => {
-    apiGet<{ scopes: ScopeRow[] }>("/api/cost/scopes").then((r) => setScopes(r.scopes ?? [])).catch(() => setScopes([]));
+    apiGet<{ scopes: ScopeRow[] }>("/api/cost/scopes").then((r) => { setScopes(r.scopes ?? []); setScopesFailed(false); })
+      .catch(() => { setScopes([]); setScopesFailed(true); });
   }, []);
   useEffect(() => {
     if (!canSeeAny) return;
@@ -94,11 +96,15 @@ export default function CostSettings() {
       .catch(() => setBaOptions([]));
   }, [canSeeAny, loadScopes]);
   useEffect(() => {
-    if (!canSeeAny || !ba) { setSiteOptions([]); return; }
-    apiGet<{ sites?: string[] }>(`/api/forecast/headcount/options?ba=${encodeURIComponent(ba)}`)
-      .then((r) => setSiteOptions(r.sites ?? []))
-      .catch(() => setSiteOptions([]));
-  }, [ba, canSeeAny]);
+    // A site's costs apply in every business area, so that scope suggests every site.
+    const area = scopeType === "ba_site" ? ba : "";
+    if (!canSeeAny || (scopeType !== "site" && !area)) { setSiteOptions([]); return; }
+    let active = true;
+    apiGet<{ sites?: string[] }>(`/api/forecast/headcount/options?${area ? `ba=${encodeURIComponent(area)}` : "all_sites=true"}`)
+      .then((r) => { if (active) setSiteOptions(r.sites ?? []); })
+      .catch(() => { if (active) setSiteOptions([]); });
+    return () => { active = false; };
+  }, [ba, canSeeAny, scopeType]);
 
   const needsBa = scopeType === "ba" || scopeType === "ba_site";
   const needsSite = scopeType === "site" || scopeType === "ba_site";
@@ -174,7 +180,13 @@ export default function CostSettings() {
     setBusy(true);
     try {
       const r = await apiPost<{ versions: Version[] }>("/api/cost/settings/delete", { scope: payloadScope, effective_date: date });
-      if (run === scopeRun.current) setVersions(r.versions ?? []);
+      if (run === scopeRun.current) {
+        // The form showed the removed figures: Save would have put them back.
+        const left = r.versions ?? [];
+        setVersions(left);
+        setForm(toForm(left[left.length - 1]?.settings));
+        setEff(mondayIso());
+      }
       loadScopes();
       notify("success", `Removed the version effective ${date}.`);
     } catch (e: any) {
@@ -241,6 +253,9 @@ export default function CostSettings() {
             <span className="label">Site</span>
             <input className="input" list="cost-sites" value={site} placeholder="e.g. Pune or Glasgow" onChange={(e) => setSite(e.target.value)} />
             <datalist id="cost-sites">{siteOptions.map((s) => <option key={s} value={s} />)}</datalist>
+            {site.trim() && siteOptions.length && !siteOptions.some((s) => s.toLowerCase() === site.trim().toLowerCase()) ? (
+              <div className="field-problem" role="note">No plan or headcount row uses this site: check the spelling, or its costs are not used.</div>
+            ) : null}
           </label>
         ) : null}
         <label>
@@ -378,7 +393,9 @@ export default function CostSettings() {
                 <td>{s.can_edit ? "Yes" : "No"}</td>
               </tr>
             ))}
-            {!scopes.length ? <tr><td colSpan={4} className="forecast-muted">No cost settings yet{isTenantAdmin ? "" : "; ask a system administrator to set organisation-wide defaults"}.</td></tr> : null}
+            {!scopes.length ? <tr><td colSpan={4} className="forecast-muted">{scopesFailed
+              ? <>The cost scopes could not be loaded. <button type="button" className="link-button" onClick={loadScopes}>Try again</button></>
+              : <>No cost settings yet{isTenantAdmin ? "" : "; ask a system administrator to set organisation-wide defaults"}.</>}</td></tr> : null}
           </tbody>
         </table>
       </div>

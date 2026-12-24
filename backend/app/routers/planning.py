@@ -712,6 +712,10 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function"
     # Lists people edit on the page carry a version: a save made from an older copy is
     # refused instead of deleting a colleague's changes (RC5-5).
     extra_out = {"version": table_version(db, plan_id, name)[0]} if name in NON_GRAIN else {}
+    if name == "upper":
+        # The planned figures each completed week falls back on (spec 0006), for Home's reasons.
+        meta = load_table(db, plan_id, "snapshot_meta")
+        extra_out["planned_used"] = (meta.get("planned_used") if isinstance(meta, dict) else None) or {}
     if name == "emp" and rows and not _can_write_plan(db, plan_id):
         # Viewers see only allow-listed roster columns (access.is_visible_column), RA-13.
         extra = tenant_visible_columns(db)
@@ -1107,7 +1111,8 @@ def _save_week_snapshot(db: Db, plan: dict, record: dict, key: str | None, start
     # the snapshot is saved unstamped, so every reader and the Workspace treat it as stale.
     if key is not None and _snapshot_key(db, plan) != key:
         key = None
-    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None})
+    save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat() if key else None,
+                                           "planned_used": (record.get("meta") or {}).get("planned_used") or {}})
 
 
 def _now(db: Db) -> dt.datetime:
@@ -1134,7 +1139,7 @@ def current_snapshot(db: Db, plan: dict, name: str, restamp: bool = False) -> li
         # but not this plan's inputs. A refresh re-stamps it, so the card stops saying
         # "updating" (RC10-1); an ordinary read writes nothing (RC10-6).
         if restamp and _can_write_plan(db, pid):
-            save_table(db, pid, "snapshot_meta", {"key": key, "at": started.isoformat()})
+            save_table(db, pid, "snapshot_meta", {**meta, "key": key, "at": started.isoformat()})
         return stored
     record = _run(db, plan, "week")
     if _can_write_plan(db, pid):

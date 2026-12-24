@@ -64,7 +64,7 @@ const EMPTY: Draft = { name: "", url: "https://", format: "csv", kind: "fte_dema
 
 function toDraft(f: Feed): Draft {
   return { ...EMPTY, id: f.id, name: f.name, url: f.url, format: f.format, kind: f.kind, ba: f.scope.business_area ?? "", sba: f.scope.sub_business_area ?? "",
-    channel: f.scope.channel || "Voice", site: f.scope.site ?? "", mode: f.options.mode ?? "replace",
+    channel: f.scope.channel ?? "", site: f.scope.site ?? "", mode: f.options.mode ?? "replace",
     mappingText: Object.entries(f.mapping || {}).map(([k, v]) => `${k} = ${v}`).join("\n"), auth_type: f.auth_type,
     // The API does not return the saved header's name: blank, not a default that would replace it (B13-19).
     header: f.auth_type === "header" && f.credentials_set ? "" : EMPTY.header,
@@ -357,7 +357,11 @@ export default function FeedsSettings() {
                   {cat.formats.map((f) => <option key={f} value={f}>{f.toUpperCase()}</option>)}
                 </select></label>
               <label><span className="label">Loads into</span>
-                <select className="select" value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value })}>
+                <select className="select" value={draft.kind} onChange={(e) => {
+                  const kind = e.target.value;
+                  const hier = cat.kinds.find((k) => k.key === kind)?.scope === "hier";
+                  setDraft({ ...draft, kind, channel: hier ? draft.channel || "Voice" : "" });
+                }}>
                   {cat.kinds.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
                 </select></label>
               {dk && (dk.scope === "hier" || dk.scope === "ba_optional" || dk.scope === "plans") ? (
@@ -370,6 +374,7 @@ export default function FeedsSettings() {
                     <input className="input" value={draft.sba} onChange={(e) => setDraft({ ...draft, sba: e.target.value })} /></label>
                   <label><span className="label">Channel</span>
                     <select className="select" value={draft.channel} onChange={(e) => setDraft({ ...draft, channel: e.target.value })}>
+                      {dk.scope === "ba_optional" ? <option value="">All channels</option> : null}
                       {["Voice", "Back Office", "Chat", "Outbound"].map((c) => <option key={c}>{c}</option>)}
                     </select></label>
                   <label><span className="label">Site (optional)</span>
@@ -394,9 +399,9 @@ export default function FeedsSettings() {
               ) : null}
               {draft.auth_type === "basic" ? (
                 <>
-                  <label><span className="label">User name {draft.credentials_set && !originChanged ? "(saved; type to replace)" : ""}</span>
+                  <label><span className="label">User name {draft.credentials_set && !originChanged ? "(saved; type both to replace)" : ""}</span>
                     <input className="input" autoComplete="off" value={draft.username} onChange={(e) => setDraft({ ...draft, username: e.target.value })} /></label>
-                  <label><span className="label">Password</span>
+                  <label><span className="label">Password {draft.credentials_set && !originChanged ? "(saved; type both to replace)" : ""}</span>
                     <input className="input" type="password" autoComplete="off" value={draft.password} onChange={(e) => setDraft({ ...draft, password: e.target.value })} /></label>
                 </>
               ) : null}
@@ -411,9 +416,9 @@ export default function FeedsSettings() {
               <div>
                 <span className="label" id="sched-label">Schedule (UTC)</span>
                 <div className="seg-toggle" role="radiogroup" aria-labelledby="sched-label">
-                  <button type="button" role="radio" aria-checked={draft.schedType === "hours"} className={draft.schedType === "hours" ? "active" : ""}
+                  <button type="button" role="radio" aria-checked={draft.schedType === "hours"} className={draft.schedType === "hours" ? "on" : ""}
                     onClick={() => setDraft({ ...draft, schedType: "hours" })}>Every N hours</button>
-                  <button type="button" role="radio" aria-checked={draft.schedType === "cron"} className={draft.schedType === "cron" ? "active" : ""}
+                  <button type="button" role="radio" aria-checked={draft.schedType === "cron"} className={draft.schedType === "cron" ? "on" : ""}
                     onClick={() => setDraft({ ...draft, schedType: "cron" })}>Cron</button>
                 </div>
               </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import { useToast } from "../_components/ToastProvider";
 import LoadingOrRetry from "./LoadingOrRetry";
 import { apiGet, apiPost } from "../../lib/api";
@@ -31,6 +32,7 @@ export default function NotificationPrefs() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [askRemove, setAskRemove] = useState(false);
 
   const loadMessages = useCallback(async () => {
     try {
@@ -68,6 +70,19 @@ export default function NotificationPrefs() {
       setBusy(false);
     }
   };
+  // Only the address: choices not saved yet stay as they are on the page.
+  const removeHook = async () => {
+    setBusy(true);
+    try {
+      const r = await apiPost<PrefsResponse>("/api/notifications/prefs", { prefs: data.prefs, teams_webhook_url: "" });
+      setData(r);
+      notify("success", "Teams URL removed.");
+    } catch (e: any) {
+      notify("error", e?.message || "Could not remove the Teams URL.");
+    } finally {
+      setBusy(false);
+    }
+  };
   const test = async () => {
     try {
       const r = await apiPost<{ queued: number; skipped?: Array<{ channel: string; reason: string }> }>("/api/notifications/test", {});
@@ -85,6 +100,10 @@ export default function NotificationPrefs() {
 
   return (
     <div className="notify-prefs">
+      {askRemove ? (
+        <ConfirmDialog title="Remove the Teams URL?" body="Messages are no longer sent to Teams until you paste a URL again. The saved one cannot be shown or brought back."
+          confirmLabel="Remove" onCancel={() => setAskRemove(false)} onConfirm={() => { setAskRemove(false); void removeHook(); }} />
+      ) : null}
       <p className="forecast-muted" style={{ marginTop: 0 }}>
         Choose what you hear about and where. Messages only mention plans and data you can see. E-mail goes to <strong>{data.email || "your sign-in address"}</strong>.
         {!data.email_configured ? " E-mail is not set up on this server yet, so e-mails are not sent." : ""}
@@ -112,7 +131,7 @@ export default function NotificationPrefs() {
           <span className="label" id="notify-mode">Delivery</span>
           <div className="seg-toggle" role="radiogroup" aria-labelledby="notify-mode">
             {(["immediate", "digest"] as const).map((m) => (
-              <button key={m} type="button" role="radio" aria-checked={prefs.mode === m} className={prefs.mode === m ? "active" : ""}
+              <button key={m} type="button" role="radio" aria-checked={prefs.mode === m} className={prefs.mode === m ? "on" : ""}
                 onClick={() => setPrefs({ ...prefs, mode: m })}>{m === "immediate" ? "As it happens" : "Daily digest"}</button>
             ))}
           </div>
@@ -149,7 +168,7 @@ export default function NotificationPrefs() {
       <div className="hub-actions" style={{ marginTop: 10 }}>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void save()}>Save notification settings</button>
         <button type="button" className="btn btn-light" onClick={() => void test()}>Send me a test</button>
-        {data.teams_webhook_set ? <button type="button" className="btn btn-light" onClick={() => void save({ teams_webhook_url: "" })}>Remove Teams URL</button> : null}
+        {data.teams_webhook_set ? <button type="button" className="btn btn-light" onClick={() => setAskRemove(true)}>Remove Teams URL</button> : null}
       </div>
       {messages.length ? (
         <details style={{ marginTop: 12 }}>

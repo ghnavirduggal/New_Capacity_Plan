@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConfirmDialog from "../_components/ConfirmDialog";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
@@ -82,6 +82,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
   }, []);
   useEffect(() => { void loadDqStatus(); }, [loadDqStatus]);
   const [current, setCurrent] = useState<{ rows: Array<Record<string, any>>; grain?: string; piiHidden?: boolean; total?: number } | null>(null);
+  const checkRun = useRef(0);                   // only the latest check of a file fills the panel
+  const [currentFailed, setCurrentFailed] = useState(false);
   const [saves, setSaves] = useState(0);        // a save reloads what is shown as saved
 
   const meta = ITEMS.find((i) => i.key === item)!;
@@ -118,6 +120,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
   }, [item]);
   useEffect(() => {
     setRows([]); setPreview([]); setFileName(""); setDq(null);
+    checkRun.current += 1;      // a check still running was of the file just dropped
   }, [item, scopeKey, scopeMode, scope.location]);
   useEffect(() => {
     if (item === "fte_demand" && grain === "interval" && isBo) setGrain("week");
@@ -152,7 +155,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
       return null;
     };
     setCurrent(null);
-    load().then((next) => { if (active) setCurrent(next); }).catch(() => undefined);
+    setCurrentFailed(false);
+    load().then((next) => { if (active) setCurrent(next); }).catch(() => { if (active) setCurrentFailed(true); });
     return () => { active = false; };
   }, [item, hierReady, scopeReady, scope, channel, scopeMode, saves]);
 
@@ -192,24 +196,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
       const parsed = await parseFile(file);
       setFileName(file.name);
       setRows(parsed);
-      if (item === "volume" || item === "billable") {
-        const kind = `${CH_KIND[channel] ?? "voice"}_${series}`;
-        setPreview((await apiPost<{ rows: any[] }>("/api/uploads/timeseries/preview", { kind, rows: parsed })).rows);
-      } else if (item === "shift") {
-        setPreview((await apiPost<{ rows: any[] }>("/api/forecast/roster/normalize", { rows: parsed })).rows.slice(0, 200));
-      } else if (item === "fte_demand") {
-        const r = await apiPost<{ rows: any[]; grain: string }>("/api/demand/preview", { scope: { channel }, rows: parsed, default_shrinkage_pct: defaultShrink });
-        setPreview(r.rows.map(({ _grain, _given, _shrink_source, ...rest }) => ({ ...rest, grain: _grain, supplied: _given })));
-      } else {
-        setPreview(parsed.slice(0, 200));
-      }
-      const dqKind = item === "volume" || item === "billable" ? `volume_${series}` : item === "shift" ? "roster" : item;
-      if (item !== "holidays" && scopeReady) {
-        try {
-          const r = await apiPost<DqResult>("/api/dq/check", { kind: dqKind, scope: hier, rows: parsed });
-          setDq({ title: "Data-quality check of this file (nothing saved yet)", result: r });
-        } catch { setDq(null); }
-      }
+      await check(parsed);
     } catch (e: any) {
       notify("error", e?.message || "Could not read the file.");
       setRows([]); setPreview([]);
@@ -217,6 +204,47 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
       setLoading(false);
     }
   };
+  /** The preview and data-quality check of a file's rows, as the options stand now. */
+  const check = async (parsed: Array<Record<string, any>>) => {
+    const run = ++checkRun.current;
+    const show = (next: Array<Record<string, any>>) => { if (run === checkRun.current) setPreview(next); };
+    try {
+      if (item === "volume" || item === "billable") {
+        const kind = `${CH_KIND[channel] ?? "voice"}_${series}`;
+        show((await apiPost<{ rows: any[] }>("/api/uploads/timeseries/preview", { kind, rows: parsed })).rows);
+      } else if (item === "shift") {
+        show((await apiPost<{ rows: any[] }>("/api/forecast/roster/normalize", { rows: parsed })).rows.slice(0, 200));
+      } else if (item === "fte_demand") {
+        const r = await apiPost<{ rows: any[]; grain: string }>("/api/demand/preview", { scope: { channel }, rows: parsed, default_shrinkage_pct: defaultShrink });
+        show(r.rows.map(({ _grain, _given, _shrink_source, ...rest }) => ({ ...rest, grain: _grain, supplied: _given })));
+      } else {
+        show(parsed.slice(0, 200));
+      }
+      const dqKind = item === "volume" || item === "billable" ? `volume_${series}` : item === "shift" ? "roster" : item;
+      if (item !== "holidays" && scopeReady) {
+        try {
+          const r = await apiPost<DqResult>("/api/dq/check", { kind: dqKind, scope: hier, rows: parsed });
+          if (run === checkRun.current) setDq({ title: "Data-quality check of this file (nothing saved yet)", result: r });
+        } catch { if (run === checkRun.current) setDq(null); }
+      }
+    } catch (e: any) {
+      if (run !== checkRun.current) return;
+      notify("error", e?.message || "Could not read the file.");
+      setRows([]); setPreview([]);
+    }
+  };
+  // Another series or shrinkage after the file was chosen: the check on screen was of the old one.
+  const latest = useRef({ check, rows });
+  latest.current = { check, rows };
+  const checkedFor = useRef("");
+  useEffect(() => {
+    const now = item === "fte_demand" ? `shrink ${defaultShrink}` : `series ${series}`;
+    const before = checkedFor.current;
+    checkedFor.current = now;
+    if (!before || before === now || !latest.current.rows.length) return;
+    const t = window.setTimeout(() => void latest.current.check(latest.current.rows), 400);
+    return () => window.clearTimeout(t);
+  }, [item, series, defaultShrink]);
 
   const supportsMode = item !== "holidays";
   /** Asks first when the save deletes stored rows or the file has volumes that look mistyped. */
@@ -370,6 +398,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
             “Replace” clears this scope&apos;s {series} series first.
           </p>
         ) : null}
+        {item === "volume" && channel === "Blended" ? (
+          <p className="uploads-warn" role="note">
+            Blended is planned as Voice and Back Office, and this file is saved as the Voice volume only. Choose the Back Office
+            channel to upload its items.
+          </p>
+        ) : null}
         {item === "shift" ? (
           <p className="forecast-muted hub-hint">
             “Append” adds the file&apos;s people and dates to the saved schedule, matched by BRID: dates in the file replace the same
@@ -450,6 +484,12 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
           </div>
         ) : null}
 
+        {currentFailed ? (
+          <p className="forecast-muted" role="alert" style={{ marginTop: 16 }}>
+            What is saved for this scope could not be loaded.{" "}
+            <button type="button" className="link-button" onClick={() => setSaves((n) => n + 1)}>Try again</button>
+          </p>
+        ) : null}
         {current ? (
           <div style={{ marginTop: 16 }}>
             <div className="echart-title">

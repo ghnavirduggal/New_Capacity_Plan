@@ -164,6 +164,21 @@ function RollupView() {
           ) : null}
         </section>
 
+        {/* Above the figures and not in the plan table: with every plan left out there is no table. */}
+        {s?.alternatives_excluded || s?.excluded?.length ? (
+          <section className="section rollup-card">
+            {s.alternatives_excluded ? (
+              <p className="forecast-muted" role="note">
+                {s.alternatives_excluded} alternative{s.alternatives_excluded === 1 ? "" : "s"} not included
+                (roll-ups add up current plans only).
+              </p>
+            ) : null}
+            {s.excluded?.map((x) => (
+              <p key={x.plan_id} role="note"><strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</p>
+            ))}
+          </section>
+        ) : null}
+
         {data && data.periods.length ? (
           <section className="section rollup-card">
             <SupplyDemandChart
@@ -179,7 +194,7 @@ function RollupView() {
             />
           </section>
         ) : data ? (
-          <section className="section rollup-card"><div className="forecast-muted">No current plans at this level yet.</div></section>
+          <section className="section rollup-card"><div className="forecast-muted">{s?.excluded?.length ? "No plan at this level could be added up; the reasons are above." : "No current plans at this level yet."}</div></section>
         ) : null}
 
         {data?.child_level && data.children.length ? (
@@ -217,15 +232,6 @@ function RollupView() {
         {data && data.plan_list.length ? (
           <section className="section rollup-card">
             <h4 className="ghanii" style={{ marginTop: 0 }}>Plans in this view</h4>
-            {data.summary.alternatives_excluded ? (
-              <p className="forecast-muted" role="note">
-                {data.summary.alternatives_excluded} alternative{data.summary.alternatives_excluded === 1 ? "" : "s"} not included
-                (roll-ups add up current plans only).
-              </p>
-            ) : null}
-            {data.summary.excluded?.map((x) => (
-              <p key={x.plan_id} role="note"><strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</p>
-            ))}
             {data.plan_list.length > 200 ? (
               <p className="forecast-muted" role="note">Showing the first 200 of {data.plan_list.length} plans.</p>
             ) : null}

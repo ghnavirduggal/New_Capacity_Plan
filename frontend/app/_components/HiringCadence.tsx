@@ -53,7 +53,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
     setLoading(true);
     setFailed(false);
     apiPost<Cadence>("/api/hiring/cadence", filters)
-      .then((d) => { if (live) { setData(d); setEdits({}); } })
+      .then((d) => { if (live) { setData(d); } })
       .catch((e) => {
         if (!live) return;
         setData(null);   // not the previous filters' figures
@@ -72,16 +72,22 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
       const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows, mode });
       notify("success", `Saved hiring results for ${res.rows} class${res.rows === 1 ? "" : "es"}.`);
       setVersion((v) => v + 1);
+      return true;
     } catch (e: any) {
       notify("error", e?.message || "Could not save hiring results.");
     } finally {
       setLoading(false);
     }
   };
-  const saveEdits = () => save(Object.entries(edits).map(([k, v]) => {
-    const [plan_id, ...ref] = k.split("|");
-    return { plan_id: Number(plan_id), class_reference: ref.join("|"), ...v };
-  }));
+  // What was typed stays until it is saved: other filters or an uploaded file do not drop it.
+  const saveEdits = async () => {
+    const sent = edits;
+    const ok = await save(Object.entries(sent).map(([k, v]) => {
+      const [plan_id, ...ref] = k.split("|");
+      return { plan_id: Number(plan_id), class_reference: ref.join("|"), ...v };
+    }));
+    if (ok) setEdits((now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => sent[k] !== v)));
+  };
   const upload = async (file: File) => {
     try {
       const rows = await parseFile(file);
@@ -155,6 +161,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
   ];
   const rows = ragFilter ? data.classes.filter((c) => c.rag === ragFilter) : data.classes;
   const dirty = Object.keys(edits).length;
+  const hidden = dirty - rows.filter((r) => key(r) in edits).length;
   const val = (r: ClassRow, f: keyof ClassRow) => (key(r) in edits && f in edits[key(r)] ? edits[key(r)][f] : r[f]) as any;
   const edit = (r: ClassRow, f: keyof ClassRow, v: string) =>
     setEdits((prev) => ({ ...prev, [key(r)]: { ...prev[key(r)], [f]: v === "" ? null : f === "join_date" || f === "notes" ? v : Number(v) } }));
@@ -226,7 +233,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
                     onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void upload(f); }} />
                 </label>
                 <button type="button" className="btn btn-primary" disabled={!dirty} onClick={() => void saveEdits()}>
-                  Save {dirty ? `${dirty} change${dirty === 1 ? "" : "s"}` : "changes"}
+                  Save {dirty ? `${dirty} change${dirty === 1 ? "" : "s"}${hidden ? ` (${hidden} not shown)` : ""}` : "changes"}
                 </button>
               </>
             ) : null}

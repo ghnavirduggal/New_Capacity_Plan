@@ -442,8 +442,8 @@ const sections: Section[] = [
     title: "Dataset and Ops Views",
     bullets: [
       "Dataset page: one row per plan and day, 100 to a page; Download all rows gives the whole list. Series: Forecast is the plan's own figures; Actual is the completed weeks as they really went; Auto uses actuals for completed weeks and the forecast for the rest. planned_used names a figure that had no actual, where the planned one is used.",
-      "Ops page: requirements vs supply, voice and back office metrics.",
-      "Voice uses volume + AHT; back office uses items + SUT."
+      "Operational Dashboard: required FTE against supply, attrition and shrinkage, budget against actual, hiring, cost and data freshness for every plan the filters choose.",
+      "Voice and chat are planned on volume and AHT, back office on items and SUT."
     ]
   },
   {
@@ -553,6 +553,11 @@ function smoothScrollTo(id: string) {
 }
 
 export default function HelpContent() {
+  // A link to one topic ("/help#..."): the topics are not there yet when the browser looks.
+  useEffect(() => {
+    const id = decodeURIComponent(window.location.hash.slice(1));
+    if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+  }, []);
   const [query, setQuery] = useState("");
   const [showTop, setShowTop] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
