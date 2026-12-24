@@ -59,6 +59,7 @@ from .supply_model import (
     training_hours,
 )
 from .util import (
+    HALF_DAY,
     canon_channel,
     detect_grain,
     channel_kind,
@@ -3931,17 +3932,19 @@ def _shift_minutes(row: dict) -> tuple[int, int] | None:
     entry = str(pick(row, "entry", "shift") or "").strip()
     if "-" not in entry:
         return None
-    a, b = entry.split("-", 1)
-    a, b = to_hhmm(a), to_hhmm(b)
+    sides = entry.split("-", 1)
+    a, b = (to_hhmm(x) for x in sides)
     if not a or not b:
         return None
     start, end = hhmm_minutes(a), hhmm_minutes(b)
-    if to_hhmm(entry) is None:
-        # "9:00-5:00 PM" does not say which half 9:00 is: the one that puts the start before the
-        # end by 12 hours at most (09:00; "1:00-5:00 PM" starts at 13:00), else not counted.
-        start = next((m for m in (start % 720, start % 720 + 720) if 0 < end - m <= 720), None)
-        if start is None:
-            return None
+    marked = [bool(HALF_DAY.search(x)) for x in sides]
+    if marked[0] != marked[1]:
+        # One side has no AM or PM ("9:00-5:00 PM", "10:00 PM-6:00"): take the half of the day
+        # that makes a shift of 12 hours at most. 13:00 and later say their half themselves.
+        if not marked[0] and 60 <= start < 780 and (end - start) % 1440 not in range(1, 721):
+            start = (start + 720) % 1440
+        elif not marked[1] and 60 <= end < 780 and (end - start) % 1440 not in range(1, 721):
+            end = (end + 720) % 1440
     if end <= start:
         end += 24 * 60
     return start, end

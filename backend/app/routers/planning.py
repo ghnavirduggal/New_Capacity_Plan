@@ -521,6 +521,7 @@ def extend(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     weeks = int(to_float(payload.get("weeks"), 0) or 0)
     if not 1 <= weeks <= 104:
         raise HTTPException(422, "weeks must be between 1 and 104")
+    _lock_plan(db, pid)         # two at once: the second adds to the first's end week
     plan = get_plan(db, pid)
     _require_write(db, pid)
     end = to_date(plan["end_week"]) + dt.timedelta(weeks=weeks)

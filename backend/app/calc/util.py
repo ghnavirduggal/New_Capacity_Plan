@@ -180,7 +180,7 @@ def frac(value: Any, default: float) -> float:
 
 # A clock time at the start or after a date, with an optional AM/PM.
 _CLOCK = re.compile(r"(?:^|[ T])(\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:\s*([ap])\.?m\b)?", re.I)
-_HALF_DAY = re.compile(r"\d\s*[ap]\.?m\b", re.I)
+HALF_DAY = re.compile(r"\d\s*[ap]\.?m\b", re.I)
 
 
 def to_hhmm(value: Any) -> str | None:
@@ -196,7 +196,7 @@ def to_hhmm(value: Any) -> str | None:
     m = _CLOCK.search(s)
     if m:
         h, mi, half = int(m.group(1)), int(m.group(2)), (m.group(3) or "").lower()
-        if not half and 1 <= h <= 12 and _HALF_DAY.search(s):
+        if not half and 1 <= h <= 12 and HALF_DAY.search(s):
             return None                   # "1:00-1:30 PM": the first time could be either half
         if half == "p" and h < 12:
             h += 12

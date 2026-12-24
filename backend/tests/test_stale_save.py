@@ -342,3 +342,14 @@ def test_reader_is_still_refused_not_kept_waiting(env):
         for path, body in (("/new-hire/class", {"data": {"training_start": WEEKS[0]}}),
                            ("/new-hire/confirm", {"class_refs": ["A"]}), ("/hiring-plan/apply", {"classes": []})):
             assert _post(env, path, reader, plan_id=pid, **body).status_code == 403, path
+
+
+def test_two_extensions_at_the_same_moment_both_count(env):
+    """Both read the same end week, so the second save replaced the first."""
+    pid = _plan(env)
+    with psycopg.connect(env.su) as conn:
+        end = conn.execute("SELECT end_week FROM app.plans WHERE id = %s", (pid,)).fetchone()[0]
+    r = _during(env, pid, lambda c: c.execute("UPDATE app.plans SET end_week = end_week + 14 WHERE id = %s", (pid,)),
+                request=lambda: _post(env, "/extend", plan_id=pid, weeks=1))
+    assert r.status_code == 200, r.text
+    assert r.json()["end_week"] == (end + dt.timedelta(weeks=3)).isoformat()

@@ -597,8 +597,9 @@ def apply(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"),
     with_ot = bool(payload.get("apply_overtime"))
     if not any(it["classes"] or (with_ot and it["overtime"]) for it in items):
         raise HTTPException(422, "Nothing to apply: no classes, and overtime is not selected.")
-    # One run, one Apply: lock the plans, then refuse if any changed since the run.
-    db.all("SELECT id FROM app.plans WHERE id = ANY(%s) FOR UPDATE", ([it["plan"]["id"] for it in items],))
+    # One run, one Apply: lock the plans (in one order, so two Applies cannot
+    # block each other), then refuse if any changed since the run.
+    db.all("SELECT id FROM app.plans WHERE id = ANY(%s) ORDER BY id FOR UPDATE", ([it["plan"]["id"] for it in items],))
     now_v = _plan_versions(db, [it["plan"]["id"] for it in items])
     stale = [it["plan"]["plan_name"] for it in items if now_v.get(it["plan"]["id"]) != it["version"]]
     if stale:
