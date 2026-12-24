@@ -61,7 +61,7 @@ NESTED_FIELDS = ["events", "rows", "business_area", "channel", "site", "settings
 BAD_VALUES = [None, "", "x" * 5000, "\x00\x01\x0b", -1, 1e308, 1e-308, True, [], {}, [1, "a", None],
               {"a": {"b": {"c": [1]}}}, "2030-02-30", "../../etc/passwd", "' OR 1=1 --", "=HYPERLINK(1)"]
 BAD_BODIES = [None, [], "x", 1, True, {}, {"plan_id": "abc"}, {"plan_id": -1}, {"plan_id": 10 ** 20}]
-PATH_VALUES = ["x", "0"]
+PATH_VALUES = ["x", "0", "-1", "999999999", "%00", "a" * 300]
 QUERY_VALUES = {"plan_id": "abc", "ba": "\x00", "status": "nope", "grain": "year", "effective_date": "2030-13-45",
                 "limit": "-5", "kind": "../x", "scope_type": "zzz", "date": "x"}
 
