@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from app import domain
 from app.crypto import SecretsUnavailable, Vault
+from tests.new_hire_push import push_classes, stored_classes
 from tests.test_api_db import client  # noqa: F401  (module-scoped fixture)
 from tests.test_flows import BOSS, WEEKS, agents, compute, demand, metric, periods, plan
 
@@ -57,13 +58,10 @@ CLS = {"business_area": "Alpha", "training_start": "2030-02-04", "training_weeks
 
 
 def test_classes_without_a_reference_are_neither_lost_nor_added_twice(client):  # noqa: F811
-    key = client.post("/api/integrations/keys", headers=BOSS, json={"name": "classes", "kinds": ["new_hire"], "business_areas": ["*"]})
-    assert key.status_code == 200, key.text
-
     def ingest(*rows):
-        r = client.post("/api/feeds/push/new_hire", headers={"X-API-Key": key.json()["secret"]}, json={"rows": list(rows), "mode": "append"})
+        r = push_classes(client, BOSS, *rows, mode="append")
         assert r.status_code == 200, r.text
-        return sorted((c["business_area"], c["class_reference"]) for c in client.get("/api/forecast/new-hire", headers=BOSS).json()["rows"]
+        return sorted((c["business_area"], c["class_reference"]) for c in stored_classes(client, "org-b")
                       if c["business_area"] in ("Alpha", "Beta"))
     first = ingest(CLS, CLS)                      # two equal classes in one file are two classes
     assert len(first) == len(set(first)) == 2

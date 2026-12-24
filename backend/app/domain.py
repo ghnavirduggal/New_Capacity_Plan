@@ -162,7 +162,7 @@ def _ts_grain_class(r: dict) -> str:
 
 
 def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
-    """Merge volume rows field by field (like :func:`merge_fields`), keyed by date,
+    """Merge volume rows field by field, keyed by date,
     interval and grain class, so a monthly row dated the 1st and a daily row for the
     1st are different rows. Stored rows from before rows carried a grain (no
     ``_grain``) are replaced by any new row for the same date and interval, as before."""
@@ -176,16 +176,6 @@ def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
         k = (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r))
         index[k] = {**index.get(k, {}), **r}
     return sorted(index.values(), key=lambda r: (str(r.get("date", "")), str(r.get("interval", "")), _ts_grain_class(r)))
-
-
-def merge_fields(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
-    """Like merge_rows, but a new row only overwrites the fields it carries, so
-    volume and billable figures for the same dates can be uploaded separately."""
-    index = {tuple(str(r.get(k, "")) for k in keys): dict(r) for r in existing}
-    for r in new:
-        k = tuple(str(r.get(x, "")) for x in keys)
-        index[k] = {**index.get(k, {}), **r}
-    return sorted(index.values(), key=lambda r: tuple(str(r.get(x, "")) for x in keys))
 
 
 def merge_rows(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
@@ -272,7 +262,7 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
     return out, grain
 
 
-def demand_template(grain: str, channel: str, start: dt.date) -> list[dict]:
+def demand_template(grain: str, start: dt.date) -> list[dict]:
     base = monday(start)
     if grain == "interval":
         return [{"date": base.isoformat(), "interval": f"{h:02d}:{m:02d}", "productive_fte": 10 + h % 3, "total_fte": "", "shrinkage_pct": 30}
@@ -336,11 +326,14 @@ def _bo_bucket(activity: Any) -> str:
     t = str(activity or "").strip().lower()
     for key, bucket in (
         ("divert", "diverted"), ("down", "downtime"), ("staff complement", "staff_complement"), ("flex", "flextime"),
-        ("lend", "lend_staff"), ("borrow", "borrowed_staff"), ("overtime", "overtime"), ("core time", "core_time"),
+        ("borrow", "borrowed_staff"), ("overtime", "overtime"), ("core time", "core_time"),
         ("time worked", "time_worked"), ("work out", "work_out"), ("workout", "work_out"),
     ):
         if key in t:
             return bucket
+    # At the start of a word: "Calendar admin" and "Blended work" are not lent staff.
+    if re.search(r"(?<![a-z])lend", t):
+        return "lend_staff"
     return "ot" if t == "ot" else "other"
 
 
@@ -378,7 +371,7 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
                 daily[key]["ino"] += hours
         else:
             secs = to_float(pick(row, "durationseconds", "duration (sec)", "duration_seconds"), None)
-            hours = (secs / 3600.0) if secs is not None else (to_float(pick(row, "time", "hours"), 0.0) or 0.0)
+            hours = (secs / 3600.0) if secs is not None else _hhmm_hours(pick(row, "time", "hours"))
             bucket = _bo_bucket(pick(row, "activity"))
             raw.append({"date": d.isoformat(), "brid": str(pick(row, "agentid(brid)", "staffreferenceid", "brid") or ""),
                         "activity": str(pick(row, "activity") or ""), "bucket": bucket, "hours": round(hours, 4),
@@ -960,16 +953,6 @@ def normalize_new_hire(rows: list[dict],
         out.append(auto_dates(rec, nest_default))
     _fill_references(out, [n - 1 for n, _ in numbered], stored)
     return out
-
-
-def new_hire_template() -> list[dict]:
-    start = monday(dt.date.today()) + dt.timedelta(weeks=2)
-    return [auto_dates({
-        "business_area": "Retail", "class_reference": "NH-SAMPLE-001", "source_system_id": "", "emp_type": "full-time",
-        "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent", "grads_needed": 12, "billable_hc": 0,
-        "training_weeks": 4, "nesting_weeks": 2, "induction_start": "", "training_start": start.isoformat(),
-        "training_end": "", "nesting_start": "", "nesting_end": "", "production_start": "",
-    })]
 
 
 # ---------------------------------------------------------------------------

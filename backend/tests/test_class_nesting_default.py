@@ -7,6 +7,7 @@ import datetime as dt
 
 from app.calc import loader
 from app.domain import class_dates, current_classes, mark_classes, normalize_new_hire
+from tests.new_hire_push import push_classes, stored_classes
 from tests.test_api_db import DAVE, client  # noqa: F401
 
 START = dt.date(2030, 3, 4)
@@ -26,10 +27,10 @@ def test_uploaded_class_reads_its_business_areas_settings(client):  # noqa: F811
     r = client.post("/api/forecast/settings", headers=DAVE, json={
         "scope": {"scope_type": "global"}, "effective_date": "2030-01-07", "settings": {"nesting_weeks": 2}})
     assert r.status_code == 200, r.text
-    r = client.post("/api/forecast/new-hire", headers=DAVE, json={"rows": [
-        {"business_area": "NestBA", "class_reference": "NB-1", "training_start": START.isoformat(), "training_weeks": 4}]})
+    r = push_classes(client, DAVE, {"business_area": "NestBA", "class_reference": "NB-1",
+                                    "training_start": START.isoformat(), "training_weeks": 4})
     assert r.status_code == 200, r.text
-    got = next(x for x in client.get("/api/forecast/new-hire", headers=DAVE).json()["rows"] if x["class_reference"] == "NB-1")
+    got = next(x for x in stored_classes(client) if x["class_reference"] == "NB-1")
     assert got["production_start"] == (START + dt.timedelta(weeks=6)).isoformat()
 
 

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import datetime as dt
 import io
-import logging
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -41,7 +40,6 @@ from .planning import _approval, _can_write_plan, _pid, combine_plan_results, co
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
 admin = require_role(ROLE_ADMIN)
-log = logging.getLogger("capacity.governance")
 
 GRAINS = ("week", "month")
 DATA_ENTITY_TYPES = ("settings", "timeseries", "budget", "headcount", "roster", "newhire", "shrinkage", "attrition", "demand",
@@ -370,7 +368,7 @@ def _drift_section(db: Db, plan: dict, decompose: bool, fallback: bool = False) 
     if not base or plan.get("status") == "history":
         return None
     d = drift_for(db, plan, base, "week", decompose=decompose)
-    return {"name": base["name"], "kind": base["kind"], "taken": clean(base["created_at"]), "totals": d["totals"],
+    return {"name": base["name"], "kind": base["kind"], "taken": clean(base["created_at"]), "totals": d["totals"],   # read by the roll-up pack
             "drivers": [{"label": x["label"], "avg_d_req": x["avg_d_req"], "avg_d_sup": x["avg_d_sup"]} for x in d["drivers"]],
             "explanation": d["explanation"]}
 
@@ -472,8 +470,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         d = _drift_section(db, p, decompose=False)
         per_plan.append({"plan": p["plan_name"], "approval": approvals[int(p["id"])], "avg_over_under": k["avg_over_under"],
                          "weeks_short": k["weeks_short"],  # guard: forward (from _kpis)
-                         "drift_req": (d or {}).get("totals", {}).get("avg_d_req"), "drift_sup": (d or {}).get("totals", {}).get("avg_d_sup"),
-                         "baseline": (d or {}).get("name")})
+                         "drift_req": (d or {}).get("totals", {}).get("avg_d_req"), "drift_sup": (d or {}).get("totals", {}).get("avg_d_sup")})
     counts: dict[str, int] = {}
     for st in approvals.values():
         counts[st] = counts.get(st, 0) + 1

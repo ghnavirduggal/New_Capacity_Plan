@@ -148,7 +148,6 @@ def test_summary_and_comparison():
     assert s["roster"] == {"rows": 18, "agents": 18}
     assert s["classes"] == {"count": 1, "graduates": 5}
     assert s["avg_planned_shrinkage_pct"] == pytest.approx(30)
-    assert s["settings_version"]["global"]["latest_effective"] == "2020-01-01"
     s2 = {**s, "roster": {"rows": 20, "agents": 20}}
     cmp = {c["key"]: c for c in bl.compare_summaries(s, s2)}
     assert cmp["roster.agents"]["change"] == 2 and cmp["roster.agents"]["changed"]

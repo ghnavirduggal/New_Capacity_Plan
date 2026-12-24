@@ -14,7 +14,8 @@ import time
 
 import pytest
 
-from app.calc.optimiser import ClassOption, Levers, PlanModel, Pool, check_feasible, optimise
+from app.calc.optimiser import ClassOption, Levers, PlanModel, Pool, optimise
+from tests.optimiser_checks import check_feasible
 
 W = [(dt.date(2027, 1, 4) + dt.timedelta(weeks=k)).isoformat() for k in range(6)]
 

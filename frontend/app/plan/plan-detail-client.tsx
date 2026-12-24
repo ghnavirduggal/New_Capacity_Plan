@@ -32,6 +32,7 @@ import PersonName from "../_components/PersonName";
 import { parseFile } from "../../lib/parse";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
 import { retryWhenBusy } from "../../lib/busy-retry";
+import { mergeRoster } from "../../lib/roster-merge";
 import { dialFraction, numOrNull, rowNumericAvg, splitLoadedLists, viewRangeProblem } from "../../lib/plan-detail";
 import { toPctInput } from "../../lib/settings-payload";
 
@@ -84,7 +85,6 @@ type PlanTableConfig = {
   label: string;
   editable?: boolean;
   description?: string;
-  persist?: boolean;
 };
 
 /** The Cost tab filtered to a plan's scope and dates (RD9-2), or to a business area. */
@@ -116,7 +116,6 @@ type PlanOption = {
 type CompareResult = {
   current?: Array<Record<string, any>>;
   compare?: Array<Record<string, any>>;
-  delta?: Array<Record<string, any>>;
   cost?: { currency: string | null; current_total: number | null; compare_total: number | null; difference: number | null;
     gap_current: number | null; gap_compare: number | null; note: string | null };
 };
@@ -156,7 +155,6 @@ type WorkforcePreview = {
   };
   scope_balance?: Array<Record<string, any>>;
   rebalancing?: Array<Record<string, any>>;
-  rebalancing_optimized?: Array<Record<string, any>>;
   optimizer_summary?: {
     total_lend_fte?: number;
     total_effective_fte?: number;
@@ -486,8 +484,6 @@ type HiringPlan = {
   training_weeks?: number;
   nesting_weeks?: number;
   weeks?: string[];
-  shortfall_before?: number[];
-  residual_after?: number[];
   classes?: HiringClass[];
   summary?: {
     total_grads?: number;
@@ -530,7 +526,6 @@ type MonteCarloResult = {
   required_p50?: number;
   required_p90?: number;
   required_p95?: number;
-  required_mean?: number;
   coverage_prob?: number | null;
   shortfall_prob?: number | null;
   peak_week?: string;
@@ -555,8 +550,6 @@ type AllocationRow = {
   scope: string;
   share_pct: number;
   allocation: number;
-  required_fte_est?: number;
-  supply_fte_est?: number;
 };
 
 type TopDownResult = {
@@ -571,7 +564,6 @@ type TopDownResult = {
 type RiskPercentile = {
   percentile: string;
   demand_multiplier: number;
-  vol_delta_pct: number;
   avg: number | null;
   peak: number | null;
 };
@@ -582,7 +574,6 @@ type RiskBand = {
   cv: number;
   cv_source: string;
   percentiles: RiskPercentile[];
-  baseline_avg: number | null;
   baseline_peak: number | null;
 };
 
@@ -1710,16 +1701,6 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const loadCriticalTeamOptions = useCallback(async () => {
     const params = new URLSearchParams();
     if (planMeta?.business_area) params.set("ba", String(planMeta.business_area));
-    if (planMeta?.sub_business_area) params.set("sba", String(planMeta.sub_business_area));
-    if (planMeta?.channel) {
-      const ch = String(planMeta.channel)
-        .split(",")
-        .map((v) => v.trim())
-        .filter(Boolean)[0];
-      if (ch) params.set("ch", ch);
-    }
-    if (planMeta?.site) params.set("site", String(planMeta.site));
-    if (planMeta?.location) params.set("location", String(planMeta.location));
     try {
       const res = await apiGet<{ options?: string[] }>(
         `/api/forecast/settings/critical-team-options${params.toString() ? `?${params.toString()}` : ""}`
@@ -1785,7 +1766,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         { ...rebalancePayload(whatIf), optimize: true });
       const wf = res.workforce ?? {};
       setOptimizedRebalance({
-        moves: wf.rebalancing_optimized ?? [],
+        moves: wf.rebalancing ?? [],
         summary: wf.optimizer_summary ?? {}
       });
     } catch (error: any) {
@@ -3065,34 +3046,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         return;
       }
 
-      // Upsert by BRID: an uploaded employee replaces the existing row with the
-      // same BRID (fields left blank in the file keep their current value).
-      const key = (r: Record<string, any>) => String(r?.brid ?? "").trim().toLowerCase();
-      const byBrid = new Map<string, Record<string, any>>();
-      const currentRows = latestRosterRef.current ?? [];
-      currentRows.forEach((r) => { if (key(r)) byBrid.set(key(r), r); });
-      let added = 0;
-      let updated = 0;
-      const nextRows = [...currentRows];
-      rosterRows.forEach((r) => {
-        const k = key(r);
-        const existing = k ? byBrid.get(k) : undefined;
-        if (existing) {
-          const merged = { ...existing, ...Object.fromEntries(Object.entries(r).filter(([, v]) => hasAnyValue(v))) };
-          nextRows[nextRows.indexOf(existing)] = merged;
-          byBrid.set(k, merged);
-          updated += 1;
-        } else {
-          nextRows.push(r);
-          if (k) byBrid.set(k, r);
-          added += 1;
-        }
-      });
+      const { rows: nextRows, added, updated } = mergeRoster(latestRosterRef.current ?? [], rosterRows);
       pushRosterUndo();
       markLocalEdit("bulk_files");
       setTables((prev) => ({ ...prev, bulk_files: nextBulkRows }));
       putRoster(nextRows);
-      notify("success", `Roster updated: ${added} added, ${updated} updated (matched by BRID).`);
+      notify("success", `Roster updated: ${added} added, ${updated} updated (matched by BRID, or by name without one).`);
     } catch (error: any) {
       const detail = error?.message ? ` (${error.message})` : "";
       notify("error", `Upload failed. Please upload the correct roster template format.${detail}`);

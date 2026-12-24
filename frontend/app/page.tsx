@@ -57,13 +57,12 @@ const kpiCards: KpiCard[] = [
 
 const opsTabs = [
   { id: "critical", label: "Critical (P1)" },
-  { id: "warning", label: "Warnings (P3)" },
   { id: "info", label: "Info" }
 ];
 
 type OpsItem = {
   id: string;
-  severity: "critical" | "warning" | "info";
+  severity: "critical" | "info";
   title: string;
   meta: string;
   cta: string;
@@ -545,22 +544,12 @@ export default function HomePage() {
             });
           }
           const hasCritical = ops.some((item) => item.severity === "critical");
-          const hasWarning = ops.some((item) => item.severity === "warning");
           if (!hasCritical && !unchecked) {
             ops.push({
               id: "critical-none",
               severity: "critical",
               title: "No critical issues",
               meta: "All critical datasets look healthy for this scope.",
-              cta: "OK"
-            });
-          }
-          if (!hasWarning && !unchecked) {
-            ops.push({
-              id: "warning-none",
-              severity: "warning",
-              title: "No warnings",
-              meta: "No warnings detected for this scope.",
               cta: "OK"
             });
           }

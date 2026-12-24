@@ -27,7 +27,6 @@ type DriftRow = {
   period: string; req_base: number | null; req_now: number | null; d_req: number;
   sup_base: number | null; sup_now: number | null; d_sup: number;
   over_base: number | null; over_now: number | null; d_over: number;
-  in_baseline: boolean; in_plan: boolean;
 };
 type Driver = { key: string; label: string; side: string; d_req: Record<string, number>; d_sup: Record<string, number>;
   avg_d_req: number | null; avg_d_sup: number | null };

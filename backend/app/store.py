@@ -166,6 +166,14 @@ def ds_meta(db: Db, kind: str, scope: str = "global") -> dict | None:
     return _ds_row(db, kind, scope, "meta, updated_at, updated_by")
 
 
+def lock_scope(db: Db, kind: str, scope: str) -> None:
+    """Call before reading what a save will merge into and write back whole: the second of two
+    saves of one dataset waits, then reads the first's rows instead of overwriting them
+    (READ COMMITTED: each statement sees what committed before it). Held until the request ends."""
+    key = hashlib.sha256(f"{kind}|{db.tenant_id}|{scope_norm(scope[:600])}".encode()).digest()[:8]
+    db.one("SELECT pg_advisory_xact_lock(%s)", (int.from_bytes(key, "big", signed=True),))
+
+
 TENANT_WIDE_WRITE_MSG = ("Only a system administrator can change organisation-wide data (shift schedule, headcount, "
                          "new-hire register, global or location settings and holidays, organisation-wide uploads).")
 

@@ -20,8 +20,8 @@ def _view(client, pid):
 
 
 def _ops(client):
-    return client.post("/api/forecast/ops/summary", headers=ALICE, json={
-        "ba": ["Retail"], "grain": "W", "start_date": MON, "end_date": MON}).json()["data"]["kpis"]
+    return client.post("/api/ops/hub", headers=ALICE, json={"filters": {
+        "ba": ["Retail"], "grain": "W", "start_date": MON, "end_date": MON}}).json()["data"]["kpis"]
 
 
 def _hier(client):

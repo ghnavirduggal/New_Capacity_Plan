@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tests.test_api_db import ALICE, MON, client, new_plan  # noqa: F401
+from tests.test_api_db import ALICE, client, new_plan  # noqa: F401
 
 
 def test_moving_a_plan_to_an_area_you_cannot_edit_is_a_clear_403(client):  # noqa: F811

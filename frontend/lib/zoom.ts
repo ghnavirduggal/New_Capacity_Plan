@@ -23,12 +23,3 @@ export function localPoint(el: Element, clientX: number, clientY: number): { x: 
   const z = zoomOf(el);
   return { x: (clientX - rect.left) / z, y: (clientY - rect.top) / z, width: rect.width / z, height: rect.height / z };
 }
-
-/**
- * Where to put a position: fixed element over a screen rectangle, in the CSS
- * pixels a fixed element inside the zoomed page uses.
- */
-export function fixedPoint(screenX: number, screenY: number): { x: number; y: number } {
-  const z = typeof document === "undefined" ? 1 : zoomOf(document.body);
-  return { x: screenX / z, y: screenY / z };
-}

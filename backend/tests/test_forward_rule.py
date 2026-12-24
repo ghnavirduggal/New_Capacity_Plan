@@ -83,8 +83,8 @@ def test_ops_lending_insight_follows_the_lending_rule(client):
     a = _plan(client, "Retail", "Lend", "Voice", "Glasgow", lambda i: 60, 50, "V", start=mon, weeks=4)          # 10 short
     _plan(client, "Collections", "Lend", "Back Office", "Manila", lambda i: 30, 50, "L", start=mon, weeks=4)   # 20 spare
     end = (mon + dt.timedelta(weeks=3)).isoformat()
-    ops = client.post("/api/forecast/ops/summary", headers=DAVE,
-                      json={"grain": "W", "start_date": mon.isoformat(), "end_date": end, "ba": ["Retail", "Collections"]}).json()["data"]
+    ops = client.post("/api/ops/hub", headers=DAVE,
+                      json={"filters": {"grain": "W", "start_date": mon.isoformat(), "end_date": end, "ba": ["Retail", "Collections"]}}).json()["data"]
     org = ops["workforce"]["org_hiring"]
     rb = client.post("/api/planning/plan/rebalancing", headers=DAVE, json={"plan_id": a, "policy": {}}).json()["workforce"]
     assert org["lending_rule"] == "optimiser groups"

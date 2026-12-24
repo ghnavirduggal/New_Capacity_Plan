@@ -351,19 +351,6 @@ export default function ShrinkageClient() {
     }
   };
 
-  const saveWeekly = async () => {
-    setLoading(true);
-    try {
-      const res = await apiPost<{ rows?: any[] }>("/api/forecast/shrinkage", { rows: weeklyRows });
-      setWeeklyRows(res.rows ?? weeklyRows);
-      notify("success", "Saved weekly shrinkage.");
-    } catch (error: any) {
-      notify("error", error?.message || "Could not save weekly shrinkage.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const downloadTemplate = async (kind: string) => {
     setLoading(true);
     try {
@@ -511,12 +498,6 @@ export default function ShrinkageClient() {
           {activeShrinkTab === "weekly" ? (
             <div className="shrinkage-weekly">
               <DataTable data={weeklyRows} maxRows={10} />
-              <div className="shrinkage-action-row">
-                <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length || shrinkReadOnly}>
-                  Save Weekly Shrinkage
-                </button>
-                {shrinkReadOnly ? <span className="forecast-muted settings-readonly-note" role="note">{TENANT_ADMIN_NOTE}</span> : null}
-              </div>
               <LineChart data={weeklyChart} />
             </div>
           ) : (

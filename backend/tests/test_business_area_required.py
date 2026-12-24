@@ -6,17 +6,23 @@ from __future__ import annotations
 import pytest
 
 from tests.test_api_db import ALICE, BOB, DAVE, MON, client  # noqa: F401
+from tests.new_hire_push import push_classes
 
 
 @pytest.mark.parametrize("url,body", [
     ("/api/forecast/roster", {"wide": [{"BRID": "A1", "Business Area": "Retail"}, {"BRID": "A2", "Business Area": ""}]}),
     ("/api/forecast/headcount", {"rows": [{"BRID": "A1", "Journey": "Retail"}, {"BRID": "A2", "Journey": "All"}]}),
-    ("/api/forecast/new-hire", {"rows": [{"business_area": "*", "class_reference": "NH-1", "training_start": MON}]}),
     ("/api/forecast/attrition", {"rows": [{"week": MON, "program": "All", "attrition_pct": 1}]}),
 ])
 def test_rows_without_a_business_area_are_refused(client, url, body):  # noqa: F811
     r = client.post(url, headers=DAVE, json=body)
     assert r.status_code == 422, (url, r.text[:300])
+    assert "name no business area" in r.text and "is not accepted" in r.text
+
+
+def test_a_class_without_a_business_area_is_refused(client):  # noqa: F811
+    r = push_classes(client, DAVE, {"business_area": "*", "class_reference": "NH-1", "training_start": MON})
+    assert r.status_code == 422, r.text[:300]
     assert "name no business area" in r.text and "is not accepted" in r.text
 
 

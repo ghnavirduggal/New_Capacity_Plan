@@ -565,11 +565,6 @@ def set_segment(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     return {"status": "saved", "segment": seg}
 
 
-@router.get("/api/planning/segments")
-def segments(status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"segments": sorted({p["segment"] for p in list_plans(db, status=status) if p.get("segment")})}
-
-
 # ---------------------------------------------------------------------------
 # Custom dimensions
 # ---------------------------------------------------------------------------
@@ -623,12 +618,6 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scop
                     {"changes": plan_changes({"dimensions": plan.get("dimensions") or {}}, {"dimensions": dims})})
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
     return {"status": "saved", "dimensions": dims}
-
-
-@router.get("/api/planning/dimension-values")
-def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
-    k = _slug(key)
-    return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
 
 
 def _scope_dimension_map(db: Db) -> dict[str, dict]:
@@ -1297,7 +1286,6 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
                                  "grads": sum(to_float(c.get("grads_needed"), 0.0) or 0.0 for c in inp.classes)},
             "grid_overrides": {"page": "Plan grid edits", **{t: sum(len(v) for v in m.values()) for t, m in inp.overrides.items()}},
         },
-        "dep_changed": [],
     }
 
 
@@ -2950,7 +2938,6 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                        "lending_rule": "open" if groups is None else "optimiser groups"},
         "scope_balance": balance,
         "rebalancing": moves,
-        "rebalancing_optimized": moves,
         "optimizer_summary": {"total_lend_fte": round(sum(m["lend_fte"] for m in moves), 2),
                               "peak_lend_fte": round(max((m["peak_lend_fte"] for m in moves), default=0.0), 2),
                               "total_effective_fte": round(saved, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
@@ -3089,7 +3076,13 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     pid = _pid(payload)
     plan = get_plan(db, pid)
     show_cost = can_see_costs(db, plan["business_area"])
-    res = compute(load_inputs(db, plan, with_cost=show_cost), "week")
+    if plan["status"] == "history":
+        # The frozen figures the page shows, never today's data and Settings; costs are not frozen.
+        res = {"upper": current_snapshot(db, plan, "upper"), "tables": {k: current_snapshot(db, plan, k) for k in GRID_KEYS}}
+        if not res["upper"]:
+            raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
+    else:
+        res = compute(load_inputs(db, plan, with_cost=show_cost), "week")
     from openpyxl import Workbook
 
     wb = Workbook()

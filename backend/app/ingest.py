@@ -150,7 +150,7 @@ def load(db: Db, kind: str, scope: dict, rows: list[dict], options: dict | None 
             res = data.append_new_hires({"rows": rows}, db)
             loaded = len(rows)
         else:
-            res = data.save_new_hires({"rows": rows}, db, None)
+            res = data.save_new_hires({"rows": rows}, db)
             loaded = res["rows"]
     elif kind == "hiring_results":
         ba = name_key(scope.get("business_area", ""))

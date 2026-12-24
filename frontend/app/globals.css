@@ -1378,11 +1378,6 @@ summary:focus-visible,
   color: #0f172a;
 }
 
-.home-ops-nav {
-  display: flex;
-  gap: 6px;
-}
-
 .home-ops-tabs {
   display: flex;
   gap: 8px;
@@ -1404,12 +1399,6 @@ summary:focus-visible,
 .home-ops-tab--critical.active {
   background: #dc2626;
   border-color: #dc2626;
-}
-
-.home-ops-tab--warning.active {
-  background: #f59e0b;
-  border-color: #f59e0b;
-  color: #1f1300;
 }
 
 .home-ops-tab--info.active {
@@ -1436,11 +1425,6 @@ summary:focus-visible,
   background: #fff5f5;
 }
 
-.home-ops-item--warning {
-  border-color: #fed7aa;
-  background: #fff7ed;
-}
-
 .home-ops-item--info {
   border-color: #bfdbfe;
   background: #eff6ff;
@@ -1455,8 +1439,7 @@ summary:focus-visible,
   font-size: 12px;
   color: var(--muted);
 }
-.home-ops-item--critical .home-ops-item-meta,
-.home-ops-item--warning .home-ops-item-meta { color: var(--text-2); }
+.home-ops-item--critical .home-ops-item-meta { color: var(--text-2); }
 
 .home-empty,
 .home-muted {
@@ -1636,21 +1619,6 @@ summary:focus-visible,
 
 .help-toc a:hover {
   text-decoration: underline;
-}
-
-.help-media {
-  margin-top: 8px;
-}
-
-.help-media video {
-  border-radius: 8px;
-  background: #111827;
-}
-
-.help-media-note {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--muted);
 }
 
 .upload-box {
@@ -1884,12 +1852,6 @@ fieldset {
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.ws-message {
-  margin-left: auto;
-  font-size: 13px;
-  color: var(--primary-700);
 }
 
 .ws-card-empty {
@@ -2793,48 +2755,6 @@ fieldset {
   margin-top: 4px;
 }
 
-.profile-org {
-  margin-top: 4px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 12px;
-  background: #f8fafc;
-}
-
-.profile-org-title {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin-bottom: 8px;
-}
-
-.profile-org-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 0;
-  font-size: 13px;
-}
-
-.profile-org-label {
-  color: var(--muted);
-}
-
-.profile-org-value {
-  font-weight: 600;
-  color: var(--text);
-  text-align: right;
-}
-
-.profile-org-empty {
-  font-size: 12px;
-  color: var(--muted);
-  padding: 10px 0 2px;
-}
-
 /* Hiring Plan solver panel */
 .plan-options-hiring {
   margin-top: 16px;
@@ -3321,8 +3241,8 @@ html[data-theme="dark"] body {
 }
 /* Surfaces that the original stylesheet painted white */
 html[data-theme="dark"] :is(.card, .section, .topbar, .plan-header, .plan-upper-card, .plan-tab-body, .plan-tabs, .kpi-card,
-  .ws-right-card .card, .ws-left, .ws-ba-card, .modal, .modal-content, .user-menu, .table-wrap, .budget-card, .rollup-card,
-  .ops-card, .help-card, .toast, .loader-card, .ws-toolbar, .plan-options, .multi-select-menu, .multi-select-button) {
+  .modal, .user-menu, .table-wrap, .budget-card, .rollup-card,
+  .help-card, .toast, .plan-options, .multi-select-menu, .multi-select-button) {
   background-color: var(--panel) !important;
   color: var(--text);
   border-color: var(--border) !important;
@@ -3339,7 +3259,7 @@ html[data-theme="dark"] .table td:is(.cell-neg, .neg) { color: var(--neg) !impor
 html[data-theme="dark"] .table td:is(.cell-pos, .pos) { color: var(--pos) !important; }
 html[data-theme="dark"] .table :is(.hiring-dirty, .gov-selected, .plan-risk-row--upper) td { background: color-mix(in srgb, var(--primary) 14%, var(--panel)) !important; }
 html[data-theme="dark"] :is(.btn-light, .btn-outline, .btn-ghost) { background: var(--panel-2) !important; color: var(--text) !important; border-color: var(--border-strong) !important; }
-html[data-theme="dark"] :is(h1, h2, h3, h4, h5, .ghanii, .plan-title, .user-name, .fw-semibold) { color: var(--text); }
+html[data-theme="dark"] :is(h1, h2, h3, h4, h5, .ghanii, .plan-title, .user-name) { color: var(--text); }
 html[data-theme="dark"] :is(.forecast-muted, .label, .plan-subtitle, .user-email) { color: var(--muted) !important; }
 html[data-theme="dark"] .type-badge--demand { background: #2e1f5e; color: #c4b5fd; }
 html[data-theme="dark"] .sd-tip { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
@@ -3585,11 +3505,9 @@ html[data-theme="dark"] .home-ops { background: var(--panel) !important; }
 html[data-theme="dark"] .home-ops-title { color: var(--text) !important; }
 html[data-theme="dark"] .home-ops-tab { background-color: var(--panel) !important; color: var(--text-2) !important; }
 html[data-theme="dark"] .home-ops-tab--critical.active { background-color: #dc2626 !important; color: #fff !important; }
-html[data-theme="dark"] .home-ops-tab--warning.active { background-color: #f59e0b !important; color: #1f1300 !important; }
 html[data-theme="dark"] .home-ops-tab--info.active { background-color: #2563eb !important; color: #fff !important; }
 html[data-theme="dark"] .home-ops-item { border-color: var(--border) !important; background-color: var(--panel) !important; }
 html[data-theme="dark"] .home-ops-item--critical { background-color: color-mix(in srgb, #dc2626 14%, var(--panel)) !important; border-color: color-mix(in srgb, #dc2626 45%, var(--border)) !important; }
-html[data-theme="dark"] .home-ops-item--warning { background-color: color-mix(in srgb, #f59e0b 12%, var(--panel)) !important; border-color: color-mix(in srgb, #f59e0b 45%, var(--border)) !important; }
 html[data-theme="dark"] .home-ops-item--info { background-color: color-mix(in srgb, #3b82f6 12%, var(--panel)) !important; border-color: color-mix(in srgb, #3b82f6 45%, var(--border)) !important; }
 html[data-theme="dark"] .home-ops-item-title { color: var(--text) !important; }
 html[data-theme="dark"] .plans-table th, html[data-theme="dark"] .plans-table td { border-color: var(--border) !important; }
@@ -3627,7 +3545,6 @@ html[data-theme="dark"] .user-menu { background-color: var(--panel) !important; 
 html[data-theme="dark"] .user-menu-item:hover { background-color: var(--panel-2) !important; }
 html[data-theme="dark"] .user-menu-item--danger:hover { background-color: var(--panel-2) !important; }
 html[data-theme="dark"] .profile-photo--fallback { background-color: var(--panel-2) !important; }
-html[data-theme="dark"] .profile-org { background-color: var(--panel) !important; }
 html[data-theme="dark"] .plan-options-hiring h5 { color: var(--text) !important; }
 html[data-theme="dark"] .plan-hiring-params label { color: var(--text-2) !important; }
 html[data-theme="dark"] .plan-hiring-summary { color: var(--text-2) !important; }

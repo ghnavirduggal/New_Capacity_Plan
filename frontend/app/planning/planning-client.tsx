@@ -381,12 +381,8 @@ export default function PlanningClient() {
 
   const sumOf = useCallback((p: PlanRecord): PlanSummary => summary.plans[String(p.id)] ?? {}, [summary]);
   // Short when ANY of the next weeks is short (a later surplus cannot cover it), not only
-  // when the net average is negative (RB5-11). Older summaries without "short" use the average.
-  const isShort = useCallback((p: PlanRecord) => {
-    const sm = sumOf(p);
-    if (typeof sm.short === "boolean") return sm.short;
-    return typeof sm.gap === "number" && sm.gap < 0;
-  }, [sumOf]);
+  // when the net average is negative (RB5-11).
+  const isShort = useCallback((p: PlanRecord) => Boolean(sumOf(p).short), [sumOf]);
   const isPending = useCallback((p: PlanRecord) => sumOf(p).approval === "submitted", [sumOf]);
 
   const visiblePlans = useMemo(() => {

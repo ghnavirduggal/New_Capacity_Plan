@@ -150,12 +150,11 @@ PERCENT_METRICS = frozenset({"Shrinkage", "Efficiency", "Planned Shrinkage %", "
 
 def is_percent_metric(metric: str) -> bool:
     m = str(metric).strip()
-    return m in PERCENT_METRICS or m.endswith("%") or "(%)" in m or "%)" in m
+    return m in PERCENT_METRICS or m.endswith("%") or "%)" in m
 
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
-    "hours_per_fte": None,          # not used for FTE: a day is plan FT weekly hours / working days
     "shrinkage_pct": 0.30,
     "target_sl": 0.80,
     "sl_seconds": 20,
@@ -440,7 +439,7 @@ class Ctx:
 
     def day_hours(self, d: dt.date) -> float:
         """Paid hours per FTE per day: the plan's FT weekly hours / working days per week,
-        so day, week and month views agree (Settings 'hours_per_fte' is not used)."""
+        so day, week and month views agree."""
         return self.ft_hours / self.workdays()
 
     def is_workday(self, d: dt.date, workdays: int) -> bool:
@@ -520,6 +519,7 @@ class Demand:
     channel_prod: dict[str, dict[dt.date, float]] = field(default_factory=dict)
     actual_prod: dict[str, dict[dt.date, float]] = field(default_factory=dict)
     actual_weeks: dict[str, set[dt.date]] = field(default_factory=dict)       # channel -> weeks with an actual volume
+    actual_vol_days: dict[str, set[dt.date]] = field(default_factory=dict)    # ... and the days its rows cover
     planned_aht_weeks: dict[str, set[dt.date]] = field(default_factory=dict)  # ... whose actual rows had no AHT
     tactical_total_hours: dict[dt.date, float] = field(default_factory=dict)
     budget_total_hours: dict[dt.date, float] = field(default_factory=dict)
@@ -738,7 +738,6 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
     **{k: (1, 86_400, "num", "1-86400 seconds") for k in ("default_aht_sec", "bo_default_sut_sec")},
     **{k: (0.0, 24.0, "num_pos", "more than 0 and at most 24 hours") for k in
        ("open_hours_per_day", "bo_hours_per_day", "ob_hours_per_day")},
-    "hours_per_fte": (0.0, 24.0, "num", "0-24 hours"),
     **{k: (1, 7, "int", "a whole number of days from 1 to 7") for k in ("workdays_per_week", "bo_workdays_per_week")},
     # The engine works a TAT of at most 60 working days (tat_window); longer was accepted and
     # silently capped (RB11-11, decision: the rule says 60).
@@ -1264,7 +1263,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 aht = to_float(pick(row, *AHT_KEYS), None)
                 s = ctx.settings(start)
                 if which == "actual" and pick(row, *VOLUME_KEYS) is not None:
-                    weeks = {monday(x) for x in _row_days(d, grain)}
+                    covered = _row_days(d, grain)
+                    weeks = {monday(x) for x in covered}
+                    dem.actual_vol_days.setdefault(channel, set()).update(covered)
                     dem.actual_weeks.setdefault(channel, set()).update(weeks)
                     if aht is None:
                         # An actual volume without its AHT: the planned AHT of the same week(s).
@@ -1500,19 +1501,24 @@ def _planned_aht(dem: Demand, before: dict, weeks: set[dt.date]) -> float | None
     return num / den if den > 1e-9 else None
 
 
-def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], dict[dt.date, set[str]]]:
+SOME_DAYS = "volume on some days"
+
+
+def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], dict[dt.date, set[str]], set[dt.date]]:
     """Hours needed per day for what really happened, and which figures were planned (spec 0006).
 
     A completed week: actual volume x actual AHT / (1 - actual shrinkage), per channel; a figure
-    that was never uploaded is the planned one, named under its week. The week in progress and
-    later weeks are the plan's own requirement."""
+    that was never uploaded is the planned one, named under its week. In a week uploaded in part,
+    a day the plan has work on but no actual row covers is as planned; those days are the third
+    result. The week in progress and later weeks are the plan's own requirement."""
     this_week = monday(ctx.today)
     hours = {d: h for d, h in dem.total_hours.items() if monday(d) >= this_week}
     planned: dict[dt.date, set[str]] = {}
+    days_as_planned: set[dt.date] = set()
     volume_plan = ctx.ptype == "Volume Based"
     past = [w for w in ctx.span.weeks if w < this_week]
     if not past:
-        return hours, planned
+        return hours, planned, days_as_planned
     week_ids = [w.isoformat() for w in past]
     for channel in ctx.channels if volume_plan else [None]:
         shrinkage = _uploaded_shrinkage(ctx, week_ids, "week", [channel] if channel else ctx.channels)[-1]
@@ -1527,6 +1533,14 @@ def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], di
                 prod = dem.prod_hours
             elif w in dem.actual_weeks.get(channel, ()):
                 prod = dem.actual_prod.get(channel, {})
+                as_planned = dem.channel_prod.get(channel, {})
+                gaps = {d for d in (w + dt.timedelta(days=i) for i in range(7))
+                        if as_planned.get(d) and d not in dem.actual_vol_days.get(channel, ())}
+                if gaps:
+                    # The larger: back-office work carried over from an uploaded day may be there too.
+                    prod = {**prod, **{d: max(prod.get(d, 0.0), as_planned[d]) for d in gaps}}
+                    missing.add(SOME_DAYS)
+                    days_as_planned |= gaps
                 if w in dem.planned_aht_weeks.get(channel, ()):
                     missing.add("AHT")
             else:
@@ -1538,7 +1552,7 @@ def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], di
                     hours[d] = dem.total_hours.get(d, 0.0)
                 elif prod.get(d):
                     dem.add(hours, d, prod[d] / (1 - (ctx.shrink(d, channel) if real is None else real)))
-    return hours, {w: m for w, m in planned.items() if m}
+    return hours, {w: m for w, m in planned.items() if m}, days_as_planned
 
 
 def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
@@ -1883,7 +1897,6 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     for d, ivl, row, grain, spacing, finer in parsed:
         start = _period_start(d, grain)
         channel = canon_channel(pick(row, "channel") or ctx.channels[0])
-        s = ctx.settings(start)
         shr = ctx.shrink(start, channel)
         prod = to_float(pick(row, *PROD_FTE_KEYS))
         total = to_float(pick(row, *TOTAL_FTE_KEYS))
@@ -3138,7 +3151,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     over = {p: supply[p] - req_total[p] for p in ids}
     # Completed weeks on actuals (spec 0006). A month in progress is its past weeks on actuals and
     # the rest as planned; a period with no completed week has no actual figure.
-    actual_hours, planned_weeks = _actual_requirement(ctx, dem)
+    actual_hours, planned_weeks, planned_days = _actual_requirement(ctx, dem)
     req_real = _fte(_sum(actual_hours, ids, grain), ctx, grain)
     this_week = monday(ctx.today)
     has_past = {p for p, ds in ctx.days_in(grain).items() if any(monday(d) < this_week for d in ds)}
@@ -3146,6 +3159,12 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     req_actual = {p: req_real[p] if p in has_past else v for p, v in req_actual.items()}
     planned_used = {p: sorted(used) for p in ids if (used := set().union(
         *(planned_weeks.get(w, set()) for w in {monday(d) for d in ctx.days_in(grain).get(p, [])})))}
+    if grain == "day":      # the day itself is known: planned, or on its actuals
+        for p, used in list(planned_used.items()):
+            if SOME_DAYS in used:
+                is_gap = dt.date.fromisoformat(p) in planned_days
+                planned_used[p] = sorted({*used} - {SOME_DAYS} | ({"volume"} if is_gap else set()))
+        planned_used = {p: used for p, used in planned_used.items() if used}
     if ptype == "Volume Based":
         up["FTE Required @ Forecast Volume"] = req_total
         up["FTE Required @ Actual Volume"] = req_actual
@@ -3819,9 +3838,8 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
     return out
 
 
-# Count rows of an interval slot (contacts): split between the slots a coarser row covers.
-# Level rows (agents, FTE, traffic) apply in each of them (RB9-4, RB10-4).
-INTERVAL_COUNT_ROWS = ("Forecast", "Gross Forecast Volume", "Deflected Volume (#)")
+# Level rows of an interval slot (agents, FTE, traffic): they apply in each slot a coarser row
+# covers, while its contacts are split between them (RB9-4, RB10-4).
 _LEVEL_ROWS = ("Productive FTE Demand (#)", "Total FTE Demand (#)", "FTE Required (#)", "Deflected FTE Demand (#)")
 
 
@@ -3980,7 +3998,6 @@ def _interval_grid(ctx: Ctx, dem: Demand, day: dt.date) -> int:
 
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
-    s = ctx.settings(day)
     ivl_min = _interval_grid(ctx, dem, day)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
     slots = _weighted_slot_aht(_spread_coarse_queues(_add_day_queues(ctx, dem, day), ivl_min))

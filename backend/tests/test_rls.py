@@ -189,8 +189,9 @@ def test_soft_delete_rules(db):
         pid = insert_plan(s, name="mine")
         assert s.one("SELECT app.soft_delete_plan(%s)", (pid,)) is True
         assert pid not in {r[0] for r in s.q("SELECT id FROM app.plans")}
-    with Session(db, "erin") as s:  # hard delete is admin-only (silently no rows)
-        assert s.q("DELETE FROM app.plans WHERE id=%s RETURNING id", (db["ids"]["retail"],)) == []
+    with Session(db, "dave") as s:  # plans are never hard-deleted, whatever the role
+        with pytest.raises(errors.InsufficientPrivilege):
+            s.q("DELETE FROM app.plans WHERE id=%s", (db["ids"]["retail"],))
 
 
 def test_history_plans_are_locked(db):
@@ -528,3 +529,25 @@ def test_deflection_initiatives_follow_business_area_rules(db):
     for who in ("nora", "carol"):     # no role / another tenant
         with Session(db, who) as s:
             assert s.one("SELECT count(*) FROM app.datasets WHERE kind = 'deflection_initiatives'") == 0
+
+
+def test_raw_shrinkage_rows_are_deleted_and_the_weekly_rows_stay(admin_dsn):
+    """029: every tenant's stored raw shrinkage (employee ids) goes, nothing else does."""
+    from tests.pg import MIGRATIONS
+
+    dsns = create_database(admin_dsn, {"org-a": "Org A", "org-b": "Org B"}, before="029")
+    raw = ["shrinkage_raw_voice", "shrinkage_raw_bo", "shrinkage_raw_chat", "shrinkage_raw_ob"]
+    with psycopg.connect(dsns["su"], autocommit=True) as c:
+        c.execute("SET session_replication_role = replica")   # the stamp trigger needs a signed-in person
+        for kind in [*raw, "shrinkage_weekly", "attrition_raw"]:
+            c.execute("INSERT INTO app.datasets (tenant_id, kind, rows) SELECT id, %s, %s FROM app.tenants",
+                      (kind, json.dumps([{"employee_id": "SECRET-1"}])))
+        c.execute("RESET session_replication_role")
+        c.execute("SET ROLE capacity_owner")
+        c.execute((MIGRATIONS / "029_delete_raw_shrinkage.sql").read_text())
+        c.execute("RESET ROLE")
+        left = c.execute("SELECT kind, count(*) FROM app.datasets GROUP BY kind ORDER BY kind").fetchall()
+        assert left == [("attrition_raw", 2), ("shrinkage_weekly", 2)]
+        assert c.execute("SELECT relforcerowsecurity FROM pg_class WHERE oid = 'app.datasets'::regclass").fetchone()[0]
+        deleted = c.execute("SELECT old_data::text FROM app.audit_log WHERE table_name = 'datasets' AND action = 'DELETE'").fetchall()
+        assert len(deleted) == 8 and not any("SECRET-1" in r[0] for r in deleted)

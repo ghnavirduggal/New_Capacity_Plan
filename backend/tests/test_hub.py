@@ -7,7 +7,7 @@ import datetime as dt
 import pytest
 
 from tests.test_api_db import client  # noqa: F401  (module-scoped fixture)
-from tests.test_flows import BOSS, WEEKS, W0, LAST_DAY, agents, demand, plan
+from tests.test_flows import BOSS, WEEKS, LAST_DAY, agents, demand, plan
 
 F = {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "HubBA", "grain": "W"}
 

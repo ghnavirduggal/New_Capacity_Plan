@@ -156,6 +156,30 @@ def test_history_plan_is_locked(client):
     assert new_plan(client, ERIN, name="lockme v2", channel="Chat").status_code == 200
     assert client.get(f"/api/planning/plan?plan_id={old}", headers=ERIN).json()["plan"]["status"] == "history"
     assert client.post("/api/planning/plan/table", headers=ERIN, json={"plan_id": old, "name": "emp", "rows": []}).status_code == 409
+
+
+def test_history_export_has_the_frozen_figures(client):
+    """The Excel file of a History plan was calculated again with today's data and Settings."""
+    import io
+
+    from openpyxl import load_workbook
+
+    old = new_plan(client, ERIN, ba="Frozen", name="frozen").json()["id"]
+    demand = {"scope": {"business_area": "Frozen", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}, "mode": "replace"}
+    assert client.post("/api/demand", headers=ERIN, json={**demand, "rows": [{"week": MON, "total_fte": 10}]}).status_code == 200
+    page = {"plan_id": old, "grain": "week"}
+    assert client.post("/api/planning/plan/detail/compute", headers=ERIN, json=page).status_code == 200
+    assert new_plan(client, ERIN, ba="Frozen", name="frozen v2").status_code == 200
+    assert client.post("/api/demand", headers=ERIN, json={**demand, "rows": [{"week": MON, "total_fte": 99}]}).status_code == 200
+    shown = client.post("/api/planning/plan/detail/compute", headers=ERIN, json=page).json()["data"]["upper"]
+    r = client.post("/api/planning/plan/export", headers=ERIN, json={"plan_id": old})
+    assert r.status_code == 200, r.text
+    sheet = [list(row) for row in load_workbook(io.BytesIO(r.content))["Summary"].iter_rows(values_only=True)]
+    cells = {row[0]: dict(zip(sheet[0], row)) for row in sheet[1:]}
+    for row in shown:
+        if isinstance(row.get(MON), (int, float)):
+            assert cells[row["metric"]][MON] == pytest.approx(row[MON]), row["metric"]
+    assert 99 not in [c for row in sheet for c in row]
     # The append route has the same lock (RE12-B-2: only the replace route was tested).
     assert client.post("/api/planning/plan/table/append", headers=ERIN,
                        json={"plan_id": old, "name": "notes", "row": {"note": "x"}}).status_code == 409
@@ -205,7 +229,7 @@ def test_demand_validation(client):
 def test_ops_and_dataset_views(client):
     new_plan(client, ERIN, ba="Mortgages", name="ops plan")
     f = {"start_date": MON, "end_date": (dt.date.fromisoformat(MON) + dt.timedelta(days=13)).isoformat(), "grain": "W"}
-    r = client.post("/api/forecast/ops/summary", headers=ERIN, json=f)
+    r = client.post("/api/ops/hub", headers=ERIN, json={"filters": f})
     assert r.status_code == 200 and "kpis" in r.json()["data"]
     assert client.post("/api/forecast/dataset", headers=ERIN, json=f).status_code == 200
 
@@ -351,7 +375,7 @@ def test_saveas_starts_as_unapproved_draft(client):
     new = client.post("/api/planning/plan/save-as", headers=ALICE, json={"plan_id": pid, "name": "approved copy"}).json()["id"]
     st = client.get(f"/api/planning/plan/approval?plan_id={new}", headers=ALICE).json()
     assert st["status"] == "draft" and st["history"] == []
-    assert client.get(f"/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
+    assert client.get("/api/planning/workspace-summary?status=draft", headers=ALICE).json()["plans"][str(new)]["approval"] == "draft"
     # A what-if is a personal view of the source plan (decision R-18): the copy starts without one.
     assert client.get(f"/api/planning/plan/whatif?plan_id={new}", headers=ALICE).json()["overrides"] == {}
 
@@ -494,7 +518,6 @@ def test_tenant_wide_reference_data_needs_tenant_admin(client):
         ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": "2040-12-25", "name": "x"}]}),
         ("/api/forecast/roster", {"wide": [{"BRID": "R1", "Business Area": "Retail"}]}),
         ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
-        ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
         ("/api/forecast/shrinkage", {"rows": wk}),
         ("/api/forecast/attrition", {"rows": [{"week": MON, "program": "Retail", "attrition_pct": 1}]}),
         ("/api/uploads/timeseries", {"kind": "voice_forecast", "scope_key": "global", "rows": [{"date": MON, "volume": 1}]}),

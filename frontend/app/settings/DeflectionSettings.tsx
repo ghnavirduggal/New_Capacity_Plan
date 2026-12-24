@@ -51,7 +51,7 @@ function errText(e: unknown): string {
   return e instanceof Error ? e.message : "Something went wrong.";
 }
 
-export function RampPreview({ points, label }: { points: Point[]; label: string }) {
+function RampPreview({ points, label }: { points: Point[]; label: string }) {
   const W = 440, H = 150, L = 34, R = 8, T = 10, B = 26;
   if (!points.length) return null;
   const max = Math.max(5, ...points.map((p) => p.pct));
