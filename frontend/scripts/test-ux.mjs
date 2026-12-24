@@ -559,7 +559,7 @@ test("RA9-6: CSV fields survive ';', tab and '|' list separators (no live formul
 });
 
 test("RC9-1: Home cards never compare a future plan's first week with a later week", async () => {
-  const { pickKpiColumns } = await import("../lib/home-kpi.ts");
+  const { metricDelta, metricValue, pickKpiColumns } = await import("../lib/home-kpi.ts");
   const today = new Date("2026-12-22T12:00:00");
   const future = ["2027-01-04", "2027-01-11", "2029-12-17", "2029-12-24"];
   const f = pickKpiColumns(future, today);
@@ -570,8 +570,16 @@ test("RC9-1: Home cards never compare a future plan's first week with a later we
   const normal = pickKpiColumns(["2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28"], today);
   assert.deepEqual([normal.current, normal.previous], ["2026-12-21", "2026-12-14"]);
   const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
-  assert.match(page, /const named = currentColumn !== undefined;/);       // named columns: no fallback
-  assert.match(page, /const selected = column === undefined \? columns\[columns\.length - 1\] : column;/);
+  // The metric helpers read exactly the column they are given: none given (or no such week), no value.
+  const gap = [{ metric: "Gap", "2027-01-04": -5, "2027-01-11": -4, "2029-12-24": 40 }];
+  for (const none of [null, undefined, "", "2028-01-03"]) {
+    assert.equal(metricValue(gap, ["Gap"], none), null);
+    assert.equal(metricDelta(gap, ["Gap"], "2027-01-04", none), null);
+    assert.equal(metricDelta(gap, ["Gap"], none, "2027-01-04"), null);
+  }
+  assert.equal(metricValue(gap, ["Gap"], "2027-01-04"), -5);
+  assert.equal(metricDelta(gap, ["Gap"], "2027-01-11", "2027-01-04"), 1);
+  assert.doesNotMatch(page, /function metric(Value|Delta|Series)|columns\[columns\.length - \d\]/);   // no second copy
   assert.doesNotMatch(page, /lastActualCol \|\| undefined/);
   assert.doesNotMatch(page, /\$\{lastActualCol\} Actual/);
 });
@@ -757,7 +765,16 @@ test("A plan the caller cannot change is read-only (RC11-3)", () => {
     "roster and roster upload toolbars are disabled as a whole");
   assert.match(src, /<fieldset className="plan-fieldset plan-fieldset--inline" disabled=\{editLocked\}/, "new-hire Add New");
   const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
-  assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 3, "New plan buttons need planner rights");
+  // The two column buttons need planner rights in the area shown; the header button in any area
+  // (B16-26: a planner of an area with no plans yet could not create its first one), and the form
+  // then offers only the areas where the person can plan.
+  assert.equal((ws.match(/disabled=\{!canCreate\}/g) ?? []).length, 2, "column buttons need planner rights in this area");
+  assert.equal((ws.match(/onClick=\{\(\) => openNewPlan\(\)\} disabled=\{!canCreateAny\}/g) ?? []).length, 1, "header button");
+  assert.equal((ws.match(/onClick=\{\(\) => openNewPlan\(/g) ?? []).length, 3, "no other way to open the form");
+  assert.match(ws, /const canCreate = Boolean\(me\) && canPlanIn\(selectedBa\);/);
+  assert.match(ws, /const canCreateAny = Boolean\(me\?\.roles\.some\(\(m\) => canPlanIn\(m\.business_area\)\)\);/);
+  assert.match(ws, /formOptions\.business_areas\.filter\(canPlanIn\)\.map/);
+  assert.match(ws, /business_area: canPlanIn\(selectedBa\) \? selectedBa : "",/);
 });
 
 test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
@@ -1031,4 +1048,98 @@ test("Settings › Cost: a save's reply never shows under a scope chosen meanwhi
   assert.match(src, /useEffect\(\(\) => \{\s*scopeRun\.current \+= 1;/);
   assert.equal((src.match(/const run = scopeRun\.current;/g) ?? []).length, 2, "save and remove");
   assert.equal((src.match(/if \(run === scopeRun\.current\) setVersions\(r\.versions/g) ?? []).length, 2);
+});
+
+test("Home cards use the first metric that has a value, value and change from one row (B16-7)", async () => {
+  const { ATTRITION_ROWS, SHRINKAGE_ROWS, metricDelta, metricSeries, metricValue } = await import("../lib/home-kpi.ts");
+  const [w1, w2, w3] = ["2030-01-07", "2030-01-14", "2030-01-21"];
+  // The engine lists every row, planned first, with nulls: the card showed planned 0.23 for actual 3.45.
+  const attr = [{ metric: "Planned Attrition %", [w1]: 0.23, [w2]: 0.23, [w3]: 0.23 },
+    { metric: "Actual Attrition %", [w1]: 1.45, [w2]: 3.45, [w3]: null }];
+  assert.equal(metricValue(attr, ATTRITION_ROWS, w2), 3.45);
+  assert.equal(metricDelta(attr, ATTRITION_ROWS, w2, w1), 2);
+  assert.equal(metricValue(attr, ATTRITION_ROWS, w3), 0.23);            // a week ahead has only the plan
+  assert.equal(metricDelta(attr, ATTRITION_ROWS, w3, w2), 0);           // planned against planned, never actual
+  assert.deepEqual(metricSeries(attr, ATTRITION_ROWS, [w1, w2, w3]), [1.45, 3.45]);
+  const shr = [{ metric: "Overall Shrinkage %", [w1]: null, [w2]: null }, { metric: "Planned Shrinkage %", [w1]: 28, [w2]: 30 }];
+  assert.equal(metricValue(shr, SHRINKAGE_ROWS, w2), 30);
+  assert.equal(metricDelta(shr, SHRINKAGE_ROWS, w2, w1), 2);
+  assert.deepEqual(metricSeries(shr, SHRINKAGE_ROWS, [w1, w2]), [28, 30]);
+  assert.equal(metricValue([{ metric: "Overall Shrinkage %", [w1]: 0 }], SHRINKAGE_ROWS, w1), 0);   // 0 is a value
+});
+
+test("Home drivers compare two real weeks and use the rows the engine writes (B16-8/9/10, B16-V1)", async () => {
+  const { gapDrivers } = await import("../lib/home-kpi.ts");
+  const [w1, w2, last] = ["2030-01-07", "2030-01-14", "2030-06-03"];
+  const row = (metric, a, b, z = b) => ({ metric, [w1]: a, [w2]: b, [last]: z });
+  const none = { upper: [], fw: [], shr: [], attr: [], nh: [] };
+  const upper = [row("FTE Required @ Forecast Volume", 90, 100), row("FTE Required @ Actual Volume", 0, 0), row("Projected Supply HC", 100, 100)];
+  const drivers = (t, cur = w2, prev = w1, today = w2) => gapDrivers({ ...none, ...t }, cur, prev, today).map((d) => [d.title, Number(d.fte.toFixed(2)), d.detail]);
+
+  // No actuals loaded: "@ Actual Volume" is 0 and must not be the requirement.
+  assert.deepEqual(drivers({ upper, fw: [row("Forecast", 4000, 4400)] }), [["Volume", -10, "4000 → 4400 contacts"]]);
+  // First live week: no previous week, so nothing moved (it was compared with the plan's last week).
+  assert.deepEqual(drivers({ upper, fw: [row("Forecast", 4000, 4000, 5500)], shr: [row("Planned Shrinkage %", 30, 30, 10)],
+    attr: [row("Planned Attrition %", 1, 1, 3)] }, w1, null), []);
+  // A figure missing in the previous week is not 0 % (was "Shrinkage 0.0% → 30.0%").
+  assert.deepEqual(drivers({ upper, shr: [row("Overall Shrinkage %", null, 30)] }), []);
+  assert.deepEqual(drivers({ upper, shr: [row("Overall Shrinkage %", 30, 37)] }), [["Shrinkage", -11.11, "30.0% → 37.0%"]]);
+  // Handle time under its real names, on volume and on billable-transaction plans.
+  for (const name of ["Forecast AHT/SUT", "AHT/SUT"]) {
+    assert.deepEqual(drivers({ upper, fw: [row(name, 300, 400)] }), [["AHT/SUT", -33.33, "300 → 400 sec"]]);
+  }
+  // Attrition % is already weekly: 1 % -> 3 % of 100 people is 2 people, not 2/52.
+  assert.deepEqual(drivers({ upper, attr: [row("Actual Attrition %", 1, 3)] }), [["Attrition", -2, "1.0% → 3.0%"]]);
+  // A class in a week still ahead has actual 0: not a shortfall until the week has come.
+  const nh = [row("Planned New Hire HC (#)", 0, 8), row("Actual New Hire HC (#)", 0, 0)];
+  assert.deepEqual(drivers({ upper, nh }, w2, w1, "2030-01-13"), []);
+  assert.deepEqual(drivers({ upper, nh }, w2, w1, "2030-01-14"), [["Hiring", -8, "0.0 of 8.0 starts"]]);
+  // Biggest first.
+  assert.deepEqual(drivers({ upper, nh, fw: [row("Forecast", 4000, 4400)] }).map((d) => d[0]), ["Volume", "Hiring"]);
+});
+
+test("Home Inbox: settings defaults are not workload, and a failed request is not missing data (B16-12/13)", async () => {
+  const { hasWorkload } = await import("../lib/home-kpi.ts");
+  const w = "2030-01-07";
+  assert.equal(hasWorkload([{ metric: "Forecast", [w]: null }, { metric: "AHT/SUT", [w]: 300 }, { metric: "Efficiency", [w]: 85 },
+    { metric: "Planned Shrinkage %", [w]: 30 }]), false);
+  for (const metric of ["Forecast", "Actual Volume", "Billable Hours", "Billable FTE Required", "Billable Txns", "Total FTE Demand (#)"]) {
+    assert.equal(hasWorkload([{ metric, [w]: 5 }]), true, metric);
+  }
+  const page = readFileSync(join(FRONT, "app/page.tsx"), "utf8");
+  assert.match(page, /\/api\/forecast\/shrinkage\?plan_id=\$\{planId\}/);
+  assert.match(page, /\/api\/forecast\/attrition\?plan_id=\$\{planId\}/);
+  assert.match(page, /const isEmpty = \(rows: [^)]*\) => rows !== null && !rows\.length;/);
+  assert.match(page, /if \(!hasCritical && !unchecked\)/);
+});
+
+test("Shrinkage chart: one line per sub-area, no figure is a gap (B16-40)", async () => {
+  const { lineFromRows } = await import("../lib/line-rows.ts");
+  const row = (week, sub_business_area, overall_pct) => ({ week, program: "Retail", sub_business_area, channel: "Voice", overall_pct });
+  const c = lineFromRows([row("2030-01-07", "Cards", 20), row("2030-01-07", "Loans", 40), row("2030-01-14", "Cards", null),
+    row("2030-01-14", "Loans", 0)], "week", "overall_pct", "Shrink");
+  assert.deepEqual(c.series.map((s) => [s.name, s.points.map((p) => p.y)]),
+    [["Shrink: Voice · Retail · Cards", [20, null]], ["Shrink: Voice · Retail · Loans", [40, 0]]]);
+  const two = lineFromRows([row("2030-01-07", "All", 20), { ...row("2030-01-07", undefined, 30), channel: "Chat" }], "week", "overall_pct", "Shrink");
+  assert.deepEqual(two.series.map((s) => s.name), ["Shrink: Voice · Retail", "Shrink: Chat · Retail"]);
+});
+
+test("Pages drop a late reply for filters, an area or a scope left since (B16-2/27/37/39)", () => {
+  const data = readFileSync(join(FRONT, "app/dataset/page.tsx"), "utf8");
+  assert.equal((data.match(/if \(!active\) return;/g) ?? []).length, 2);
+  assert.doesNotMatch(data, /toISOString/);                                          // B16-1: the user's own day
+  assert.doesNotMatch(data, /channelsInitialized/);                                  // B16-3: no channel chosen = all
+  const ws = readFileSync(join(FRONT, "app/planning/planning-client.tsx"), "utf8");
+  assert.match(ws, /\.then\(\(res\) => active && setPlans\(res\.plans \?\? \[\]\)\)/);
+  assert.match(ws, /if \(!active\) return;\n        setPlans\(\[\]\);/);                 // failed: not the last area's plans
+  assert.match(ws, /active && setHeadcountSbas\(res\.sub_business_areas/);
+  assert.match(ws, /const shortCount = plans\.filter\(isShort\)\.length;/);            // B16-28: counts what it lists
+  assert.match(ws, /!segmentOptions\.includes\(segmentFilter\)\) setSegmentFilter\("All"\)/);   // B16-V2
+  assert.match(ws, /!dimValueOptions\.includes\(dimFilterVal\)\) setDimFilterVal\("All"\)/);
+  const shr = readFileSync(join(FRONT, "app/shrinkage/shrinkage-client.tsx"), "utf8");
+  assert.match(shr, /scopeRun\.current \+= 1;[^]{0,160}setAttrRows\(\[\]\);\n    setAttrRawRows\(\[\]\);\n    setAttrForecast\(null\);/);
+  assert.match(shr, /if \(run === scopeRun\.current\) setAttrRows\(res\.rows \?\? \[\]\);/);
+  const upload = shr.slice(shr.indexOf("const handleAttritionUpload"), shr.indexOf("const saveAttrition"));
+  assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
+  assert.match(shr, /Replace deletes all attrition saved for this scope and keeps\s+only these rows\./);   // B16-38
 });

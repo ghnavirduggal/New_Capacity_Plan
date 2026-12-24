@@ -1,14 +1,18 @@
 "use client";
 
-import { kpiStatus, pickKpiColumns } from "../lib/home-kpi";
+import {
+  ATTRITION_ROWS, SHRINKAGE_ROWS, fmtShort, gapDrivers, hasPlanData, hasWorkload, kpiStatus, metricDelta, metricSeries, metricValue,
+  pickKpiColumns
+} from "../lib/home-kpi";
 import Link from "next/link";
-import React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import AppShell from "./_components/AppShell";
 import Sparkline from "./_components/Sparkline";
 import PersonName from "./_components/PersonName";
 import { apiGet, apiPost } from "../lib/api";
 import { initialsAvatar } from "../lib/avatar";
+import { localIsoDate } from "../lib/dates";
+import { currentUser as loadCurrentUser } from "../lib/me";
 
 type PlanRecord = {
   id?: number;
@@ -23,10 +27,12 @@ type PlanRecord = {
   end_week?: string;
   owner?: string;
   created_by?: string;
+  created_by_id?: string;
   updated_at?: string;
 };
 
-const PLAN_STATUS_LABEL: Record<string, string> = { current: "Plan of record", draft: "Draft", alternative: "Alternative", history: "History" };
+// "Draft" is the approval word only (RC5-12), as on the Workspace.
+const PLAN_STATUS_LABEL: Record<string, string> = { current: "Plan of record", draft: "Alternative", history: "History" };
 
 
 type KpiCard = {
@@ -43,7 +49,7 @@ type KpiCard = {
 const kpiCards: KpiCard[] = [
   { title: "Staffing Gap", status: "Watch", value: "-", suffix: "FTE", delta: "-", meta: "Last Week - plan detail", tone: "blue" },
   { title: "Hiring", status: "Watch", value: "-", suffix: "starts", delta: "-", meta: "Last Week - plan detail", tone: "mint" },
-  { title: "Shrinkage", status: "Watch", value: "-", delta: "-", meta: "Last Week - plan detail", tone: "indigo" },
+  { title: "Shrinkage", status: "Watch", value: "-", suffix: "%", delta: "-", meta: "Last Week - plan detail", tone: "indigo" },
   { title: "Attrition", status: "Watch", value: "-", delta: "-", meta: "Last Week - plan detail", tone: "peach" },
   { title: "Service Level", status: "Watch", value: "-", delta: "-", meta: "Last Week - plan detail", tone: "teal" },
   { title: "Handling Capacity", status: "Watch", value: "-", suffix: "Calls", delta: "-", meta: "Last Week - plan detail", tone: "sun" }
@@ -74,33 +80,24 @@ type DriverItem = {
 type ActivityItem = {
   id: string;
   user: string;
+  userKey: string;
   userRenamed?: boolean;
   userIdpName?: string;
-  photoUrl: string;
   action: string;
   time: string;
-  metrics: Array<{ label: string; value: string; suffix: string }>;
   plan: string;
-  range: string;
 };
 
 type ActivityRow = {
   id?: number;
-  plan_id?: number;
   actor?: string;
+  /** The person's user id; "" for a feed or service. */
+  actor_key?: string;
   actor_renamed?: boolean;
   actor_idp_name?: string;
   action?: string;
-  entity_type?: string;
-  entity_id?: string;
   created_at?: string;
   plan_name?: string;
-  business_area?: string;
-  sub_business_area?: string;
-  channel?: string;
-  site?: string;
-  start_week?: string;
-  end_week?: string;
 };
 
 /**
@@ -109,61 +106,30 @@ type ActivityRow = {
  * (their business areas), so any of these is fine for any role.
  */
 function rankPlans(plans: PlanRecord[], user?: UserInfo | null) {
-  const userKey = String(user?.name || user?.email || "").trim().toLowerCase();
-  const owned = (plan: PlanRecord) => {
-    const owner = String(plan.owner || plan.created_by || "").trim().toLowerCase();
-    return Boolean(userKey && owner && owner.includes(userKey));
-  };
+  const owned = (plan: PlanRecord) => Boolean(user?.key) && plan.created_by_id === user?.key;
   const rank = (plan: PlanRecord) => (owned(plan) ? 0 : 2) + (String(plan.status || "") === "current" ? 0 : 1);
   return plans.map((plan, i) => ({ plan, i })).sort((a, b) => rank(a.plan) - rank(b.plan) || a.i - b.i).map((x) => x.plan);
-}
-
-/** True when a plan's summary has at least one number to show (a new plan has none yet). */
-function hasPlanData(rows: Array<Record<string, any>>) {
-  return rows.some((row) =>
-    Object.entries(row).some(([key, value]) => /^\d{4}-\d{2}-\d{2}/.test(key) && value !== null && value !== "" && Number(value) !== 0 && Number.isFinite(Number(value)))
-  );
 }
 
 const HOME_PLAN_KEY = "cap.home.kpiPlan";
 
 type UserInfo = {
-  name?: string;
-  email?: string;
   photo_url?: string;
   key?: string;
-  brid?: string;
 };
 
 
+const chipStyle: React.CSSProperties = {
+  borderRadius: "4px",
+  padding: "0px 4px",
+  fontSize: "0.65rem",
+  fontWeight: 500,
+  marginLeft: "0.5rem"
+};
 const statusStyles: { [key: string]: React.CSSProperties } = {
-  risk: {
-    backgroundColor: "#fee2e2",
-    color: "#b91c1c",
-    borderRadius: "4px",
-    padding: "0px 4px",
-    fontSize: "0.65rem",
-    fontWeight: 500,
-    marginLeft: "0.5rem"
-  },
-  watch: {
-    backgroundColor: "#fef9c3",
-    color: "#854d0e",
-    borderRadius: "4px",
-    padding: "0px 4px",
-    fontSize: "0.65rem",
-    fontWeight: 500,
-    marginLeft: "0.5rem"
-  },
-  met: {
-    backgroundColor: "#d1fae5",
-    color: "#065f46",
-    borderRadius: "4px",
-    padding: "0px 4px",
-    fontSize: "0.65rem",
-    fontWeight: 500,
-    marginLeft: "0.5rem"
-  }
+  risk: { ...chipStyle, backgroundColor: "#fee2e2", color: "#b91c1c" },
+  watch: { ...chipStyle, backgroundColor: "#fef9c3", color: "#854d0e" },
+  met: { ...chipStyle, backgroundColor: "#d1fae5", color: "#065f46" }
 };
 
 function timeAgo(value?: string) {
@@ -171,12 +137,13 @@ function timeAgo(value?: string) {
   const dt = new Date(value);
   if (Number.isNaN(dt.getTime())) return value;
   const diff = Math.max(0, Date.now() - dt.getTime());
+  const said = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
   const minutes = Math.floor(diff / 60000);
-  if (minutes < 60) return `${minutes} minutes ago`;
+  if (minutes < 60) return said(minutes, "minute");
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours} hours ago`;
+  if (hours < 24) return said(hours, "hour");
   const days = Math.floor(hours / 24);
-  return `${days} days ago`;
+  return said(days, "day");
 }
 
 function formatRange(start?: string, end?: string) {
@@ -184,15 +151,6 @@ function formatRange(start?: string, end?: string) {
   const safeStart = start ? start.slice(0, 10) : "-";
   const safeEnd = end ? end.slice(0, 10) : "-";
   return `${safeStart} to ${safeEnd}`;
-}
-
-function toNumber(value: any) {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  const text = String(value).replace(/[%+,]/g, "").trim();
-  if (!text) return null;
-  const parsed = Number(text);
-  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function extractDateColumns(rows: Array<Record<string, any>>) {
@@ -206,88 +164,6 @@ function extractDateColumns(rows: Array<Record<string, any>>) {
     });
   });
   return Array.from(set).sort();
-}
-
-function parseDateKey(key?: string) {
-  if (!key) return null;
-  const dt = new Date(`${key.trim()}T00:00:00`);
-  return Number.isNaN(dt.getTime()) ? null : dt;
-}
-
-function filterDateColumnsByRange(columns: string[], from?: string, to?: string) {
-  if (!from && !to) return columns;
-  const fromDate = from ? new Date(`${from}T00:00:00`) : null;
-  const toDate = to ? new Date(`${to}T00:00:00`) : null;
-  return columns.filter((col) => {
-    const dt = parseDateKey(col);
-    if (!dt) return false;
-    if (fromDate && dt < fromDate) return false;
-    if (toDate && dt > toDate) return false;
-    return true;
-  });
-}
-
-function pickMetricRow(rows: Array<Record<string, any>>, keys: string[]) {
-  const lowerKeys = keys.map((key) => key.toLowerCase());
-  return rows.find((row) => {
-    const metric = String(row?.metric ?? "").toLowerCase();
-    return lowerKeys.some((key) => key === metric);
-  });
-}
-
-function metricValue(
-  rows: Array<Record<string, any>>,
-  metricKeys: string[],
-  column?: string | null
-) {
-  if (!rows.length) return null;
-  const row = pickMetricRow(rows, metricKeys);
-  if (!row) return null;
-  const columns = extractDateColumns([row]);
-  // A caller that names its column (even none) gets exactly that: no fallback (RC9-1).
-  const selected = column === undefined ? columns[columns.length - 1] : column;
-  return selected ? row[selected] : null;
-}
-
-function metricDelta(
-  rows: Array<Record<string, any>>,
-  metricKeys: string[],
-  currentColumn?: string | null,
-  previousColumn?: string | null
-) {
-  if (!rows.length) return null;
-  const row = pickMetricRow(rows, metricKeys);
-  if (!row) return null;
-  const columns = extractDateColumns([row]);
-  // A caller that names its columns gets exactly those: no fallback to the last two columns,
-  // which compared a future plan's first week with one three years later (RC9-1).
-  const named = currentColumn !== undefined;
-  const currentKey = named ? currentColumn : columns[columns.length - 1];
-  const previousKey = named ? previousColumn : columns[columns.length - 2];
-  if (!currentKey || !previousKey) return null;
-  const current = toNumber(row[currentKey]);
-  const previous = toNumber(row[previousKey]);
-  if (current === null || previous === null) return null;
-  return current - previous;
-}
-
-// Trend series for the embedded KPI sparkline: the metric's values across the
-// most recent date columns (filtered to the active range), nulls dropped.
-function metricSeries(
-  rows: Array<Record<string, any>>,
-  metricKeys: string[],
-  columns: string[],
-  maxPoints = 12
-): number[] {
-  const row = pickMetricRow(rows, metricKeys);
-  if (!row) return [];
-  const cols = (columns && columns.length ? columns : extractDateColumns([row])).slice(-maxPoints);
-  const pts: number[] = [];
-  for (const c of cols) {
-    const v = toNumber(row[c]);
-    if (v !== null && Number.isFinite(v)) pts.push(v);
-  }
-  return pts;
 }
 
 const KPI_TONE_COLOR: Record<string, string> = {
@@ -306,25 +182,17 @@ function formatDelta(value: number | null, suffix?: string) {
   return `${sign}${rounded}${suffix || ""}`;
 }
 
-function formatValue(value: any, suffix?: string) {
-  if (value === null || value === undefined || value === "") return "-";
-  if (typeof value === "string") return value;
-  if (typeof value === "number") return `${value}${suffix || ""}`;
-  return `${value}${suffix || ""}`;
+function formatValue(value: any) {
+  return value === null || value === undefined || value === "" ? "-" : String(value);
 }
 
-function resolveHandlingCapacitySuffix(channel?: string) {
-  const raw = String(channel || "").trim().toLowerCase();
+/** The unit of Handling Capacity, from the first of the plan's channels. */
+function resolveHandlingCapacitySuffix(channels?: string) {
+  const raw = String(channels || "").split(",")[0].trim().toLowerCase();
   if (!raw) return "Calls";
   const callTokens = ["voice", "call", "calls", "phone", "telephony", "inbound", "outbound", "ob"];
   if (callTokens.some((token) => raw.includes(token))) return "Calls";
   return "Items";
-}
-
-function applyHandlingSuffix(cards: typeof kpiCards, suffix: string) {
-  return cards.map((card) =>
-    card.title === "Handling Capacity" ? { ...card, suffix } : card
-  );
 }
 
 export default function HomePage() {
@@ -332,15 +200,14 @@ export default function HomePage() {
   const [plansLoading, setPlansLoading] = useState(true);
   const [opsTab, setOpsTab] = useState("critical");
   const [kpiLoading, setKpiLoading] = useState(true);
-  const [kpis, setKpis] = useState(() => applyHandlingSuffix(kpiCards, "Calls"));
+  const [kpis, setKpis] = useState(kpiCards);
   const [opsItems, setOpsItems] = useState<OpsItem[]>([]);
   const [topDrivers, setTopDrivers] = useState<DriverItem[]>([]);
   const [insightSummary, setInsightSummary] = useState("");
   const [activities, setActivities] = useState<ActivityItem[]>([]);
   const [currentUser, setCurrentUser] = useState<UserInfo | null>(null);
-  // Resolve user identifiers (BRID/email/name as stamped on owner / created_by /
-  // activity actor) to display name + photo so they render as people, not IDs.
-  const [userDisplay, setUserDisplay] = useState<Record<string, { name?: string; photo?: string }>>({});
+  // Photos of the people in Recent Activity, by user id.
+  const [userDisplay, setUserDisplay] = useState<Record<string, { photo?: string }>>({});
   const [selectedBa, setSelectedBa] = useState("");
   const [selectedSba, setSelectedSba] = useState("");
   const [selectedChannel, setSelectedChannel] = useState("");
@@ -401,19 +268,9 @@ export default function HomePage() {
     [chosenPlanId, rankedPlans]
   );
   const primaryPlan = shownPlan ?? chosenPlan ?? rankedPlans[0] ?? null;
-  const handlingCapacitySuffix = useMemo(() => {
-    const rawChannel = selectedChannel || primaryPlan?.channel || "";
-    const firstChannel = String(rawChannel).split(",")[0].trim();
-    return resolveHandlingCapacitySuffix(firstChannel);
-  }, [primaryPlan?.channel, selectedChannel]);
-
-  useEffect(() => {
-    setKpis((prev) => applyHandlingSuffix(prev, handlingCapacitySuffix));
-  }, [handlingCapacitySuffix]);
-
   useEffect(() => {
     let active = true;
-    apiGet<UserInfo>("/api/user")
+    loadCurrentUser()
       .then((data) => {
         if (!active) return;
         setCurrentUser(data ?? null);
@@ -435,24 +292,15 @@ export default function HomePage() {
         const rows = res.rows ?? [];
         const items: ActivityItem[] = rows.map((row) => {
           const actor = row.actor || "system";
-          const avatar = initialsAvatar(actor || "User");
-          const planLabel =
-            row.business_area ||
-            row.plan_name ||
-            row.channel ||
-            "Plan";
-          const range = formatRange(row.start_week, row.end_week);
           return {
             id: String(row.id ?? `${actor}-${row.action}-${row.created_at}`),
             user: actor,
+            userKey: row.actor_key || "",
             userRenamed: Boolean(row.actor_renamed),
             userIdpName: row.actor_idp_name || "",
-            photoUrl: avatar,
             action: row.action || "updated",
             time: timeAgo(row.created_at),
-            metrics: [],
-            plan: planLabel,
-            range
+            plan: row.plan_name || ""
           };
         });
         setActivities(items);
@@ -466,56 +314,20 @@ export default function HomePage() {
     };
   }, []);
 
-  // Resolve user identifiers shown as owner / created_by / activity actor to a
-  // display name + photo. The signed-in user's live profile (from /api/user)
-  // wins so their own rows update immediately when they edit their Profile;
-  // everyone else is resolved server-side via /api/users/display (which reads
-  // persisted profiles + the headcount directory). Falls back to the raw id.
-  const resolveUser = useCallback(
-    (id?: string): { name: string; photo: string } => {
-      const k = String(id || "").trim();
-      const meKeys = [currentUser?.key, currentUser?.brid, currentUser?.name, currentUser?.email]
-        .map((s) => String(s || "").trim().toLowerCase())
-        .filter(Boolean);
-      const isMe = k !== "" && meKeys.includes(k.toLowerCase());
-      let name = "";
-      let photo = "";
-      if (isMe) {
-        name = String(currentUser?.name || currentUser?.email || k).trim();
-        photo = String(currentUser?.photo_url || "").trim();
-      }
-      if (!name) name = String(userDisplay[k]?.name || k || "system").trim();
-      if (!photo) photo = String(userDisplay[k]?.photo || "").trim();
-      if (!photo) photo = initialsAvatar(name || "User");
-      return { name, photo };
-    },
-    [currentUser, userDisplay]
-  );
-  const activityIdentity = resolveUser;
-
-  // Batch-resolve every owner / actor id surfaced on the page.
+  // The API already gives names; photos are looked up by user id (a feed has none).
   useEffect(() => {
-    const keys = new Set<string>();
-    plans.forEach((p) => {
-      const o = String(p.owner || p.created_by || "").trim();
-      if (o) keys.add(o);
-    });
-    activities.forEach((a) => {
-      const u = String(a.user || "").trim();
-      if (u) keys.add(u);
-    });
-    const list = Array.from(keys);
-    if (!list.length) return;
+    const keys = [...new Set(activities.map((a) => a.userKey).filter(Boolean))];
+    if (!keys.length) return;
     let active = true;
-    apiPost<Record<string, { name?: string; photo?: string }>>("/api/users/display", { keys: list })
+    apiPost<Record<string, { photo?: string }>>("/api/users/display", { keys })
       .then((map) => {
-        if (active && map && typeof map === "object") setUserDisplay((prev) => ({ ...prev, ...map }));
+        if (active && map && typeof map === "object") setUserDisplay(map);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [plans, activities]);
+  }, [activities]);
 
   useEffect(() => {
     let active = true;
@@ -545,7 +357,7 @@ export default function HomePage() {
     if (!primary?.id) setShownPlan(null);
     if (!primary?.id) {
       setKpiLoading(false);
-      setKpis(applyHandlingSuffix(kpiCards, handlingCapacitySuffix));
+      setKpis(kpiCards);
       setOpsItems([
         {
           id: "info-noplan",
@@ -565,20 +377,19 @@ export default function HomePage() {
     setKpiLoading(true);
     const loadKpis = async () => {
       const tableNames = ["upper", "fw", "shr", "attr", "nh", "emp", "seat", "ratio"] as const;
-      const tableRows = async (planId: number | string, name: string) => {
+      // null = the request failed: nothing is known, so nothing is reported as missing.
+      const readRows = async (path: string): Promise<Array<Record<string, any>> | null> => {
         try {
-          const res = await apiGet<{ rows?: Array<Record<string, any>> }>(
-            `/api/planning/plan/table?plan_id=${planId}&name=${name}`
-          );
-          return (res.rows ?? []) as Array<Record<string, any>>;
+          return (await apiGet<{ rows?: Array<Record<string, any>> }>(path)).rows ?? [];
         } catch {
-          return [] as Array<Record<string, any>>;
+          return null;
         }
       };
+      const tableRows = (planId: number | string, name: string) => readRows(`/api/planning/plan/table?plan_id=${planId}&name=${name}`);
       // First candidate whose summary has numbers; the first one if none has any yet.
       let upperRows: Array<Record<string, any>> | null = null;
       for (const cand of candidates) {
-        const rows = await tableRows(cand.id as number, "upper");
+        const rows = (await tableRows(cand.id as number, "upper")) ?? [];
         if (!active) return;
         if (upperRows === null || hasPlanData(rows)) {
           primary = cand;
@@ -594,18 +405,15 @@ export default function HomePage() {
           [name, name === "upper" && upperRows ? upperRows : await tableRows(planId, name)] as const
         )
       );
-      const tables = tableEntries.reduce<Record<string, Array<Record<string, any>>>>((acc, [key, rows]) => {
+      const tables = tableEntries.reduce<Record<string, Array<Record<string, any>> | null>>((acc, [key, rows]) => {
         acc[key] = rows;
         return acc;
       }, {});
 
       const [shrinkageUploadRows, attritionUploadRows] = await Promise.all([
-        apiGet<{ rows?: Array<Record<string, any>> }>("/api/forecast/shrinkage")
-          .then((res) => res.rows ?? [])
-          .catch(() => []),
-        apiGet<{ rows?: Array<Record<string, any>> }>("/api/forecast/attrition")
-          .then((res) => res.rows ?? [])
-          .catch(() => [])
+        // The uploads this plan uses, by the API's own scope rules.
+        readRows(`/api/forecast/shrinkage?plan_id=${planId}`),
+        readRows(`/api/forecast/attrition?plan_id=${planId}`)
       ]);
 
       const upper = tables.upper ?? [];
@@ -613,11 +421,9 @@ export default function HomePage() {
       const attr = tables.attr ?? [];
       const nh = tables.nh ?? [];
       const fw = tables.fw ?? [];
-      const seat = tables.seat ?? [];
-      const ratio = tables.ratio ?? [];
 
           const actualColumnsAll = extractDateColumns([...fw, ...upper, ...shr, ...attr, ...nh]);
-          const actualColumns = filterDateColumnsByRange(actualColumnsAll, dateFrom, dateTo);
+          const actualColumns = actualColumnsAll.filter((col) => (!dateFrom || col >= dateFrom) && (!dateTo || col <= dateTo));
           // One rule for the cards' columns (RC9-1): no fallback to another column, no "Actual"
           // label on a week still ahead.
           const picked = pickKpiColumns(actualColumns, new Date(), actualColumnsAll);
@@ -625,173 +431,59 @@ export default function HomePage() {
           const prevActualCol = picked.previous;
           const kpiMeta = lastActualCol ? picked.label : dateFrom || dateTo ? "No data in selected range" : "Plan detail";
 
-          const staffingValue = metricValue(
-            upper,
-            [
-            "FTE Over/Under vs MTP",
-            "FTE Over/Under (#)",
-            "FTE Over/Under vs Budgeted"
-            ],
-            lastActualCol
-          );
-          const staffingDelta = metricDelta(
-            upper,
-            [
-            "FTE Over/Under vs MTP",
-            "FTE Over/Under (#)",
-            "FTE Over/Under vs Budgeted"
-            ],
-            lastActualCol,
-            prevActualCol
-          );
-          const hiringValue = metricValue(
-            nh,
-            ["Planned New Hire HC (#)", "Actual New Hire HC (#)"],
-            lastActualCol
-          );
-          const hiringDelta = metricDelta(
-            nh,
-            ["Planned New Hire HC (#)", "Actual New Hire HC (#)"],
-            lastActualCol,
-            prevActualCol
-          );
-          const shrinkValue = metricValue(
-            shr,
-            ["Overall Shrinkage %", "Planned Shrinkage %"],
-            lastActualCol
-          );
-          const shrinkDelta = metricDelta(
-            shr,
-            ["Overall Shrinkage %", "Planned Shrinkage %"],
-            lastActualCol,
-            prevActualCol
-          );
-          const attrValue = metricValue(
-            attr,
-            ["Actual Attrition %", "Planned Attrition %"],
-            lastActualCol
-          );
-          const attrDelta = metricDelta(
-            attr,
-            ["Actual Attrition %", "Planned Attrition %"],
-            lastActualCol,
-            prevActualCol
-          );
-          // FTE Demand Based plans have no volume/service-level metrics; show
-          // hiring need and productive requirement in those two tiles instead.
-          const isDemandPlan = primary.plan_type === "FTE Demand Based";
-          const needValue = metricValue(upper, ["Hiring Need (#)"], lastActualCol);
-          const needDelta = metricDelta(upper, ["Hiring Need (#)"], lastActualCol, prevActualCol);
-          const prodValue = metricValue(upper, ["Productive FTE Required (#)"], lastActualCol);
-          const prodDelta = metricDelta(upper, ["Productive FTE Required (#)"], lastActualCol, prevActualCol);
-          const slValue = metricValue(upper, ["Projected Service Level"], lastActualCol);
-          const slDelta = metricDelta(upper, ["Projected Service Level"], lastActualCol, prevActualCol);
-          const capValue = metricValue(upper, ["Projected Handling Capacity (#)"], lastActualCol);
-          const capDelta = metricDelta(upper, ["Projected Handling Capacity (#)"], lastActualCol, prevActualCol);
+          const staffingRows = ["FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"];
+          const staffingValue = metricValue(upper, staffingRows, lastActualCol);
+          const staffingDelta = metricDelta(upper, staffingRows, lastActualCol, prevActualCol);
+          /** One card: value, change, trend from the same metric rows; ``status`` grades the value unless given. */
+          const card = (title: string, tone: string, rows: Array<Record<string, any>>, names: string[], suffix: string,
+            status?: string, deltaSuffix?: string): KpiCard => {
+            const value = metricValue(rows, names, lastActualCol);
+            return {
+              title,
+              value: formatValue(value),
+              suffix,
+              delta: formatDelta(metricDelta(rows, names, lastActualCol, prevActualCol), deltaSuffix),
+              meta: kpiMeta,
+              tone,
+              status: status ?? kpiStatus(title, value),
+              trend: metricSeries(rows, names, actualColumns)
+            };
+          };
           // Targets the chips are graded against (RC11-2): the SL gap, and the planned figures.
           const slGap = metricValue(upper, ["Projected SL Gap vs Target (pts)"], lastActualCol);
-          const shrinkActual = metricValue(shr, ["Overall Shrinkage %"], lastActualCol);
-          const shrinkPlanned = metricValue(shr, ["Planned Shrinkage %"], lastActualCol);
-          const attrActual = metricValue(attr, ["Actual Attrition %"], lastActualCol);
-          const attrPlanned = metricValue(attr, ["Planned Attrition %"], lastActualCol);
+          const slStatus = kpiStatus("Service Level", metricValue(upper, ["Projected Service Level"], lastActualCol), slGap);
+          const vsPlanned = (title: string, rows: Array<Record<string, any>>, [actual, planned]: string[]) =>
+            kpiStatus(title, metricValue(rows, [actual], lastActualCol), metricValue(rows, [planned], lastActualCol));
 
           setKpis([
-            {
-              title: "Staffing Gap",
-              value: formatValue(staffingValue),
-              suffix: "FTE",
-              delta: formatDelta(staffingDelta),
-              meta: kpiMeta,
-              tone: "blue",
-              status: kpiStatus("Staffing Gap", staffingValue),
-              trend: metricSeries(
-                upper,
-                ["FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"],
-                actualColumns
-              )
-            },
-            {
-              title: "Hiring",
-              value: formatValue(hiringValue),
-              suffix: "starts",
-              delta: formatDelta(hiringDelta),
-              meta: kpiMeta,
-              tone: "mint",
-              status: kpiStatus("Hiring", null),
-              trend: metricSeries(nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], actualColumns)
-            },
-            {
-              title: "Shrinkage",
-              value: formatValue(shrinkValue),
-              delta: formatDelta(shrinkDelta, "%"),
-              meta: kpiMeta,
-              tone: "indigo",
-              status: kpiStatus("Shrinkage", shrinkActual, shrinkPlanned),
-              trend: metricSeries(shr, ["Overall Shrinkage %", "Planned Shrinkage %"], actualColumns)
-            },
-            {
-              title: "Attrition",
-              value: formatValue(attrValue),
-              suffix: "%",
-              delta: formatDelta(attrDelta, "%"),
-              meta: kpiMeta,
-              tone: "peach",
-              status: kpiStatus("Attrition", attrActual, attrPlanned),
-              trend: metricSeries(attr, ["Actual Attrition %", "Planned Attrition %"], actualColumns)
-            },
-            ...(isDemandPlan
+            card("Staffing Gap", "blue", upper, staffingRows, "FTE"),
+            card("Hiring", "mint", nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], "starts"),
+            card("Shrinkage", "indigo", shr, SHRINKAGE_ROWS, "%", vsPlanned("Shrinkage", shr, SHRINKAGE_ROWS), "%"),
+            card("Attrition", "peach", attr, ATTRITION_ROWS, "%", vsPlanned("Attrition", attr, ATTRITION_ROWS), "%"),
+            // FTE Demand Based plans have no volume/service-level metrics; show
+            // hiring need and productive requirement in those two tiles instead.
+            ...(primary.plan_type === "FTE Demand Based"
               ? [
-                  {
-                    title: "Hiring Need",
-                    value: formatValue(needValue),
-                    suffix: "FTE",
-                    delta: formatDelta(needDelta),
-                    meta: kpiMeta,
-                    tone: "teal",
-                    status: kpiStatus("Hiring Need", needValue),
-                    trend: metricSeries(upper, ["Hiring Need (#)"], actualColumns)
-                  },
-                  {
-                    title: "Productive FTE Required",
-                    value: formatValue(prodValue),
-                    suffix: "FTE",
-                    delta: formatDelta(prodDelta),
-                    meta: kpiMeta,
-                    tone: "sun",
-                    status: kpiStatus("Productive FTE Required", prodValue),
-                    trend: metricSeries(upper, ["Productive FTE Required (#)"], actualColumns)
-                  }
+                  card("Hiring Need", "teal", upper, ["Hiring Need (#)"], "FTE"),
+                  card("Productive FTE Required", "sun", upper, ["Productive FTE Required (#)"], "FTE")
                 ]
               : [
-                {
-                  title: "Service Level",
-                  value: formatValue(slValue),
-                  suffix: "%",
-                  delta: formatDelta(slDelta, "%"),
-                  meta: kpiMeta,
-                  tone: "teal",
-                  status: kpiStatus("Service Level", slValue, slGap),
-                  trend: metricSeries(upper, ["Projected Service Level"], actualColumns)
-                },
-                {
-                  title: "Handling Capacity",
-                  value: formatValue(capValue),
-                  suffix: handlingCapacitySuffix,
-                  delta: formatDelta(capDelta),
-                  meta: kpiMeta,
-                  tone: "sun",
-                  status: kpiStatus("Handling Capacity", capValue),
-                  trend: metricSeries(upper, ["Projected Handling Capacity (#)"], actualColumns)
-                }
+                  card("Service Level", "teal", upper, ["Projected Service Level"], "%", slStatus, "%"),
+                  card("Handling Capacity", "sun", upper, ["Projected Handling Capacity (#)"],
+                    resolveHandlingCapacitySuffix(selectedChannel || primary.channel))
                 ])
           ]);
 
-          const missingShrink = !shrinkageUploadRows.length;
-          const missingAttr = !attritionUploadRows.length;
-          const missingRoster = !(tables.emp ?? []).length;
-          const missingFw = !fw.length;
-          const missingSeat = !seat.length;
-          const missingRatio = !ratio.length;
+          const isEmpty = (rows: Array<Record<string, any>> | null) => rows !== null && !rows.length;
+          const missingShrink = isEmpty(shrinkageUploadRows);
+          const missingAttr = isEmpty(attritionUploadRows);
+          const missingRoster = isEmpty(tables.emp);
+          const missingFw = tables.fw !== null && !hasWorkload(fw);
+          const missingSeat = isEmpty(tables.seat);
+          const missingRatio = isEmpty(tables.ratio);
+          // With a check that could not run, nothing may say that all is well.
+          const unchecked = [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw, tables.seat, tables.ratio]
+            .some((rows) => rows === null);
           const ops: OpsItem[] = [];
           if (missingShrink) {
             ops.push({
@@ -820,7 +512,7 @@ export default function HomePage() {
               title: "Update seat utilization",
               meta: "Seat utilization is missing for this scope. Please update it.",
               cta: "Update Seats",
-              href: primary.id ? `/plan/${primary.id}` : "/planning"
+              href: `/plan/${primary.id}`
             });
           }
           if (missingRatio) {
@@ -830,7 +522,7 @@ export default function HomePage() {
               title: "Update ratios",
               meta: "Ratios are missing for this scope. Please update them.",
               cta: "Update Ratios",
-              href: primary.id ? `/plan/${primary.id}` : "/planning"
+              href: `/plan/${primary.id}`
             });
           }
           if (missingRoster) {
@@ -840,7 +532,7 @@ export default function HomePage() {
               title: "Employee roster missing",
               meta: "Roster is missing for this plan. Upload it to enable roster views.",
               cta: "Open Plan",
-              href: primary.id ? `/plan/${primary.id}` : "/planning"
+              href: `/plan/${primary.id}`
             });
           }
           if (missingFw) {
@@ -850,7 +542,17 @@ export default function HomePage() {
               title: "Forecast & workload empty",
               meta: "Forecast/Workload is empty for this plan. Recompute or upload.",
               cta: "Open Plan",
-              href: primary.id ? `/plan/${primary.id}` : "/planning"
+              href: `/plan/${primary.id}`
+            });
+          }
+          if (unchecked) {
+            ops.push({
+              id: "info-unchecked",
+              severity: "info",
+              title: "Some data could not be checked",
+              meta: "Reload the page to check it again.",
+              cta: "Open Plan",
+              href: `/plan/${primary.id}`
             });
           }
           if (!ops.length) {
@@ -860,12 +562,12 @@ export default function HomePage() {
               title: "All key datasets present",
               meta: "No blocking issues detected.",
               cta: "View",
-              href: primary.id ? `/plan/${primary.id}` : "/planning"
+              href: `/plan/${primary.id}`
             });
           }
           const hasCritical = ops.some((item) => item.severity === "critical");
           const hasWarning = ops.some((item) => item.severity === "warning");
-          if (!hasCritical) {
+          if (!hasCritical && !unchecked) {
             ops.push({
               id: "critical-none",
               severity: "critical",
@@ -874,7 +576,7 @@ export default function HomePage() {
               cta: "OK"
             });
           }
-          if (!hasWarning) {
+          if (!hasWarning && !unchecked) {
             ops.push({
               id: "warning-none",
               severity: "warning",
@@ -885,65 +587,9 @@ export default function HomePage() {
           }
           setOpsItems(ops);
 
-          // ---- Intelligent staffing-gap driver attribution ----
-          // Convert each driver's week-over-week move into a common unit — its
-          // estimated FTE impact on the gap (gap = Supply - Required). A negative
-          // FTE impact widens the shortfall. This makes %, contacts, seconds and
-          // headcount changes directly comparable, instead of ranking raw
-          // magnitudes in mismatched units (where volume always dominated).
-          const num = (rows: Array<Record<string, any>>, keys: string[], col?: string | null) =>
-            toNumber(metricValue(rows, keys, col || undefined));
-          const fmt0 = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1));
-
-          const reqKeys = [
-            "FTE Required @ Actual Volume",
-            "FTE Required @ Forecast Volume",
-            "FTE Required (#)",
-            "Billable FTE Required (#)"
-          ];
-          let baseReq = num(upper, reqKeys, lastActualCol);
-          if (baseReq === null || Math.abs(baseReq) < 1e-6) baseReq = num(upper, reqKeys, prevActualCol);
-          const R = baseReq ?? 0;
-          const supply = num(upper, ["Projected Supply HC"], lastActualCol) ?? 0;
-
-          const impacts: Array<{ title: string; fte: number; detail: string }> = [];
-
-          // Volume: required FTE scales ~linearly with effective volume.
-          const volNew = num(fw, ["Forecast", "Actual Volume"], lastActualCol);
-          const volOld = num(fw, ["Forecast", "Actual Volume"], prevActualCol);
-          if (R && volOld && volNew !== null && volOld !== 0) {
-            const dR = R * ((volNew - volOld) / volOld);
-            if (Math.abs(dR) > 0.05) impacts.push({ title: "Volume", fte: -dR, detail: `${fmt0(volOld)} → ${fmt0(volNew)} contacts` });
-          }
-          // AHT/SUT: required FTE scales ~linearly with handle time.
-          const ahtNew = num(fw, ["AHT", "Average Handle Time", "AHT (sec)", "SUT", "SUT (sec)", "Service Time"], lastActualCol);
-          const ahtOld = num(fw, ["AHT", "Average Handle Time", "AHT (sec)", "SUT", "SUT (sec)", "Service Time"], prevActualCol);
-          if (R && ahtOld && ahtNew !== null && ahtOld !== 0) {
-            const dR = R * ((ahtNew - ahtOld) / ahtOld);
-            if (Math.abs(dR) > 0.05) impacts.push({ title: "AHT/SUT", fte: -dR, detail: `${fmt0(ahtOld)} → ${fmt0(ahtNew)} sec` });
-          }
-          // Shrinkage: required FTE ∝ 1 / (1 - shrink).
-          const sNew = (num(shr, ["Overall Shrinkage %", "Planned Shrinkage %"], lastActualCol) ?? 0) / 100;
-          const sOld = (num(shr, ["Overall Shrinkage %", "Planned Shrinkage %"], prevActualCol) ?? 0) / 100;
-          if (R && (sNew || sOld)) {
-            const dR = R * ((1 - sOld) / Math.max(0.01, 1 - sNew) - 1);
-            if (Math.abs(dR) > 0.05) impacts.push({ title: "Shrinkage", fte: -dR, detail: `${(sOld * 100).toFixed(1)}% → ${(sNew * 100).toFixed(1)}%` });
-          }
-          // Attrition: extra (annualized) attrition removes supply; weekly share ≈ /52.
-          const aNew = (num(attr, ["Actual Attrition %", "Planned Attrition %"], lastActualCol) ?? 0) / 100;
-          const aOld = (num(attr, ["Actual Attrition %", "Planned Attrition %"], prevActualCol) ?? 0) / 100;
-          if (supply && (aNew || aOld)) {
-            const dSupply = -((aNew - aOld) / 52) * supply;
-            if (Math.abs(dSupply) > 0.05) impacts.push({ title: "Attrition", fte: dSupply, detail: `${(aOld * 100).toFixed(1)}% → ${(aNew * 100).toFixed(1)}%` });
-          }
-          // Hiring: actual starts below plan reduce supply vs plan.
-          const plannedNH = num(nh, ["Planned New Hire HC (#)"], lastActualCol) ?? 0;
-          const actualNH = num(nh, ["Actual New Hire HC (#)"], lastActualCol) ?? 0;
-          if ((plannedNH || actualNH) && Math.abs(actualNH - plannedNH) > 0.05) {
-            impacts.push({ title: "Hiring", fte: actualNH - plannedNH, detail: `${fmt0(actualNH)} of ${fmt0(plannedNH)} starts` });
-          }
-
-          const ranked = impacts.slice().sort((a, b) => Math.abs(b.fte) - Math.abs(a.fte));
+          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, lastActualCol, prevActualCol, localIsoDate());
+          // The column's own date: it can be this week, a past week or a week ahead.
+          const when = lastActualCol ? ` in the week of ${lastActualCol}` : "";
           const adverse = ranked.filter((d) => d.fte < 0);
           const totalAdverse = adverse.reduce((s, d) => s + d.fte, 0);
 
@@ -953,17 +599,17 @@ export default function HomePage() {
               .map((d) => `${d.title} ${formatDelta(d.fte, "FTE")} (${d.detail})`)
               .join(", ");
             const dir = staffingDelta !== null && staffingDelta >= 0 ? "held despite" : "pressured by";
-            setInsightSummary(`Staffing gap ${dir} ~${fmt0(Math.abs(totalAdverse))} FTE of adverse pressure last week. Top drivers: ${lead}.`);
+            setInsightSummary(`Staffing gap ${dir} ~${fmtShort(Math.abs(totalAdverse))} FTE of adverse pressure${when}. Top drivers: ${lead}.`);
           } else if (ranked.length) {
             const best = ranked[0];
-            setInsightSummary(`No adverse staffing-gap drivers last week. Largest favourable mover: ${best.title} ${formatDelta(best.fte, "FTE")} (${best.detail}).`);
+            setInsightSummary(`No adverse staffing-gap drivers${when}. Largest favourable mover: ${best.title} ${formatDelta(best.fte, "FTE")} (${best.detail}).`);
           } else if (staffingDelta !== null && staffingDelta < 0) {
-            setInsightSummary("Staffing gap worsened last week, but driver data is unavailable for this scope.");
+            setInsightSummary(`Staffing gap worsened${when}, but driver data is unavailable for this scope.`);
           } else if (staffingValue !== null && staffingValue < 0) {
             // A steady gap is still a gap (RC11-2): say it is short, not "stable".
-            setInsightSummary(`Staffing gap unchanged at ${formatDelta(staffingValue, "FTE")} (short). No material drivers detected this week.`);
+            setInsightSummary(`Staffing gap unchanged at ${formatDelta(staffingValue, "FTE")} (short). No material drivers detected${when}.`);
           } else {
-            setInsightSummary("Staffing gap is stable. No material drivers detected this week.");
+            setInsightSummary(`Staffing gap is stable. No material drivers detected${when}.`);
           }
 
           const insightDrivers = ranked.slice(0, 3).map((d) => ({
@@ -980,7 +626,7 @@ export default function HomePage() {
       .catch(() => {
         if (!active) return;
         setShownPlan(null);
-        setKpis(applyHandlingSuffix(kpiCards, handlingCapacitySuffix));
+        setKpis(kpiCards);
         setOpsItems([
           {
             id: "info-error",
@@ -988,7 +634,7 @@ export default function HomePage() {
             title: "Unable to load Inbox data",
             meta: "We could not retrieve plan tables right now.",
             cta: "Retry",
-            href: primary.id ? `/plan/${primary.id}` : "/planning"
+            href: `/plan/${primary.id}`
           }
         ]);
       })
@@ -1002,8 +648,6 @@ export default function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosenPlan, rankedPlans, dateFrom, dateTo, selectedChannel]);
 
-  // Every active plan the user can see; the table scrolls inside the card (HP-2: only 4 were shown).
-  const visiblePlans = filteredPlans;
   const filteredOps = useMemo(
     () => opsItems.filter((item) => item.severity === opsTab),
     [opsItems, opsTab]
@@ -1086,7 +730,8 @@ export default function HomePage() {
                 ) : null}
               </div>
                   <div className="home-hero-actions" style={{ position: "relative" }}>
-                    <button type="button" className="btn btn-light" onClick={toggleFilters}>
+                    <button type="button" className="btn btn-light" aria-label="Filter plans" aria-expanded={showFilters}
+                      onClick={toggleFilters}>
                       ...
                     </button>
                     {showFilters && (
@@ -1221,14 +866,6 @@ export default function HomePage() {
           <section className="home-card home-ops">
             <div className="home-ops-header">
               <div className="home-ops-title">Inbox</div>
-              {/* <div className="home-ops-nav">
-                <button type="button" className="btn btn-light">
-                  {"<"}
-                </button>
-                <button type="button" className="btn btn-light">
-                  {">"}
-                </button>
-              </div> */}
             </div>
             <div className="home-ops-tabs">
                 {opsTabs.map((tab) => (
@@ -1236,6 +873,7 @@ export default function HomePage() {
                     key={tab.id}
                     type="button"
                     className={`home-ops-tab home-ops-tab--${tab.id} ${opsTab === tab.id ? "active" : ""}`}
+                    aria-pressed={opsTab === tab.id}
                     onClick={() => setOpsTab(tab.id)}
                   >
                     {tab.label}
@@ -1273,7 +911,7 @@ export default function HomePage() {
               </div>
               {plansLoading ? (
                 <div>Loading plans...</div>
-              ) : visiblePlans.length ? (
+              ) : filteredPlans.length ? (
                 <>
                   <div className="table-wrap">
                   <table className="table plans-table">
@@ -1288,7 +926,8 @@ export default function HomePage() {
                       </tr>
                     </thead>
                     <tbody>
-                      {visiblePlans.map((plan) => (
+                      {/* Every active plan; the table scrolls inside the card (HP-2: only 4 were shown). */}
+                      {filteredPlans.map((plan) => (
                         <tr key={plan.id ?? plan.plan_name}>
                           <td>
                             {/* Name, scope and status, so two plans in one business area can be told apart (RC9-5). */}
@@ -1301,7 +940,7 @@ export default function HomePage() {
                           <td>{timeAgo(plan.updated_at)}</td>
                           <td>{formatRange(plan.start_week, plan.end_week)}</td>
                           <td>{plan.plan_type || "Forecast"}</td>
-                          <td>{plan.owner || plan.created_by ? resolveUser(plan.owner || plan.created_by).name : "-"}</td>
+                          <td>{plan.owner || plan.created_by || "-"}</td>
                           <td>
                             {plan.id ? (
                               <Link className="btn btn-primary" href={`/plan/${plan.id}`}>
@@ -1378,7 +1017,7 @@ export default function HomePage() {
                 }}
               >
                 {activities.map((act) => {
-                  const who = activityIdentity(act.user);
+                  const mine = act.userKey && act.userKey === currentUser?.key ? currentUser.photo_url : "";
                   return (
                   <div
                     key={act.id}
@@ -1394,8 +1033,8 @@ export default function HomePage() {
                     <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
                       {/* User photo */}
                       <img
-                        src={who.photo}
-                        alt={who.name}
+                        src={mine || userDisplay[act.userKey]?.photo || initialsAvatar(act.user)}
+                        alt={act.user}
                         referrerPolicy="no-referrer"
                         style={{
                           width: "32px",
@@ -1406,30 +1045,23 @@ export default function HomePage() {
                       />
                       <div>
                         <div style={{ fontWeight: 600 }}>
-                          <PersonName name={who.name} renamed={act.userRenamed} idpName={act.userIdpName} />{" "}
+                          <PersonName name={act.user} renamed={act.userRenamed} idpName={act.userIdpName} />{" "}
                           <span style={{ fontWeight: 400 }}>{act.action}</span>
                         </div>
                         <div style={{ fontSize: "0.75rem", color: "var(--muted)" }}>{act.time}</div>
                       </div>
                     </div>
-                    {act.metrics.length ? (
-                      <div style={{ fontSize: "0.75rem", marginLeft: "3rem" }}>
-                        {act.metrics.map((m, idx) => (
-                          <span key={idx} style={{ marginRight: "0.5rem" }}>
-                            {m.label} {m.value} {m.suffix}
-                          </span>
-                        ))}
+                    {act.plan ? (
+                      <div
+                        style={{
+                          fontSize: "0.75rem",
+                          color: "var(--muted)",
+                          marginLeft: "3rem"
+                        }}
+                      >
+                        {act.plan}
                       </div>
                     ) : null}
-                    <div
-                      style={{
-                        fontSize: "0.75rem",
-                        color: "var(--muted)",
-                        marginLeft: "3rem"
-                      }}
-                    >
-                      {act.plan} · {act.range}
-                    </div>
                   </div>
                   );
                 })}

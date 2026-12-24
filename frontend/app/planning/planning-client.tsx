@@ -12,7 +12,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
-import { csvField } from "../../lib/csv";
+import { downloadCsv } from "../../lib/csv";
 import { useMe } from "../../lib/me";
 
 type HeadcountOptions = {
@@ -126,9 +126,9 @@ const PLAN_TYPES = [
 ];
 const DEFAULT_LOCATIONS = ["India", "UK"];
 const CHAN_ALIASES: Record<string, string> = {
-  "back office": "Backoffice",
-  "back-office": "Backoffice",
-  backoffice: "Backoffice",
+  "back office": "Back Office",
+  "back-office": "Back Office",
+  backoffice: "Back Office",
   voice: "Voice",
   phone: "Voice",
   telephony: "Voice",
@@ -162,23 +162,17 @@ const DEFAULT_NEW_PLAN = {
   upper_options: [] as string[]
 };
 
-const ADMIN_DELETE_ENABLED = false;
-
 function channelLabel(plan: { channel?: string }) {
   const list = [...new Set((plan.channel || "").split(",").map((c) => c.trim()).filter(Boolean).map(displayChannel))];
   return list.length ? list.join(" + ") : "Unspecified";
 }
 
 function displayChannel(label: string) {
-  const c = canonicalChannel(label);
-  return c === "Backoffice" ? "Back Office" : c;
-}
-
-function canonicalChannel(label?: string) {
-  if (!label) return "Backoffice";
   const key = label.trim().toLowerCase();
   return CHAN_ALIASES[key] || label.trim().replace(/\b\w/g, (m) => m.toUpperCase());
 }
+
+const sbaLabel = (sba?: string) => (sba || "").trim() || "Overall";
 
 // The "Active" tab lists current plans AND their Save-As alternatives ("active" in the
 // API); "current" in the API means the plan of record only, as roll-ups use it (RB6-10).
@@ -198,6 +192,9 @@ export default function PlanningClient() {
   // New plans only where the caller can plan (RC11-3: viewers got the full form; Create 403'd).
   const { me, canPlanIn } = useMe();
   const canCreate = Boolean(me) && canPlanIn(selectedBa);
+  // The header button needs planner rights in ANY area: the list holds only areas that already
+  // have plans, so a planner of a new area could never create its first plan.
+  const canCreateAny = Boolean(me?.roles.some((m) => canPlanIn(m.business_area)));
   const createTitle = canCreate ? undefined : `Creating plans needs a planner in ${selectedBa || "this business area"}.`;
   const [plans, setPlans] = useState<PlanRecord[]>([]);
   const [segmentFilter, setSegmentFilter] = useState<string>("All");
@@ -206,7 +203,6 @@ export default function PlanningClient() {
   const [dimFilterKey, setDimFilterKey] = useState<string>("");
   const [dimFilterVal, setDimFilterVal] = useState<string>("All");
   const [headcountSbas, setHeadcountSbas] = useState<string[]>([]);
-  const [message, setMessage] = useState("");
   const [newPlanMsg, setNewPlanMsg] = useState("");
 
   const [summary, setSummary] = useState<WorkspaceSummary>({ plans: {}, business_areas: {} });
@@ -214,7 +210,6 @@ export default function PlanningClient() {
   const [planQuery, setPlanQuery] = useState("");
   const [view, setView] = useState<"board" | "list">("board");
   const [newPlanOpen, setNewPlanOpen] = useState(false);
-  const [deletePlanId, setDeletePlanId] = useState<number | null>(null);
   /** A create that would move the scope's current plan to History waits for confirmation. */
   const [demoteConfirm, setDemoteConfirm] = useState<{ conflicts: { id: number; plan_name: string; owner: string }[] } | null>(null);
   const [planForm, setPlanForm] = useState({ ...DEFAULT_NEW_PLAN });
@@ -241,28 +236,6 @@ export default function PlanningClient() {
       setLoading(false);
     }
   }, [notify, setLoading, statusFilter]);
-
-  const loadPlans = useCallback(
-    async (ba: string, statusOverride?: "current" | "history") => {
-      if (!ba) {
-        setPlans([]);
-        return;
-      }
-      setLoading(true);
-      try {
-        const statusParam = statusOverride ?? statusFilter;
-        const res = await apiGet<{ plans?: PlanRecord[] }>(
-          `/api/planning/plan?ba=${encodeURIComponent(ba)}&status=${apiStatus(statusParam)}`
-        );
-        setPlans(res.plans ?? []);
-      } catch (error: any) {
-        notify("error", error?.message || "Could not load plans.");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [notify, setLoading, statusFilter]
-  );
 
   useEffect(() => {
     void loadBusinessAreas();
@@ -315,27 +288,34 @@ export default function PlanningClient() {
     void loadSummary();
   }, [loadSummary]);
 
+  // A reply for an area or tab left since is dropped, and a failed load shows no plans: another
+  // area's plans must never stand under this one's name.
   useEffect(() => {
     if (!selectedBa) return;
-    void loadPlans(selectedBa);
-  }, [loadPlans, selectedBa]);
+    let active = true;
+    setLoading(true);
+    apiGet<{ plans?: PlanRecord[] }>(`/api/planning/plan?ba=${encodeURIComponent(selectedBa)}&status=${apiStatus(statusFilter)}`)
+      .then((res) => active && setPlans(res.plans ?? []))
+      .catch((error: any) => {
+        if (!active) return;
+        setPlans([]);
+        notify("error", error?.message || "Could not load plans.");
+      })
+      .finally(() => active && setLoading(false));
+    return () => { active = false; setLoading(false); };
+  }, [notify, selectedBa, setLoading, statusFilter]);
 
-  const loadHeadcountSbas = useCallback(async (ba: string) => {
-    if (!ba) {
+  useEffect(() => {
+    if (!selectedBa) {
       setHeadcountSbas([]);
       return;
     }
-    try {
-      const res = await apiGet<HeadcountOptions>(`/api/forecast/headcount/options?ba=${encodeURIComponent(ba)}`);
-      setHeadcountSbas(res.sub_business_areas ?? []);
-    } catch {
-      setHeadcountSbas([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadHeadcountSbas(selectedBa);
-  }, [loadHeadcountSbas, selectedBa]);
+    let active = true;
+    apiGet<HeadcountOptions>(`/api/forecast/headcount/options?ba=${encodeURIComponent(selectedBa)}`)
+      .then((res) => active && setHeadcountSbas(res.sub_business_areas ?? []))
+      .catch(() => active && setHeadcountSbas([]));
+    return () => { active = false; };
+  }, [selectedBa]);
 
   const filteredAreas = useMemo(() => {
     let list = [...businessAreas];
@@ -430,7 +410,7 @@ export default function PlanningClient() {
     let gap = 0;
     let gapPlans = 0;
     let alternatives = 0;
-    const short: PlanRecord[] = [];
+    let short = 0;
     const pending: PlanRecord[] = [];
     plans.forEach((p) => {
       const ch = channelLabel(p);
@@ -442,7 +422,7 @@ export default function PlanningClient() {
       if (p.status !== "current") { if (p.status !== "history") alternatives += 1; return; }
       const g = sumOf(p).gap;
       if (typeof g === "number") { gap += g; gapPlans += 1; }
-      if (isShort(p)) short.push(p);
+      if (isShort(p)) short += 1;
     });
     return {
       channels: [...byChannel.entries()].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} ${c}`).join(" · "),
@@ -454,20 +434,17 @@ export default function PlanningClient() {
       pending
     };
   }, [plans, sumOf, isShort, isPending]);
+  // The filter lists every short plan, so its chip counts them all; the gap tile only plans of record.
+  const shortCount = plans.filter(isShort).length;
 
   const exportList = () => {
-    const head = ["ID", "Plan", "Sub business area", "Channel", "Site", "Location", "Type", "Start", "End", "Approval",
-      "Next 4 wks FTE gap", "Owner", "Updated by", "Updated at"];
-    const rows = visiblePlans.map((p) => [p.id, p.plan_name, p.sub_business_area, p.channel, p.site, p.location, p.plan_type,
-      p.start_week, p.end_week, (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0], sumOf(p).gap ?? "",
-      p.owner, p.updated_by, p.updated_at]);
-    const csv = [head, ...rows].map((r) => r.map(csvField).join(",")).join("\n");
-    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `${(selectedBa || "plans").replace(/[^\w-]+/g, "_")}_${statusFilter}_plans.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    const rows = visiblePlans.map((p) => ({
+      "ID": p.id, "Plan": p.plan_name, "Sub business area": p.sub_business_area, "Channel": p.channel, "Site": p.site,
+      "Location": p.location, "Type": p.plan_type, "Start": p.start_week, "End": p.end_week,
+      "Approval": (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0],
+      "Next 4 wks FTE gap": sumOf(p).gap, "Owner": p.owner, "Updated by": p.updated_by, "Updated at": p.updated_at
+    }));
+    downloadCsv(`${(selectedBa || "plans").replace(/[^\w-]+/g, "_")}_${statusFilter}_plans.csv`, rows);
   };
 
   // Plan-type filter is automatic: chips for the types that exist (hidden when there is only one).
@@ -479,14 +456,21 @@ export default function PlanningClient() {
   useEffect(() => {
     if (typeFilter !== "All" && !planTypesPresent.some(([t]) => t === typeFilter)) setTypeFilter("All");
   }, [planTypesPresent, typeFilter]);
-
+  // The same for segment and dimension value: their selects are hidden where no plan has one,
+  // so a value kept from another area hid every plan with no control to undo it.
+  useEffect(() => {
+    if (segmentFilter !== "All" && !segmentOptions.includes(segmentFilter)) setSegmentFilter("All");
+  }, [segmentFilter, segmentOptions]);
+  useEffect(() => {
+    if (dimFilterVal !== "All" && !dimValueOptions.includes(dimFilterVal)) setDimFilterVal("All");
+  }, [dimFilterVal, dimValueOptions]);
 
   // Each plan sits in exactly one channel group (a multi-channel plan is grouped as
   // "Voice + Chat"), so a plan is never listed twice.
   const groupedKanban = useMemo(() => {
     const grouped: Record<string, Record<string, PlanRecord[]>> = {};
     visiblePlans.forEach((plan) => {
-      const sba = (plan.sub_business_area || "Overall").trim() || "Overall";
+      const sba = sbaLabel(plan.sub_business_area);
       const ch = channelLabel(plan);
       grouped[sba] = grouped[sba] || {};
       grouped[sba][ch] = grouped[sba][ch] || [];
@@ -495,42 +479,23 @@ export default function PlanningClient() {
     return grouped;
   }, [visiblePlans]);
 
+  // Sub-areas of the headcount hierarchy first, then any others the plans name.
   const sbaOrder = useMemo(() => {
-    const order: string[] = [];
-    const seen = new Set<string>();
-    headcountSbas.forEach((sba) => {
-      const label = (sba || "").trim() || "Overall";
-      if (!seen.has(label)) {
-        seen.add(label);
-        order.push(label);
-      }
-    });
-    const planSeen = new Set<string>();
-    const planOrder: string[] = [];
-    visiblePlans.forEach((plan) => {
-      const sba = (plan.sub_business_area || "Overall").trim() || "Overall";
-      if (!planSeen.has(sba)) {
-        planSeen.add(sba);
-        planOrder.push(sba);
-      }
-    });
-    planOrder.forEach((sba) => {
-      if (!seen.has(sba)) {
-        seen.add(sba);
-        order.push(sba);
-      }
-    });
+    const order = [...new Set([...headcountSbas, ...visiblePlans.map((plan) => plan.sub_business_area)].map(sbaLabel))];
     return order.length ? order : ["Overall"];
   }, [headcountSbas, visiblePlans]);
 
+  /** Fill in the first sub-area for the person? Not once they chose one themselves, or chose none
+   * (a plan for the whole business area), nor for "+" on a column, which already says which. */
+  const prefillSba = useRef(true);
   const openNewPlan = (sba?: string) => {
-    setMessage("");
     setNewPlanMsg("");
-    setPlanForm((prev) => ({
+    prefillSba.current = sba === undefined;
+    setPlanForm({
       ...DEFAULT_NEW_PLAN,
-      business_area: selectedBa || prev.business_area,
+      business_area: canPlanIn(selectedBa) ? selectedBa : "",
       sub_business_area: sba && sba !== "Overall" ? sba : ""
-    }));
+    });
     setNewPlanOpen(true);
   };
 
@@ -564,11 +529,12 @@ export default function PlanningClient() {
         channels: res.channels ?? CHANNEL_OPTIONS
       }));
 
+      const prefill = prefillSba.current;
       setPlanForm((prev) => {
         const next = { ...prev };
         if (prev.business_area) {
-          if (!next.sub_business_area || !nextSubBas.includes(next.sub_business_area)) {
-            next.sub_business_area = nextSubBas[0] || "";
+          if (!nextSubBas.includes(next.sub_business_area)) {
+            next.sub_business_area = (prefill && nextSubBas[0]) || "";
           }
           if (!next.location || !nextLocations.includes(next.location)) {
             next.location = nextLocations[0] || "";
@@ -628,50 +594,19 @@ export default function PlanningClient() {
         },
         ...(confirmDemote ? { confirm_demote: true } : {})
       };
-      const res = await apiPost<{ id?: number }>("/api/planning/plan", payload);
+      const res = await apiPost<{ id: number }>("/api/planning/plan", payload);
       notify("success", `Created plan '${planForm.plan_name}'`);
-      setMessage(`Created plan '${planForm.plan_name}' (ID ${res.id ?? "—"})`);
       setNewPlanOpen(false);
-      // New plans (current or draft) are Active; open the one just made (RC-4).
-      setStatusFilter("current");
-      setSelectedBa(planForm.business_area);
-      setAlphaFilter("All");
-      setSearch("");
-      if (res.id) {
-        router.push(`/plan/${res.id}`);
-        return;
-      }
-      await loadBusinessAreas();
-      await loadPlans(planForm.business_area, "current");
-      void loadSummary();
+      router.push(`/plan/${res.id}`);   // open the one just made (RC-4)
     } catch (error: any) {
       if (error?.status === 409 && error?.detail?.code === "current_plan_exists") {
         // Ask before another person's current plan is moved to (locked) History.
         setDemoteConfirm({ conflicts: Array.isArray(error.detail.conflicts) ? error.detail.conflicts : [] });
         return;
       }
-      const errMsg = String(error?.message || "");
-      const friendly = errMsg.includes("(409)") ? "That plan already exists for this scope." : errMsg;
-      setNewPlanMsg(friendly || "Could not create plan.");
-      notify("error", friendly || "Could not create plan.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const confirmDelete = async () => {
-    if (!deletePlanId) return;
-    setLoading(true);
-    try {
-      await apiPost("/api/planning/plan/delete", { plan_id: deletePlanId });
-      notify("success", "Plan deleted.");
-      setDeletePlanId(null);
-      await loadBusinessAreas();
-      if (selectedBa) {
-        await loadPlans(selectedBa);
-      }
-    } catch (error: any) {
-      notify("error", error?.message || "Could not delete plan.");
+      const text = error?.message || "Could not create plan.";
+      setNewPlanMsg(text);
+      notify("error", text);
     } finally {
       setLoading(false);
     }
@@ -690,11 +625,6 @@ export default function PlanningClient() {
       <article key={plan.id} className={`wsx-plan ${isShort(plan) ? "is-short" : ""}`}>
         <div className="wsx-plan-r1">
           <Link href={`/plan/${plan.id}`} className="wsx-plan-name">{name}</Link>
-          {ADMIN_DELETE_ENABLED ? (
-            <button type="button" className="ws-del-btn" aria-label={`Delete ${name}`} onClick={() => setDeletePlanId(plan.id)}>
-              <Icon name="trash" size={14} />
-            </button>
-          ) : null}
         </div>
         <div className="wsx-plan-meta">
           <Icon name="pin" size={12} /> {[plan.site, plan.location].filter((v) => v && v.trim()).join(" · ") || "Site not set"}
@@ -756,13 +686,13 @@ export default function PlanningClient() {
           <span className="wsx-sp" />
           <div className="seg-toggle" role="group" aria-label="Plan status">
             <button type="button" className={statusFilter === "current" ? "on" : ""} aria-pressed={statusFilter === "current"}
-              onClick={() => setStatusFilter("current")} title="Current plans and drafts">Active</button>
+              onClick={() => setStatusFilter("current")} title="Current plans and their alternatives">Active</button>
             <button type="button" className={statusFilter === "history" ? "on" : ""} aria-pressed={statusFilter === "history"}
               onClick={() => setStatusFilter("history")}>History</button>
           </div>
-          <button type="button" className="btn btn-primary" onClick={() => openNewPlan()} disabled={!canCreate} title={createTitle}>+ New capacity plan</button>
+          <button type="button" className="btn btn-primary" onClick={() => openNewPlan()} disabled={!canCreateAny}
+            title={canCreateAny ? undefined : "Creating plans needs a planner role in a business area."}>+ New capacity plan</button>
         </header>
-        {message ? <div className="ws-message" role="status">{message}</div> : null}
 
         <div className="wsx-layout">
           <aside className="card wsx-left" aria-label="Business areas">
@@ -830,10 +760,10 @@ export default function PlanningClient() {
                   <div className="wsx-kpi">
                     <small>Next 4 wks FTE gap</small>
                     <div className={kpis.gap === null ? "" : kpis.gap < 0 ? "neg" : "pos"}>{kpis.gap === null ? "—" : fmtGap(kpis.gap)}</div>
-                    <em className={kpis.short.length ? "neg" : ""}>
+                    <em className={kpis.short ? "neg" : ""}>
                       {statusFilter === "history" ? "History plans are not totalled"
                         : kpis.gap === null ? "No plan of record calculated yet"
-                        : kpis.short.length ? `${kpis.short.length} plan${kpis.short.length === 1 ? "" : "s"} of record short`
+                        : kpis.short ? `${kpis.short} plan${kpis.short === 1 ? "" : "s"} of record short`
                         : `${kpis.gapPlans} plan${kpis.gapPlans === 1 ? "" : "s"} of record, none short`}
                       {statusFilter !== "history" && kpis.alternatives ? ` · ${kpis.alternatives} alternative${kpis.alternatives === 1 ? "" : "s"} not counted` : ""}
                     </em>
@@ -865,7 +795,7 @@ export default function PlanningClient() {
                     <span className="wsx-lbl">Status</span>
                     <button type="button" className="hub-chip" aria-pressed={stateFilter === "all"} onClick={() => setStateFilter("all")}>All</button>
                     <button type="button" className="hub-chip" aria-pressed={stateFilter === "short"} onClick={() => setStateFilter("short")}>
-                      Short of FTE {kpis.short.length}
+                      Short of FTE {shortCount}
                     </button>
                     <button type="button" className="hub-chip" aria-pressed={stateFilter === "pending"} onClick={() => setStateFilter("pending")}>
                       Pending approval {kpis.pending.length}
@@ -939,7 +869,7 @@ export default function PlanningClient() {
                             <div className="wsx-empty">
                               {plans.length && visiblePlans.length !== plans.length
                                 ? "No plans here match the filters."
-                                : `Headcount is loaded for ${sba} but there is no plan yet.`}
+                                : statusFilter === "history" ? "No history plans here." : "No plan here yet."}
                               <button type="button" className="btn btn-link" onClick={() => openNewPlan(sba)} disabled={!canCreate} title={createTitle}>+ Create a plan here</button>
                             </div>
                           )}
@@ -1022,17 +952,18 @@ export default function PlanningClient() {
                     <select
                       className="select"
                       value={planForm.business_area}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        prefillSba.current = true;
                         setPlanForm((prev) => ({
                           ...prev,
                           business_area: event.target.value,
                           sub_business_area: "",
                           site: ""
-                        }))
-                      }
+                        }));
+                      }}
                     >
                       <option value="">Select Business Area</option>
-                      {formOptions.business_areas.map((ba) => (
+                      {formOptions.business_areas.filter(canPlanIn).map((ba) => (
                         <option key={ba} value={ba}>
                           {ba}
                         </option>
@@ -1044,7 +975,10 @@ export default function PlanningClient() {
                     <select
                       className="select"
                       value={planForm.sub_business_area}
-                      onChange={(event) => setPlanForm((prev) => ({ ...prev, sub_business_area: event.target.value }))}
+                      onChange={(event) => {
+                        prefillSba.current = false;
+                        setPlanForm((prev) => ({ ...prev, sub_business_area: event.target.value }));
+                      }}
                     >
                       <option value="">Select Sub Business Area</option>
                       {formOptions.sub_business_areas.map((sba) => (
@@ -1232,27 +1166,6 @@ export default function PlanningClient() {
               </div>
           </Modal>
         ) : null}
-
-        {deletePlanId ? (
-          <Modal className="ws-modal ws-modal-sm" onClose={() => setDeletePlanId(null)}>
-              <div className="ws-modal-header">
-                <h3>Delete capacity plan?</h3>
-              </div>
-              <div className="ws-modal-body">
-                <div className="text-muted">This will remove the selected capacity plan.</div>
-                <div className="ws-delete-label">Plan ID: {deletePlanId}</div>
-              </div>
-              <div className="ws-modal-footer">
-                <button type="button" className="btn btn-danger" onClick={confirmDelete}>
-                  Delete
-                </button>
-                <button type="button" className="btn" onClick={() => setDeletePlanId(null)} data-autofocus>
-                  Cancel
-                </button>
-              </div>
-          </Modal>
-        ) : null}
-
 
       </div>
     </AppShell>

@@ -11,7 +11,7 @@ import pytest
 from app.calc.engine import history_attrition_weekly, shrinkage_rows_for
 from app.calc.loader import schedule_rows_for
 from app.scope import row_in_scope
-from tests.test_api_db import ALICE, DAVE, MON, client, new_plan, upper  # noqa: F401
+from tests.test_api_db import ALICE, BOB, DAVE, MALLORY, MON, as_, client, new_plan, upper  # noqa: F401
 
 PLAN = {"business_area": "Retail Banking", "sub_business_area": "Cards", "channel": "Voice", "site": "Glasgow"}
 
@@ -98,6 +98,44 @@ def test_business_area_level_attrition_upload_is_read(client):
     assert r.status_code == 200, r.text
     pid = new_plan(c, ALICE, name="attr ba level").json()["id"]
     assert _attrition_rate(c, pid) == {0.5}            # 26 % a year / 52
+
+
+def test_uploads_can_be_read_by_plan(client):
+    """Home asks what the shown plan uses: attrition is saved per scope, so the unscoped list said
+    it was missing, and any area's shrinkage row counted as this plan's."""
+    c, weeks = client, [(dt.date.fromisoformat(MON) - dt.timedelta(weeks=n)).isoformat() for n in (2, 1)]
+    pid = new_plan(c, ALICE, name="uploads by plan").json()["id"]
+    other = new_plan(c, DAVE, ba="Cards", name="uploads by plan, other area").json()["id"]
+    scope = {"business_area": "Retail", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}
+    r = c.post("/api/forecast/attrition", headers=ALICE, json={"scope": scope, "rows": [{"week": w, "attrition_pct": 26.0} for w in weeks]})
+    assert r.status_code == 200, r.text
+    r = c.post("/api/forecast/attrition", headers=DAVE, json={"rows": [{"week": weeks[0], "program": "Cards", "attrition_pct": 9.0},
+                                                                       {"week": weeks[0], "program": "Mortgages", "attrition_pct": 8.0}]})
+    assert r.status_code == 200, r.text
+    r = c.post("/api/forecast/shrinkage", headers=DAVE, json={"rows": [
+        {"week": weeks[0], "program": "Retail", "channel": "Back Office", "ooo_hours": 10, "base_hours": 100},
+        {"week": weeks[0], "program": "Retail", "channel": "Voice", "ooo_hours": 20, "base_hours": 100},
+        {"week": weeks[0], "program": "Mortgages", "channel": "Back Office", "ooo_hours": 30, "base_hours": 100}]})
+    assert r.status_code == 200, r.text
+
+    def rows(kind, plan_id, who):
+        res = c.get(f"/api/forecast/{kind}?plan_id={plan_id}", headers=who)
+        assert res.status_code == 200, res.text
+        return res.json()["rows"]
+
+    for who in (ALICE, BOB, DAVE):                                     # a viewer of the area reads them too
+        assert [r["week"] for r in rows("attrition", pid, who)] == sorted(weeks)
+        assert [(r["program"], r["channel"]) for r in rows("shrinkage", pid, who)] == [("Retail", "Back Office")]
+    assert [r["program"] for r in rows("attrition", other, DAVE)] == ["Cards"]   # the organisation-wide upload's own rows
+    assert rows("shrinkage", other, DAVE) == []
+    # Without plan_id both answers are as before.
+    assert {r["program"] for r in c.get("/api/forecast/attrition", headers=DAVE).json()["rows"]} == {"Cards", "Mortgages"}
+    assert len(c.get("/api/forecast/shrinkage", headers=DAVE).json()["rows"]) == 3
+    # The caller's own access decides: another business area or another organisation learns nothing.
+    for who in (as_("cardsonly", ["capacity.viewer@Cards"]), MALLORY):
+        for kind in ("attrition", "shrinkage"):
+            res = c.get(f"/api/forecast/{kind}?plan_id={pid}", headers=who)
+            assert res.status_code == 404 and "rows" not in res.json(), res.text
 
 
 # ------------------------------------------------------------------ one stored scope per name (RC7-5)

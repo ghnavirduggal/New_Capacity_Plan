@@ -8,6 +8,7 @@ import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { addDaysIso, localIsoDate } from "../../lib/dates";
 
 type HeadcountOptions = {
   business_areas?: string[];
@@ -28,24 +29,14 @@ const SERIES_OPTIONS = [
   { label: "Forecast", value: "forecast" }
 ];
 
-function todayIso(daysAgo = 0) {
-  const dt = new Date();
-  dt.setDate(dt.getDate() - daysAgo);
-  return dt.toISOString().slice(0, 10);
-}
-
 function buildLineData(chartRows: Array<Record<string, any>>) {
   if (!chartRows.length) return null;
-  const x = chartRows.map((row) => String(row.date ?? row.Date ?? ""));
-  const required = chartRows.map((row) => Number(row.total_req_fte ?? 0));
-  const supply = chartRows.map((row) => Number(row.supply_fte ?? 0));
-  return {
-    x,
-    series: [
-      { name: "Required FTE", points: x.map((label, idx) => ({ x: label, y: required[idx] })) },
-      { name: "Supply FTE", points: x.map((label, idx) => ({ x: label, y: supply[idx] })) }
-    ]
-  };
+  const line = (name: string, key: string) => ({
+    name,
+    points: chartRows.map((row) => ({ x: String(row.date ?? row.Date ?? ""), y: Number(row[key] ?? 0) }))
+  });
+  const series = [line("Required FTE", "total_req_fte"), line("Supply FTE", "supply_fte")];
+  return { x: series[0].points.map((point) => point.x), series };
 }
 
 export default function DatasetPage() {
@@ -59,99 +50,72 @@ export default function DatasetPage() {
     sites: []
   });
   const [filters, setFilters] = useState({
-    startDate: todayIso(56),
-    endDate: todayIso(0),
+    startDate: addDaysIso(localIsoDate(), -56),
+    endDate: localIsoDate(),
     series: "auto",
     ba: [] as string[],
     sba: [] as string[],
-    ch: [] as string[],
+    ch: [] as string[],   // none chosen = every channel, as for the other filters
     loc: [] as string[],
     site: [] as string[]
   });
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [chartRows, setChartRows] = useState<Array<Record<string, any>>>([]);
-  const [channelsInitialized, setChannelsInitialized] = useState(false);
 
-  const filterKey = useMemo(
-    () =>
-      [
-        filters.startDate,
-        filters.endDate,
-        filters.series,
-        filters.ba.join("|"),
-        filters.sba.join("|"),
-        filters.ch.join("|"),
-        filters.loc.join("|"),
-        filters.site.join("|")
-      ].join("::"),
-    [filters]
-  );
+  const filterKey = JSON.stringify(filters);
 
-  const loadOptions = async () => {
+  // A reply for filters that have changed since is dropped: it could land after the newer one.
+  useEffect(() => {
+    let active = true;
     const params = new URLSearchParams();
     if (filters.ba.length === 1) params.set("ba", filters.ba[0]);
     if (filters.sba.length === 1) params.set("sba", filters.sba[0]);
     if (filters.loc.length === 1) params.set("location", filters.loc[0]);
-    try {
-      const res = await apiGet<HeadcountOptions>(
-        `/api/forecast/headcount/options${params.toString() ? `?${params.toString()}` : ""}`
-      );
-      const next = {
-        business_areas: res.business_areas ?? [],
-        sub_business_areas: res.sub_business_areas ?? [],
-        channels: res.channels ?? options.channels,
-        locations: res.locations ?? [],
-        sites: res.sites ?? []
-      };
-      setOptions(next);
-      setFilters((prev) => {
-        const nextCh = channelsInitialized
-          ? prev.ch.filter((val) => next.channels.includes(val))
-          : (prev.ch.length ? prev.ch.filter((val) => next.channels.includes(val)) : next.channels);
-        return {
+    apiGet<HeadcountOptions>(`/api/forecast/headcount/options${params.toString() ? `?${params.toString()}` : ""}`)
+      .then((res) => {
+        if (!active) return;
+        const next = {
+          business_areas: res.business_areas ?? [],
+          sub_business_areas: res.sub_business_areas ?? [],
+          channels: res.channels ?? options.channels,
+          locations: res.locations ?? [],
+          sites: res.sites ?? []
+        };
+        setOptions(next);
+        setFilters((prev) => ({
           ...prev,
           sba: prev.sba.filter((val) => next.sub_business_areas.includes(val)),
-          ch: nextCh,
+          ch: prev.ch.filter((val) => next.channels.includes(val)),
           loc: prev.loc.filter((val) => next.locations.includes(val)),
           site: prev.site.filter((val) => next.sites.includes(val))
-        };
-      });
-      if (!channelsInitialized) {
-        setChannelsInitialized(true);
-      }
-    } catch (error: any) {
-      notify("error", error?.message || "Could not load dataset options.");
-    }
-  };
-
-  const loadSnapshot = async () => {
-    setLoading(true);
-    try {
-      const res = await apiPost<DatasetResponse>("/api/forecast/dataset", {
-        start_date: filters.startDate,
-        end_date: filters.endDate,
-        series: filters.series,
-        ba: filters.ba,
-        sba: filters.sba,
-        ch: filters.ch,
-        loc: filters.loc,
-        site: filters.site
-      });
-      setRows(res.rows ?? []);
-      setChartRows(res.chart ?? []);
-    } catch (error: any) {
-      notify("error", error?.message || "Could not load dataset snapshot.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    void loadOptions();
+        }));
+      })
+      .catch((error: any) => active && notify("error", error?.message || "Could not load dataset options."));
+    return () => { active = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters.ba.join("|"), filters.sba.join("|"), filters.loc.join("|")]);
 
   useEffect(() => {
-    void loadSnapshot();
+    let active = true;
+    setLoading(true);
+    apiPost<DatasetResponse>("/api/forecast/dataset", {
+      start_date: filters.startDate,
+      end_date: filters.endDate,
+      series: filters.series,
+      ba: filters.ba,
+      sba: filters.sba,
+      ch: filters.ch,
+      loc: filters.loc,
+      site: filters.site
+    })
+      .then((res) => {
+        if (!active) return;
+        setRows(res.rows ?? []);
+        setChartRows(res.chart ?? []);
+      })
+      .catch((error: any) => active && notify("error", error?.message || "Could not load dataset snapshot."))
+      .finally(() => active && setLoading(false));
+    return () => { active = false; setLoading(false); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterKey]);
 

@@ -23,10 +23,11 @@ from .. import domain, dq
 from ..access import access, access_for, canonical_columns, visible_rows
 from ..api_route import GuardedRoute
 from ..calc import roles as role_rules
-from ..calc.engine import GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, validate_general_settings, validate_queue_settings
+from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
+                           validate_queue_settings)
 from ..calc.cache import heavy_read
-from ..calc.loader import (channel_label_variants, holiday_closed, make_settings_resolver, resolver_from_versions, settings_provenance,
-                           plan_settings_keys, settings_scope_keys, settings_versions)
+from ..calc.loader import (attrition_rows_for, channel_label_variants, holiday_closed, make_settings_resolver, plan_settings_keys,
+                           resolver_from_versions, settings_provenance, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
     SUPPLY_SETTING_KEYS,
@@ -45,7 +46,7 @@ from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
 from ..scope import BA_FIELDS, ba_of, is_org_wide_key, name_key, row_in_scope, same_name
-from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, list_plans, load_table, scope_key, text
+from ..store import MAX_ROWS, as_rows, ds_get, ds_meta, ds_put, ds_scopes, get_plan, list_plans, load_table, scope_key, text
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -764,9 +765,11 @@ def new_hire_template(_db: Db = Depends(get_db, scope="function")) -> dict:
 # ---------------------------------------------------------------------------
 
 @router.get("/api/forecast/shrinkage")
-def get_shrinkage(db: Db = Depends(get_db, scope="function")) -> dict:
+def get_shrinkage(plan_id: int | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
+    """The weekly rows the caller may read; with ``plan_id``, only those that plan uses."""
+    plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 unless the caller can read the plan
     rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)
-    return {"rows": rows}
+    return {"rows": shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows}
 
 
 @router.post("/api/forecast/shrinkage")
@@ -859,7 +862,10 @@ def _attrition_rows(db: Db, key: str) -> list[dict]:
 
 @router.get("/api/forecast/attrition")
 def get_attrition(ba: str | None = None, sba: str | None = None, channel: str | None = None, site: str | None = None,
-                  db: Db = Depends(get_db, scope="function")) -> dict:
+                  plan_id: int | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
+    """The rows saved for exactly this scope; with ``plan_id``, the ones that plan uses instead."""
+    if plan_id is not None:
+        return {"rows": attrition_rows_for(db, get_plan(db, plan_id))}  # 404 unless the caller can read the plan
     key, _ = _attr_scope({"ba": ba, "sba": sba, "channel": channel, "site": site})
     return {"rows": _attrition_rows(db, key)}
 
