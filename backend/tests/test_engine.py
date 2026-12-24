@@ -155,6 +155,8 @@ def test_over_under_and_hiring_need():
     res = compute(inputs(plan(), roster=roster, demand_rows=[{"week": iso(W0), "total_fte": 8}]))
     assert row(res, "upper", "FTE Over/Under (#)")[iso(W0)] == pytest.approx(-3)
     assert row(res, "upper", "Hiring Need (#)")[iso(W0)] == pytest.approx(3)
+    even = compute(inputs(plan(), roster=roster, demand_rows=[{"week": iso(W0), "total_fte": 5}]))
+    assert str(row(even, "upper", "Hiring Need (#)")[iso(W0)]) == "0.0"      # the page showed "-0"
 
 
 def test_overtime_adds_supply():

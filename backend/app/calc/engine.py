@@ -3214,7 +3214,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         up["Projected Productive FTE (#)"] = {p: supply[p] * (1 - (shr_p.get(p) or 0.0) / 100.0) for p in ids}
         up["FTE Over/Under (#)"] = over
         up["FTE Over/Under vs Budgeted"] = {p: (supply[p] - budget_fte[p]) if p in budget_fte else None for p in ids}
-        up["Hiring Need (#)"] = {p: max(-over[p], 0.0) for p in ids}
+        up["Hiring Need (#)"] = {p: max(0.0, -over[p]) for p in ids}
     upper_spec = list(UPPER_SPEC[ptype])
     if fte_saved is not None:
         up[FTE_SAVED_ROW] = fte_saved
