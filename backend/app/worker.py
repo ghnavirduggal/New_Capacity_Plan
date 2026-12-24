@@ -1,5 +1,5 @@
 """Background worker: scheduled pull feeds, notification delivery, digests and
-alert notifications.
+alert notifications, and once an hour the deletion of old records.
 
     python -m app.worker            # loop forever (docker-compose service "worker")
     python -m app.worker --once     # one pass, e.g. from an external scheduler
@@ -116,6 +116,18 @@ def run_once(pool, settings: Settings, alerts: bool = True, runner: FeedRunner |
     return out
 
 
+CLEAN_UP_EVERY_SECONDS = 3600
+
+
+def clean_up(pool) -> None:
+    """Delete records past the time they are kept (periods in migration 031)."""
+    try:
+        with pool.connection() as conn:
+            log.info("old records deleted %s", conn.execute("SELECT * FROM app.worker_delete_old_records()").fetchone())
+    except Exception as exc:  # noqa: BLE001 - the other jobs go on; tried again in an hour
+        log.warning("clean-up failed: %s", type(exc).__name__)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--once", action="store_true", help="run one pass and exit")
@@ -127,11 +139,15 @@ def main() -> None:
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))
     runner = None if args.once else FeedRunner(pool, settings)
+    next_clean_up = 0.0
     try:
         # Tested before each pass (RC11-13d): a TERM during the sleep ran one more pass.
         while not stop["now"]:
             res = run_once(pool, settings, runner=runner)
             log.info("worker pass %s", res)
+            if not stop["now"] and time.monotonic() >= next_clean_up:
+                clean_up(pool)
+                next_clean_up = time.monotonic() + CLEAN_UP_EVERY_SECONDS
             if args.once or stop["now"]:
                 break
             for _ in range(max(settings.worker_poll_seconds, 5)):

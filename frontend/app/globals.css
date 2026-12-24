@@ -215,6 +215,15 @@ summary:focus-visible,
   flex: 0 0 auto;
 }
 
+/* An organisation without a logo: its name, or its initials in the collapsed rail. */
+.sidebar .brand .brand-name {
+  font-size: 18px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* When collapsed, tighten the clip window to the eagle only. The eagle ends at
    ~16% of the lockup width (≈30px at this height); the visible logo width is
    (brand width − left padding), so 46 − 14 = 32px shows the eagle plus a sliver

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { BRAND } from "../../lib/brand";
 import Icon, { type IconName } from "./Icon";
 
 const navItems: { href: string; label: string; icon: IconName }[] = [
@@ -25,11 +26,14 @@ export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean;
   return (
     <aside id="app-sidebar" className={`sidebar ${collapsed ? "collapsed" : "expanded"}`} aria-label="Main navigation">
       {/* One left-anchored logo: the eagle sits hard-left and never moves; as the
-          rail widens the clip reveals the "Barclays" wordmark, so it reads as the
+          rail widens the clip reveals the wordmark, so it reads as the
           word sliding out of the eagle. (logo2.png = eagle + wordmark, eagle on
-          the far left; icon.png = eagle only, used for the favicon.) */}
-      <div className="brand" aria-label="Barclays">
-        <img src="/assets/logo2.png" alt="Barclays" className="brand-logo" />
+          the far left.) Another organisation shows its own logo or its name (lib/brand.ts). */}
+      <div className="brand" aria-label={BRAND.name}>
+        {BRAND.logo ? <img src={BRAND.logo} alt={BRAND.name} className="brand-logo" />
+          : <span className="brand-name" role="img" aria-label={BRAND.name} title={BRAND.name}>
+              {collapsed ? BRAND.initials : BRAND.name}
+            </span>}
       </div>
       <nav className="nav-list">
         {navItems.map((item) => (

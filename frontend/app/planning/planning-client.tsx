@@ -1,5 +1,6 @@
 "use client";
 
+import { BRAND } from "../../lib/brand";
 import { staleFirst } from "../../lib/workspace-refresh";
 import { APPROVAL_LABEL } from "../../lib/approval";
 import Link from "next/link";
@@ -144,8 +145,8 @@ const CHAN_ALIASES: Record<string, string> = {
 };
 
 const DEFAULT_NEW_PLAN = {
-  org: process.env.NEXT_PUBLIC_ORG_NAME || "Barclays",
-  business_entity: process.env.NEXT_PUBLIC_ORG_NAME || "Barclays",
+  org: BRAND.name,
+  business_entity: BRAND.name,
   business_area: "",
   sub_business_area: "",
   plan_name: "",

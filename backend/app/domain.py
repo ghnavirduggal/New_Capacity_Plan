@@ -557,7 +557,7 @@ def attrition_from_raw(rows: list[dict], roster_wide: list[dict], scope: dict | 
         key = leaver_week(row, scope_ba)
         if key is None:
             continue
-        leavers[key] += to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0) or 1.0
+        leavers[key] += to_float(pick(row, "fte", "hc fte", "leavers fte"), 1.0)
     # Denominator: average active FTE per week from the schedule roster (people
     # with any non-leave entry), else unknown.
     # A leaver's rate uses the headcount of their own business area; people on roster rows

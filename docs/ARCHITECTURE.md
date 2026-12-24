@@ -565,6 +565,10 @@ flowchart LR
   queued messages are deleted and `begin_request` refuses their sign-in until reactivated. Queuing happens in a savepoint so it never
   fails the triggering action; delivery retries with exponential back-off (5 attempts), defers during quiet
   hours and folds digest messages into one per person per day.
+* **Kept records.** Once an hour the worker calls `app.worker_delete_old_records` (migration 031, fixed periods, no
+  argument): messages go after 90 days, feed and key runs and data-quality results after 12 months. The newest
+  data-quality result per dataset/scope stays, and a sent alert leaves an empty mark for 12 months for the
+  de-duplication.
 
 ## 7. Threat model (STRIDE summary)
 
@@ -616,7 +620,7 @@ notification settings above for the features it runs (it decrypts feed credentia
 (`docker-compose.pilot.yml`) both services get these, with `APP_BASE_URL` set to `https://$CAP_HOST`.
 
 Web (`frontend`): `BACKEND_URL`, `TRUSTED_PROXY_HOPS` (default 1) and `MAX_BODY_BYTES` (runtime), and at build time `NEXT_PUBLIC_OIDC_AUTHORITY`,
-`NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`.
+`NEXT_PUBLIC_OIDC_CLIENT_ID`, `NEXT_PUBLIC_OIDC_SCOPE`, `NEXT_PUBLIC_ORG_NAME`, `NEXT_PUBLIC_ORG_LOGO` (`frontend/lib/brand.ts`).
 
 Database: run `python -m scripts.init_db` with an admin DSN on install and again after every upgrade
 (creates roles, database, schema, tenant; applies pending migrations idempotently). Set the `capacity_app` password from a secrets manager, or use IAM/Entra DB auth.

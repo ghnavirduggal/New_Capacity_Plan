@@ -892,3 +892,45 @@ def test_latest_plan_end_of_one_business_area(env):
         assert dq._latest_plan_end(db, "Window North") == north
         assert dq._latest_plan_end(db, "window   north|Cards|Voice") == north
         assert dq._latest_plan_end(db, "global") >= MON + dt.timedelta(weeks=60)
+
+
+def test_old_records_are_deleted(env):
+    """Spec 0007: messages after 90 days, runs and data-quality results after 12 months, except
+    what is still needed: the newest result of a dataset, and a mark for each sent alert."""
+    from app.worker import clean_up
+
+    tenant, user = (su(env, "SELECT tenant_id, id FROM app.users WHERE idp_subject = 'int-tadmin'")[0][k] for k in ("tenant_id", "id"))
+    key_id = su(env, "SELECT id FROM app.api_keys WHERE tenant_id = %s LIMIT 1", (tenant,))[0]["id"]
+
+    def message(key, days, status="sent", mark=False):
+        su(env, "INSERT INTO app.notification_outbox (tenant_id, user_id, event_type, channel, subject, body, status, dedupe_key, is_mark, created_at)"
+                " VALUES (%s, %s, 'alert', 'email', 'Old subject', 'Old text', %s, %s, %s, now() - make_interval(days => %s))",
+           (tenant, user, status, key, mark, days))
+
+    message("keep:89", 89)
+    message("gone:91", 91)
+    message("gone:pending", 91, "pending")
+    message("keep:sending", 91, "sending")
+    message("alert:old-91", 91)
+    message("alert:mark-300", 300, "skipped", True)
+    message("alert:mark-400", 400, "skipped", True)
+    for days in (360, 370):
+        su(env, "INSERT INTO app.feed_runs (tenant_id, api_key_id, source, trigger, kind, status, started_at)"
+                " VALUES (%s, %s, 'push', 'push', %s, 'ok', now() - make_interval(days => %s))", (tenant, key_id, f"run{days}", days))
+    with psycopg.connect(env.su) as conn:
+        conn.execute("SET session_replication_role = replica")      # the stamp trigger sets today's date
+        for scope, days in (("two", 500), ("two", 400), ("fresh", 400), ("fresh", 5)):
+            conn.execute("INSERT INTO app.dq_results (tenant_id, kind, scope_key, source, status, rows_in, checked_by, checked_at)"
+                         " VALUES (%s, 'old_dq', %s, 'upload', 'ok', %s, %s, now() - make_interval(days => %s))",
+                         (tenant, scope, days, user, days))
+    clean_up(env.pool)
+    clean_up(env.pool)          # a second run changes nothing more
+    left = {r["dedupe_key"]: r for r in su(env, "SELECT * FROM app.notification_outbox WHERE dedupe_key LIKE 'keep:%%' OR dedupe_key LIKE 'gone:%%'"
+                                                " OR dedupe_key LIKE 'alert:old%%' OR dedupe_key LIKE 'alert:mark%%'", ())}
+    assert set(left) == {"keep:89", "keep:sending", "alert:old-91", "alert:mark-300"}
+    old = left["alert:old-91"]
+    assert (old["subject"], old["body"], old["is_mark"]) == ("", "", True) and left["keep:89"]["body"] == "Old text"
+    assert [r["kind"] for r in su(env, "SELECT kind FROM app.feed_runs WHERE kind LIKE 'run3%%'", ())] == ["run360"]
+    assert [(r["scope_key"], r["rows_in"]) for r in su(env, "SELECT * FROM app.dq_results WHERE kind = 'old_dq' ORDER BY scope_key")] == [
+        ("fresh", 5), ("two", 400)]
+    su(env, "DELETE FROM app.notification_outbox WHERE dedupe_key = 'keep:sending'")

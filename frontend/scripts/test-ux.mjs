@@ -1493,3 +1493,13 @@ test("Undo never brings back a roster from before a colleague's version was load
   assert.match(plan, /noteSync\("emp", rows, res\.version\);\n      clearRosterUndo\(\);/);
   assert.match(plan, /loaded\.emp\.version !== tableVersionRef\.current\.emp\) \{[^]{0,200}clearRosterUndo\(\)/);
 });
+
+test("the menu shows the organisation's own logo or name, and Barclays' pictures only for Barclays (spec 0007)", async () => {
+  const { brandOf } = await import("../lib/brand.ts");
+  const barclays = { logo: "/assets/logo2.png", icon: "/assets/icon.png" };
+  assert.deepEqual(brandOf(), { name: "Barclays", initials: "B", ...barclays });
+  assert.deepEqual(brandOf("  ", " "), { name: "Barclays", initials: "B", ...barclays });
+  assert.deepEqual(brandOf("Barclays UK"), { name: "Barclays UK", initials: "BU", ...barclays });
+  assert.deepEqual(brandOf("Acme"), { name: "Acme", initials: "A", logo: "", icon: "" });
+  assert.deepEqual(brandOf("Acme", "/assets/acme.svg"), { name: "Acme", initials: "A", logo: "/assets/acme.svg", icon: "/assets/acme.svg" });
+});

@@ -54,3 +54,11 @@ def test_the_pool_stays_open_until_a_running_pull_ends(monkeypatch):
     finally:
         signal.signal(signal.SIGTERM, old)
     assert events == ["pull ended", "pool closed"]
+
+
+def test_a_failed_clean_up_does_not_stop_the_worker(caplog):
+    def connection():
+        raise RuntimeError("database down")
+
+    worker.clean_up(SimpleNamespace(connection=connection))
+    assert "clean-up failed: RuntimeError" in caplog.text

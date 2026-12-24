@@ -3,6 +3,7 @@ import { headers } from "next/headers";
 import AuthGate from "./_components/AuthGate";
 import { GlobalLoaderProvider } from "./_components/GlobalLoader";
 import ToastProvider from "./_components/ToastProvider";
+import { BRAND } from "../lib/brand";
 import "@fontsource-variable/inter";
 import "@fontsource-variable/space-grotesk";
 import "./globals.css";
@@ -14,11 +15,7 @@ const THEME_BOOT = `(function(){try{var t=localStorage.getItem("cap.theme")||"li
 export const metadata = {
   // No title here: it would replace the page's own one (AppShell) after a direct load.
   description: "Capacity planning",
-  icons: {
-    icon: [{ url: "/assets/icon.png", type: "image/png" }],
-    shortcut: ["/assets/icon.png"],
-    apple: ["/assets/icon.png"]
-  }
+  icons: BRAND.icon ? { icon: [BRAND.icon], shortcut: [BRAND.icon], apple: [BRAND.icon] } : undefined
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

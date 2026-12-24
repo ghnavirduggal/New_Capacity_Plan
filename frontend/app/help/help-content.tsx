@@ -263,7 +263,8 @@ const sections: Section[] = [
       "Run now asks the background worker to fetch the file: it runs within a minute and its result appears in History. A fetch that has not finished after 2 minutes is stopped (the server was too slow). History lists every run: when, rows received and loaded, and the reasons for a rejection. Failed runs can be e-mailed to system administrators (My notifications).",
       "Passwords and tokens are encrypted and never shown again; leave the field blank when editing to keep the saved one.",
       "Pre-signed or SAS addresses: everything after the ? is stored encrypted and shown as 'sig=…'. When you edit the feed, leave a … as it is to keep the saved value, or type a new one.",
-      "Feeds only reach public internet addresses: the address is checked when it is fetched and the connection goes to exactly the address that was checked."
+      "Feeds only reach public internet addresses: the address is checked when it is fetched and the connection goes to exactly the address that was checked.",
+      "Run history is kept for 12 months. Data-quality results are too, and the newest result of each dataset always stays."
     ]
   },
   {
@@ -276,7 +277,7 @@ const sections: Section[] = [
       "As it happens, or a daily digest at the hour you choose, e.g. '2 plans awaiting your approval; Cards Voice short by 12 FTE from week 14'. Quiet hours hold messages until they end, in your time zone (UK, India or UTC).",
       "Messages only mention plans and data you can see. Colleagues are named only to people with planner rights in that business area; others see 'A colleague'. Each alert is sent once and again only if its numbers change.",
       "Your access is read from your work account each time you sign in. If you have not signed in for 30 days (your administrator can change this), messages stop until you sign in again. A system administrator can deactivate a person in Admin › People & access: their access, notification settings and waiting messages are removed at once and they cannot sign in until reactivated. Both actions are recorded in the audit trail.",
-      "Send me a test queues a test message; My recent messages shows whether it was sent, is waiting (quiet hours or retry) or failed. If e-mail or Teams is unavailable the message is retried a few times; the action that caused it (e.g. approving a plan) is never affected."
+      "Send me a test queues a test message; My recent messages shows whether it was sent, is waiting (quiet hours or retry) or failed. If e-mail or Teams is unavailable the message is retried a few times; the action that caused it (e.g. approving a plan) is never affected. Messages are kept for 90 days."
     ]
   },
   {
@@ -393,7 +394,7 @@ const sections: Section[] = [
       "Daily → Weekly / Monthly rollup: required FTE is a LEVEL, so the week's FTE is its hours divided by the week's available hours, i.e. the average of the daily levels over the working days (not a sum, and not weighted by volume: 1,000 calls on Monday and 100 on each other day give day FTE 21.43 and 5.36 × 4, and a week of 8.57). PHC sums (throughput); Service Level is volume-weighted.",
       "Operating days: weekly/monthly conversions use the Business-Area operating days from Settings (e.g. bo_workdays_per_week); a plan month is weekly hours ÷ working days per week × the month's working days, e.g. 40 ÷ 5 × 23 = 184 hours in March 2027. (Only the tenure bands count a month as 52 ÷ 12 ≈ 4.333 weeks.)",
       "Shrinkage: overall shrink compounds its two parts — overall = 1 − (1 − OOO) × (1 − INO) — never a simple sum. Productive fraction = 1 − overall_shrink; all values are clamped to 0–100%.",
-      "Attrition: annualized = (weekly leavers ÷ average active FTE) × 52, scoped to the plan's Business Area → Sub Business Area → Modality (Voice/Back Office/etc.) → Site.",
+      "Attrition: annualized = (weekly leavers ÷ average active FTE) × 52, scoped to the plan's Business Area → Sub Business Area → Modality (Voice/Back Office/etc.) → Site. In a leaver file each leaver counts as the FTE in their row: 0 counts as nothing, and a blank counts as 1.",
       "Projected attrition (Upload Shrinkage → Attrition): the weekly attrition rate can be projected forward (Holt level + trend) with a P10/P90 band, so you can see whether attrition is trending up or down and feed a forward view into planning.",
       "Learning curve (new hires): during Nesting and SDA, agents are partially productive (productivity %) and may handle slower (AHT uplift). Effective agents = headcount × productivity ÷ (1 + uplift). Nesting precedes production; SDA agents are already in supply, so only their shortfall vs a full head is applied.",
       "Backlog (Back Office volume plans): projected day by day as closing backlog = opening backlog + arrivals − items worked, where items worked = the smaller of the queue and the supply's capacity (above), oldest first. Arrivals are actual items on past days with actuals, otherwise forecast items (with the volume what-if). A 'backlog' column in the actual upload resets the projection to that measured value. The Backlog (Items) row shows the backlog at the end of each period, so day, week and month agree. Example: 10 FTE can work 504 items a day; 600 a day arrive, so the backlog grows by 96 a day to 480 by Friday.",

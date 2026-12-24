@@ -200,6 +200,9 @@ notifications). Calculated numbers do not change.
 | `FEEDS_WORKERS` (2) | worker | feed pulls run at once (at most one per tenant); "Run now" is run by the worker |
 | `FEEDS_ALLOW_HTTP`, `FEEDS_ALLOW_PRIVATE_HOSTS` | API + worker | local testing only; refused unless `APP_ENV=development` |
 
+The worker also deletes old records once an hour: messages after 90 days, feed and API-key run history and
+data-quality results after 12 months (the newest result of each dataset stays).
+
 Data-quality thresholds are ordinary Settings (Settings › Data-quality checks), not environment variables.
 
 ## Production configuration
