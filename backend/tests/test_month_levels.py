@@ -22,12 +22,15 @@ def _today(monkeypatch):
     monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2029, 12, 1))
 
 
+def _plan_record(start):
+    return {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+
+
 def _plan(start):
-    p = {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
-         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
     weeks = [start + dt.timedelta(weeks=i) for i in range((END - start).days // 7 + 1)]
     s = {"bo_shrinkage_pct": 0.0, "shrinkage_pct": 0.0, "hours_per_fte": 8}
-    return compute(PlanInputs(plan=p, settings_for=lambda d: s,
+    return compute(PlanInputs(plan=_plan_record(start), settings_for=lambda d: s,
                               demand_rows=[{"week": iso(w), "productive_fte": 10} for w in weeks]), grain="month")
 
 
@@ -60,17 +63,12 @@ def test_mixed_plan_types_average_the_total_over_the_days_covered_too():
 
 
 def test_week_grain_is_still_a_plain_sum():
-    a = compute(PlanInputs(plan={**_plan_record(A0)}, settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
+    a = compute(PlanInputs(plan=_plan_record(A0), settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
                            demand_rows=[{"week": iso(A0 + dt.timedelta(weeks=i)), "productive_fte": 10} for i in range(8)]))
-    b = compute(PlanInputs(plan={**_plan_record(B0)}, settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
+    b = compute(PlanInputs(plan=_plan_record(B0), settings_for=lambda d: {"bo_shrinkage_pct": 0.0, "hours_per_fte": 8},
                            demand_rows=[{"week": iso(B0 + dt.timedelta(weeks=i)), "productive_fte": 10} for i in range(5)]))
     both = combine_plan_results([a, b])
     assert _upper(both, "FTE Required (#)")[iso(B0)] == pytest.approx(20)
-
-
-def _plan_record(start):
-    return {"plan_type": "FTE Demand Based", "start_week": iso(start), "end_week": iso(END), "channel": "Back Office",
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
 
 
 def test_portfolio_rows_are_weighted_so_period_sums_are_levels():

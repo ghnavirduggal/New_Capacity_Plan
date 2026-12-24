@@ -40,11 +40,14 @@ helper to use instead.
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "app"
 ROOT = APP.parents[1]
+# Any re.sub/compile on a "[^a-z0-9..." or "[\s_]..." class, either quote (Gitar on #136).
+HEADER_CLEANER = re.compile(r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])')
 
 
 def _lines(skip: set[str] = frozenset()):
@@ -153,7 +156,7 @@ def test_days_are_grouped_by_period_once():
     """Performance pass: scanning every day of the plan once per period was quadratic (a
     3-year plan at Day grain did ~1.2 million comparisons per table). Group the days once
     with Ctx.days_in(grain) instead."""
-    pat = re.compile(r"for d in (?:ctx|self)\.span\.days if (?:period_of\(d, \w+\)|month_start\(d\)) ==")
+    pat = re.compile(r"for d in (?:ctx|self)\.span\.days if (?:period_of\(d, [^)]+\)|month_start\(d\)) ==")
     bad = [f"{p.relative_to(APP)}:{i}" for p in APP.rglob("*.py")
            for i, line in enumerate(p.read_text().splitlines(), 1) if pat.search(line)]
     assert not bad, bad
@@ -221,11 +224,9 @@ def test_shortfall_headlines_count_from_the_current_period():
     """Every number that says how short a plan is, or where to act, starts at the current period."""
     pat = re.compile(r"""["'](weeks_short|periods_short|peak_hiring_need|peak_shortfall|worst_gap|top_shortfalls|further_hiring_need)["']\s*:""")
     helpers = re.compile(r"shortfall_stats\(|forward_keys\(|forward_start\(|_short_stats\(|_need_ahead\(")
-    files: dict[str, list[str]] = {}
-    for path in sorted(APP.rglob("*.py")):
-        files[path.relative_to(APP).as_posix()] = path.read_text().splitlines()
     bad = []
-    for rel, lines in files.items():
+    for path in sorted(APP.rglob("*.py")):
+        rel, lines = path.relative_to(APP).as_posix(), path.read_text().splitlines()
         if rel == "calc/periods.py":
             continue
         for i, line in enumerate(lines):
@@ -251,17 +252,14 @@ def test_admin_visible_columns_use_one_rule():
 def test_image_python_is_the_tested_python():
     """RA9-8: the API image's Python minor must be the one CI tests (a 3.15 image PR was green
     because CI ran 3.13)."""
-    import pathlib
-    import re
-    root = pathlib.Path(__file__).resolve().parents[2]
-    image = set(re.findall(r"FROM python:(\d+\.\d+)", (root / "backend/Dockerfile").read_text()))
-    ci = set(re.findall(r'python-version:\s*"(\d+\.\d+)"', (root / ".github/workflows/ci.yml").read_text()))
+    image = set(re.findall(r"FROM python:(\d+\.\d+)", (ROOT / "backend/Dockerfile").read_text()))
+    ci = set(re.findall(r'python-version:\s*"(\d+\.\d+)"', (ROOT / ".github/workflows/ci.yml").read_text()))
     assert image and image == ci, (image, ci)
 
 
 def test_whole_percent_upload_columns_use_pct_float():
     """RB10-6: a whole-percent upload column read with to_float takes "26%" as 0.26 %."""
-    text = (APP / "domain.py").read_text() if "APP" in globals() else (Path(__file__).resolve().parents[1] / "app" / "domain.py").read_text()
+    text = (APP / "domain.py").read_text()
     bad = re.findall(r'"(\w+_pct)": to_float\(', text)
     # The FTE-demand shrinkage column is a fraction or a percent (> 1 is divided by 100), so "12%" -> 0.12 is right.
     assert set(bad) <= {"shrinkage_pct"}, bad
@@ -306,8 +304,7 @@ def test_upload_routes_localise_raw_rows_before_deriving_from_them():
     """RB11-10: routes that built rows from a raw file (leavers, raw shrinkage, the shift
     schedule's long form) or saved dates with no gate read dates value by value. Every route
     function that derives rows from an upload calls _localized(...) or dq.start(...) first."""
-    import ast
-    src = (Path(__file__).resolve().parents[1] / "app" / "routers" / "data.py").read_text()
+    src = (APP / "routers" / "data.py").read_text()
     tree = ast.parse(src)
     derive = ("_from_raw", "roster_wide_to_long")      # (roster_long_count is only the size cap)
     bad = []
@@ -328,7 +325,6 @@ def _unchecked_writes(src: str) -> list[int]:
     """Lines of post/put/patch/delete calls on an HTTP test client whose result is thrown away:
     a bare statement, an awaited one, or ``_ = ...``. HTTP clients are the shared fixtures and
     any name the file binds to ``TestClient(...)`` (Gitar on #140: only client/c were seen)."""
-    import ast
     tree = ast.parse(src)
     clients = {"client", "c", "secured", "first", "second", "cl"}
     for n in ast.walk(tree):
@@ -378,14 +374,11 @@ def test_write_status_guard_sees_every_form():
     assert _unchecked_writes(src) == [3, 4, 5, 7, 8]
 
 
-def test_business_area_guard_sees_every_form(tmp_path):
+def test_business_area_guard_sees_every_form():
     """The rule below catches either quote style, keyword field lists and lists or constants
     that are not BA_FIELDS[...] (Gitar on #136)."""
-    import ast
-    import re
-    pat = r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])'
-    assert re.search(pat, "re.sub(r'[^a-z0-9]+', '', h)") and re.search(pat, 're.compile(r"[\\s_]+")')
-    assert not re.search(pat, 're.sub(r"\\d+", "", h)')
+    assert HEADER_CLEANER.search("re.sub(r'[^a-z0-9]+', '', h)") and HEADER_CLEANER.search('re.compile(r"[\\s_]+")')
+    assert not HEADER_CLEANER.search('re.sub(r"\\d+", "", h)')
     src = ("F = BA_FIELDS['x']\nG = ('a',)\nvisible_rows(r, a, F)\nvisible_rows(r, a, G)\n"
            "visible_rows(r, a, ba_fields=['b'])\nfoo(ba_fields=BA_FIELDS['y'])\nfoo(ba_fields=('c',))\n"
            "visible_rows(r, a, F, ba_fields=('d',))\n")
@@ -395,10 +388,9 @@ def test_whole_file_reads_in_routes_use_the_fair_read_lane():
     """RA12-6: a route that decodes a whole organisation-wide file (the shift schedule or the
     headcount file) does it inside ``with heavy_read():``, so two viewers cannot hold every
     pooled connection and most of the CPU while another tenant waits."""
-    import ast
     heavy = {"roster_wide", "headcount"}
     bad = []
-    for path in sorted((Path(__file__).resolve().parents[1] / "app" / "routers").glob("*.py")):
+    for path in sorted((APP / "routers").glob("*.py")):
         tree = ast.parse(path.read_text())
         guarded: set[int] = set()
         for w in ast.walk(tree):
@@ -415,7 +407,6 @@ def test_whole_file_reads_in_routes_use_the_fair_read_lane():
 def _business_area_field_lists(tree) -> list[int]:
     """Lines where visible_rows gets a field list (third argument, ``ba_fields=`` or ``fields=``),
     or any call gets ``ba_fields=``, that is not BA_FIELDS[...] or a module name bound to it."""
-    import ast
 
     def is_ba_fields(v: ast.AST) -> bool:
         return isinstance(v, ast.Subscript) and ast.unparse(v.value).split(".")[-1] == "BA_FIELDS"
@@ -440,24 +431,18 @@ def test_one_business_area_rule():
     """RA12-1/RA12-5: two header rules and two "organisation-wide key" tests disagreed. Headers are
     compared with scope.header_key, a row's business area is read with scope.ba_of over
     scope.BA_FIELDS, and org-wide keys are tested with scope.is_org_wide_key."""
-    import ast
-    import re
-    from pathlib import Path
-
     # Lines whose "[^a-z0-9...]" cleaning is not a header rule: (file, text on the line), with why.
     NOT_HEADER_RULES = {("config.py", "DEV_USER"): "cleans the DEV_USER name, not a column header"}
 
-    app = Path(__file__).resolve().parents[1] / "app"
     bad = []
-    for path in sorted(app.rglob("*.py")):
+    for path in sorted(APP.rglob("*.py")):
         if path.name == "scope.py" or "__pycache__" in path.parts:
             continue
         src = path.read_text()
-        rel = path.relative_to(app).as_posix()
+        rel = path.relative_to(APP).as_posix()
         if re.search(r'startswith\("location\|"\)', src):
             bad.append(f"{rel}: tests a location key itself (use is_org_wide_key)")
-        # Any re.sub/compile on a "[^a-z0-9..." or "[\s_]..." class, either quote (Gitar on #136).
-        for m in re.finditer(r're\.(sub|compile)\(\s*r?["\'](\[\^a-z0-9|\[\\s_\])', src):
+        for m in HEADER_CLEANER.finditer(src):
             line = src[src.rfind("\n", 0, m.start()) + 1:src.find("\n", m.start())]
             if not any(f == rel and mark in line for f, mark in NOT_HEADER_RULES):
                 bad.append(f"{rel}:{src.count(chr(10), 0, m.start()) + 1}: its own header normaliser (use header_key)")
@@ -469,16 +454,13 @@ def test_every_plan_owned_table_carries_the_history_lock():
     """RD12-1: app.hiring_actuals (003) was the one table owned by a plan without the History
     lock. Every table that references app.plans must have a BEFORE INSERT OR UPDATE OR DELETE
     trigger calling plan_tables_guard or plan_locked_guard, unless it is listed here with why."""
-    import re
-    from pathlib import Path
-
     allowed = {
         "plan_whatif": "a personal what-if overlay, never part of the plan of record",
         "plan_baselines": "immutable snapshots with their own guard",
         "activity": "a log",
         "plans": "the plan row itself (plans_guard)",
     }
-    sql = "\n".join(p.read_text() for p in sorted((Path(__file__).resolve().parents[2] / "db" / "migrations").glob("*.sql")))
+    sql = "\n".join(p.read_text() for p in sorted((ROOT / "db" / "migrations").glob("*.sql")))
     owned = set()
     for m in re.finditer(r"CREATE TABLE app\.(\w+) \((.*?)\n\);", sql, re.S):
         if re.search(r"REFERENCES app\.plans\s*\(id\)", m.group(2)):

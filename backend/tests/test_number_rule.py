@@ -92,12 +92,9 @@ def test_percent_rows_are_one_list():
     from app.calc import engine
     fixture = json.loads((pathlib.Path(__file__).parent / "fixtures" / "percent_rows.json").read_text())
     assert sorted(engine.PERCENT_METRICS) == fixture["percent_rows"]
-    # Every input row the engine reads as a percentage is in it (or carries % in its name).
     inputs = set().union(*engine.INPUT_METRICS.values())
-    assert {"Shrinkage", "Efficiency"} <= {m for m in inputs if engine.is_percent_metric(m)}
     # A row without "%" in its name is a percent row only through the list (review on #114).
-    unnamed = {m for m in inputs if engine.is_percent_metric(m) and "%" not in m}
-    assert unnamed <= set(engine.PERCENT_METRICS)
+    assert {m for m in inputs if engine.is_percent_metric(m) and "%" not in m} == {"Shrinkage", "Efficiency"}
 
 
 @pytest.mark.parametrize("metric,typed,want", [

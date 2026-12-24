@@ -49,6 +49,7 @@ def test_plan_load_reads_only_its_own_scope(client, monkeypatch):  # noqa: F811
     monkeypatch.setattr(dbmod.Db, "all", spy)
     r = client.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week", "persist": False})
     assert r.status_code == 200
+    assert any("cards" in k.lower() for k in fetched)          # the spy saw the plan's own upload
     assert not [k for k in fetched if "mortgages" in k.lower()], fetched
 
 

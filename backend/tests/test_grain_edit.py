@@ -87,7 +87,8 @@ def test_two_months_edited_together_fill_the_straddling_week_from_both():
 
 
 def test_rounding_residue_keeps_the_month_total_exact():
-    # 100 / 22 per day is not a round number: shares 22.727273 x3, 18.181818, 13.636364.
+    # W5 keeps its stored 0, so 100 is spread over the 19 working days of W1-W4, which is not a
+    # round number: 26.315789 x3, 21.052632 (the last decimals are adjusted to add to 100).
     out = month_to_weeks(COUNT, CAL, {MAR: 100.0}, {W5: 0.0})
     assert sum(out.values()) == pytest.approx(100.0, abs=1e-9)
 

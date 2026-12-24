@@ -32,9 +32,13 @@ def _row(res, table, metric):
     return next(r for r in rows if r["metric"] == metric)
 
 
+def _ivl(minutes, volume, step, until=10 * 60, day=MON):
+    return [{"date": day.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": volume, "aht_sec": 300,
+             "_grain": "interval"} for m in range(minutes, until, step)]
+
+
 def _voice(step, setting):
-    rows = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 200 * step / 60, "aht_sec": 300,
-             "_grain": "interval"} for m in range(9 * 60, 17 * 60, step)]
+    rows = _ivl(9 * 60, 200 * step / 60, step, 17 * 60)
     s = {"shrinkage_pct": 0.3, "interval_minutes": setting}
     return PlanInputs(plan=_plan("Voice"), settings_for=lambda d: s, timeseries={"voice_forecast": rows})
 
@@ -185,10 +189,8 @@ def test_one_spacing_rule_for_engine_and_calculator():
 def test_interval_view_blended_mixed_spacing_is_flat():
     """RB9-4: Voice every 15 minutes + Chat every 30: the chat requirement counted only in its
     start slot, so the view saw-toothed (14.29 / 8.57). Every 15-minute slot carries both."""
-    voice = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 10, "aht_sec": 300,
-              "_grain": "interval"} for m in range(8 * 60, 10 * 60, 15)]
-    chat = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 20, "aht_sec": 300,
-             "_grain": "interval"} for m in range(8 * 60, 10 * 60, 30)]
+    voice = _ivl(8 * 60, 10, 15)
+    chat = _ivl(8 * 60, 20, 30)
     s = {"shrinkage_pct": 0.3, "interval_minutes": 30}
     p = {**_plan("Voice"), "channel": "Voice, Chat"}
     inp = PlanInputs(plan=p, settings_for=lambda d: s, timeseries={"voice_forecast": voice, "chat_forecast": chat})
@@ -199,7 +201,8 @@ def test_interval_view_blended_mixed_spacing_is_flat():
     fc = _row(iv, "fw", "Forecast")
     assert fc["08:00"] == pytest.approx(10 + 20 / 2) and fc["08:15"] == pytest.approx(10 + 20 / 2)
     day = _row(compute(inp, "day"), "upper", "FTE Required @ Forecast Volume")[MON.isoformat()]
-    assert day > 0                                       # day totals are unchanged by the view
+    # The view's FTE-hours are the day's (40 h week over 5 days = 8 h per FTE-day).
+    assert sum(req.values()) * 0.25 == pytest.approx(day * 8, rel=0.005)
 
 
 def test_spread_queue_uses_its_own_shrinkage():
@@ -219,10 +222,8 @@ def test_sparse_day_keeps_the_files_spacing():
     """RB10-10 (decision: one length per upload): a quiet day whose empty 15-minute slots were
     left out read as 30-minute data (+33 %), with a warning that the data was every 30 minutes."""
     days = [MON + dt.timedelta(days=i) for i in range(2)]
-    full = [{"date": days[0].isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6, "aht_sec": 300,
-             "_grain": "interval"} for m in range(8 * 60, 18 * 60, 15)]
-    sparse = [{"date": days[1].isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 3, "aht_sec": 300,
-               "_grain": "interval"} for m in range(8 * 60, 10 * 60, 30)]
+    full = _ivl(8 * 60, 6, 15, 18 * 60, days[0])
+    sparse = _ivl(8 * 60, 3, 30, day=days[1])
     zeros = [{**r, "interval": f"{int(r['interval'][:2]):02d}:{int(r['interval'][3:]) + 15:02d}", "volume": 0} for r in sparse]
     s = {"shrinkage_pct": 0.3, "interval_minutes": 30}
     p = {**_plan("Voice"), "end_week": MON.isoformat()}
@@ -237,18 +238,11 @@ def test_sparse_day_keeps_the_files_spacing():
 
 def test_odd_day_in_a_file_with_a_length_is_still_reported():
     """Review on #118: a 20-minute day inside a 15-minute file took the file's length silently."""
-    day0 = [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6, "aht_sec": 300,
-             "_grain": "interval"} for m in range(8 * 60, 18 * 60, 15)]
-    day1 = [{"date": (MON + dt.timedelta(days=1)).isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": 6,
-             "aht_sec": 300, "_grain": "interval"} for m in range(8 * 60, 18 * 60, 20)]
+    day0 = _ivl(8 * 60, 6, 15, 18 * 60)
+    day1 = _ivl(8 * 60, 6, 20, 18 * 60, MON + dt.timedelta(days=1))
     res = compute(PlanInputs(plan=_plan("Voice"), settings_for=lambda d: {"shrinkage_pct": 0.3, "interval_minutes": 30},
                              timeseries={"voice_forecast": day0 + day1}))
     assert any("every 20 minutes" in w and "file's own length (15 minutes)" in w for w in res["meta"]["warnings"])
-
-
-def _ivl(minutes, volume, step, until=10 * 60):
-    return [{"date": MON.isoformat(), "interval": f"{m // 60:02d}:{m % 60:02d}", "volume": volume, "aht_sec": 300,
-             "_grain": "interval"} for m in range(minutes, until, step)]
 
 
 def test_interval_view_with_deflection_spreads_gross_and_deflected_volume():

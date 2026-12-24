@@ -19,19 +19,24 @@ PAST = MON - dt.timedelta(weeks=3)     # class already started
 FUTURE = MON + dt.timedelta(weeks=3)   # class not started yet
 
 
-@pytest.fixture(scope="module")
-def hire_plan(client):  # noqa: F811
-    body = {"business_area": "HireBA", "sub_business_area": "Cards", "channels": ["Back Office"], "plan_name": "Hiring plan",
+def _plan_with_classes(c, ba, sba, name, *classes):
+    """A plan and its confirmed one-week classes, each (reference, training start, hires)."""
+    body = {"business_area": ba, "sub_business_area": sba, "channels": ["Back Office"], "plan_name": name,
             "plan_type": "FTE Demand Based", "start_week": (MON - dt.timedelta(weeks=4)).isoformat(),
             "end_week": (MON + dt.timedelta(weeks=10)).isoformat(), "location": "UK", "site": "Leeds", "is_current": True,
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20}
-    pid = client.post("/api/planning/plan", json=body, headers=ADMIN).json()["id"]
-    for start, n, ref in ((PAST, 10, "NH-PAST"), (FUTURE, 20, "NH-FUT")):
-        r = client.post("/api/planning/plan/new-hire/class", headers=ADMIN, json={"plan_id": pid, "data": {
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "confirm_demote": True}
+    pid = c.post("/api/planning/plan", json=body, headers=ADMIN).json()["id"]
+    for ref, start, n in classes:
+        r = c.post("/api/planning/plan/new-hire/class", headers=ADMIN, json={"plan_id": pid, "data": {
             "class_reference": ref, "training_start": start.isoformat(), "training_weeks": 1, "nesting_weeks": 0,
             "grads_needed": n, "status": "confirmed"}})
         assert r.status_code == 200, r.text
     return pid
+
+
+@pytest.fixture(scope="module")
+def hire_plan(client):  # noqa: F811
+    return _plan_with_classes(client, "HireBA", "Cards", "Hiring plan", ("NH-PAST", PAST, 10), ("NH-FUT", FUTURE, 20))
 
 
 def cadence(c, headers=HR):
@@ -68,12 +73,11 @@ def test_recruiter_can_record_results_only_in_own_business_area(client, hire_pla
 
 
 def test_validation(client, hire_plan):  # noqa: F811
-    bad = [({"class_reference": "NH-UNKNOWN", "joined": 1}, 422), ({"class_reference": "NH-PAST", "offers": 2, "offers_accepted": 5}, 422),
-           ({"class_reference": "NH-PAST", "joined": 2, "early_dropouts": 3}, 422), ({"class_reference": "NH-PAST", "joined": -1}, 422),
-           ({"class_reference": "NH-PAST", "joined": 1.5}, 422)]
-    for row, code in bad:
+    for row in ({"class_reference": "NH-UNKNOWN", "joined": 1}, {"class_reference": "NH-PAST", "offers": 2, "offers_accepted": 5},
+                {"class_reference": "NH-PAST", "joined": 2, "early_dropouts": 3}, {"class_reference": "NH-PAST", "joined": -1},
+                {"class_reference": "NH-PAST", "joined": 1.5}):
         r = client.post("/api/hiring/actuals", headers=HR, json={"rows": [{"plan_id": hire_plan, **row}]})
-        assert r.status_code == code, (row, r.text)
+        assert r.status_code == 422, (row, r.text)
 
 
 def test_cadence_numbers(client, hire_plan):  # noqa: F811
@@ -112,45 +116,28 @@ MIXED = as_("hire-mixed", ["capacity.recruiter@HireBA", "capacity.viewer@OtherBA
 OTHER_PLANNER_READER = as_("hire-op", ["capacity.planner@OtherBA", "capacity.viewer@HireBA"], tid="org-b")
 
 
-def _plan_with_class(client, ba, sba, name, ref):  # noqa: F811
-    body = {"business_area": ba, "sub_business_area": sba, "channels": ["Back Office"], "plan_name": name,
-            "plan_type": "FTE Demand Based", "start_week": (MON - dt.timedelta(weeks=4)).isoformat(),
-            "end_week": (MON + dt.timedelta(weeks=10)).isoformat(), "location": "UK", "site": "Leeds", "is_current": True,
-            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "confirm_demote": True}
-    pid = client.post("/api/planning/plan", json=body, headers=ADMIN).json()["id"]
-    r = client.post("/api/planning/plan/new-hire/class", headers=ADMIN, json={"plan_id": pid, "data": {
-        "class_reference": ref, "training_start": FUTURE.isoformat(), "training_weeks": 1, "nesting_weeks": 0,
-        "grads_needed": 5, "status": "confirmed"}})
-    assert r.status_code == 200, r.text
-    return pid
-
-
-def test_hiring_results_cannot_change_a_history_plan(client):  # noqa: F811
-    old = _plan_with_class(client, "HireBA", "Motor", "Old motor plan", "NH-OLD")
-    _plan_with_class(client, "HireBA", "Motor", "New motor plan", "NH-NEW")      # the old one goes to History
+def test_hiring_results_cannot_change_a_history_plan(client, monkeypatch):  # noqa: F811
+    old = _plan_with_classes(client, "HireBA", "Motor", "Old motor plan", ("NH-OLD", FUTURE, 5))
+    _plan_with_classes(client, "HireBA", "Motor", "New motor plan", ("NH-NEW", FUTURE, 5))      # the old one goes to History
     assert client.get("/api/planning/plan", headers=ADMIN, params={"plan_id": old}).json()["plan"]["status"] == "history"
     r = client.post("/api/hiring/actuals", headers=HR, json={"rows": [{"plan_id": old, "class_reference": "NH-OLD", "joined": 2}]})
     assert r.status_code == 409 and "locked (history)" in r.json()["detail"] and "Row 1" in r.json()["detail"]
     # The database refuses it too, whatever the route does (migration 023).
     from app.routers import hiring
 
-    real = hiring._editable_plans
-    try:
-        hiring._editable_plans = lambda db, plans: {int(p["id"]) for p in plans}
-        plan_status = hiring.get_plan
-        hiring.get_plan = lambda db, pid: {**plan_status(db, pid), "status": "current"}
+    real = hiring.get_plan
+    with monkeypatch.context() as m:
+        m.setattr(hiring, "_editable_plans", lambda db, plans: {int(p["id"]) for p in plans})
+        m.setattr(hiring, "get_plan", lambda db, pid: {**real(db, pid), "status": "current"})
         r = client.post("/api/hiring/actuals", headers=HR, json={"rows": [{"plan_id": old, "class_reference": "NH-OLD", "joined": 2}]})
-        assert r.status_code == 409 and "locked (history)" in r.json()["detail"], r.text
-    finally:
-        hiring._editable_plans = real
-        hiring.get_plan = plan_status
+    assert r.status_code == 409 and "locked (history)" in r.json()["detail"], r.text
     # A History plan offers nothing to submit or approve.
     st = client.get("/api/planning/plan/approval", headers=ADMIN, params={"plan_id": old}).json()
     assert st["available_actions"] == []
 
 
 def test_hiring_edit_boxes_and_refusals_are_per_class(client, hire_plan):  # noqa: F811
-    other = _plan_with_class(client, "OtherBA", "Cards", "Other area plan", "NH-OTH")
+    other = _plan_with_classes(client, "OtherBA", "Cards", "Other area plan", ("NH-OTH", FUTURE, 5))
     r = client.post("/api/hiring/cadence", headers=MIXED, json={
         "start_date": (MON - dt.timedelta(weeks=6)).isoformat(), "end_date": (MON + dt.timedelta(weeks=10)).isoformat()})
     assert r.status_code == 200, r.text

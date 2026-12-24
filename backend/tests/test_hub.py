@@ -6,10 +6,9 @@ import datetime as dt
 
 import pytest
 
-from tests.test_api_db import as_, client  # noqa: F401  (module-scoped fixture)
-from tests.test_flows import WEEKS, W0, LAST_DAY, agents, demand, plan
+from tests.test_api_db import client  # noqa: F401  (module-scoped fixture)
+from tests.test_flows import BOSS, WEEKS, W0, LAST_DAY, agents, demand, plan
 
-BOSS = as_("flow-admin", ["capacity.admin"], tid="org-b")
 F = {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "HubBA", "grain": "W"}
 
 
@@ -122,13 +121,16 @@ def test_combined_tabs_work_at_every_grain(client, hub_plans, tab, grain):  # no
 
 def test_plan_type_choices_are_faceted(client, hub_plans):  # noqa: F811
     """RC10-5: Plan type offered every type, so one no matching plan had showed 0 FTE as data."""
-    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "HubBA"})
-    assert r.status_code == 200, r.text
-    types = r.json()["plan_types"]
-    assert types and set(types) <= {"Volume Based", "Billable Hours Based", "FTE Based", "FTE Based Billable Transaction",
-                                    "FTE Demand Based"}
-    r = client.get("/api/forecast/ops/options", headers=BOSS, params={"ba": "No such area"})
-    assert r.json()["plan_types"] == []
+    def types(**q):
+        r = client.get("/api/forecast/ops/options", headers=BOSS, params=q)
+        assert r.status_code == 200, r.text
+        return r.json()["plan_types"]
+    assert types(ba="HubBA") == ["FTE Demand Based"] and types(ba="No such area") == []
+    plan(client, "TypesBA", "Cards", "Back Office", "Leeds")
+    plan(client, "TypesBA", "Loans", "Voice", "Glasgow", ptype="Volume Based")
+    assert types(ba="TypesBA") == types(ba="TypesBA", plan_type="Volume Based") == ["FTE Demand Based", "Volume Based"]
+    for q in ({"sba": "Loans"}, {"ch": "Voice"}, {"site": "Glasgow"}):
+        assert types(ba="TypesBA", **q) == ["Volume Based"], q
 
 
 def test_demand_runs_out_on_the_last_day_it_covers(client):  # noqa: F811
@@ -137,11 +139,13 @@ def test_demand_runs_out_on_the_last_day_it_covers(client):  # noqa: F811
     month = today.replace(day=1)
     monday = today - dt.timedelta(days=today.weekday())
     month_end = (month + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
-    for ba, row, last in (("RunsOutM", {"month": month.isoformat()}, month_end),
-                          ("RunsOutW", {"week": monday.isoformat()}, monday + dt.timedelta(days=6)),
-                          ("RunsOutD", {"date": today.isoformat()}, today)):
+    # Two days: a file whose only date is a Monday is read as weekly.
+    days = [{"date": (today - dt.timedelta(days=i)).isoformat()} for i in (1, 0)]
+    for ba, rows, last in (("RunsOutM", [{"month": month.isoformat()}], month_end),
+                           ("RunsOutW", [{"week": monday.isoformat()}], monday + dt.timedelta(days=6)),
+                           ("RunsOutD", days, today)):
         plan(client, ba, "Cards", "Back Office", "Leeds")
-        demand(client, ba, "Cards", "Back Office", "Leeds", [{**row, "total_fte": 5}])
+        demand(client, ba, "Cards", "Back Office", "Leeds", [{**r, "total_fte": 5} for r in rows])
         if last >= today + dt.timedelta(weeks=4):
             continue                  # early in a month its last day is over 4 weeks away
         d = hub(client, "freshness", ba=ba)

@@ -152,8 +152,7 @@ def test_rejected_grid_save_does_not_reopen_an_approved_plan(env):
     assert c.get(f"/api/planning/plan/approval?plan_id={pid}", headers=ALICE).json()["status"] == "draft"
 
 
-@pytest.mark.parametrize("who", ["viewer"])
-def test_viewers_cannot_save_cells(env, who):
+def test_viewers_cannot_save_cells(env):
     from tests.test_review3_ux import BOB
     pid = make_plan(env.c, name="rc5 viewer", start="2027-03-01", weeks=4)
     r = env.c.post("/api/planning/plan/table", headers=BOB, json={
@@ -214,7 +213,7 @@ def test_month_level_edit_reports_the_neighbour_month(env):
     assert r.status_code == 200, r.text
     assert {"metric": "Seats Available (#)", "month": "2027-04"} in r.json()["also_changed"]
     r = _cells(c, pid, "fw", "month", ("Overtime Hours (#)", "2027-03-01", 230))
-    assert r.status_code == 200, r.text and r.json()["also_changed"] == []
+    assert r.status_code == 200, r.text
     assert r.json()["also_changed"] == []
 
 
