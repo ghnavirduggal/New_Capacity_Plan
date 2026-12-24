@@ -87,9 +87,10 @@ def test_snooze_is_per_person_and_resurfaces_when_numbers_change(client, alert_p
 
 
 def test_summary_counts(client, alert_plans):  # noqa: F811
+    # With the Strict plan at 9 agents, supply 9 vs budget 10 is -10%, inside the threshold, so
+    # only the 11 FTE shortfall remains for this person.
+    agents(client, next(a["plan_id"] for a in alerts(client, OTHER)["alerts"] if a["kind"] == "shortfall"), 9)
     s = client.post("/api/alerts/summary", headers=OTHER).json()
-    # The previous test cut the Strict plan to 9 agents: supply 9 vs budget 10 is -10%, inside the
-    # threshold, so only the (now 11 FTE) shortfall remains for this person.
     assert s["count"] == s["red"] + s["amber"] == 1 and s["top"][0]["kind"] == "shortfall"
     assert s["top"][0]["value"] == pytest.approx(11, abs=0.01)
 

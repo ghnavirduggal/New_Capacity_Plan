@@ -26,7 +26,7 @@ SECRET_KEY = base64.b64encode(os.urandom(32)).decode()   # generated per run, ne
 
 def tok(sub, roles, tid="org-a"):
     now = int(time.time())
-    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+    claims = {"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 6 * 3600, "roles": roles,
               "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}
     return {"Authorization": f"Bearer {jwt.encode(claims, KEY, algorithm='RS256', headers={'kid': 'k'})}"}
 

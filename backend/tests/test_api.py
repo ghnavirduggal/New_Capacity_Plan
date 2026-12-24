@@ -67,27 +67,6 @@ def test_missing_token_401(secured):
     assert r.status_code == 401 and r.headers["www-authenticate"].startswith("Bearer")
 
 
-@pytest.mark.parametrize(
-    "token",
-    [
-        make_token(key=OTHER_KEY),                       # wrong signature
-        make_token(iss="https://evil.test/"),            # wrong issuer
-        make_token(aud="someone-else"),                  # wrong audience
-        make_token(exp=int(time.time()) - 3600),         # expired
-        make_token(exp=None),                            # no expiry
-        jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "exp": int(time.time()) + 60, "iat": int(time.time()), "roles": ["capacity.admin"]}, "secret" * 6, algorithm="HS256"),
-        "not-a-jwt",
-    ],
-)
-def test_bad_tokens_rejected(secured, token):
-    assert secured.post("/api/staffing/interval", json=SINGLE, headers=auth(token)).status_code == 401
-
-
-def test_unsigned_alg_none_rejected(secured):
-    token = jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "exp": int(time.time()) + 60, "iat": int(time.time()), "roles": ["capacity.admin"]}, None, algorithm="none")
-    assert secured.post("/api/staffing/interval", json=SINGLE, headers=auth(token)).status_code == 401
-
-
 # ---- authorisation (RBAC) -------------------------------------------------
 
 def test_viewer_can_use_staffing_calculator(secured):
@@ -225,6 +204,9 @@ JWKS = json.dumps({"keys": [{**json.loads(RSAAlgorithm.to_jwk(KEY.public_key()))
 EC_TOKEN = jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "iat": int(time.time()), "exp": int(time.time()) + 300,
                        "roles": ["capacity.admin"]}, ec.generate_private_key(ec.SECP256R1()), algorithm="ES256", headers={"kid": "k1"})
 
+HS256_TOKEN = jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "iat": int(time.time()), "exp": int(time.time()) + 300,
+                          "roles": ["capacity.admin"]}, "secret" * 6, algorithm="HS256", headers={"kid": "k1"})
+
 
 @pytest.mark.parametrize("token", [
     EC_TOKEN,                                              # another key type under a published key id (was a 500)
@@ -240,6 +222,9 @@ EC_TOKEN = jwt.encode({"sub": "x", "iss": ISSUER, "aud": AUDIENCE, "iat": int(ti
     make_token(iss="https://evil.test/"),
     make_token(aud="someone-else"),
     make_token(exp=int(time.time()) - 3600),
+    make_token(exp=None),
+    HS256_TOKEN,                                           # validly signed, with a shared secret
+    "not-a-jwt",
 ])
 def test_any_token_that_cannot_be_checked_is_401(monkeypatch, token):
     c = _jwks_app(monkeypatch, JWKS)

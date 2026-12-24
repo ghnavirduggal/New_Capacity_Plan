@@ -28,9 +28,13 @@ def test_mmss_aht_is_read_as_seconds(client):  # noqa: F811
     assert domain.normalize_timeseries("voice_forecast", raw)[0]["aht_sec"] == 330
 
 
-def test_a_minutes_column_is_converted(client):  # noqa: F811
+def test_a_minutes_column_is_converted(client, monkeypatch):  # noqa: F811
+    from app.routers import data
+    stored, real = [], data.ds_put
+    monkeypatch.setattr(data, "ds_put", lambda db, name, key, rows, *a: (stored.extend(rows), real(db, name, key, rows, *a)))
     out = _save(client, [{"date": MON, "volume": 100, "AHT (min)": 5.5}], key="Retail|AhtMin|Voice")
     assert not any(i["check"] == "aht_unit" for i in out["data_quality"]["issues"])
+    assert [r["aht_sec"] for r in stored] == [330]
 
 
 def test_aht_that_looks_like_minutes_warns_but_saves(client):  # noqa: F811

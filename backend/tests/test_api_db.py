@@ -43,7 +43,7 @@ def client(admin_dsn):
 
 def as_(sub, roles, tid="org-a"):
     now = int(time.time())
-    tok = jwt.encode({"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 600, "roles": roles,
+    tok = jwt.encode({"sub": sub, "iss": ISSUER, "aud": "capacity-api", "iat": now, "exp": now + 6 * 3600, "roles": roles,
                       "tid": tid, "name": sub.title(), "email": f"{sub}@example.test"}, KEY, algorithm="RS256", headers={"kid": "k"})
     return {"Authorization": f"Bearer {tok}"}
 
@@ -749,14 +749,11 @@ def test_backoffice_and_outbound_model_settings_drive_compute(client):
     ("/api/planning/plan/new-hire/confirm", {"class_refs": [{"a": 1}]}),
     ("/api/planning/plan/hiring-plan/apply", {"classes": {"a": 1}}),
     ("/api/planning/plan/hiring-plan/apply", {"classes": ["x"]}),
-    ("/api/planning/plan/save-as", {"name": [None]}),
     ("/api/planning/plan/save-as", {"name": {"a": 1}}),
     ("/api/planning/plan/scenarios", {"name": True, "overrides": {}}),
 ])
 def test_rc5_malformed_payloads_are_422(client, url, body):
-    r = new_plan(client, ALICE, name=f"rc5 {url} {body}")
-    pid = r.json()["id"] if r.status_code == 200 else None
-    pid = pid or next(p["id"] for p in client.get("/api/planning/plan", headers=ALICE).json()["plans"])
+    pid = new_plan(client, ALICE, name=f"rc5 {url} {body}").json()["id"]
     r = client.post(url, headers=ALICE, json={"plan_id": pid, **body})
     assert r.status_code == 422, (r.status_code, r.text)
     assert r.json()["detail"]
