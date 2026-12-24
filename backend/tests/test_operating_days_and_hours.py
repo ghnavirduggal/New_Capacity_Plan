@@ -97,10 +97,10 @@ def test_a_roll_up_counts_each_plan_over_its_own_days():
     five, six = _area(5, 12, "month", weeks=5)[0], _area(6, 14, "month", weeks=5)[0]
     both = {r["metric"]: r for r in combine_plan_results([five, six])["upper"]}
     assert both["FTE Required @ Forecast Volume"]["2030-01-01"] == pytest.approx(27.86, abs=0.02)
-    late = [{"covered": ["2030-01-07", "2030-01-31"], "workdays": 5}, {"covered": ["2030-01-28", "2030-01-31"], "workdays": 6}]
+    late = [{"covered": ["2030-01-07", "2030-01-31"], "workdays": [0, 1, 2, 3, 4]}, {"covered": ["2030-01-28", "2030-01-31"], "workdays": [0, 1, 2, 3, 4, 5]}]
     assert _day_weights(late) == pytest.approx([1, 4 / 22])
     # A weekend has no working day of a 5-day team: its own days decide.
-    assert _day_weights([{"covered": ["2030-01-12", "2030-01-12"], "workdays": 5}]) == [1]
+    assert _day_weights([{"covered": ["2030-01-12", "2030-01-12"], "workdays": [0, 1, 2, 3, 4]}]) == [1]
 
 
 def _gaps(days):

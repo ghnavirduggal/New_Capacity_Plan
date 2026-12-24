@@ -101,6 +101,7 @@ type Props = {
   onChange: (next: SupplyValues) => void;
   scopePayload: Record<string, any>;
   workdaysPerWeek: number;
+  openingHours: Record<string, [string, string]> | null;
   readOnly?: boolean;
   /** "set here / Use inherited / from …" marker for a settings key (RC7-6). */
   marker?: (key: string) => ReactNode;
@@ -176,7 +177,7 @@ function RangeTable({
   );
 }
 
-export default function SupplyModelSettings({ value, onChange, scopePayload, workdaysPerWeek, readOnly, marker }: Props) {
+export default function SupplyModelSettings({ value, onChange, scopePayload, workdaysPerWeek, openingHours, readOnly, marker }: Props) {
   const set = (key: string, v: any) => onChange({ ...value, [key]: v });
   const bands: Band[] = (value.tenure_attrition_bands as Band[] | undefined) ?? [];
   const bandsOn = bands.length > 0;
@@ -193,8 +194,8 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
   const [suggestMsg, setSuggestMsg] = useState("");
 
   const previewBody = useMemo(
-    () => ({ settings: { ...supplyPayload(value), workdays_per_week: workdaysPerWeek }, scope: scopePayload, date: `${previewYear}-07-01` }),
-    [value, scopePayload, workdaysPerWeek, previewYear]
+    () => ({ settings: { ...supplyPayload(value), workdays_per_week: workdaysPerWeek, opening_hours: openingHours }, scope: scopePayload, date: `${previewYear}-07-01` }),
+    [value, scopePayload, workdaysPerWeek, openingHours, previewYear]
   );
   useEffect(() => {
     const ctl = new AbortController();

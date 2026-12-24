@@ -36,6 +36,7 @@ from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute
 from ..calc.periods import forward_start, shortfall_stats
 from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
+from ..calc.hours import open_days
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
@@ -2425,8 +2426,8 @@ def frozen_result(db: Db, plan: dict, grain: str, interval_date: Any = None) -> 
     day = to_date(interval_date) or engine.Span.of(plan).days[0]
     return {"upper": upper, "tables": {k: v if isinstance(v, list) else [] for k, v in tables.items()},
             "meta": {"plan_type": plan["plan_type"], "period_days": days, "periods": list(days),
-                     "workdays": engine.workdays_of(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
-                                                    engine.plan_channels(plan.get("channel"))[0]),
+                     "workdays": sorted(open_days(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
+                                                    engine.plan_channels(plan.get("channel"))[0])),
                      **({"interval_date": day.isoformat()} if grain == "interval" else {})}}
 
 
@@ -2509,19 +2510,20 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                             "aht": fw.get("Actual AHT/SUT", {}).get(period),
                             "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
-                        "workdays": res["meta"].get("workdays", 5),
+                        "workdays": res["meta"].get("workdays", WEEKDAYS),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
         _weight_levels(out)
     return out
 
 
+WEEKDAYS = [0, 1, 2, 3, 4]      # a result without its own working days
 _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 
 
 def _day_weights(rows: list[dict]) -> list[float]:
     """Each row's part of the days any of the rows covers (rows of one period)."""
-    return _span_weights([r["covered"] for r in rows], [r.get("workdays", 5) for r in rows])
+    return _span_weights([r["covered"] for r in rows], [r.get("workdays", WEEKDAYS) for r in rows])
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2563,7 +2565,7 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
     return out
 
 
-def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
+def _span_weights(spans: list[list[str]], workdays: list[list[int]]) -> list[float]:
     """The part of the days any span covers that each span covers itself, counted on that plan's
     OWN working days, as its level is an average over those (specs 0008 and 0009): a 5-day and a
     6-day team that both cover the whole month both count in full. Every day counts where the
@@ -2575,7 +2577,7 @@ def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
     union = set().union(*each)
     out = []
     for days, wd in zip(each, workdays):
-        work = {d for d in union if d.weekday() < wd} or union
+        work = {d for d in union if d.weekday() in wd} or union
         out.append(len(days & work) / len(work))
     return out
 
@@ -2688,7 +2690,7 @@ def level_over_union(vals: list[tuple[int, float]], metas: list[dict], period: s
     spans = [metas[i]["period_days"].get(period) for i, _v in vals]
     if not all(spans):
         return sum(v for _, v in vals)
-    weights = _span_weights(spans, [metas[i].get("workdays", 5) for i, _v in vals])
+    weights = _span_weights(spans, [metas[i].get("workdays", WEEKDAYS) for i, _v in vals])
     return sum(v * w for (_, v), w in zip(vals, weights))
 
 

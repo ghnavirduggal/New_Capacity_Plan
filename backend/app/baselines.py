@@ -129,7 +129,7 @@ def settings_driver(key: str) -> str:
         return "attrition"
     if any(w in k for w in ("nesting", "throughput", "training", "ramp", "sda_", "productivity", "aht_uplift")):
         return "classes"
-    if k in ("tl_agent_ratio",):
+    if k in ("tl_agent_ratio", "people_per_desk"):
         return "other"
     return "model"
 

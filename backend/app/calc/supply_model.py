@@ -205,7 +205,7 @@ class LeaveYear:
     warnings: list[str] = field(default_factory=list)
 
 
-def leave_year(s: dict, d: dt.date, workdays: int, holidays: set[dt.date]) -> LeaveYear:
+def leave_year(s: dict, d: dt.date, workdays: frozenset[int], holidays: set[dt.date]) -> LeaveYear:
     """Place one FTE's annual leave allowance on the working days of the leave year containing ``d``.
 
     weight(day) = monthly phasing weight × peak multiplier (0 in a blackout period);
@@ -227,7 +227,7 @@ def leave_year(s: dict, d: dt.date, workdays: int, holidays: set[dt.date]) -> Le
     weights: dict[dt.date, float] = {}
     day = start
     while day <= end:
-        if day.weekday() < workdays and day not in holidays:
+        if day.weekday() in workdays and day not in holidays:
             w = mw[day.month - 1]
             for ps, pe, r in peaks:
                 if ps <= day <= pe:
@@ -273,7 +273,7 @@ def leave_year(s: dict, d: dt.date, workdays: int, holidays: set[dt.date]) -> Le
     return ly
 
 
-def training_hours(s: dict, week: dt.date, workdays: int, holidays: set[dt.date]) -> float:
+def training_hours(s: dict, week: dt.date, workdays: frozenset[int], holidays: set[dt.date]) -> float:
     """Scheduled training/meeting hours per FTE in the week starting ``week``.
 
     Each event gives ``hours_per_week`` to ``share_pct``% of agents (default 100%) for the
@@ -281,7 +281,7 @@ def training_hours(s: dict, week: dt.date, workdays: int, holidays: set[dt.date]
     """
     total = 0.0
     days = [week + dt.timedelta(days=i) for i in range(7)]
-    work = [d for d in days if d.weekday() < workdays and d not in holidays] or [d for d in days if d.weekday() < workdays]
+    work = [d for d in days if d.weekday() in workdays and d not in holidays] or [d for d in days if d.weekday() in workdays]
     for es, ee, r in _ranges(s.get(TRAINING_KEY)):
         hours = max(to_float(r.get("hours_per_week"), 0.0) or 0.0, 0.0)
         share = min(max(to_float(r.get("share_pct"), 100.0) or 0.0, 0.0), 100.0) / 100.0

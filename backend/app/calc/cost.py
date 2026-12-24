@@ -248,7 +248,7 @@ class CostSeries:
     period_of: Callable[[dt.date], str]
     ids: list[str]
     ft_hours: float
-    workdays: int                           # the operation's working days per week, from Monday
+    workdays: frozenset[int]                # the weekdays the operation works
     production: dict[dt.date, float]
     trainees: dict[dt.date, float]          # FTE in training or nesting
     hires: dict[dt.date, float]             # people starting training
@@ -279,7 +279,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         rt = rate_day[d]
         if rt.weekly is None:
             continue
-        daily = rt.weekly / cs.workdays if d.weekday() < cs.workdays else 0.0
+        daily = rt.weekly / len(cs.workdays) if d.weekday() in cs.workdays else 0.0
         priced[p] = True
         rate_sum[p] += daily
         if cs.today is None or d <= cs.today:

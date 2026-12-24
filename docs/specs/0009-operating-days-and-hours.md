@@ -77,16 +77,14 @@ Worked example: 480 items of 378 s a working day, Erlang model, 80 % utilisation
 
 ## Shared rules used
 
-- [x] Working days: `engine.workdays_of`, `Ctx.level_days`, `Ctx.pay_days`
+- [x] Working days: `calc/hours.py`, `Ctx.level_days`, `Ctx.pay_days`
 - [x] Settings ranges
 - [ ] Scope matching, plan of record, CSV export, uploads, heavy calculations (unchanged)
 
 ## Out of scope
 
-- A working week that does not start on Monday (Sunday to Thursday, say) and days with different hours (a shorter
-  Saturday): one number of days and one of hours per team. Interval uploads already carry the real hours.
-- Opening time: the interval view starts at the first interval of data, or 08:00 when there is none.
-- Desks: Seats Required counts one per person, also where shifts could share them.
+Days with different hours, a week that does not start on Monday, the opening time and shared desks: see
+[0010](0010-opening-hours-by-weekday-and-shared-desks.md).
 
 ## Review
 

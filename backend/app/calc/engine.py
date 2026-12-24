@@ -58,6 +58,7 @@ from .supply_model import (
     parse_bands,
     training_hours,
 )
+from .hours import DAY_KEYS, open_days, open_hours, opening_table, opens_at, validate_opening_hours
 from .util import (
     HALF_DAY,
     canon_channel,
@@ -157,12 +158,6 @@ def is_percent_metric(metric: str) -> bool:
     return m in PERCENT_METRICS or m.endswith("%") or "%)" in m
 
 
-def workdays_of(settings: dict, channel: str) -> int:
-    """The operation's working days per week (1 to 7, counted from Monday) for a channel."""
-    n = to_float(settings.get("bo_workdays_per_week" if channel == "Back Office" else "workdays_per_week"), 5)
-    return min(max(int(n or 5), 1), 7)
-
-
 DEFAULT_SETTINGS: dict[str, Any] = {
     "interval_minutes": 30,
     "shrinkage_pct": 0.30,
@@ -198,6 +193,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "throughput_train_pct": 100,
     "throughput_nest_pct": 100,
     "planned_attrition_annual_pct": 0.0,  # annualised %, used when no plan override / history
+    "people_per_desk": 1.0,         # shifts may share desks (Seats Required)
     "tl_agent_ratio": 15.0,         # agents per team leader
     "open_hours_per_day": 10.0,     # voice operating hours (service-level estimate)
     "default_aht_sec": 300.0,
@@ -397,7 +393,7 @@ class Ctx:
                     day = w + dt.timedelta(days=i)
                     leave_days += self._leave_year(s, day, wd).daily.get(day, 0.0)
             training = training_hours(s, w, wd, self.inputs.holidays) / self.ft_hours if self.ft_hours else 0.0
-            out = (leave_days / wd, min(training, 1.0))
+            out = (leave_days / len(wd), min(training, 1.0))
         self._cal_cache[w] = out
         return out
 
@@ -421,10 +417,11 @@ class Ctx:
         for ch in dict.fromkeys(self.channels):
             used = self.workdays(ch)
             for w in self.span.weeks[1:]:
-                n = workdays_of(self.settings(w), ch)
+                n = open_days(self.settings(w), ch)
                 if n != used:
-                    msg = (f"Working days per week change to {n} from the week of {w.isoformat()}; this plan uses "
-                           f"{used} (its first week's value) throughout. Start a new plan from that week to use {n}.")
+                    a, b = (len(n), len(used)) if len(n) != len(used) else (_day_names(n), _day_names(used))
+                    msg = (f"Working days per week change to {a} from the week of {w.isoformat()}; this plan uses "
+                           f"{b} (its first week's value) throughout. Start a new plan from that week to use {a}.")
                     topics.setdefault(msg, "calendar")
                     break
         return [(topic, msg) for msg, topic in topics.items()]
@@ -445,13 +442,13 @@ class Ctx:
         the days the requirement is worked on (spec 0008). A period without one (a weekend, a week
         closed throughout) uses its working weekdays, else all its days."""
         wd = self.workdays()
-        return ([d for d in days if self.is_workday(d, wd)] or [d for d in days if d.weekday() < wd] or list(days))
+        return ([d for d in days if self.is_workday(d, wd)] or [d for d in days if d.weekday() in wd] or list(days))
 
     def pay_days(self, days: list[dt.date]) -> list[dt.date]:
         """The days pay is spread over: the working weekdays, a closed holiday included (it is
         paid); all the days where there is none."""
         wd = self.workdays()
-        return [d for d in days if d.weekday() < wd] or list(days)
+        return [d for d in days if d.weekday() in wd] or list(days)
 
     def actual_shrink(self, d: dt.date, channel: str | None = None) -> float | None:
         """The uploaded shrinkage (0 to 0.95) of a completed week, or None: not uploaded, or the
@@ -468,17 +465,17 @@ class Ctx:
         real = self.actual_shrink(d, channel)
         return self.shrink(d, channel) if real is None else real
 
-    def workdays(self, channel: str | None = None) -> int:
-        return workdays_of(self.settings(self.span.weeks[0]), channel or self.channels[0])
+    def workdays(self, channel: str | None = None) -> frozenset[int]:
+        return open_days(self.settings(self.span.weeks[0]), channel or self.channels[0])
 
     def day_hours(self, d: dt.date) -> float:
         """Paid hours per FTE per day: the plan's FT weekly hours / working days per week,
         so day, week and month views agree."""
-        return self.ft_hours / self.workdays()
+        return self.ft_hours / len(self.workdays())
 
-    def is_workday(self, d: dt.date, workdays: int) -> bool:
+    def is_workday(self, d: dt.date, workdays: frozenset[int]) -> bool:
         """A working weekday that is not a CLOSED holiday (an open holiday is worked)."""
-        return d.weekday() < workdays and d not in self.closed
+        return d.weekday() in workdays and d not in self.closed
 
     def avail_hours(self, period: str, grain: str) -> float:
         """Hours one FTE is available to work in the period: paid hours less closed
@@ -495,11 +492,11 @@ class Ctx:
         else:
             w = dt.date.fromisoformat(period)
             days = [w + dt.timedelta(days=i) for i in range(7)]
-        work = [d for d in days if d.weekday() < wd]
+        work = [d for d in days if d.weekday() in wd]
         open_days = [d for d in work if d not in self.closed]
         if not open_days or len(open_days) == len(work):
             return self.paid_hours(period, grain)
-        return self.ft_hours / wd * len(open_days)
+        return self.ft_hours / len(wd) * len(open_days)
 
     def paid_hours(self, period: str, grain: str) -> float:
         """Paid hours one FTE provides in the period (within the plan span). Used to turn
@@ -515,16 +512,22 @@ class Ctx:
 
     def month_paid_hours(self, days: list[dt.date]) -> float:
         wd = self.workdays()
-        n = sum(1 for d in days if d.weekday() < wd)
-        return self.ft_hours / wd * n if n else self.ft_hours * len(days) / 7.0
+        n = sum(1 for d in days if d.weekday() in wd)
+        return self.ft_hours / len(wd) * n if n else self.ft_hours * len(days) / 7.0
 
 
 # ---------------------------------------------------------------------------
 # Spreading coarse inputs onto days
 # ---------------------------------------------------------------------------
 
-def spread(ctx: Ctx, start: dt.date, grain: str, value: float, workdays: int) -> dict[dt.date, float]:
-    """Distribute a period total evenly across its working days."""
+def _day_names(days: frozenset[int]) -> str:
+    return ", ".join(DAY_KEYS[d].title() for d in sorted(days))
+
+
+def spread(ctx: Ctx, start: dt.date, grain: str, value: float, workdays: frozenset[int],
+           by_hours: bool = False) -> dict[dt.date, float]:
+    """Distribute a period total evenly across its working days; ``by_hours`` (contacts and
+    items): in proportion to each day's opening hours, where the days differ (spec 0010)."""
     if grain == "day":
         return {start: value}
     if grain == "week":
@@ -532,6 +535,11 @@ def spread(ctx: Ctx, start: dt.date, grain: str, value: float, workdays: int) ->
     else:  # month
         days = [start.replace(day=i + 1) for i in range(days_in_month(start))]
     work = [d for d in days if ctx.is_workday(d, workdays)] or days
+    if by_hours and (table := opening_table(ctx.settings(start))):
+        hours = {d: float(table[d.weekday()][1]) for d in work if d.weekday() in table}
+        if hours:
+            total = sum(hours.values())
+            return {d: value * h / total for d, h in hours.items()}
     each = value / len(work)
     return {d: each for d in work}
 
@@ -765,6 +773,7 @@ GENERAL_SETTING_RULES: dict[str, tuple] = {
     **{k: (0.0, 1.0, "frac_pos", "more than 0 and at most 1") for k in
        ("occupancy_cap_voice", "util_bo", "util_ob", "util_chat", "ob_connect_rate")},
     **{k: (0.0, 1.0, "frac", "from 0 to 1") for k in ("cross_skill_efficiency_pct", "max_lend_pct")},
+    "people_per_desk": (1, 10, "num", "from 1 to 10 people"),
     "interval_minutes": ((5, 10, 15, 30, 60), None, "choice", "5, 10, 15, 30 or 60 minutes"),
     "sl_seconds": (1, 3600, "num", "1-3600 seconds"),
     "ob_attempt_sec": (0, 3600, "num", "0-3600 seconds"),
@@ -836,6 +845,7 @@ def validate_general_settings(s: dict) -> list[str]:
         vals = raw if isinstance(raw, list) else None
         if vals is None or len(vals) > 52 or any(_num(v) is None or not lo <= _num(v) <= hi for v in vals):
             problems.append(f"{key} must be a list of at most 52 numbers from {lo} to {hi}")
+    problems += validate_opening_hours(s.get("opening_hours"))
     teams = s.get("lock_critical_teams")
     if teams not in (None, "") and (not isinstance(teams, list) or len(teams) > 500
                                     or any(not isinstance(t, str) or len(t) > 200 for t in teams)):
@@ -879,7 +889,7 @@ def _plan_option(plan: dict, key: str, value: str) -> bool:
     return False
 
 
-def _working_window(ctx: Ctx, start: dt.date, n: int, workdays: int) -> list[dt.date]:
+def _working_window(ctx: Ctx, start: dt.date, n: int, workdays: frozenset[int]) -> list[dt.date]:
     """The first ``n`` working days on or after ``start``."""
     out: list[dt.date] = []
     d = start
@@ -915,7 +925,7 @@ def _ob_params(s: dict, row: dict) -> tuple[float, float]:
     return cr, max(to_float(s.get("ob_attempt_sec"), 0.0) or 0.0, 0.0)
 
 
-def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]], channel: str, workdays: int) -> None:
+def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]], channel: str, workdays: frozenset[int]) -> None:
     """Back Office TAT model and opening backlog: turn same-day workload into the
     hours the plan needs each day, then add them to the demand (with shrinkage).
 
@@ -1043,7 +1053,7 @@ def _shift_in_volumes(ctx: Ctx, target: str) -> dict[tuple[dt.date, str | None],
             if not vol:
                 continue
             start = _period_start(d, grain)
-            days = spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays)
+            days = spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays, by_hours=True)
             for day, v in _own_days(row, grain, finer, days).items():
                 if day not in span:
                     continue
@@ -1313,7 +1323,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 am = (lambda _d: 1.0) if which in ("actual", "budget") else ctx.aht_mult  # noqa: E731
                 shr = ctx.shrink(start, channel)
                 g = "day" if grain == "interval" else grain
-                raw_days = _own_days(row, grain, finer, spread(ctx, start, g, vol, workdays))
+                raw_days = _own_days(row, grain, finer, spread(ctx, start, g, vol, workdays, by_hours=True))
                 vol_days = {d_: v * vm(d_) for d_, v in raw_days.items()}
                 if track:
                     # Gross (what-if volume dial included) vs net, and the shifted-in part.
@@ -1403,13 +1413,13 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         sd = ctx.settings(d_)
                         a_ = aht * am(d_)
                         if kind == "bo":
-                            open_h = float(to_float(sd.get("bo_hours_per_day"), 8.0) or 8.0)
+                            open_h = open_hours(sd, "Back Office", d_.weekday())
                             occ = frac(sd.get("util_bo"), 0.85)
                             # Service target: the TAT, counted in operating hours.
                             h, o, _sl = _erlang_day(v, a_, ivl_min, open_h, frac(sd.get("target_sl"), 0.8) or 0.8,
                                                     tat_window(sd) * open_h * 3600.0, occ)
                         else:
-                            open_h = float(to_float(sd.get("ob_hours_per_day"), 8.0) or 8.0)
+                            open_h = open_hours(sd, "Outbound", d_.weekday())
                             occ = frac(sd.get("util_ob"), 0.85)
                             ab = min(max(_rate(sd.get("ob_abandon_rate"), 0.03), 0.001), 0.5)
                             h, o, _sl = _erlang_day(v * cr, a_, ivl_min, open_h, 1.0 - ab, OB_ANSWER_SECONDS, occ)
@@ -1436,7 +1446,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             per_day[d_] = 0.0
                             continue
                         ivl_min = int(to_float(sd.get("interval_minutes"), 30) or 30)  # guard: notional interval (no interval rows)
-                        open_h = max(float(to_float(sd.get("open_hours_per_day"), 10.0) or 10.0), ivl_min / 60.0)
+                        open_h = max(open_hours(sd, "Voice", d_.weekday()), ivl_min / 60.0)
                         occ = max(frac(sd.get(util_key), 0.85), 0.05)
                         sl_t = min(max(frac(sd.get("target_sl"), 0.8) or 0.8, 0.01), 0.999)
                         sl_sec = max(float(to_float(sd.get("sl_seconds"), 20) or 20), 0.0)
@@ -1474,7 +1484,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                     work_sec = (cr * eff_aht + (1 - cr) * attempt_sec) if kind == "ob" else eff_aht
                     hours = vol * work_sec / 3600.0 / util
                     per_day = {d_: h * vm(d_) * am(d_)
-                               for d_, h in _own_days(row, grain, finer, spread(ctx, start, g, hours, workdays)).items()}
+                               for d_, h in _own_days(row, grain, finer, spread(ctx, start, g, hours, workdays, by_hours=True)).items()}
                     if g == "month":
                         # Each day's own occupancy / utilisation setting (RB6-1).
                         per_day = {d_: h * util / max(frac(ctx.settings(d_).get(util_key), 0.85), 0.05)
@@ -1591,7 +1601,7 @@ def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
     for d, _ivl, row, grain in rows:
         start = _period_start(d, grain)
         vol = to_float(pick(row, *VOLUME_KEYS), 0.0) or 0.0
-        for d_, v in _own_days(row, grain, finer, spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays)).items():
+        for d_, v in _own_days(row, grain, finer, spread(ctx, start, "day" if grain == "interval" else grain, vol, workdays, by_hours=True)).items():
             out[monday(d_)] = out.get(monday(d_), 0.0) + v
     # Contacts shifted in from other channels' deflection are part of this channel's forecast
     # too (review on #115).
@@ -1688,7 +1698,7 @@ def _channel_rows(ctx: Ctx, channel: str) -> list[dict]:
     return [r for r in ctx.inputs.budget_rows if r.get("_channel") in (None, channel)]
 
 
-def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
+def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: frozenset[int],
                   before: tuple[dict, dict, dict]) -> None:
     """The requirement at budget for the Back Office TAT / opening-backlog model only (its
     workload is not sized row by row): budget volume x budget AHT (review RB7-8). Every other
@@ -1740,7 +1750,7 @@ def _budget_hours(ctx: Ctx, dem: Demand, channel: str, kind: str, workdays: int,
         util_key = {"voice": "occupancy_cap_voice", "chat": "util_chat", "ob": "util_ob"}.get(kind, "util_bo")
         util = max(frac(s.get(util_key), 0.85), 0.05)
         hours = vol_b * aht / 3600.0 / util
-        for d, h in spread(ctx, w, "week", hours, workdays).items():
+        for d, h in spread(ctx, w, "week", hours, workdays, by_hours=True).items():
             if d in span_days:
                 dem.add(dem.budget_total_hours, d, h / (1 - ctx.shrink(d, channel)))
 
@@ -3347,7 +3357,8 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         "Actual TL/Agent Ratio": actual_ratio,
         "Variance": {p: (actual_ratio[p] - planned_ratio[p]) if actual_ratio[p] is not None else None for p in ids},
     }, ids)
-    seats_req = {p: planned_hc[p] + training[p] + (tl[p] or planned_hc[p] / max(planned_ratio[p], 1.0)) for p in ids}
+    share = _level_with_overrides(ctx, grain, lambda d, _p: max(to_float(ctx.settings(d).get("people_per_desk"), 1.0) or 1.0, 1.0))
+    seats_req = {p: (planned_hc[p] + training[p] + (tl[p] or planned_hc[p] / max(planned_ratio[p], 1.0))) / share[p] for p in ids}
     # Seats have no base value: the mean over the days of the weeks that were typed.
     seats_av = _level_with_overrides(ctx, grain, lambda _d, _p: None, ("seat", "Seats Available (#)"))
     seat_rows = _grid(TABLE_SPEC["seat"], {
@@ -3376,7 +3387,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         },
         "meta": {"demand_grain": dem.grain_in or None, "periods": ids, "plan_type": ptype,
                  "tenure_attrition": sup.tenure_on, "warnings": [m for _t, m in notes], "warning_topics": [t for t, _m in notes],
-                 "period_days": period_days(ctx, grain), "workdays": ctx.workdays(),
+                 "period_days": period_days(ctx, grain), "workdays": sorted(ctx.workdays()),
                  # Past periods whose "vs Actual" figure uses planned volume, AHT or shrinkage.
                  "planned_used": planned_used},
     }
@@ -3834,8 +3845,7 @@ def _sl_at_supply(ctx: Ctx, dem: Demand, sup: Supply, ot_day: dict[dt.date, floa
             if kind == "chat":
                 aht /= float(to_float(s.get("chat_concurrency"), 1.5) or 1.5)
             aht = max(aht, 1.0)
-            open_h = float(to_float(s.get("ob_hours_per_day" if kind == "ob" else "open_hours_per_day"), 8.0 if kind == "ob" else 10.0)
-                           or 10.0)
+            open_h = open_hours(s, "Outbound" if kind == "ob" else "Voice", d.weekday())
             n_ivl = max(open_h * 60.0 / ivl_min, 1.0)
             traffic = vol / n_ivl * aht / (ivl_min * 60.0)
             points.append((vol, agent_h.get(d, 0.0) / max(open_h, 1e-9), traffic, aht,
@@ -3893,11 +3903,11 @@ def _weighted_slot_aht(slots: dict[str, dict]) -> dict[str, dict]:
 def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
     """The day's interval slots plus every Voice/Chat channel sized from day totals (no interval
     rows that day), as the same queue in each interval of its open day, starting with the day's
-    first interval of data (08:00 when there is none): RC10-7, a blended plan's daily Chat was
+    first interval of data (its opening time, else 08:00, when there is none): RC10-7, a blended plan's daily Chat was
     left out of the interval view without a word, half the day's requirement."""
     slots = {k: {**v, "_queues": dict(v.get("_queues") or {})} for k, v in dem.interval.get(day, {}).items()}
     have = {ch for v in slots.values() for ch in (v.get("_queues") or {})}
-    first = min(slots) if slots else "08:00"
+    first = min(slots) if slots else opens_at(ctx.settings(day), day.weekday())
     h0, m0 = (int(x) for x in first.split(":")[:2])
     for (d, ch), q in dem.day_queues.items():
         if d != day or ch in have or q["agents"] <= 0:

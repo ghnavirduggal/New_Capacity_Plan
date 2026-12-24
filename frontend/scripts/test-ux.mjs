@@ -1509,3 +1509,14 @@ test("the menu shows CAP-CONNECT unless an organisation is set, and Barclays' pi
   assert.deepEqual(brandOf("Acme Services"), { name: "Acme Services", initials: "AS", logo: "", icon: "/assets/cap-connect.svg" });
   assert.deepEqual(brandOf("Acme", "/assets/acme.svg"), { name: "Acme", initials: "A", logo: "/assets/acme.svg", icon: "/assets/acme.svg" });
 });
+
+test("opening hours by weekday: hours, the starting table and what stops a save (spec 0010)", async () => {
+  const { hoursOpen, openingProblem, startingHours, weekHours } = await import("../lib/opening-hours.ts");
+  assert.deepEqual([hoursOpen(["08:00", "22:00"]), hoursOpen(["18:00", "02:00"]), hoursOpen(["00:00", "00:00"]), hoursOpen(["", "22:00"])], [14, 8, 24, null]);
+  assert.deepEqual(startingHours(2, 9.5), { mon: ["08:00", "17:30"], tue: ["08:00", "17:30"] });
+  assert.equal(weekHours(startingHours(7, 24)), 168);
+  assert.equal(weekHours({ ...startingHours(5, 14), sat: ["08:00", "17:00"] }), 79);
+  assert.equal(openingProblem(null), "");
+  assert.match(openingProblem({}), /at least one open day/);
+  assert.match(openingProblem({ mon: ["08:00", ""] }), /opening and a closing time/);
+});

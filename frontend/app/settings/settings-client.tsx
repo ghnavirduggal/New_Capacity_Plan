@@ -4,11 +4,13 @@ import DataUploads from "./DataUploads";
 import CostSettings from "./CostSettings";
 import DeflectionSettings from "./DeflectionSettings";
 import DimensionSettings from "./DimensionSettings";
+import OpeningHours from "./OpeningHours";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import NotificationPrefs from "./NotificationPrefs";
 
 import { useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
+import { openingProblem, type OpeningTable } from "../../lib/opening-hours";
 import { pct2, settingChanged, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
@@ -99,6 +101,8 @@ type SettingsState = {
   tlAgentRatio: number;
   workdaysPerWeek: number;
   openHoursPerDay: number;
+  openingHours: OpeningTable | null;
+  peoplePerDesk: number;
   defaultAhtSec: number;
   throughputNestPct: number;
   crossSkillEfficiencyPct: number;
@@ -169,6 +173,8 @@ const DEFAULT_SETTINGS: SettingsState = {
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
   openHoursPerDay: 10,
+  openingHours: null,
+  peoplePerDesk: 1,
   defaultAhtSec: 300,
   throughputNestPct: 100,
   crossSkillEfficiencyPct: 85,
@@ -262,6 +268,7 @@ const FIELD_SETTING: Record<string, string> = {
   obAttemptSec: "ob_attempt_sec",
   obConnectRatePct: "ob_connect_rate",
   obHoursPerDay: "ob_hours_per_day",
+  peoplePerDesk: "people_per_desk",
   obShrinkPct: "ob_shrinkage_pct",
   occupancyCapVoicePct: "occupancy_cap_voice",
   shrinkagePct: "shrinkage_pct",
@@ -507,6 +514,8 @@ export default function SettingsClient() {
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
       openHoursPerDay: Number(data.open_hours_per_day ?? DEFAULT_SETTINGS.openHoursPerDay),
+      openingHours: data.opening_hours && typeof data.opening_hours === "object" ? data.opening_hours : null,
+      peoplePerDesk: Number(data.people_per_desk ?? DEFAULT_SETTINGS.peoplePerDesk),
       defaultAhtSec: Number(data.default_aht_sec ?? DEFAULT_SETTINGS.defaultAhtSec),
       throughputNestPct: Number(data.throughput_nest_pct ?? DEFAULT_SETTINGS.throughputNestPct),
       crossSkillEfficiencyPct: toPctInput(
@@ -576,6 +585,8 @@ export default function SettingsClient() {
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
       open_hours_per_day: settings.openHoursPerDay,
+      opening_hours: settings.openingHours,
+      people_per_desk: settings.peoplePerDesk,
       default_aht_sec: settings.defaultAhtSec,
       throughput_nest_pct: settings.throughputNestPct,
       cross_skill_efficiency_pct: settings.crossSkillEfficiencyPct / 100,
@@ -637,6 +648,11 @@ export default function SettingsClient() {
       }
     }
     // A role-mapping line that cannot be read is never dropped or saved as "no mapping" (review on #122).
+    const hoursProblem = isNew("opening_hours") ? openingProblem(settings.openingHours) : "";
+    if (hoursProblem) {
+      notify("error", hoursProblem);
+      return;
+    }
     if (roleErrors.length) {
       notify("error", `Not saved: Role mapping ${roleErrors.slice(0, 3).join(", ")} cannot be read. Write "role = agent", "role = SME", "role = team leader" or "role = support".`);
       return;
@@ -1280,6 +1296,14 @@ export default function SettingsClient() {
               onValue={(n) => setSettings({ ...settings, defaultAhtSec: n })}
             />
           </div>
+          {numField("peoplePerDesk", "People per desk", { step: 0.1, min: 1, max: 10, hint: "above 1 when shifts share desks; Seats Required = people ÷ this" })}
+          <OpeningHours
+            value={settings.openingHours}
+            onChange={(next) => setSettings({ ...settings, openingHours: next })}
+            days={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+            hours={paramChannel === "Back Office" ? settings.boHoursPerDay : paramChannel === "Outbound" ? settings.obHoursPerDay : settings.openHoursPerDay}
+            marker={sourceMarker("opening_hours")}
+          />
         </div>
 
         <SupplyModelSettings
@@ -1287,6 +1311,7 @@ export default function SettingsClient() {
           onChange={setSupply}
           scopePayload={scopePayload}
           workdaysPerWeek={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+          openingHours={settings.openingHours}
           readOnly={Boolean(me) && !canSaveScope}
           marker={sourceMarker}
         />

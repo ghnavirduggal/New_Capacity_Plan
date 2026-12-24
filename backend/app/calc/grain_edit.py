@@ -79,7 +79,7 @@ class Calendar:
     """The plan's days and which of them are worked (a weekday within the working days
     per week that is not a closed holiday)."""
     weeks: list[dt.date]
-    workdays: int
+    workdays: frozenset[int]
     closed: set[dt.date]
 
     @property
@@ -87,7 +87,7 @@ class Calendar:
         return [w + dt.timedelta(days=i) for w in self.weeks for i in range(7)]
 
     def is_work(self, d: dt.date) -> bool:
-        return d.weekday() < self.workdays and d not in self.closed
+        return d.weekday() in self.workdays and d not in self.closed
 
     def week_days(self, w: dt.date) -> list[dt.date]:
         return [w + dt.timedelta(days=i) for i in range(7)]

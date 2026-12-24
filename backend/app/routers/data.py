@@ -22,6 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from .. import domain, dq
 from ..access import access, access_for, canonical_columns, planner_areas, visible_rows
 from ..api_route import GuardedRoute
+from ..calc.hours import open_days
 from ..calc import roles as role_rules
 from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
                            validate_queue_settings)
@@ -150,7 +151,7 @@ ALLOWED_SETTINGS = {
     "nesting_productivity_pct", "nesting_aht_uplift_pct", "sda_productivity_pct", "sda_aht_uplift_pct",
     "throughput_train_pct", "throughput_nest_pct", "cross_skill_efficiency_pct", "max_lend_pct", "lock_critical_teams",
     "cross_skill_group",
-    "planned_attrition_annual_pct", "tl_agent_ratio", "workdays_per_week", "open_hours_per_day", "default_aht_sec", "bo_default_sut_sec",
+    "planned_attrition_annual_pct", "tl_agent_ratio", "people_per_desk", "workdays_per_week", "open_hours_per_day", "opening_hours", "default_aht_sec", "bo_default_sut_sec",
     # Back Office queue and Outbound dialler models
     "bo_opening_backlog", "ob_capacity_model", "ob_connect_rate", "ob_attempt_sec", "ob_abandon_rate", "ob_hours_per_day",
     # Voice / Chat queue model: Erlang C (default) or Erlang A (patience, max abandon rate)
@@ -270,8 +271,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     ft = to_float(payload.get("ft_weekly_hours"), 40.0) or 40.0
     if not 1 <= ft <= 80:
         raise HTTPException(422, "ft_weekly_hours must be between 1 and 80")
-    workdays = int(to_float(settings.get("workdays_per_week"), 5) or 5)
-    workdays = min(max(workdays, 1), 7)
+    workdays = open_days(settings, "")     # the form sends the channel's own number
     year_of = to_date(payload.get("date")) or dt.date.today()
     if not dt.date(1900, 1, 1) <= year_of <= dt.date(2200, 12, 31):
         raise HTTPException(422, "date must be between 1900-01-01 and 2200-12-31")
@@ -308,7 +308,7 @@ def supply_preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
             days = [w + dt.timedelta(days=i) for i in range(7)]
             leave_days = sum(ly.daily.get(d, 0.0) for d in days)
             tr = training_hours(settings, w, workdays, holidays) / ft
-            weeks.append({"week": w.isoformat(), "leave_pct": round(leave_days / workdays * 100.0, 3),
+            weeks.append({"week": w.isoformat(), "leave_pct": round(leave_days / len(workdays) * 100.0, 3),
                           "training_pct": round(tr * 100.0, 3),
                           "holidays": sum(1 for d in days if d in holidays)})
             w += dt.timedelta(weeks=1)
