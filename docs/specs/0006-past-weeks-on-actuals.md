@@ -93,7 +93,7 @@ ratios. When a sign-in cannot renew itself, a bar warns five minutes before it e
 | E18 | Words match behaviour | Help | `test-ux.mjs` |
 | E19 | Accessibility | "planned used" is a star and a sentence, not a colour; pages are real buttons | — |
 | E20 | Safe defaults | Auto is the first series | `test_the_dataset_series` |
-| E21 | An agent who leaves while away | is not this plan's leaver | `test_a_leaver_is_counted_once_and_only_in_this_plan` |
+| E21 | An agent who leaves while away | is not this plan's leaver; the last day worked (the day before the terminate date) says whose it is | `test_a_leaver_is_counted_once_and_only_in_this_plan` |
 | E22 | A sign-in that renews itself | no warning unless a renewal failed | `test-ux.mjs` |
 
 ## Shared rules used

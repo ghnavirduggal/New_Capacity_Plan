@@ -2377,6 +2377,8 @@ def _roster_agent(ctx: "Ctx", sup: "Supply", row: dict, class_by_ref: dict, sinc
     # Actual attrition and new hires count production staff only (RB12-2): team leaders and
     # support are not in the headcount it is divided by, and a leaver who left before the
     # production start is a training loss, not attrition (decision: as Planned Attrition %).
+    # The terminate date is the first day not worked, so a leaver belongs to the days before it:
+    # one who leaves on the date of a move left the team they were in until then.
     if term and not (since and term <= since) and not (until and term > until) and _agent_leaver(cls, term, prod_s) and ctx.span.days[0] <= term <= ctx.span.days[-1]:
         sup.leavers[term] = sup.leavers.get(term, 0.0) + weight
     if tr_s and not (since and tr_s < since) and not (until and tr_s >= until) and role_rules.is_agent(cls):

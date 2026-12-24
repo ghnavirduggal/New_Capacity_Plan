@@ -80,6 +80,9 @@ def test_a_leaver_is_counted_once_and_only_in_this_plan():
     leavers = lambda row: sum(_row(_res(row), "Actual Attrition HC (#)", "attr"))  # noqa: E731
     assert leavers({**AWAY, "terminate_date": day(12)}) == leavers({"terminate_date": day(12)}) > 0
     assert leavers({**AWAY, "terminate_date": day(7)}) == 0          # left while in the other team
+    # The terminate date is the first day not worked: the last day worked says whose leaver it is.
+    assert leavers({**AWAY, "terminate_date": AWAY["transfer_date"]}) == leavers({"terminate_date": day(12)})
+    assert leavers({**AWAY, "terminate_date": AWAY["transfer_return_date"]}) == 0
 
 
 def test_tenure_attrition_follows_the_same_days():
