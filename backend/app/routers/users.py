@@ -60,8 +60,10 @@ def patch_user(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         if len(raw) > MAX_PHOTO_BYTES:
             raise HTTPException(413, "Photo must be 256 KB or smaller")
     db.run(
-        "UPDATE app.users SET display_name = %s, photo_url = %s WHERE id = app.current_user_id()",
-        (name, photo),
+        # A field that is not sent keeps its value.
+        "UPDATE app.users SET display_name = coalesce(%s, display_name), photo_url = coalesce(%s, photo_url)"
+        " WHERE id = app.current_user_id()",
+        (name if "name" in payload else None, photo if "photo_url" in payload else None),
     )
     return _me(db)
 

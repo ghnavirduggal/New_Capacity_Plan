@@ -72,7 +72,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     from .planning import dataflow_for
 
     today = dt.date.today()
-    lo, hi = monday(today), monday(today) + dt.timedelta(weeks=HORIZON_WEEKS)
+    lo, hi = monday(today), monday(today) + dt.timedelta(weeks=HORIZON_WEEKS - 1)
     cache: dict = {}
     alerts: list[dict] = []
     plans = _filtered_plans(db, f)
@@ -91,8 +91,9 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         shr_to = to_date(shr.get("to")) if shr.get("to") else None
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=int(t["alert_stale_days"]))):
             alerts.append(_alert("stale_shrinkage", "amber", p,
-                                 f"{p['plan_name']}: no shrinkage uploaded since {shr_to.isoformat() if shr_to else 'never'}"
-                                 f" (older than {t['alert_stale_days']:g} days)", shr_to or "never"))
+                                 f"{p['plan_name']}: no shrinkage uploaded since {shr_to.isoformat()}"
+                                 f" (older than {t['alert_stale_days']:g} days)" if shr_to
+                                 else f"{p['plan_name']}: no shrinkage uploaded for this plan", shr_to or "never"))
         try:
             res = compute(inp, "week")
         except (Busy, TooMany):
@@ -137,7 +138,9 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
 
 _DQ_NOUNS = {"schema": "missing column", "types": "unreadable cell", "negative": "negative value", "duplicates": "duplicate row",
              "date_range": "date out of range", "gaps": "missing period", "stale": "stale data", "outlier": "unusual period",
-             "reconcile": "total that does not reconcile"}
+             "reconcile": "total that does not reconcile", "huge": "very large volume", "clock_change": "repeated clock-change hour",
+             "covered": "total already covered by detail", "business_area": "business area problem",
+             "date_order": "unclear date order", "number_format": "unclear number format", "aht_unit": "handle time in the wrong unit"}
 
 
 def _dq_count(issue: dict) -> str:
@@ -145,7 +148,8 @@ def _dq_count(issue: dict) -> str:
     noun = _DQ_NOUNS.get(str(issue.get("check")), "problem")
     if noun == "stale data":
         return noun
-    plural = noun.replace("total that does", "totals that do") if noun.startswith("total") else noun + "s"
+    first, rest = next(((w, noun[len(w):]) for w in ("total", "handle time") if noun.startswith(w)), (noun, ""))
+    plural = f"{first}s{rest.replace(' does ', ' do ')}"
     return f"{n} {noun if n == 1 else plural}"
 
 

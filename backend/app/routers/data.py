@@ -500,6 +500,9 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     mode = str(payload.get("mode") or "append").lower()
     if kind not in domain.TS_KINDS:
         raise HTTPException(422, f"Unknown upload kind '{kind[:40]}'")
+    if key != "global" and not (3 <= len(parts) <= 4 and parts[0] and parts[2]):
+        raise HTTPException(422, "scope_key must be business area | sub business area | channel | site: "
+                                 "no plan reads any other key.")
     raw = as_rows(payload.get("rows"))
     if not raw:
         _refuse_empty_replace(db, f"ts_{kind}", key, raw, payload)
@@ -773,6 +776,7 @@ def append_new_hires(payload: dict, db: Db) -> dict:
     merged = domain.merge_rows(ds_get(db, "new_hire", "global"), new, ("class_reference",))
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
+    db.activity("added new hire classes", "newhire", payload={"rows": len(new), "scope": "global"})
     return {"rows": merged, "data_quality": quality}
 
 

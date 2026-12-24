@@ -8,6 +8,7 @@ import math
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
+from .calc.util import detect_date_order
 from .erlang import MAX_WALK, required_agents
 from .schemas import (
     check_one_time_form,
@@ -224,9 +225,10 @@ def _pick(headers: dict[str, str], options: tuple[str, ...]) -> str | None:
     return None
 
 
-def _parse_datetime(text: str) -> datetime:
+def _parse_datetime(text: str, order: str = "dmy") -> datetime:
     text = text.strip()
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y %H:%M:%S"):
+    day = "%m/%d/%Y" if order == "mdy" else "%d/%m/%Y"
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", f"{day} %H:%M", f"{day} %H:%M:%S"):
         try:
             return datetime.strptime(text, fmt)
         except ValueError:
@@ -237,22 +239,24 @@ def _parse_datetime(text: str) -> datetime:
         raise ForecastParseError(f"Unrecognised date/time '{text}'") from exc
 
 
-def parse_forecast_csv(content: str) -> list[IntervalInput]:
+def parse_forecast_csv(content: str, default_order: str = "dmy") -> list[IntervalInput]:
     """Parse a CSV of interval volumes.
 
     Accepts either a single ``start`` column (``2026-01-05 08:30``) or separate
     ``date`` and ``time`` columns, plus a ``calls`` column and optional ``aht``
     (seconds). Header names are case-insensitive; common synonyms are accepted.
+    Dates like 07/04/2026 are read in the order the file itself shows (a 13 or higher), else in
+    ``default_order`` (the organisation's upload date order), as in every other upload.
     """
     # newline="": csv reads \r, \n and \r\n line ends itself. restval: a short row has blank cells.
     reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff"), newline=""), restval="")
     try:
-        return _parse_rows(reader)
+        return _parse_rows(reader, default_order)
     except csv.Error as exc:
         raise ForecastParseError(f"Line {reader.reader.line_num}: could not read the CSV ({exc})") from None
 
 
-def _parse_rows(reader: csv.DictReader) -> list[IntervalInput]:
+def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInput]:
     if not reader.fieldnames:
         raise ForecastParseError("CSV has no header row")
     headers = {h.strip().lower().replace(" ", "_"): h for h in reader.fieldnames if h}
@@ -268,20 +272,24 @@ def _parse_rows(reader: csv.DictReader) -> list[IntervalInput]:
     if start_col is None and not (date_col and time_col):
         raise ForecastParseError("Need a 'start' column, or both 'date' and 'time' columns")
 
+    lines = [(reader.line_num, row) for row in reader]      # the file's own line: blank lines count
+    days = [(row.get(start_col or date_col) or "").strip().split(" ")[0] for _n, row in lines]
+    order = detect_date_order(days) or default_order
+    if order == "conflict":
+        raise ForecastParseError("some dates are day first and others month first; write them all one way")
     out: list[IntervalInput] = []
-    for row in reader:
-        line_no = reader.line_num               # the file's own line: blank lines count
+    for line_no, row in lines:
         row.pop(None, None)                     # cells past the last header
         if not any((v or "").strip() for v in row.values()):
             continue
         try:
             if start_col:
-                stamp = _parse_datetime(row[start_col])
+                stamp = _parse_datetime(row[start_col], order)
             else:
                 day, time = row[date_col].strip(), row[time_col].strip()
                 if not day or not time:         # a date alone would read as midnight
                     raise ForecastParseError("the date or time is blank")
-                stamp = _parse_datetime(f"{day} {time}")
+                stamp = _parse_datetime(f"{day} {time}", order)
             calls = float(row[calls_col])
             aht_raw = (row.get(aht_col) or "").strip() if aht_col else ""
             aht = float(aht_raw) if aht_raw else None

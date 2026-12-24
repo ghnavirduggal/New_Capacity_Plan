@@ -1358,7 +1358,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             "aht": max(eff_aht, 1.0), "aht_shown": aht, "sl_seconds": sl_sec, "sl_req": res.service_level,
                             "occupancy": res.occupancy, "patience": qa[0] if qa is not None else None,
                             "ab_req": res.prob_abandon if qa is not None else None, "minutes": ivl_min,
-                            "fte": (res.agents + dial_agents) / (1 - shr)}
+                            "dial": dial_agents, "fte": (res.agents + dial_agents) / (1 - shr)}
                     per_day = {start: hours}
                     occ_used = res.occupancy if vol else 0.0
                     vm = am = lambda _d: 1.0  # noqa: E731  (already applied)
@@ -3942,8 +3942,9 @@ def _spread_coarse_queues(slots: dict[str, dict], grid: int) -> dict[str, dict]:
             if n <= 1:
                 continue
             agents = float(q.get("agents") or 0.0)
-            # This channel's own FTE per agent (its own shrinkage), not the blended slot's.
-            fte_per_agent = (float(q["fte"]) / agents) if agents and q.get("fte") is not None else 1.0
+            # This channel's own FTE (its own shrinkage), not the blended slot's.
+            fte = float(q["fte"]) if q.get("fte") is not None else agents
+            dial = float(q.get("dial") or 0.0)      # agents on unconnected dials (outbound)
             vol = float(q.get("volume", q.get("contacts")) or 0.0)
             gross = float(q.get("gross", vol) or 0.0)
             share = {"Forecast": vol, "Gross Forecast Volume": gross, "Deflected Volume (#)": gross - vol}
@@ -3955,8 +3956,10 @@ def _spread_coarse_queues(slots: dict[str, dict], grid: int) -> dict[str, dict]:
             for key in later(start, n):
                 slot = out.setdefault(key, {"_queues": {}, "_levels": {}})
                 slot.setdefault("_queues", {})[ch] = sub
-                slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + agents
-                slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + agents * fte_per_agent
+                slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + agents + dial
+                if dial:
+                    slot["_dial_agents"] = slot.get("_dial_agents", 0.0) + dial
+                slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + fte
                 slot["_traffic"] = slot.get("_traffic", 0.0) + float(q.get("traffic") or 0.0)
                 for row, total in share.items():
                     if row in vals:

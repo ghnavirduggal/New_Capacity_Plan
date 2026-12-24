@@ -57,7 +57,8 @@ class Cron:
         self.minutes, self.hours, self.doms, self.months, dows = (
             _field(p, lo, hi, n) for p, (lo, hi), n in zip(parts, _BOUNDS, _NAMES))
         self.dows = {d % 7 for d in dows}
-        self.dom_any, self.dow_any = parts[2] == "*", parts[4] == "*"
+        # A field that covers every day ("*", "*/1", "1-31") restricts nothing.
+        self.dom_any, self.dow_any = len(self.doms) == 31, len(self.dows) == 7
 
     def _day_ok(self, d: dt.date) -> bool:
         dow = (d.weekday() + 1) % 7  # Python Monday=0 -> cron Sunday=0

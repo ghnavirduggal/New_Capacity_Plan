@@ -410,6 +410,7 @@ def test_quiet_hours_and_digest(env):
     notify.deliver_pending(env.pool, env.settings)
     held = [m for m in outbox(env, "int-tadmin") if m["subject"].endswith("Quiet plan")][0]
     assert held["status"] == "pending" and held["next_attempt_at"] > now + dt.timedelta(minutes=50)
+    assert held["attempts"] == 0         # not tried, so no attempt used up
     # Digest mode: messages wait, then one summary per channel.
     prefs(env, TADMIN, ["plan_submitted"], mode="digest", digest_hour=0)
     submit_plan(env, name="Digest A")
@@ -820,6 +821,20 @@ def test_push_that_fails_unexpectedly_closes_its_run(env, monkeypatch):
     run = su(env, "SELECT status, finished_at, rows_loaded, errors FROM app.feed_runs ORDER BY id DESC LIMIT 1")[0]
     assert run["status"] == "failed" and run["finished_at"] and run["rows_loaded"] == 0
     assert run["errors"] == [{"check": "internal", "message": "Unexpected error while loading."}]
+
+
+def test_a_run_whose_process_died_is_closed_by_the_next_one(env):
+    h = {"X-API-Key": make_key(env, ["fte_demand"], ["Retail"]).json()["secret"]}
+
+    def push():
+        r = env.c.post("/api/feeds/push/fte_demand", headers=h, json={"scope": SCOPE, "rows": demand_rows()})
+        assert r.status_code == 200, r.text
+        return su(env, "SELECT id FROM app.feed_runs ORDER BY id DESC LIMIT 1")[0]["id"]
+    dead = push()
+    su(env, "UPDATE app.feed_runs SET status = 'running', finished_at = NULL, started_at = now() - interval '2 hours' WHERE id = %s", (dead,))
+    push()
+    run = su(env, "SELECT status, finished_at, errors FROM app.feed_runs WHERE id = %s", (dead,))[0]
+    assert run["status"] == "failed" and run["finished_at"] and "stopped" in run["errors"][0]["message"]
 
 
 def test_push_unreadable_csv_is_a_422(env):

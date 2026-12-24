@@ -147,7 +147,7 @@ def test_capacity_tab_plan_average_is_own_level(monkeypatch):
     for m, (c1, c2) in months.items():
         rows += [_rows(1, "A", m, c1, 10.0, 10.0), _rows(2, "B", m, c2, 20.0, 20.0)]
     rows = _weighted(rows)
-    monkeypatch.setattr(hub, "_rows", lambda db, f, g: [dict(r) for r in rows])
+    monkeypatch.setattr(hub, "_rows", lambda db, f, g, excluded=None: [dict(r) for r in rows])
     monkeypatch.setattr(hub, "ops_summary", lambda db, f, rows: {})
     out = hub.capacity_tab(None, {"grain": "M"})
     p2 = next(p for p in out["plans"] if p["plan_id"] == 2)

@@ -275,6 +275,16 @@ def _day_spacing(all_keys: list[tuple], day: object, rest: tuple) -> int | None:
     return min(gaps) if gaps else None
 
 
+def _row_grain(row: dict) -> str:
+    """"week" or "month" for a volume row that is a total of one (domain.normalize_timeseries), else ""."""
+    typed = str(_col(row, ("grain", "_grain"))[1] or "").strip().lower()
+    if typed in ("week", "month"):
+        return typed
+    if not _blank(_col(row, ("date", "day"))[1]):
+        return ""
+    return next((g for g in ("week", "month") if not _blank(_col(row, (g,))[1])), "")
+
+
 def _clock_change(keys: list[tuple], all_keys: list[tuple] | None = None) -> str | None:
     """"<date> 01:00-01:59" when the repeated keys are ONE day's intervals forming one block of
     exactly an hour, each listed twice (the autumn clock change, RB11-2); else None. Real
@@ -389,6 +399,9 @@ def check_raw(spec: Spec, rows: list[dict], cfg: dict[str, float], today: dt.dat
                 key_cols.add(c)
             ident.append(str(raw or "").strip().lower())
         extra_cols: list[str] = []
+        if spec.sums_repeats and ident:
+            # A month total dated the 1st and that day's own row are two rows, as the loader keeps them.
+            ident += [g] if (g := _row_grain(row)) else []
         if spec.identity_columns:
             # The dataset's real grain: every other non-value column present
             # (site, team, location, ...), in a stable order.

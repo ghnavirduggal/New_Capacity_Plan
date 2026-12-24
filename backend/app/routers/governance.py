@@ -199,13 +199,16 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"))
 # History
 # ---------------------------------------------------------------------------
 
+HISTORY_READ = 3000      # newest activity lines read before filtering
+
+
 def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None = None,
              date_from: Any = None, date_to: Any = None, limit: int = 200, include_data: bool = False) -> dict:
     """History entries for a plan. Reference-data changes (settings and uploads feeding the plan)
     are included when asked for by type or with ``include_data``; personal what-ifs never are."""
     pid = int(plan["id"])
-    where = ["(a.plan_id = %s OR (a.plan_id IS NULL AND a.entity_type = ANY(%s)))"]
-    params: list[Any] = [pid, list(DATA_ENTITY_TYPES)]
+    where: list[str] = []
+    params: list[Any] = []
     if date_from:
         where.append("a.at >= %s")
         params.append(date_from)
@@ -216,12 +219,19 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
         where.append("a.actor_id::text = %s")
         params.append(user)
     # Only fixed clauses enter the SQL text; every value is a bound parameter.
-    rows = db.all(
-        "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
-        " u.display_name, u.idp_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
-        f" WHERE {' AND '.join(where)} ORDER BY a.at DESC, a.id DESC LIMIT 3000",  # nosec B608
-        tuple(params),
-    )
+    def newest(which: str, param: Any) -> list[dict]:
+        return db.all(
+            "SELECT a.id, a.plan_id, a.action, a.entity_type, a.payload, a.at, u.id::text AS actor_key,"
+            " u.display_name, u.idp_name, u.email FROM app.activity a JOIN app.users u ON u.id = a.actor_id"
+            f" WHERE {' AND '.join([which, *where])} ORDER BY a.at DESC, a.id DESC LIMIT %s",  # nosec B608
+            (param, *params, HISTORY_READ),
+        )
+
+    # Read apart: the organisation's uploads (hourly feeds) must not push out the plan's own changes.
+    rows = newest("a.plan_id = %s", pid)
+    if include_data or (types and "data" in types):
+        rows += newest("a.plan_id IS NULL AND a.entity_type = ANY(%s)", list(DATA_ENTITY_TYPES))
+        rows.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
     keys = plan_settings_keys(plan)
     pii = _can_write_plan(db, pid)
     visible_cols = tenant_visible_columns(db)
@@ -329,7 +339,7 @@ def _hiring_rows(db: Db, plans: list[dict]) -> list[dict]:
         # Dates from Settings follow today's Settings, as in the plan (#145).
         classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
         for c in classes:
-            if not isinstance(c, dict):
+            if not isinstance(c, dict) or str(c.get("status") or "").strip().lower() == "cancelled":
                 continue
             ref = str(c.get("class_reference") or "")
             a = actuals.get((int(p["id"]), ref.strip().lower())) or {}

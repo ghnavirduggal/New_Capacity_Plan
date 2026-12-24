@@ -14,7 +14,7 @@ from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
 from ..calc.periods import forward_start, portfolio_shortfall, shortfall_stats
-from .planning import group_levels, lending_groups, portfolio, workforce_preview
+from .planning import group_levels, lending_groups, lending_rules, portfolio, workforce_preview
 
 router = APIRouter(route_class=GuardedRoute)
 
@@ -79,12 +79,12 @@ def _grain(f: dict) -> str:
     return g if g in ENGINE_GRAIN else "D"
 
 
-def _rows(db: Db, f: dict, grain: str = "day") -> list[dict]:
+def _rows(db: Db, f: dict, grain: str = "day", excluded: list[dict] | None = None) -> list[dict]:
     start, end = _dates(f)
     # Periods are keyed by their start date: include a week/month that
     # starts before the range but overlaps it.
     lo = monday(start) if grain == "week" else (start.replace(day=1) if grain == "month" else start)
-    return portfolio(db, _filtered_plans(db, f), grain, lo, end)  # guard: whole span (the range the user chose)
+    return portfolio(db, _filtered_plans(db, f), grain, lo, end, excluded=excluded)  # guard: whole span (the range the user chose)
 
 
 def level_grain(grain: str) -> str:
@@ -170,8 +170,9 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     first_open = forward_start(ENGINE_GRAIN[grain]).isoformat()
     ahead = [r for r in rows if r["date"] >= first_open]
     ahead_periods = sorted({r["date"] for r in ahead})
-    wf = workforce_preview(ahead, {}, len(ahead_periods) or None,
-                           groups=lending_groups(db, _filtered_plans(db, f), False))
+    lenders = _filtered_plans(db, f)
+    wf = workforce_preview(ahead, {}, len(ahead_periods) or None, groups=lending_groups(db, lenders, False),
+                           rules=lending_rules(db, lenders))
     out = {
         "kpis": {"required_fte": round(avg_req, 2), "supply_fte": round(avg_sup, 2), "gap_fte": round(avg_req - avg_sup, 2)},
         "insights": {
