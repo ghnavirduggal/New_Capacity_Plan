@@ -63,7 +63,7 @@ Worked example: 480 items of 378 s a working day, Erlang model, 80 % utilisation
 | E4 | Count, level or rate | cost is a count, FTE a level | `test_each_operation_uses_its_own_days_and_hours` |
 | E5 | Future plans, training | trainees are paid on working days | `test_cost_rows_week_grain_hand_checked` |
 | E6 | Rounding | only for display | — |
-| E7 | Missing or unknown data | a plan with several channels uses its first channel's days for its averages and cost | unchanged |
+| E7 | Missing or unknown data | a plan with several channels uses its first channel's days for its averages and cost; each other channel keeps only its own channel parameters (utilisation, shrinkage, queue model) | unchanged |
 | E8 | Locked or approved plans | a locked plan keeps its saved figures; a roll-up reads its working days from Settings | — |
 | E9 | Roll-ups with mixed days | each plan over its own working days | `test_a_roll_up_counts_each_plan_over_its_own_days` |
 | E10 | Inherited settings | most specific scope wins | unchanged |

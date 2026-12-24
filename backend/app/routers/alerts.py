@@ -108,7 +108,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         first = week_name(today, shift.days)
         weeks = [w for w in sorted(req) if first.isoformat() <= w <= hi.isoformat()]
         # The first of equally short weeks: that is when the shortage starts.
-        worst = max(((req[w] - sup.get(w, 0.0), w) for w in weeks), key=lambda x: round(x[0], 2), default=(0.0, ""))
+        worst = max(((req[w] - sup.get(w, 0.0), w) for w in weeks), key=lambda x: round(x[0], 9), default=(0.0, ""))
         if worst[0] > t["alert_shortfall_fte"]:
             alerts.append(_alert("shortfall", "red", p, f"{p['plan_name']}: short by {worst[0]:.1f} FTE in week of {dt.date.fromisoformat(worst[1]) + shift}"
                                  f" (threshold {t['alert_shortfall_fte']:g})", round(worst[0]), value=round(worst[0], 2),
