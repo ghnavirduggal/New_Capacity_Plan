@@ -21,6 +21,8 @@ from .calc.util import (
     canon_channel,
     detect_grain,
     monday,
+    on_time_left,
+    overall_shrinkage,
     pct_float,
     pick,
     to_date,
@@ -393,13 +395,6 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
     return {"raw": raw, "daily": daily_rows, "weekly": weekly}
 
 
-def _overall(ooo: float | None, ino: float | None) -> float | None:
-    if ooo is None or ino is None:
-        return None
-    ooo, ino = min(max(ooo, 0), 100), min(max(ino, 0), 100)
-    return round((1 - (1 - ooo / 100) * (1 - ino / 100)) * 100, 4)
-
-
 def weekly_from_daily(daily_rows: list[dict], voice: bool) -> list[dict]:
     agg: dict[tuple, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for r in daily_rows:
@@ -412,12 +407,13 @@ def weekly_from_daily(daily_rows: list[dict], voice: bool) -> list[dict]:
     out = []
     for (w, program, sba, channel), a in sorted(agg.items()):
         ooo_pct = (a["ooo"] / a["base"] * 100) if a["base"] > 0 else None
-        ino_den = a["base"] if voice else a["ttw"]
+        left = not voice and a["ttw"] > 0
+        ino_den = a["ttw"] if left else a["base"]
         ino_pct = (a["ino"] / ino_den * 100) if ino_den > 0 else None
         out.append({"week": w, "program": program, "sub_business_area": sba, "channel": channel,
                     "ooo_hours": round(a["ooo"], 4), "ino_hours": round(a["ino"], 4),
                     "base_hours": round(a["base"], 4), "ttw_hours": round(a["ttw"], 4), "ooo_pct": _r(ooo_pct), "ino_pct": _r(ino_pct),
-                    "overall_pct": _overall(ooo_pct, ino_pct)})
+                    "overall_pct": _r(overall_shrinkage(ooo_pct, ino_pct, left))})
     return out
 
 
@@ -428,8 +424,11 @@ def _r(v: float | None) -> float | None:
 def _ino_base(r: dict) -> float:
     """Hours an in-office % is measured against: back office uses time-to-work hours (as the
     plan engine does, engine._shrinkage_table), every other channel the base hours."""
-    ttw = r["ttw_hours"] or 0.0
-    return ttw if r["channel"] == "Back Office" and ttw > 0 else r["base_hours"] or 0.0
+    return (r["ttw_hours"] if _on_time_left(r) else r["base_hours"]) or 0.0
+
+
+def _on_time_left(r: dict) -> bool:
+    return on_time_left(r["channel"], r["ttw_hours"], r["base_hours"])
 
 
 def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
@@ -460,8 +459,9 @@ def normalize_shrink_weekly(rows: list[dict]) -> list[dict]:
             rec["ooo_pct"], from_hours = rec["ooo_hours"] / base * 100, True
         if base and rec["ino_hours"] is not None:
             rec["ino_pct"], from_hours = rec["ino_hours"] / _ino_base(rec) * 100, True
-        if rec["overall_pct"] is None or from_hours:
-            rec["overall_pct"] = _overall(rec["ooo_pct"], rec["ino_pct"])
+        # The parts say the whole; an overall % is kept where a part is missing (spec 0008).
+        if rec["overall_pct"] is None or from_hours or None not in (rec["ooo_pct"], rec["ino_pct"]):
+            rec["overall_pct"] = _r(overall_shrinkage(rec["ooo_pct"], rec["ino_pct"], bool(base) and _on_time_left(rec)))
         out.append(rec)
     return out
 
@@ -476,7 +476,7 @@ def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
         a["ooo_hours"] += r["ooo_hours"] or 0.0
         a["ino_hours"] += r["ino_hours"] or 0.0
         a["base_hours"] += base
-        for k, hours in (("ooo_pct", base), ("ino_pct", _ino_base(r))):
+        for k, hours in (("ooo_pct", base), ("ino_pct", _ino_base(r)), ("overall_pct", base)):
             if r[k] is not None:
                 w = hours if hours > 0 else 1.0
                 a[f"n_{k}"] += r[k] * w
@@ -485,9 +485,12 @@ def merge_shrink_weekly(existing: list[dict], new: list[dict]) -> list[dict]:
     for (w, program, sba, channel), a in sorted(agg.items()):
         ooo = a["n_ooo_pct"] / a["d_ooo_pct"] if a["d_ooo_pct"] else None
         ino = a["n_ino_pct"] / a["d_ino_pct"] if a["d_ino_pct"] else None
+        whole = a["n_overall_pct"] / a["d_overall_pct"] if a["d_overall_pct"] else None
+        if None not in (ooo, ino):
+            whole = overall_shrinkage(ooo, ino, on_time_left(channel, a["ttw_hours"], a["base_hours"]))
         out.append({"week": w, "program": program, "sub_business_area": sba, "channel": channel,
                     "ooo_hours": a["ooo_hours"], "ino_hours": a["ino_hours"], "base_hours": a["base_hours"],
-                    "ttw_hours": a["ttw_hours"] or None, "ooo_pct": _r(ooo), "ino_pct": _r(ino), "overall_pct": _overall(ooo, ino)})
+                    "ttw_hours": a["ttw_hours"] or None, "ooo_pct": _r(ooo), "ino_pct": _r(ino), "overall_pct": _r(whole)})
     return out
 
 

@@ -54,6 +54,22 @@ def pct_float(value: Any) -> float | None:
     return f * 100 if f is not None and isinstance(value, str) and value.strip().endswith("%") else f
 
 
+def overall_shrinkage(ooo: float | None, ino: float | None, on_time_left: bool = False) -> float | None:
+    """The whole of the time lost, in % (spec 0008): the two parts add up, as both are shares of
+    the paid hours. ``on_time_left``: the in-office part is a share of the hours left after
+    absence (Back Office files with time-to-work hours), so it takes that share of the rest."""
+    if ooo is None and ino is None:
+        return None
+    o, i = (min(max(v or 0.0, 0.0), 100.0) for v in (ooo, ino))
+    return o + i * (1 - o / 100) if on_time_left else min(o + i, 100.0)
+
+
+def on_time_left(channel: str, ttw: float | None, base: float | None) -> bool:
+    """Whether in-office hours are measured on the hours left after absence: Back Office rows with
+    time-to-work hours. A Voice-style file gives the paid hours there, with no absence taken off."""
+    return channel == "Back Office" and (ttw or 0.0) > 0 and abs((ttw or 0.0) - (base or 0.0)) > 1e-6
+
+
 def to_float(value: Any, default: float | None = None) -> float | None:
     """A stored or internal number. Text is read with a decimal point; thousands commas only
     where they cannot be a decimal comma ("1,250", "1,25,000"). A decimal-comma value ("12,5",

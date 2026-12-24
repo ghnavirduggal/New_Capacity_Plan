@@ -112,7 +112,8 @@ ratios. When a sign-in cannot renew itself, a bar warns five minutes before it e
 ## Out of scope
 
 Adding a moved agent to the other plan's roster (each plan keeps its own); a second move remembers only the team
-before it; cost, service level and handling capacity of past weeks, which stay as planned.
+before it; cost, service level and handling capacity of past weeks, which stayed as planned here (spec 0008 changed
+service level and handling capacity).
 
 ## Review
 

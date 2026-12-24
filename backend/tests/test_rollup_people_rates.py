@@ -46,7 +46,7 @@ def test_rollup_attrition_is_total_leavers_over_total_headcount():
     leavers = _v(a, "attr", "Actual Attrition HC (#)") + _v(b, "attr", "Actual Attrition HC (#)")
     hc = _v(a, "hc", "Planned/Tactical HC (#)") + _v(b, "hc", "Planned/Tactical HC (#)")
     assert _v(c, "attr", "Actual Attrition %") == pytest.approx(round(leavers / hc * 100, 2))
-    assert _v(c, "attr", "Actual Attrition %") == pytest.approx(8.94, abs=0.01)          # was 2.82 (FTE-weighted)
+    assert _v(c, "attr", "Actual Attrition %") == pytest.approx(8.85, abs=0.01)          # was 2.82 (FTE-weighted)
     assert _v(c, "attr", "Variance vs Planned") == pytest.approx(
         _v(c, "attr", "Actual Attrition %") - _v(c, "attr", "Planned Attrition %"), abs=0.02)
 

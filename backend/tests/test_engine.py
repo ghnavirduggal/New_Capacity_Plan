@@ -650,11 +650,11 @@ def test_shrinkage_percent_rows_follow_the_hours_and_reach_the_plan():
     rec = domain.normalize_shrink_weekly([{"week": iso(W0), "base_hours": 400, "ooo_hours": 40, "ino_hours": 20,
                                            "ooo_pct": "30%", "overall_pct": 90}])[0]
     assert rec["ooo_pct"] == pytest.approx(10) and rec["ino_pct"] == pytest.approx(5)
-    assert rec["overall_pct"] == pytest.approx((1 - 0.9 * 0.95) * 100)
+    assert rec["overall_pct"] == pytest.approx(15)          # the parts add up (spec 0008)
     shr = [{"week": iso(W0), "program": "Retail", "ooo_pct": 12, "ino_pct": 8}]
     res = compute(inputs(plan("Volume Based", weeks=1, channel="Voice"), shrinkage_weekly=shr))
     assert row(res, "shr", "OOO Shrinkage %")[iso(W0)] == pytest.approx(12)
-    assert row(res, "shr", "Overall Shrinkage %")[iso(W0)] == pytest.approx((1 - 0.88 * 0.92) * 100)
+    assert row(res, "shr", "Overall Shrinkage %")[iso(W0)] == pytest.approx(20)
 
 
 def test_shrinkage_percent_strings_and_hours_precedence():

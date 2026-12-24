@@ -789,7 +789,9 @@ def get_shrinkage(plan_id: int | None = None, db: Db = Depends(get_db, scope="fu
     """The weekly rows the caller may read; with ``plan_id``, only those that plan uses."""
     plan = get_plan(db, plan_id) if plan_id is not None else None  # 404 unless the caller can read the plan
     rows, _ = visible_rows(ds_get(db, "shrinkage_weekly", "global"), access(db.principal), BA_FIELDS["shrinkage_weekly"], mask=False)
-    return {"rows": shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows}
+    # Normalised again: an overall % saved under an earlier rule reads as the plans use it.
+    return {"rows": domain.normalize_shrink_weekly(
+        shrinkage_rows_for(plan, plan_channels(plan.get("channel")), rows) if plan else rows)}
 
 
 @router.post("/api/forecast/shrinkage")

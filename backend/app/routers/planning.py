@@ -1902,6 +1902,10 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
 
     limits = HiringLimits.of(s_now)
 
+    def worked(week: dt.date) -> list[dt.date]:
+        """The days of a week the engine averages supply over."""
+        return ctx.level_days([week + dt.timedelta(days=i) for i in range(7)])
+
     def nest(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a starter of the class gives while nesting, as the engine
         counts it (review RB7-3): training pass rate x nesting productivity, day by day
@@ -1913,12 +1917,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
             return 0.0
         tp_train = _tp(start)[0]     # the training pass rate does not depend on nesting
-        tot = 0.0
-        for i in range(7):
-            d = week + dt.timedelta(days=i)
-            if ne_s <= d < prod_s:
-                tot += tp_train * engine._nesting_productivity(ctx, d, ne_s)
-        return tot / 7.0
+        ds = worked(week)
+        return sum(tp_train * engine._nesting_productivity(ctx, d, ne_s) for d in ds if ne_s <= d < prod_s) / len(ds)
 
     def share(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a graduate of the class starting in week ``start`` gives,
@@ -1926,12 +1926,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         start weekday (so a mid-week start gives part of its first production week) and
         the SDA ramp-up loss applies in the first production weeks."""
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
-        tot = 0.0
-        for i in range(7):
-            d = week + dt.timedelta(days=i)
-            if d >= prod_s:
-                tot += 1.0 - engine._sda_loss(ctx, d, prod_s)
-        return tot / 7.0
+        ds = worked(week)
+        return sum(1.0 - engine._sda_loss(ctx, d, prod_s) for d in ds if d >= prod_s) / len(ds)
 
     def keep(start: dt.date, prod: dt.date, week: dt.date) -> float:
         return throughput(start) * survives(start, prod, week) * share(start, week) + nest(start, week)
@@ -2522,8 +2518,8 @@ _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 def _day_weights(rows: list[dict]) -> list[float]:
     """Each row's days covered over the days any of the rows covers (rows of one period)."""
     spans = [(dt.date.fromisoformat(r["covered"][0]), dt.date.fromisoformat(r["covered"][1])) for r in rows]
-    union = _union_days(spans)
-    return [((b - a).days + 1) / union if union else 1.0 for a, b in spans]
+    days, union = _span_days(spans)
+    return [n / union if union else 1.0 for n in days]
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2565,16 +2561,13 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
     return out
 
 
-def _union_days(spans: list[tuple[dt.date, dt.date]]) -> int:
-    union, last = 0, None
-    for a, b in sorted(spans):
-        if last is None or a > last:
-            union += (b - a).days + 1
-            last = b
-        elif b > last:
-            union += (b - last).days
-            last = b
-    return union
+def _span_days(spans: list[tuple[dt.date, dt.date]]) -> tuple[list[int], int]:
+    """Each span's days, and the days any of them covers: Monday to Friday, as a level is a
+    plan's average over its working days (spec 0008); every day where no span has a weekday."""
+    each = [{a + dt.timedelta(days=i) for i in range((b - a).days + 1)} for a, b in spans]
+    if any(d.weekday() < 5 for days in each for d in days):
+        each = [{d for d in days if d.weekday() < 5} for days in each]
+    return [len(days) for days in each], len(set().union(*each))
 
 
 # How a metric combines across plans in a business-area roll-up.
@@ -2689,8 +2682,8 @@ def level_over_union(vals: list[tuple[int, float]], covered: list[dict], period:
             spans.append((dt.date.fromisoformat(c[0]), dt.date.fromisoformat(c[1])))
     if len(spans) != len(vals) or not spans:
         return sum(v for _, v in vals)
-    num = sum(v * ((b - a).days + 1) for (_, v), (a, b) in zip(vals, spans))
-    union = _union_days(spans)
+    days, union = _span_days(spans)
+    num = sum(v * n for (_, v), n in zip(vals, days))
     return num / union if union else sum(v for _, v in vals)
 
 

@@ -43,7 +43,7 @@ def test_month_level_is_averaged_over_the_days_covered():
     jan = "2030-01-01"
     assert _upper(a, "FTE Required (#)")[jan] == pytest.approx(10) and _upper(b, "FTE Required (#)")[jan] == pytest.approx(10)
     both = combine_plan_results([a, b])
-    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((10 * 25 + 10 * 4) / 25, abs=0.01)   # not 20
+    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((10 * 19 + 10 * 4) / 19, abs=0.01)   # working days; not 20
     assert _upper(both, "FTE Required (#)")["2030-02-01"] == pytest.approx(20)                         # same days: a sum
 
 
@@ -58,8 +58,8 @@ def test_mixed_plan_types_average_the_total_over_the_days_covered_too():
     a, b = _upper(fte, "FTE Required (#)")[jan], _upper(vol, "FTE Required @ Forecast Volume")[jan]
     assert a > 0 and b > 0
     both = combine_plan_results([fte, vol])
-    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((a * 25 + b * 4) / 25, abs=0.02)
-    assert _upper(both, "FTE Over/Under (#)")[jan] == pytest.approx(-(a * 25 + b * 4) / 25, abs=0.02)   # no supply
+    assert _upper(both, "FTE Required (#)")[jan] == pytest.approx((a * 19 + b * 4) / 19, abs=0.02)
+    assert _upper(both, "FTE Over/Under (#)")[jan] == pytest.approx(-(a * 19 + b * 4) / 19, abs=0.02)   # no supply
 
 
 def test_week_grain_is_still_a_plain_sum():
@@ -77,8 +77,8 @@ def test_portfolio_rows_are_weighted_so_period_sums_are_levels():
             {"date": "2030-01-01", "required_fte": 10.0, "supply_fte": 0.0, "productive_fte": 10.0,
              "covered": ["2030-01-28", "2030-01-31"]}]
     _weight_levels(rows)
-    assert sum(r["required_fte"] for r in rows) == pytest.approx(11.6)
-    assert rows[0]["supply_fte"] == pytest.approx(8.0) and rows[1]["productive_fte"] == pytest.approx(1.6)
+    assert sum(r["required_fte"] for r in rows) == pytest.approx(10 + 10 * 4 / 19)      # 19 and 4 working days
+    assert rows[0]["supply_fte"] == pytest.approx(8.0) and rows[1]["productive_fte"] == pytest.approx(10 * 4 / 19)
 
 
 def test_a_period_with_a_row_of_unknown_coverage_is_left_whole():
@@ -105,4 +105,4 @@ def test_month_tl_ratio_is_the_average_of_its_days():
         res = compute(PlanInputs(plan=_plan_record(A0), settings_for=lambda d: {"tl_agent_ratio": 10 if d < cut else 20}), "month")
         return next(r for r in res["tables"]["ratio"] if r["metric"] == "Planned TL/Agent Ratio")["2030-01-01"]
     assert ratio(A0) == pytest.approx(20)
-    assert ratio(dt.date(2030, 1, 21)) == pytest.approx((10 * 14 + 20 * 11) / 25)      # 7-20 January, then 21-31
+    assert ratio(dt.date(2030, 1, 21)) == pytest.approx((10 * 10 + 20 * 9) / 19, abs=0.01)      # working days of 7-20 January, then 21-31
