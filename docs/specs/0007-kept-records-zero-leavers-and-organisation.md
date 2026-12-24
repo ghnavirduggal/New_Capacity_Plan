@@ -1,6 +1,6 @@
 # 0007: How long records are kept, leavers with 0 FTE, and the organisation's name and logo
 
-Status: Agreed
+Status: Built
 <!-- The product owner agreed the three rules on 24 December 2026, after the second file-by-file review. The details
      marked "chosen" were filled in while building and are for the owner to confirm. -->
 Owner: product owner (CAP-CONNECT)
@@ -78,7 +78,7 @@ Changing the periods or the organisation on a page; an install that runs no work
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | |
-| E1–E20: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app, 24 Dec 2026: leavers with FTE 1, 0 and blank are 2 FTE; the worker deleted messages of 91 days, runs of 370 days and older data-quality results, and kept messages of 89 days, runs of 360 days and the newest result of each dataset; a sent alert left an empty mark |
+| E1–E20: each answered row holds | Pass | Running app: an FTE that is not a number counts as 1; viewers have their own messages only and no run history; the audit log is untouched and the app's role cannot delete it. Four builds (nothing set, Barclays UK, another name, a name and a logo): menu, tab icon and new-plan form. The tests named above pass |
+| Behaviour not described in the spec | None found | |
+| Help text checked | Pass | How long records are kept; a leaver's FTE |
