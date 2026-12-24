@@ -25,7 +25,7 @@ person. The menu showed the Barclays name and logo whoever the app was built for
 | Input | Source | Unit | Allowed | When missing or out of range |
 |---|---|---|---|---|
 | FTE of a leaver | leaver file | FTE | number, 0 included | blank or not a number counts as 1 |
-| `NEXT_PUBLIC_ORG_NAME` (`ORG_NAME` in a pilot) | web build | text | any | Barclays (in a pilot, `TENANT_NAME`) |
+| `NEXT_PUBLIC_ORG_NAME` (`ORG_NAME` in a pilot) | web build | text | any | CAP-CONNECT (in a pilot, `TENANT_NAME`) |
 | `NEXT_PUBLIC_ORG_LOGO` (`ORG_LOGO` in a pilot) | web build | path | a picture under `frontend/public`, e.g. `/assets/acme.svg` | the Barclays logo for a name starting with Barclays, else the name in text |
 
 ## Rules
@@ -40,6 +40,7 @@ The audit log is not touched.
 1 + 0 + 1 = 2 FTE. Weekly attrition saved earlier changes only when its file is uploaded again.
 
 **Organisation.** The name is the organisation and business entity a new plan opens with, and the name in the menu.
+With nothing set it is CAP-CONNECT.
 Barclays' pictures are never shown under another organisation's name.
 
 ## Edge cases
@@ -58,7 +59,7 @@ Barclays' pictures are never shown under another organisation's name.
 | E16, E17 | Exports, access over time | n/a: unchanged | — |
 | E18 | Words match behaviour | Help says how long records are kept | — |
 | E19 | Accessibility | the logo's text is the organisation's name | `test-ux.mjs` |
-| E20 | Safe defaults | nothing set: Barclays, as before | `test-ux.mjs` |
+| E20 | Safe defaults | nothing set: CAP-CONNECT | `test-ux.mjs` |
 
 ## Shared rules used
 

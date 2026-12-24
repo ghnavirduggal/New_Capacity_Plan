@@ -1,6 +1,6 @@
 # 0006: Completed weeks on actuals, temporary moves that end, and whole lists
 
-Status: Agreed
+Status: Built
 <!-- The product owner settled the rules on 24 December 2026, after the file-by-file check (#148). The details
      marked "chosen" were filled in while building and are for the owner to confirm. -->
 Owner: product owner (CAP-CONNECT)
@@ -118,7 +118,7 @@ before it; cost, service level and handling capacity of past weeks, which stay a
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | |
-| E1–E22: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app: vs MTP 0, vs Actual −1.11; without shrinkage 12.70, marked "shrinkage"; the part-uploaded week is 3 × 512 + 2 × 448, marked; away Monday to Thursday, back on Friday |
+| E1–E22: each answered row holds | Pass | Running app: an uploaded 0; current week blank; plan without volume; future plan; the three dataset series; temporary promotion; another area needs its lower levels; own empty area offered; 100 rows to a page; read-only tables; Home's reasons compare the last two completed weeks; star and sentence for "planned used". By tests only: the sign-in warning, which development sign-in cannot show; the tests named above pass |
+| Behaviour not described in the spec | None found |  |
+| Help text checked | Pass | Past weeks, planned used, temporary moves, 100 to a page, the sign-in bar |

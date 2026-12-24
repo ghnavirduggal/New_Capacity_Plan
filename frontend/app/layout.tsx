@@ -15,7 +15,7 @@ const THEME_BOOT = `(function(){try{var t=localStorage.getItem("cap.theme")||"li
 export const metadata = {
   // No title here: it would replace the page's own one (AppShell) after a direct load.
   description: "Capacity planning",
-  icons: BRAND.icon ? { icon: [BRAND.icon], shortcut: [BRAND.icon], apple: [BRAND.icon] } : undefined
+  icons: { icon: [BRAND.icon], shortcut: [BRAND.icon], apple: [BRAND.icon] }
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {

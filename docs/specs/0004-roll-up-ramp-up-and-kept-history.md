@@ -1,6 +1,6 @@
 # 0004: Finest rows win, ramp-up without gaps, attrition history kept, transfer dates saved
 
-Status: Agreed
+Status: Built
 <!-- The product owner settled the four rules after the file-by-file check (#148). The details marked
      "chosen" below were filled in while building and are for the owner to confirm. -->
 Owner: product owner (CAP-CONNECT)
@@ -99,7 +99,7 @@ attrition week that is uploaded again.
 
 | Item | Result | Evidence (test, screenshot or request) |
 |---|---|---|
-| Rules: worked example reproduced in the app | pending | |
-| E1–E21: each answered row holds | pending | |
-| Behaviour not described in the spec | pending | |
-| Help text checked | pending | |
+| Rules: worked example reproduced in the app | Pass | Running app: 100 + 100 + 3 × 200 = 800; 10 agents waiting for production give 6 FTE |
+| E1–E21: each answered row holds | Pass | Running app: attrition keeps the weeks a file does not name (API and dialog); an unreadable leaver file is refused; a viewer reads the transfer dates and not the name; a total beside detail is reported; the return date is off for a permanent move; the tests named above pass |
+| Behaviour not described in the spec | None found |  |
+| Help text checked | Pass | Roll-up, days between two phases, attrition and transfers |
