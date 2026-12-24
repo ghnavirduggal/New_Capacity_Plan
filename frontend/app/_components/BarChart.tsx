@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState, type MouseEvent, type ReactNode } from "react";
-import { localPoint } from "../../lib/zoom";
+import { useMemo, useState, type MouseEvent } from "react";
+import { formatValue, getTipPosition, type Tip } from "../../lib/chart-tip";
 
 type BarSeries = { name: string; values: number[]; color?: string };
 type BarChartData = { labels: string[]; series: BarSeries[] };
@@ -16,61 +16,12 @@ type BarChartProps = {
 
 const COLORS = ["#2563eb", "#f97316", "#16a34a", "#ef4444", "#7c3aed", "#0ea5e9"];
 
-function formatValue(value: number) {
-  if (!Number.isFinite(value)) return "0";
-  return value.toLocaleString(undefined, { maximumFractionDigits: 2 });
-}
-
-function maxStacked(labels: string[], series: BarSeries[]) {
-  let maxVal = 0;
-  labels.forEach((_label, idx) => {
-    const total = series.reduce((sum, s) => sum + (s.values[idx] ?? 0), 0);
-    if (total > maxVal) maxVal = total;
-  });
-  return maxVal;
-}
-
-type Tip = { x: number; y: number; content: ReactNode } | null;
-
-const TIP_OFFSET = 12;
-const TIP_MAX_WIDTH = 260;
-const TIP_ESTIMATED_HEIGHT = 90;
-const TIP_EDGE_GAP = 8;
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), Math.max(min, max));
-}
-
-function getTipPosition(e: MouseEvent<SVGElement>) {
-  const chartEl = e.currentTarget.closest(".forecast-chart");
-  if (!chartEl) return { x: TIP_EDGE_GAP, y: TIP_EDGE_GAP };
-  // In the chart's own CSS pixels: the page is zoomed, so screen pixels differ (lib/zoom).
-  const { x: localX, y: localY, ...rect } = localPoint(chartEl, e.clientX, e.clientY);
-  const preferredX = localX + TIP_OFFSET;
-  const preferredY = localY + TIP_OFFSET;
-  const x =
-    preferredX + TIP_MAX_WIDTH > rect.width - TIP_EDGE_GAP
-      ? localX - TIP_MAX_WIDTH - TIP_OFFSET
-      : preferredX;
-  const y =
-    preferredY + TIP_ESTIMATED_HEIGHT > rect.height - TIP_EDGE_GAP
-      ? localY - TIP_ESTIMATED_HEIGHT - TIP_OFFSET
-      : preferredY;
-
-  return {
-    x: clamp(x, TIP_EDGE_GAP, rect.width - TIP_MAX_WIDTH - TIP_EDGE_GAP),
-    y: clamp(y, TIP_EDGE_GAP, rect.height - TIP_ESTIMATED_HEIGHT - TIP_EDGE_GAP),
-  };
-}
-
 export default function BarChart({ data, height = 260, stacked = false, className, valueFormatter }: BarChartProps) {
   const [tip, setTip] = useState<Tip>(null);
   const chart = useMemo(() => {
     if (!data || !data.labels?.length || !data.series?.length) return null;
-    const maxVal = stacked
-      ? maxStacked(data.labels, data.series)
-      : Math.max(...data.series.flatMap((s) => s.values), 0);
-    return { maxVal: maxVal || 1 };
+    const totals = stacked ? data.labels.map((_label, idx) => data.series.reduce((sum, s) => sum + (s.values[idx] ?? 0), 0)) : [];
+    return { totals, maxVal: Math.max(...(stacked ? totals : data.series.flatMap((s) => s.values)), 0) || 1 };
   }, [data, stacked]);
 
   if (!data || !data.labels?.length || !data.series?.length || !chart) {
@@ -82,9 +33,6 @@ export default function BarChart({ data, height = 260, stacked = false, classNam
   const step = data.labels.length > 0 ? (width - padding * 2) / data.labels.length : 1;
   const barWidth = Math.max(8, step * (stacked ? 0.7 : 0.8));
   const labelSkip = Math.max(1, Math.ceil(data.labels.length / 12));
-  const totals = stacked
-    ? data.labels.map((_label, idx) => data.series.reduce((sum, s) => sum + (s.values[idx] ?? 0), 0))
-    : [];
   const fmt = valueFormatter ?? ((value: number) => formatValue(value));
 
   return (
@@ -113,28 +61,11 @@ export default function BarChart({ data, height = 260, stacked = false, classNam
             if (!stacked && value === 0) return null;
             const color = series.color || COLORS[sIdx % COLORS.length];
             const barHeight = (value / chart.maxVal) * (height - padding * 2);
-            const xBase = padding + idx * step + (step - barWidth) / 2;
-            if (stacked) {
-              const y = height - padding - (running + barHeight);
-              running += barHeight;
-              const content = (
-                <>
-                  <div className="chart-tip__title">{label}</div>
-                  <div className="chart-tip__row">
-                    <span className="chart-tip__dot" style={{ background: color }} />
-                    {series.name}: <strong>{fmt(value, label, series.name)}</strong>
-                  </div>
-                  <div className="chart-tip__delta">Total: {fmt(totals[idx] ?? 0, label, "Total")}</div>
-                </>
-              );
-              const show = (e: MouseEvent<SVGElement>) => setTip({ ...getTipPosition(e), content });
-              return (
-                <rect key={`${label}-${series.name}`} x={xBase} y={y} width={barWidth} height={barHeight} fill={color} onMouseEnter={show} onMouseMove={show} />
-              );
-            }
-            const seriesWidth = barWidth / data.series.length;
-            const x = xBase + sIdx * seriesWidth;
-            const y = height - padding - barHeight;
+            const barX = padding + idx * step + (step - barWidth) / 2;
+            const w = stacked ? barWidth : barWidth / data.series.length;
+            const x = stacked ? barX : barX + sIdx * w;
+            const y = height - padding - running - barHeight;
+            if (stacked) running += barHeight;
             const content = (
               <>
                 <div className="chart-tip__title">{label}</div>
@@ -142,11 +73,12 @@ export default function BarChart({ data, height = 260, stacked = false, classNam
                   <span className="chart-tip__dot" style={{ background: color }} />
                   {series.name}: <strong>{fmt(value, label, series.name)}</strong>
                 </div>
+                {stacked ? <div className="chart-tip__delta">Total: {fmt(chart.totals[idx], label, "Total")}</div> : null}
               </>
             );
             const show = (e: MouseEvent<SVGElement>) => setTip({ ...getTipPosition(e), content });
             return (
-              <rect key={`${label}-${series.name}`} x={x} y={y} width={seriesWidth} height={barHeight} fill={color} onMouseEnter={show} onMouseMove={show} />
+              <rect key={`${label}-${series.name}`} x={x} y={y} width={w} height={barHeight} fill={color} onMouseEnter={show} onMouseMove={show} />
             );
           });
         })}

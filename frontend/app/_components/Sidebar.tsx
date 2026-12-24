@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import clsx from "clsx";
 import Icon, { type IconName } from "./Icon";
 
 const navItems: { href: string; label: string; icon: IconName }[] = [
@@ -33,7 +32,7 @@ export default function Sidebar({ collapsed, onNavigate }: { collapsed: boolean;
           <Link
             key={item.href}
             href={item.href}
-            className={clsx("nav-item", pathname === item.href && "active")}
+            className={`nav-item${pathname === item.href ? " active" : ""}`}
             title={item.label}
             aria-current={pathname === item.href ? "page" : undefined}
             onClick={onNavigate}

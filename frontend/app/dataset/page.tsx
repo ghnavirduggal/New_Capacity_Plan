@@ -130,6 +130,7 @@ export default function DatasetPage() {
             <div>
               <div className="label">Business Area</div>
               <MultiSelect
+                label="Business Area"
                 options={options.business_areas.map((val) => ({ label: val, value: val }))}
                 values={filters.ba}
                 placeholder="Select Business Area"
@@ -139,6 +140,7 @@ export default function DatasetPage() {
             <div>
               <div className="label">Sub Business Area</div>
               <MultiSelect
+                label="Sub Business Area"
                 options={options.sub_business_areas.map((val) => ({ label: val, value: val }))}
                 values={filters.sba}
                 placeholder="Select Sub Business Area"
@@ -148,6 +150,7 @@ export default function DatasetPage() {
             <div>
               <div className="label">Channel</div>
               <MultiSelect
+                label="Channel"
                 options={options.channels.map((val) => ({ label: val, value: val }))}
                 values={filters.ch}
                 placeholder="Select Channel"
@@ -171,6 +174,7 @@ export default function DatasetPage() {
             <div>
               <div className="label">Location</div>
               <MultiSelect
+                label="Location"
                 options={options.locations.map((val) => ({ label: val, value: val }))}
                 values={filters.loc}
                 placeholder="Select Location"
@@ -180,6 +184,7 @@ export default function DatasetPage() {
             <div>
               <div className="label">Site</div>
               <MultiSelect
+                label="Site"
                 options={options.sites.map((val) => ({ label: val, value: val }))}
                 values={filters.site}
                 placeholder="Select Site"

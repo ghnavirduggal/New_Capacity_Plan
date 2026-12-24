@@ -5,7 +5,6 @@
  * header and a request ID for tracing; cookies are never sent.
  */
 import { accessToken, ensureSignedIn, forgetSession } from "./auth";
-import { logChange, savesData } from "./activity";
 import { plainErrorText } from "./error-text";
 import { createGate, retryDelayMs } from "./request-gate";
 
@@ -100,9 +99,8 @@ async function throwIfFailed(res: Response, method: string, path: string): Promi
   throw new ApiError(res.status, rid ? `${msg} (ref ${rid})` : msg, rid, info.detail);
 }
 
-async function handle<T>(res: Response, method: string, path: string, body?: any): Promise<T> {
+async function handle<T>(res: Response, method: string, path: string): Promise<T> {
   await throwIfFailed(res, method, path);
-  if (method !== "GET" && savesData(path, body)) logChange(`Saved ${path.replace("/api/", "")}`, path);
   if (method !== "GET" && typeof window !== "undefined") {
     // Lets a page refresh state the server may have changed as a side effect
     // (e.g. a plan edit sends an approved plan back to Draft).
@@ -122,7 +120,7 @@ export async function apiPost<T>(path: string, body: any, options?: { signal?: A
     body: JSON.stringify(body ?? {}),
     signal: options?.signal
   });
-  return handle<T>(res, "POST", path, body);
+  return handle<T>(res, "POST", path);
 }
 
 /** POST returning the raw Response (binary downloads such as exports). */

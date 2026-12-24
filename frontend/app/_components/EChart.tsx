@@ -34,11 +34,12 @@ function loadEcharts() {
       core.use([
         charts.LineChart, charts.BarChart, charts.PieChart, charts.FunnelChart,
         comps.GridComponent, comps.TooltipComponent, comps.LegendComponent, comps.AriaComponent,
-        comps.MarkLineComponent, comps.DataZoomComponent, comps.TitleComponent,
         renderers.CanvasRenderer
       ]);
       return core;
     })();
+    // A chunk that did not load (network blip, new deployment) is asked for again by the next chart.
+    loader.catch(() => { loader = null; });
   }
   return loader;
 }
@@ -111,9 +112,9 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
         backgroundColor: "transparent",
         textStyle: { color: t.text, fontFamily: "Inter Variable, Inter, system-ui, sans-serif" },
         aria: { enabled: true, decal: { show: false } },
-        tooltip: { backgroundColor: t.panel, borderColor: t.grid, textStyle: { color: t.text } },
-        legend: { textStyle: { color: t.muted } },
-        ...option
+        ...option,
+        tooltip: { backgroundColor: t.panel, borderColor: t.grid, textStyle: { color: t.text }, ...(option.tooltip as object | undefined) },
+        legend: { textStyle: { color: t.muted }, ...(option.legend as object | undefined) }
       }, true);
       // Axis colours follow the theme unless the option set them.
       const axisStyle = { axisLine: { lineStyle: { color: t.grid } }, axisLabel: { show: true, color: t.muted }, splitLine: { lineStyle: { color: t.grid } } };
@@ -125,7 +126,7 @@ export default function EChart({ option, height = 300, title, csv, onSelect }: P
       });
       ro = new ResizeObserver(() => c.resize());
       ro.observe(ref.current);
-    });
+    }).catch(() => undefined);   // no chart this time; the page's figures and CSV still work
     return () => {
       disposed = true;
       ro?.disconnect();

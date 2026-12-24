@@ -1014,6 +1014,7 @@ export default function PlanningClient() {
                   <div>
                     <label className="label">Channels</label>
                     <MultiSelect
+                      label="Channels"
                       options={formOptions.channels.map((val) => ({ label: val, value: val }))}
                       values={planForm.channels}
                       onChange={(next) => setPlanForm((prev) => ({ ...prev, channels: next }))}
@@ -1099,6 +1100,7 @@ export default function PlanningClient() {
                   <div>
                     <label className="label">Upper Grid: Include</label>
                     <MultiSelect
+                      label="Upper Grid: Include"
                       options={[{ label: "FTE Required @ Queue", value: "req_queue" }]}
                       values={planForm.upper_options}
                       onChange={(next) => setPlanForm((prev) => ({ ...prev, upper_options: next }))}
@@ -1108,6 +1110,7 @@ export default function PlanningClient() {
                   <div>
                     <label className="label">Lower Grid: Include</label>
                     <MultiSelect
+                      label="Lower Grid: Include"
                       options={[
                         { label: "Backlog (Items)", value: "backlog" },
                         { label: "Queue (Items)", value: "queue" }

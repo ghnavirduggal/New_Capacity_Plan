@@ -71,7 +71,7 @@ export function ensureSignedIn(): Promise<boolean> {
       }
     }
     if (!currentUser || currentUser.expired) {
-      const here = window.location.pathname + window.location.search;
+      const here = window.location.pathname + window.location.search + window.location.hash;
       await mgr.signinRedirect({ state: here.startsWith("/") && !here.startsWith("//") ? here : "/" });
       return false;
     }

@@ -1144,31 +1144,6 @@ async function withWindow(win, fn) {
   try { return await fn(); } finally { if (before === undefined) delete globalThis.window; else globalThis.window = before; }
 }
 
-test("B17-11: full or blocked browser storage never fails a save", async () => {
-  const { getActivity, logChange } = await import("../lib/activity.ts");
-  let events = 0;
-  const full = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
-  await withWindow({ localStorage: full, dispatchEvent: () => { events += 1; } }, () => logChange("Saved x", "/api/x"));
-  assert.equal(events, 1);                                             // the timeline is still told
-  const blocked = { get localStorage() { throw new Error("SecurityError"); }, dispatchEvent: () => {} };
-  await withWindow(blocked, () => { assert.deepEqual(getActivity(), []); logChange("Saved x", "/api/x"); });
-});
-
-test("B17-13: previews are not logged as saved changes", async () => {
-  const { savesData } = await import("../lib/activity.ts");
-  for (const p of ["/api/uploads/timeseries/preview", "/api/demand/preview", "/api/forecast/settings/supply-preview"]) {
-    assert.equal(savesData(p, { rows: [] }), false, p);
-  }
-  for (const p of ["/api/forecast/shrinkage/raw", "/api/forecast/attrition/raw"]) {
-    assert.equal(savesData(p, { rows: [] }), false, p);
-    assert.equal(savesData(p, { rows: [], save: true }), true, p);
-  }
-  assert.equal(savesData("/api/uploads/timeseries", {}), true);
-  assert.equal(savesData("/api/forecast/settings"), true);
-  assert.equal(savesData("/api/planning/plan/table", {}), false);
-  assert.match(readFileSync(join(FRONT, "lib/api.ts"), "utf8"), /handle<T>\(res, "POST", path, body\)/);   // the save flag reaches it
-});
-
 test("B17-21/25: uploaded CSV files are read with comma, semicolon or tab", () => {
   assert.deepEqual(csvRows("date;volume\n04.01.2027;1250,5"), [{ date: "04.01.2027", volume: "1250,5" }]);
   assert.deepEqual(csvRows("\ufeff\r\n date , volume \r\n2027-01-04,\"1,250\"\r\n,\r\n"), [{ date: "2027-01-04", volume: "1,250" }]);
@@ -1198,7 +1173,7 @@ test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try
   const trips = [];                                                     // addresses the page was sent to
   let token = { status: 400, body: { error: "invalid_grant" } };
   const location = { origin: "https://app.example", assign: (url) => { trips.push(new URL(url)); } };
-  const goTo = (path) => { const { href, pathname, search } = new URL(path, location.origin); Object.assign(location, { href, pathname, search }); };
+  const goTo = (path) => { const { href, pathname, search, hash } = new URL(path, location.origin); Object.assign(location, { href, pathname, search, hash }); };
   const win = {
     location, addEventListener() {}, removeEventListener() {}, history: { replaceState: (_s, _t, path) => goTo(path) },
     sessionStorage: {
@@ -1239,11 +1214,11 @@ test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try
       const state = await leaves(location.pathname + location.search);   // the reload: one new attempt
       // The normal way: back on the page the user asked for, with a token.
       token = { status: 200, body: { access_token: "AT", token_type: "Bearer", id_token: idToken, scope: "openid" } };
-      const wanted = await leaves("/plan/5?tab=roster");
+      const wanted = await leaves("/plan/5?tab=roster#notes");
       assert.notEqual(wanted, state);
       const auth = await load(`/?code=good&state=${wanted}`);
       assert.equal(await auth.ensureSignedIn(), true);
-      assert.deepEqual([auth.accessToken(), location.pathname + location.search], ["AT", "/plan/5?tab=roster"]);
+      assert.deepEqual([auth.accessToken(), location.pathname + location.search + location.hash], ["AT", "/plan/5?tab=roster#notes"]);
     });
   } finally {
     globalThis.fetch = before.fetch;
@@ -1317,4 +1292,13 @@ test("B11-V1/B11-5: roster saves go through one queue, and leaving the page save
   assert.equal((src.match(/name: "emp",/g) ?? []).length, 2);
   assert.match(src, /const rosterOk = await queueRoster\(async \(\) => \{/);
   assert.match(src, /if \(unmountedRef\.current\) saveTypedRoster\(\);/);
+});
+
+test("B14-36: a single short period still has a red band, and bands start where the lines cross", async () => {
+  const { shortfallBands } = await import("../lib/shortfall-bands.ts");
+  const [one] = shortfallBands([10, 20, 10], [12, 12, 12]);
+  assert.deepEqual(one.map((p) => [Number(p.i.toFixed(6)), p.req, p.sup]), [[0.2, 12, 12], [1, 20, 12], [1.8, 12, 12]]);
+  assert.deepEqual(shortfallBands([10, 10], [12, 12]), []);
+  assert.deepEqual(shortfallBands([20, 20, 0], [10, 10, 10]).map((b) => b.map((p) => p.i)), [[0, 1, 1.5]]);
+  assert.deepEqual(shortfallBands([20, null], [10, null])[0].map((p) => p.i), [0]);   // no crossing with a period without figures
 });

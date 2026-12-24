@@ -1005,44 +1005,8 @@ summary:focus-visible,
 }
 
 /* ---- Tooltips -------------------------------------------------------------
-   Styled dark tooltip used in two ways:
-   1. .app-tooltip — a JS-positioned (position:fixed) element for table cells,
-      so it is never clipped by the table's overflow:auto wrapper.
-   2. [data-tooltip] — a pure-CSS utility for simple, non-clipped triggers
-      (icons, buttons, labels): add data-tooltip="text" to any element. */
-.app-tooltip {
-  position: fixed;
-  z-index: 9999;
-  transform: translate(-50%, calc(-100% - 10px));
-  max-width: 280px;
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: #0f172a;
-  color: #f8fafc;
-  font-size: 12px;
-  line-height: 1.45;
-  font-weight: 500;
-  white-space: pre-line;
-  box-shadow: var(--shadow-lg);
-  pointer-events: none;
-  animation: tip-in 120ms var(--ease);
-}
-
-.app-tooltip::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 100%;
-  transform: translateX(-50%);
-  border: 5px solid transparent;
-  border-top-color: #0f172a;
-}
-
-@keyframes tip-in {
-  from { opacity: 0; transform: translate(-50%, calc(-100% - 4px)); }
-  to { opacity: 1; transform: translate(-50%, calc(-100% - 10px)); }
-}
-
+   [data-tooltip]: a pure-CSS dark tooltip for simple, non-clipped triggers
+   (icons, buttons, labels): add data-tooltip="text" to any element. */
 [data-tooltip] {
   position: relative;
 }
@@ -1523,10 +1487,6 @@ summary:focus-visible,
   padding: 6px 12px;
 }
 
-.home-activity .timeline-card {
-  padding: 12px;
-}
-
 @media (max-width: 1100px) {
   .home-grid,
   .home-grid--bottom {
@@ -1546,111 +1506,6 @@ summary:focus-visible,
   .home-filter-range-inputs {
     grid-template-columns: 1fr;
   }
-}
-
-.timeline-chevron {
-  font-size: 18px;
-  color: #1f6feb;
-}
-
-.timeline-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  overflow: hidden;
-  transition: height 0.2s ease;
-}
-
-.timeline-card.collapsed {
-  height: 47px;
-}
-
-.timeline-card.expanded {
-  height: 200px;
-}
-
-.timeline-header {
-  border: none;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-weight: 600;
-  color: #475569;
-  cursor: pointer;
-  padding: 0;
-}
-
-.timeline-body {
-  border-top: 1px dashed #e2e8f0;
-  padding-top: 10px;
-  overflow-y: auto;
-}
-
-.timeline-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.timeline-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-
-.timeline-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  margin-top: 4px;
-}
-
-.timeline-dot.visit {
-  background: #2563eb;
-}
-
-.timeline-dot.change {
-  background: #16a34a;
-}
-
-.timeline-content {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.timeline-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: #334155;
-}
-
-.timeline-meta {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.timeline-empty {
-  font-size: 13px;
-  color: var(--muted);
-}
-
-.timeline-legend {
-  display: flex;
-  gap: 16px;
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.legend-item {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .help-root {
@@ -2606,29 +2461,6 @@ fieldset {
 }
 
 /* DASH capacity plan styles (from cap_plan.css) */
-
-.timeline-item {
-  position: relative;
-  margin-bottom: 12px;
-}
-
-.timeline-item::before {
-  content: "";
-  position: absolute;
-  left: -12px;
-  top: 4px;
-  width: 10px;
-  height: 10px;
-  background: #0d6efd;
-  border-radius: 50%;
-  border: 2px solid #fff;
-  box-shadow: 0 0 0 2px #0d6efd;
-}
-
-.timeline-label {
-  display: block;
-  font-weight: 500;
-}
 
 /* The general blue ring does not show on the navy rail; inset so the sidebar does not clip it. */
 .nav-item:focus-visible {
@@ -3755,9 +3587,6 @@ html[data-theme="dark"] .home-ops-item--warning { background-color: color-mix(in
 html[data-theme="dark"] .home-ops-item--info { background-color: color-mix(in srgb, #3b82f6 12%, var(--panel)) !important; border-color: color-mix(in srgb, #3b82f6 45%, var(--border)) !important; }
 html[data-theme="dark"] .home-ops-item-title { color: var(--text) !important; }
 html[data-theme="dark"] .plans-table th, html[data-theme="dark"] .plans-table td { border-color: var(--border) !important; }
-html[data-theme="dark"] .timeline-header { color: var(--text-2) !important; }
-html[data-theme="dark"] .timeline-body { border-color: var(--border) !important; }
-html[data-theme="dark"] .timeline-label { color: var(--text-2) !important; }
 html[data-theme="dark"] .help-header h1 { color: var(--text-2) !important; }
 html[data-theme="dark"] .help-search-btn { background-color: var(--panel) !important; }
 html[data-theme="dark"] .help-card { border-color: var(--border) !important; }
@@ -3784,7 +3613,6 @@ html[data-theme="dark"] .plan-scenario-row { background-color: var(--panel) !imp
 html[data-theme="dark"] .plan-scenario-name { color: var(--text) !important; }
 html[data-theme="dark"] .plan-subtab { background-color: var(--panel) !important; color: var(--text-2) !important; }
 html[data-theme="dark"] .plan-subtab.active { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; color: #fff !important; }
-html[data-theme="dark"] .timeline-item::before { border-color: var(--border) !important; }
 html[data-theme="dark"] .plan-nh-card { background-color: var(--panel) !important; }
 html[data-theme="dark"] .compare-pick-card { background-color: var(--panel) !important; }
 html[data-theme="dark"] .compare-pick-card--current { background-color: var(--panel-2) !important; }

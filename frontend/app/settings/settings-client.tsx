@@ -1343,6 +1343,7 @@ export default function SettingsClient() {
         <div style={{ marginTop: 12 }}>
           <div className="label">Lock Critical Teams{sourceMarker("lock_critical_teams")}</div>
           <MultiSelect
+            label="Lock Critical Teams"
             options={lockCriticalTeamOptions}
             values={settings.lockCriticalTeams}
             onChange={(next) =>

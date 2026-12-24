@@ -4249,6 +4249,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <div style={{ marginTop: 8 }}>
                 <div className="label">Lock Critical Teams</div>
                 <MultiSelect
+                  label="Lock Critical Teams"
                   options={lockCriticalTeamChoices}
                   values={whatIf.lockCriticalTeams}
                   onChange={(next) => setWhatIf((prev) => ({ ...prev, lockCriticalTeams: next }))}
