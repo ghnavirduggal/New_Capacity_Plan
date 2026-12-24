@@ -149,9 +149,11 @@ def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(cli
         view = post("plan/rollup-view", plan_id=pid, level="ba").json()["data"]
         assert [p["id"] for p in view["plans"]] == [good] and view["excluded"] == named
     hier = post("rollup/hierarchy", dimension="business", path={"ba": "TooMany"}).json()
+    assert hier["summary"]["plans"] == 1 and sum(c["plans"] for c in hier["children"]) == 1
+    assert {p["id"] for p in hier["plan_list"]} == {good, bad}      # still listed, so it can be opened and corrected
     assert hier["summary"]["excluded"] == named and max(hier["series"]["required"]) == 50
     cons = post("calc/consolidated", scope={"business_area": "TooMany"}).json()
-    assert cons["job"]["excluded"] == named and cons["data"]
+    assert cons["job"]["plans"] == 1 and cons["job"]["excluded"] == named and cons["data"]
     assert post("optimiser/run", business_area="TooMany").json()["excluded"][0] == named[0]
     pdf = post("rollup/pdf", business_area="TooMany")
     assert pdf.status_code == 200 and "Bad Voice" in pdf_text(pdf.content)

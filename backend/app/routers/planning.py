@@ -3121,4 +3121,4 @@ def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
                 for period in res["meta"]["periods"]:
                     bucket.append({key: period, "program": p["plan_name"], "fte_req": round(req.get(period, 0.0), 2),
                                    "phc": round(cap.get(period, 0.0), 2), "service_level": round(sl.get(period, 0.0), 2)})
-    return {"status": "ready", "job": {"plans": len(plans), "excluded": excluded}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}
+    return {"status": "ready", "job": {"plans": len(used), "excluded": excluded}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}

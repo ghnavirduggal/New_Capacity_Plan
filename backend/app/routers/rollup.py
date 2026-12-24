@@ -79,6 +79,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
                            if p.get("status") == "draft" and under(p))
     excluded: list[dict] = []
     rows = portfolio(db, plans, grain, excluded=excluded)  # guard: whole span (the roll-up series shows every period)
+    counted = {p["id"] for p in plans} - {x["plan_id"] for x in excluded}     # the plans the totals add up
 
     # Period totals.
     per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -132,7 +133,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
             sup = sum(v[1] for v in tot.values()) / n
             ahead = shortfall_stats({d: v[2] for d, v in tot.items()}, grain)
             children.append({
-                "key": key, "value": g["value"], "label": g["label"], "plans": len(ids),
+                "key": key, "value": g["value"], "label": g["label"], "plans": len(ids & counted),
                 "avg_required": round(req, 2), "avg_supply": round(sup, 2), "avg_over_under": round(sup - req, 2),
                 # What still has to be hired counts from the current period on (RB8-5, #75).
                 "peak_hiring_need": ahead["peak_shortfall"],
@@ -155,7 +156,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         "periods": periods,
         "series": series,
         "summary": {
-            "plans": len(plans),
+            "plans": len(counted),
             "alternatives_excluded": alternatives,
             "excluded": excluded,
             "avg_required": round(sum(series["required"]) / n, 2),
