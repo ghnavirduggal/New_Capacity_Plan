@@ -12,7 +12,7 @@ import "./globals.css";
 const THEME_BOOT = `(function(){try{var t=localStorage.getItem("cap.theme")||"light";if(t==="system"){t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`;
 
 export const metadata = {
-  title: "CAP-CONNECT",
+  // No title here: it would replace the page's own one (AppShell) after a direct load.
   description: "Capacity planning",
   icons: {
     icon: [{ url: "/assets/icon.png", type: "image/png" }],

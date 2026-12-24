@@ -17,6 +17,8 @@ import { currentUser, forgetCurrentUser, useMe } from "../../lib/me";
 
 interface AppShellProps {
   crumbs?: string;
+  /** The tab title; the last crumb when not given. */
+  title?: string;
   crumbIcon?: ReactNode;
   crumbLinks?: Record<string, string>;
   children: ReactNode;
@@ -24,7 +26,7 @@ interface AppShellProps {
 
 const initialsOf = (name: string) => name.split(/\s+/).map((s) => s[0]?.toUpperCase() || "").slice(0, 2).join("");
 
-export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children }: AppShellProps) {
+export default function AppShell({ crumbs = "", title, crumbIcon, crumbLinks, children }: AppShellProps) {
   const crumbParts = crumbs
     .split("/")
     .map((part) => part.trim())
@@ -62,10 +64,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
   }, [theme]);
   useEffect(() => watchAccessibleNames(), []);
   // Each page (and plan) has its own tab title; they were all "CAP-CONNECT".
-  const pageName = crumbParts[crumbParts.length - 1] ?? "";
-  useEffect(() => {
-    document.title = pageName && pageName !== "CAP-CONNECT" ? `${pageName} | CAP-CONNECT` : "CAP-CONNECT";
-  }, [pageName]);
+  const pageName = title || (crumbParts[crumbParts.length - 1] ?? "");
   const chooseTheme = (t: ThemeChoice) => {
     setTheme(t);
     setThemeState(t);
@@ -180,6 +179,7 @@ export default function AppShell({ crumbs = "", crumbIcon, crumbLinks, children 
 
   return (
     <div className={`app-shell ${collapsed ? "sidebar-collapsed" : "sidebar-expanded"}`}>
+      <title>{pageName && pageName !== "CAP-CONNECT" ? `${pageName} | CAP-CONNECT` : "CAP-CONNECT"}</title>
       <Sidebar collapsed={collapsed} onNavigate={isPhone ? () => setCollapsed(true) : undefined} />
       {drawerOpen ? <div className="sidebar-backdrop" aria-hidden="true" onClick={() => setCollapsed(true)} /> : null}
       <div className="main">

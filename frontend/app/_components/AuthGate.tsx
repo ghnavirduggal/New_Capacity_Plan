@@ -34,6 +34,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   if (state === "ready") return <><SessionNotice />{children}</>;
   return (
     <div style={{ display: "grid", placeItems: "center", minHeight: "60vh", color: state === "error" ? "#c2352b" : "#627084" }}>
+      <title>CAP-CONNECT</title>
       {state === "error" ? `Sign-in failed: ${error}` : "Signing in…"}
     </div>
   );

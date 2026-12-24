@@ -3683,7 +3683,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   }
 
   return (
-    <AppShell crumbs={breadcrumbText} crumbLinks={breadcrumbLinks}>
+    <AppShell crumbs={breadcrumbText} title={planMeta?.plan_name} crumbLinks={breadcrumbLinks}>
       {leaveDialog}
       {scenarioDeleteDialog}
       {conflictAsk ? (
