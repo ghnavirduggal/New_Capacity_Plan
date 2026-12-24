@@ -625,8 +625,8 @@ def _hierarchy(db: Db) -> list[dict]:
 
 
 @router.get("/api/forecast/headcount/options")
-def headcount_options(ba: str | None = None, sba: str | None = None, location: str | None = None, all_sites: bool = False,
-                      db: Db = Depends(get_db, scope="function")) -> dict:
+def headcount_options(ba: str | None = None, sba: str | None = None, location: str | None = None,
+                      db: Db = Depends(get_db, scope="function"), all_sites: bool = False) -> dict:
     h = _hierarchy(db)
     in_ba = [r for r in h if not ba or same_name(r["ba"], ba)]
     in_sba = [r for r in in_ba if not sba or same_name(r["sba"], sba)]

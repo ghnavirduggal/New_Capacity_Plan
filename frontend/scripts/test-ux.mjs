@@ -926,7 +926,7 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
   // A note cannot be typed on a read-only plan; what-ifs and scenarios are personal, closed only on History.
   assert.match(src, /readOnly=\{editLocked\}\s*aria-readonly=\{editLocked\}\s*onChange=\{\(event\) => setNoteText/);
   assert.match(src, /onClick=\{\(\) => void handleApplyScenario\(scenario\)\}\s*disabled=\{scenarioBusy \|\| isHistory\}/);
-  assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory\}/);
+  assert.match(src, /onClick=\{handleApplyWhatIf\} disabled=\{isHistory \|\| whatIfFailed\}/);
 });
 
 test("B13-28: typing in a field cancels its reset; other edits do not", async () => {
@@ -1466,4 +1466,13 @@ test("an emptied number box is never read as 0", () => {
   const page = readFileSync(join(FRONT, "app/settings/settings-client.tsx"), "utf8");
   assert.doesNotMatch(page, /Number\(event\.target\.value\) \|\| \d/);
   assert.doesNotMatch(page, /type="number"/);
+});
+
+test("every heading of the roster template is a roster column the upload reads", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  const part = (from, to) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
+  const labels = [...part("const ROSTER_COLUMNS = [", "\n];").matchAll(/label: "([^"]+)"/g)].map((m) => m[1]);
+  const heads = [...part("const ROSTER_BULK_TEMPLATE_ROWS = [", "\n];").matchAll(/^    (?:"([^"]+)"|(\w+)): /gm)].map((m) => m[1] ?? m[2]);
+  assert.ok(heads.includes("Hire Date") && heads.length > 40);
+  for (const h of heads) assert.ok(labels.includes(h), `${h} is not a roster column`);   // labels are read as headings
 });

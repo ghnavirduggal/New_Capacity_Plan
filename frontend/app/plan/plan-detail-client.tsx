@@ -294,49 +294,51 @@ const ROSTER_BULK_TEMPLATE_ROWS = [
   {
     BRID: "IN0001",
     Name: "Asha Rao",
-    "Class Ref": "NH-2024-1",
-    "Work Stat": "Production",
+    "Class Reference": "NH-2024-1",
+    "Work Status": "Production",
     Role: "Agent",
-    "FT/PT Stat": "Full-time",
-    "FT/PT Hou": 40,
-    "Current St": "Production",
-    "Training St": "2024-01-08",
-    "Training E": "2024-01-22",
-    "Nesting St": "2024-01-23",
-    "Nesting Er": "2024-01-29",
-    Production: "2024-01-30",
-    Terminate: "",
-    "Team Lead": "Priyanka",
+    "FT/PT Status": "Full-time",
+    "FT/PT Hours": 40,
+    "Current Status": "Production",
+    "Hire Date": "2024-01-08",
+    "Training Start": "2024-01-08",
+    "Training End": "2024-01-22",
+    "Nesting Start": "2024-01-23",
+    "Nesting End": "2024-01-29",
+    "Production Start": "2024-01-30",
+    "Terminate Date": "",
+    "Team Leader": "Priyanka",
     AVP: "Anil Sharma",
-    "Business A": "Bereavement",
-    "Sub Busin": "Bereavement",
+    "Business Area": "Bereavement",
+    "Sub Business Area": "Bereavement",
     LOB: "Back Office",
     "LOA Date": "",
-    "Back from": "",
+    "Back From LOA Date": "",
     Site: "Candor Techspace, Noida"
   },
   {
     BRID: "UK0002",
     Name: "Alex Doe",
-    "Class Ref": "",
-    "Work Stat": "Production",
+    "Class Reference": "",
+    "Work Status": "Production",
     Role: "CSA",
-    "FT/PT Stat": "Part-time",
-    "FT/PT Hou": 20,
-    "Current St": "Production",
-    "Training St": "",
-    "Training E": "",
-    "Nesting St": "",
-    "Nesting Er": "",
-    Production: "",
-    Terminate: "",
-    "Team Lead": "Chris Lee",
+    "FT/PT Status": "Part-time",
+    "FT/PT Hours": 20,
+    "Current Status": "Production",
+    "Hire Date": "2021-06-14",
+    "Training Start": "",
+    "Training End": "",
+    "Nesting Start": "",
+    "Nesting End": "",
+    "Production Start": "",
+    "Terminate Date": "",
+    "Team Leader": "Chris Lee",
     AVP: "Samantha",
-    "Business A": "Retail",
-    "Sub Busin": "Cards",
+    "Business Area": "Retail",
+    "Sub Business Area": "Cards",
     LOB: "Voice",
     "LOA Date": "",
-    "Back from": "",
+    "Back From LOA Date": "",
     Site: "Manchester"
   }
 ];
@@ -790,7 +792,8 @@ function applyAutoDates(input: Record<string, any>) {
 function filterRowsByDateRange(
   rows: Array<Record<string, any>>,
   from?: string,
-  to?: string
+  to?: string,
+  grain?: string
 ): Array<Record<string, any>> {
   if (!from || !to) return rows;
   const fromDate = toDate(from);
@@ -808,7 +811,11 @@ function filterRowsByDateRange(
         next[key] = row[key];
         return;
       }
-      if (keyDate >= fromDate && keyDate <= toDateValue) {
+      // A week or month counts when any day of it is in the range.
+      const last = new Date(keyDate);
+      if (grain === "month") last.setMonth(last.getMonth() + 1, 0);
+      else if (grain === "week") last.setDate(last.getDate() + 6);
+      if (last >= fromDate && keyDate <= toDateValue) {
         next[key] = row[key];
       }
     });
@@ -942,6 +949,9 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 type LeftOut = { plan_id: number; plan_name: string; excluded: string };
 
 // Roll-ups add up the plan of record per scope only (RB6-10).
+/** Rows of the scenario comparison where a rise is bad news. */
+const MORE_IS_WORSE = /required|hiring need/i;
+
 const alternativesNote = (n: number) =>
   `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
 
@@ -1009,6 +1019,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const viewLevelRef = useRef(viewLevel);
   viewLevelRef.current = viewLevel;
   const rollupRunRef = useRef(0);
+  // What a business-area roll-up does not count, and why.
+  const [areaNotes, setAreaNotes] = useState<{ alternatives: number; excluded: LeftOut[] }>({ alternatives: 0, excluded: [] });
   const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }>; alternatives?: number; excluded?: LeftOut[]; replaces?: { id: number; plan_name: string } | null } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const activeTabRef = useRef(activeTab);
@@ -1290,11 +1302,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
   const activeRows = tables[activeConfig.key] ?? [];
   const filteredRows = useMemo(
-    () => filterRowsByDateRange(activeRows, viewFrom, viewTo),
+    () => filterRowsByDateRange(activeRows, viewFrom, viewTo, grain),
     [activeRows, viewFrom, viewTo]
   );
   const filteredUpperRows = useMemo(
-    () => filterRowsByDateRange(upperRows, viewFrom, viewTo),
+    () => filterRowsByDateRange(upperRows, viewFrom, viewTo, grain),
     [upperRows, viewFrom, viewTo]
   );
   // Summary card view: "table" (with per-row trend lines) or "chart". Remembered per browser.
@@ -1641,7 +1653,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[] };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[]; alternatives_excluded?: number };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so the rebalance-preview table (xskill)
       // written into the same map isn't clobbered.
@@ -1649,7 +1661,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       setUpperRows(res.data?.upper ?? []);
       setPlannedUsed((res.data as any)?.planned_used ?? {});
       setRollupCost(res.data?.cost ?? null);
-      for (const x of res.data?.excluded ?? []) notify("warning", `Left out of the totals: ${x.plan_name}. ${x.excluded}`);
+      setAreaNotes({ alternatives: res.data?.alternatives_excluded ?? 0, excluded: res.data?.excluded ?? [] });
     } catch (error: any) {
       notify("error", error?.message || "Could not load rollup data.");
     }
@@ -1729,18 +1741,21 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     ...(planId ? { plan_id: planId } : { rollup_ba: rollupBa })
   }), [grain, planId, planMeta?.end_week, planMeta?.start_week, rollupBa, xskillCrossSite]);
 
+  const rebalanceRun = useRef(0);       // only the latest answer is shown
   const loadRebalancePreview = useCallback(
     async (policy?: Partial<WhatIfState>) => {
       if (!planId && !rollupBa) return;
       // Only the Borrow / Lend tab shows it: computing every plan in scope on each plan
       // open kept the server busy for seconds (RC-3). Opening the tab loads it.
       if (activeTabRef.current !== "xskill") return;
+      const run = ++rebalanceRun.current;
       setXskillLoading(true);
       try {
         const res = await apiPost<{ status?: string; workforce?: WorkforcePreview }>(
           "/api/planning/plan/rebalancing",
           rebalancePayload({ ...whatIf, ...policy })
         );
+        if (run !== rebalanceRun.current) return;
         const workforce = res.workforce ?? {};
         setXskillPreview(workforce);
         setTables((prev) => ({
@@ -1748,9 +1763,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           xskill: workforce.rebalancing ?? []
         }));
       } catch (error: any) {
+        if (run !== rebalanceRun.current) return;
+        setXskillPreview(null);
+        setTables((prev) => ({ ...prev, xskill: [] }));
         notify("error", error?.message || "Could not load rebalancing preview.");
       } finally {
-        setXskillLoading(false);
+        if (run === rebalanceRun.current) setXskillLoading(false);
       }
     },
     [notify, planId, rebalancePayload, rollupBa, whatIf.lockCriticalTeams, whatIf.rebalanceEnabled, whatIf.xskillEfficiencyPct, whatIf.xskillMaxLendPct]
@@ -1776,6 +1794,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     }
   };
 
+  // The dials are not the saved what-if: Apply would overwrite it unseen.
+  const [whatIfFailed, setWhatIfFailed] = useState(false);
   const loadWhatIf = useCallback(async () => {
     if (!planId || isRollup) return;
     try {
@@ -1783,8 +1803,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         `/api/planning/plan/whatif?plan_id=${planId}`
       );
       setWhatIf(overridesToWhatIf(res.overrides ?? {}));
+      setWhatIfFailed(false);
     } catch {
       setWhatIf(WHATIF_DEFAULT);
+      setWhatIfFailed(true);
     }
   }, [isRollup, planId]);
 
@@ -2017,7 +2039,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   useEffect(() => {
     if (!planMeta && !isRollup) return;
     if (activeTab !== "xskill") return;
-    void loadRebalancePreview();
+    // A dial changes at each key typed; the preview covers every plan in scope, so it waits for a pause.
+    const t = window.setTimeout(() => void loadRebalancePreview(), 300);
+    return () => window.clearTimeout(t);
   }, [activeTab, isRollup, loadRebalancePreview, planMeta, planId, rollupBa]);
 
   useEffect(() => {
@@ -2306,6 +2330,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         action: "clear"
       });
       setWhatIf(WHATIF_DEFAULT);
+      setWhatIfFailed(false);
       await refreshAll();
       await loadRebalancePreview(WHATIF_DEFAULT);
       setMessage("What-if cleared.");
@@ -2425,6 +2450,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         scenario_id: scenario.scenario_id
       });
       setWhatIf(overridesToWhatIf(scenario.overrides || {}));
+      setWhatIfFailed(false);
       await refreshAll();
       await loadRebalancePreview();
       setMessage(`Scenario "${scenario.name}" applied.`);
@@ -2666,8 +2692,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     <div className="plan-options-demanddim">
       <h5>Demand by Dimension</h5>
       <p className="plan-scenarios-hint">
-        Re-bucket the per-scope FTE balance by a custom dimension (tagged on scopes via ingest or the
-        scope-dimensions API). This only groups already-computed numbers — it does not change any calculation.
+        Group the FTE balance of each scope by a dimension. Scopes are tagged in Settings › Plan dimensions (Scope tags).
+        This only groups figures already calculated; it changes none.
       </p>
       <div className="plan-alloc-controls">
         <label>
@@ -2910,6 +2936,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   };
 
   const handleRosterAdd = () => {
+    // Neither a BRID nor a name: nobody in particular, who would count as supply.
+    if (!rosterForm.brid.trim() && !rosterForm.name.trim()) {
+      notify("warning", "Enter a BRID or a name.");
+      return;
+    }
+    if (rosterForm.current_status === "Terminated" && !rosterForm.terminate_date) {
+      notify("warning", "Enter the terminate date: without one the person is left out of every week.");
+      return;
+    }
     const nextRows = [
       ...(tables.emp ?? []),
       {
@@ -3004,12 +3039,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         : rosterRows.length === 0
           ? "Invalid format (no valid roster rows found)"
           : "Invalid format (BRID column/value missing)";
+      const merged = validUpload ? mergeRoster(latestRosterRef.current ?? [], rosterRows) : null;
       const bulkEntry = {
         file_name: file.name,
         ext,
         size_kb: Math.round(file.size / 1024),
         is_valid: validUpload ? "Yes" : "No",
-        status: validUpload ? `Uploaded (${rosterRows.length} rows)` : invalidStatus
+        // What the file held; the roster itself is saved after this line and may still be refused.
+        status: merged ? `File read: ${merged.added} added, ${merged.updated} updated` : invalidStatus
       };
       let nextBulkRows = [...(tables.bulk_files ?? []), bulkEntry];
       lastBulkSavedRowsRef.current = nextBulkRows;
@@ -3036,16 +3073,17 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         }
       }
       if (bulkSaveFailed) {
-        notify("warning", "Bulk upload audit could not be persisted. Please save the plan.");
+        notify("warning", "The upload could not be written to the upload log.");
       }
 
-      if (!validUpload) {
+      if (!merged) {
         markLocalEdit("bulk_files");
         setTables((prev) => ({ ...prev, bulk_files: nextBulkRows }));
         notify("error", "Upload failed. Please upload the correct roster template format.");
         return;
       }
 
+      // Once more, on the roster as it is now: it can have changed while the log line was saved.
       const { rows: nextRows, added, updated } = mergeRoster(latestRosterRef.current ?? [], rosterRows);
       pushRosterUndo();
       markLocalEdit("bulk_files");
@@ -3169,6 +3207,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         notify("warning", problem);
         return;
       }
+    }
+    const dated = ({ loa: ["loa_date", "LOA date"], back: ["back_from_loa_date", "date they are back"], term: ["terminate_date", "terminate date"] } as Record<string, [string, string]>)[rosterAction];
+    if (dated && !rosterActionValue[dated[0]] && [...rosterSelected].some((idx) => tables.emp?.[idx] && !tables.emp[idx][dated[0]])) {
+      notify("warning", `Enter the ${dated[1]}: the plan counts people by date.`);
+      return;
     }
     const rows = [...(tables.emp ?? [])];
     rosterSelected.forEach((idx) => {
@@ -3518,7 +3561,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const renderNewHire = () => {
     const nhRows = tables.nh ?? [];
     const recentClasses = nhClasses.slice(0, 10);
-    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo);
+    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo, grain);
 
     return (
       <div className="plan-nh">
@@ -3734,8 +3777,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           <div className="plan-upper-card plan-controls">
             <div className="plan-controls-row">
               <div>
-                <label className="label">Interval Date</label>
+                <label className="label" htmlFor="plan-interval-date">Interval Date</label>
                 <select
+                  id="plan-interval-date"
                   className="select"
                   value={intervalDate}
                   onChange={(event) => {
@@ -3783,6 +3827,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
         {!upperCollapsed ? (
           <>
+            {isRollup && (areaNotes.alternatives || areaNotes.excluded.length) ? (
+              <div className="plan-rollup-banner" role="status">
+                {areaNotes.alternatives ? alternativesNote(areaNotes.alternatives) : ""}
+                {areaNotes.excluded.map((x) => <span key={x.plan_id}> <strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</span>)}
+              </div>
+            ) : null}
             {viewLevel !== "plan" && rollupInfo ? (
               <div className="plan-rollup-banner" role="status">
                 <strong>Roll-up: {rollupInfo.label} {rollupInfo.value}</strong> — {rollupInfo.plans.length} plan{rollupInfo.plans.length === 1 ? "" : "s"} combined
@@ -3926,16 +3976,16 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           {activeConfig.key === "xskill" ? (
             <div className="plan-rollup">
               <div className="plan-meta" style={{ marginBottom: 12 }}>
-                {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? 0))}
-                {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? 0))}
-                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? 0))}
-                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? 0))}
-                {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? 0))}
-                {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? 0))}
-                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? 0))}
-                {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? 0))}
-                {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? 0))}
-                {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? 0))}
+                {formatMetaRow("Required FTE", String(orgHiring.required_fte ?? "—"))}
+                {formatMetaRow("Supply FTE", String(orgHiring.supply_fte ?? "—"))}
+                {formatMetaRow("Pre-Rebalance Shortfall (weekly avg)", String(orgHiring.estimated_shortfall_fte ?? "—"))}
+                {formatMetaRow("Peak Weekly Shortfall", String(orgHiring.peak_shortfall_fte ?? "—"))}
+                {formatMetaRow("Hiring Saved", String(orgHiring.potential_hiring_saved_fte ?? "—"))}
+                {formatMetaRow("Net Hiring", String(orgHiring.net_hiring_fte ?? "—"))}
+                {formatMetaRow("Post-Rebalance Shortfall (weekly avg)", String(orgHiring.post_rebalance_shortfall_fte ?? "—"))}
+                {formatMetaRow("Efficiency %", String(orgHiring.cross_skill_efficiency_pct ?? "—"))}
+                {formatMetaRow("Max Lend %", String(orgHiring.max_lend_pct ?? "—"))}
+                {formatMetaRow("Locked Scopes", String(orgHiring.locked_critical_scope_count ?? "—"))}
               </div>
               {xskillLoading ? <div className="plan-message plan-message--info">Loading rebalancing preview…</div> : null}
               <div style={{ marginBottom: 12 }}>
@@ -4243,6 +4293,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   placeholder="Select protected teams"
                 />
               </div>
+              {whatIfFailed ? (
+                <p className="plan-message plan-message--error" role="alert">
+                  Your saved what-if could not be loaded, so the dials show the defaults.{" "}
+                  <button type="button" className="link-button" onClick={() => void loadWhatIf()}>Try again</button>
+                </p>
+              ) : null}
               <div className="plan-whatif-actions">
                 <button
                   type="button"
@@ -4252,7 +4308,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 >
                   Preview Rebalance
                 </button>
-                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf} disabled={isHistory}
+                <button type="button" className="btn btn-primary" onClick={handleApplyWhatIf} disabled={isHistory || whatIfFailed}
                   title={isHistory ? lockedReason : undefined}>
                   Apply What-If
                 </button>
@@ -5093,7 +5149,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                                     <td key={col.scenario_id}>
                                       {fmtScenarioNum(v)}
                                       {d !== null ? (
-                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 ? "pos" : "neg"}`}>
+                                        <div className={`scn-delta ${Math.abs(d) < 0.05 ? "" : d > 0 === MORE_IS_WORSE.test(metric) ? "neg" : "pos"}`}>
                                           {d > 0 ? "+" : ""}{fmtScenarioNum(d)}
                                         </div>
                                       ) : null}

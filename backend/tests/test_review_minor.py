@@ -173,3 +173,15 @@ def test_every_site_can_be_listed_for_site_costs(client):  # noqa: F811
     every = client.get(url, headers=DAVE, params={"all_sites": True}).json()["sites"]
     own = client.get(url, headers=DAVE, params={"ba": "MinorSites"}).json()["sites"]
     assert set(own) <= set(every) and client.get(url, headers=DAVE).json()["sites"] == []
+
+
+def test_the_history_says_when_older_changes_are_not_shown(client):  # noqa: F811
+    pid = new_plan(client, DAVE, ba="MinorMore", name="More").json()["id"]
+    for i in range(3):
+        r = client.post("/api/planning/plan/table/append", headers=DAVE, json={"plan_id": pid, "name": "notes", "row": {"note": f"n{i}"}})
+        assert r.status_code == 200, r.text
+    url = f"/api/planning/plan/history?plan_id={pid}&limit="
+    every = client.get(url + "100", headers=DAVE).json()
+    cut = client.get(url + "2", headers=DAVE).json()
+    assert every["more"] is False and cut["more"] is True and cut["entries"] == every["entries"][:2]
+    assert client.get(url + str(len(every["entries"])), headers=DAVE).json()["more"] is False

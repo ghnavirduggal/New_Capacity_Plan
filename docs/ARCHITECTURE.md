@@ -20,7 +20,7 @@ Plan types:
 
 Pages (Forecasting workspace intentionally excluded): Home, Planning Workspace, Plan Detail,
 BA roll-up, Operational Dashboard (hub; tabs Capacity, Hiring, Attrition & Shrinkage, Budget vs Actual, Cost, Data freshness), Hiring Cadence, Employee Roster, Planner Dataset,
-**FTE Demand**, **Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
+**Staffing Calculator**, Default Settings, Upload Shrinkage/Attrition, Help.
 
 ### Roles
 

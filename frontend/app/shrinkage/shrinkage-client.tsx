@@ -314,7 +314,13 @@ export default function ShrinkageClient() {
         }
       }));
     } catch (error: any) {
-      notify("error", error?.message || "Could not process shrinkage upload.");
+      const text = error?.message || "Could not process shrinkage upload.";
+      notify("error", text);
+      // The file before it is gone too: Save would have stored that one.
+      setRawStates((prev) => ({
+        ...prev,
+        [kind]: { ...prev[kind], sourceRows: [], rawRows: [], dailyRows: [], weeklyRows: [], blocked: false, message: `The file could not be read: ${text}` }
+      }));
     } finally {
       setLoading(false);
     }
@@ -506,6 +512,7 @@ export default function ShrinkageClient() {
                 <div className="upload-box">
                   <input
                     type="file"
+                    aria-label={`Raw ${activeShrinkTab} shrinkage file`}
                     accept=".csv,.xlsx"
                     onChange={(event) => { const file = event.currentTarget; handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null); file.value = ""; }}
                   />
@@ -621,7 +628,7 @@ export default function ShrinkageClient() {
             Sub Business Area, Channel, Site.
           </div>
           <div className="upload-box">
-            <input type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
+            <input type="file" accept=".csv,.xlsx" aria-label="Attrition file" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
             <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal} disabled={attrReadOnly}
               title={attrReadOnly ? "Saving attrition for this business area needs planner rights there." : undefined}>
               Save Attrition

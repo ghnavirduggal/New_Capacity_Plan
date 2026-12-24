@@ -67,6 +67,7 @@ export default function StaffingPage() {
   const [sample, setSample] = useState({ start_date: localMondayIso(new Date(), 1), days: 7, weekly_calls: 12000, open_hour: 8, close_hour: 20 });
   const [forecast, setForecast] = useState<Interval[]>([]);
   const [plan, setPlan] = useState<PlanResponse | null>(null);
+  const [planFor, setPlanFor] = useState("");       // the settings the results on screen were worked out with
   const [day, setDay] = useState("");
   const [calls, setCalls] = useState(100);
   const [aht, setAht] = useState(300);
@@ -75,6 +76,15 @@ export default function StaffingPage() {
   const errors = Object.fromEntries(Object.entries(s).map(([k, v]) => [k, limitMessage(k, v as number | null)])) as Record<string, string>;
   const valid = Object.entries(s).every(([k, v]) => (k === "available_fte" && v === null) || Number.isFinite(v as number))
     && Object.values(errors).every((e) => !e);
+  const outdated = Boolean(plan) && planFor !== JSON.stringify(s);
+  const whole = (v: number, lo: number, hi: number) => Number.isInteger(v) && v >= lo && v <= hi;
+  const sampleErrors = {
+    days: whole(sample.days, 1, 91) ? "" : "Days: a whole number from 1 to 91",
+    weekly_calls: sample.weekly_calls > 0 && sample.weekly_calls <= 10_000_000 ? "" : "Calls per week: more than 0, at most 10,000,000",
+    open_hour: whole(sample.open_hour, 0, 23) ? "" : "Open: a whole hour from 0 to 23",
+    close_hour: whole(sample.close_hour, 1, 24) && sample.close_hour > sample.open_hour ? "" : "Close: a whole hour after opening, at most 24"
+  };
+  const sampleOk = Boolean(sample.start_date) && Object.values(sampleErrors).every((e) => !e);
   const [quickError, setQuickError] = useState("");
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setS((prev) => ({ ...prev, [k]: v }));
 
@@ -84,6 +94,7 @@ export default function StaffingPage() {
     try {
       const res = await apiPost<PlanResponse>("/api/staffing/plan", { settings, intervals: rows });
       setPlan(res);
+      setPlanFor(JSON.stringify({ ...settings, interval_minutes: res.settings?.interval_minutes ?? settings.interval_minutes }));
       // The rows' own spacing wins over the selector (RB8-3): keep the selector in step.
       const used = res.settings?.interval_minutes;
       if (used && used !== settings.interval_minutes) setS((prev) => ({ ...prev, interval_minutes: used }));
@@ -187,11 +198,11 @@ export default function StaffingPage() {
               <label className="label" htmlFor="f-week" style={{ display: "block" }}>Week starting</label>
               <input id="f-week" className="input" type="date" value={sample.start_date} onChange={(e) => setSample({ ...sample, start_date: e.target.value })} />
             </div>
-            <Field label="Days" value={sample.days} onChange={(v) => setSample({ ...sample, days: v })} />
-            <Field label="Calls per week" step={500} value={sample.weekly_calls} onChange={(v) => setSample({ ...sample, weekly_calls: v })} />
-            <Field label="Open" suffix="hour" value={sample.open_hour} onChange={(v) => setSample({ ...sample, open_hour: v })} />
-            <Field label="Close" suffix="hour" value={sample.close_hour} onChange={(v) => setSample({ ...sample, close_hour: v })} />
-            <div><button className="btn btn-primary" type="button" disabled={!valid} onClick={generate}>Generate sample</button></div>
+            <Field error={sampleErrors.days} label="Days" value={sample.days} onChange={(v) => setSample({ ...sample, days: v })} />
+            <Field error={sampleErrors.weekly_calls} label="Calls per week" step={500} value={sample.weekly_calls} onChange={(v) => setSample({ ...sample, weekly_calls: v })} />
+            <Field error={sampleErrors.open_hour} label="Open" suffix="hour" value={sample.open_hour} onChange={(v) => setSample({ ...sample, open_hour: v })} />
+            <Field error={sampleErrors.close_hour} label="Close" suffix="hour" value={sample.close_hour} onChange={(v) => setSample({ ...sample, close_hour: v })} />
+            <div><button className="btn btn-primary" type="button" disabled={!valid || !sampleOk} onClick={generate}>Generate sample</button></div>
             <div>
               <label className="upload-box budget-upload hub-upload">
                 <input type="file" accept=".csv" className="visually-hidden" onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = ""; }} />
@@ -209,6 +220,11 @@ export default function StaffingPage() {
 
         {plan ? (
           <>
+            {outdated ? (
+              <div className="uploads-warn" role="status" style={{ marginTop: 12 }}>
+                The assumptions changed since these results were worked out. Choose Recalculate to update them.
+              </div>
+            ) : null}
             {plan.notes?.length ? (
               <div className="forecast-muted" role="note" style={{ marginTop: 12 }}>{plan.notes.join(" ")}</div>
             ) : null}

@@ -164,7 +164,7 @@ images named in `ci.yml` itself (the PostgreSQL service, gitleaks, Trivy) are bu
 | `total_fte` | FTE including shrinkage |
 | `shrinkage_pct` | Optional. Falls back to the page's default |
 
-Templates for each grain can be downloaded from the **FTE Demand** page.
+Templates for each grain can be downloaded in **Settings › Data uploads** (FTE demand).
 
 ## Feeds & notifications
 

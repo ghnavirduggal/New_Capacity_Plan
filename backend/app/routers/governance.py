@@ -187,7 +187,8 @@ def drift(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"))
     res = drift_for(db, plan, base, grain)
     names = user_names(db, [base["created_by"]])
     since = base["created_at"]
-    res["changes"] = _history(db, plan, date_from=since, limit=200, include_data=True)["entries"]
+    changes = _history(db, plan, date_from=since, limit=200, include_data=True)
+    res["changes"], res["changes_more"] = changes["entries"], changes["more"]
     res["baseline"] = _baseline_out(base, names)
     res["method"] = ("Sequential substitution: starting from the baseline inputs, each driver is switched to its value "
                      "now, in a fixed order, and the plan is recalculated; the change at each step is that driver's "
@@ -229,6 +230,7 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
 
     # Read apart: the organisation's uploads (hourly feeds) must not push out the plan's own changes.
     rows = newest("a.plan_id = %s", pid)
+    own = len(rows)
     if include_data or (types and "data" in types):
         rows += newest("a.plan_id IS NULL AND a.entity_type = ANY(%s)", list(DATA_ENTITY_TYPES))
         rows.sort(key=lambda r: (r["at"], r["id"]), reverse=True)
@@ -264,9 +266,12 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
             continue
         entries.append({"id": r["id"], "at": clean(r["at"]), "actor": r["actor"], "actor_key": r["actor_key"],
                         "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"], **e})
-        if len(entries) >= limit:
+        if len(entries) > limit:
             break
-    return {"entries": entries, "users": [{"key": k, "name": v} for k, v in sorted(users.items(), key=lambda x: x[1] or "")],
+    # Older entries exist (or were not read): the page says the list is cut.
+    more = len(entries) > limit or own >= HISTORY_READ
+    entries = entries[:limit]
+    return {"entries": entries, "more": more, "users": [{"key": k, "name": v} for k, v in sorted(users.items(), key=lambda x: x[1] or "")],
             "types": [{"key": k, "label": v} for k, v in TYPE_LABELS.items()], "pii_hidden": not pii}
 
 
