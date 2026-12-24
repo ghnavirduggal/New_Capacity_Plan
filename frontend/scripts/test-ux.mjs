@@ -1272,3 +1272,49 @@ test("User menu: a press outside closes it (a fixed backdrop only covered the bl
   assert.doesNotMatch(src, /user-menu-backdrop/);
   assert.match(src, /userMenuWrap\.current\?\.contains\(e\.target as Node\)\) setMenuOpen\(false\)/);
 });
+
+test("B11-2: a period with no value is not counted as zero", async () => {
+  const { numOrNull, rowNumericAvg } = await import("../lib/plan-detail.ts");
+  assert.deepEqual([null, undefined, "", "x", 0, "0", "12.5"].map(numOrNull), [null, null, null, null, 0, 0, 12.5]);
+  assert.equal(rowNumericAvg({ metric: "Projected Service Level", a: null, b: 100, c: null, d: 100 }), 100);   // was 50
+  assert.equal(rowNumericAvg({ metric: "Projected Service Level", a: null, b: "" }), null);
+  assert.equal(rowNumericAvg({ metric: "Hiring Need (#)", a: 0, b: 4 }), 2);
+});
+
+test("B11-12: 0% efficiency and 0% max lend are stored as 0", async () => {
+  const { dialFraction } = await import("../lib/plan-detail.ts");
+  assert.equal(dialFraction(0, 85), 0);              // was 0.85
+  assert.equal(dialFraction(60, 85), 0.6);
+  assert.equal(dialFraction(NaN, 85), 0.85);
+});
+
+test("B11-14: a view range needs both dates in order, or neither", async () => {
+  const { viewRangeProblem } = await import("../lib/plan-detail.ts");
+  assert.equal(viewRangeProblem("", ""), "");
+  assert.equal(viewRangeProblem("2030-01-07", "2030-01-07"), "");
+  assert.match(viewRangeProblem("2030-01-14", ""), /both dates/);
+  assert.match(viewRangeProblem("", "2030-01-14"), /both dates/);
+  assert.match(viewRangeProblem("2030-01-21", "2030-01-07"), /on or before/);
+});
+
+test("B11-4: a list that failed to load is not an empty list", async () => {
+  const { splitLoadedLists } = await import("../lib/plan-detail.ts");
+  const notes = { name: "notes", rows: [], version: "v2" };
+  const { loaded, failed } = splitLoadedLists(["emp", "notes"], [null, notes]);
+  assert.deepEqual(failed, ["emp"]);
+  assert.deepEqual(loaded, { notes });                // no "emp" key: the rows on screen stay
+  assert.deepEqual({ emp: [{ brid: "A1" }], ...Object.fromEntries(Object.values(loaded).map((l) => [l.name, l.rows])) },
+    { emp: [{ brid: "A1" }], notes: [] });
+});
+
+test("B11-V1/B11-5: roster saves go through one queue, and leaving the page saves a typed change", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  // saveRoster is only reached through the queue; two saves at once conflicted with each other.
+  assert.equal((src.match(/\bsaveRoster\(/g) ?? []).length, 0);
+  assert.equal((src.match(/saveRosterRef\.current\(/g) ?? []).length, 1);
+  assert.match(src, /if \(epoch === rosterEpochRef\.current\) await saveRosterRef\.current\(rows\);/);
+  // Every post of the roster is inside a queued job: Save (saveAll) and saveRoster.
+  assert.equal((src.match(/name: "emp",/g) ?? []).length, 2);
+  assert.match(src, /const rosterOk = await queueRoster\(async \(\) => \{/);
+  assert.match(src, /if \(unmountedRef\.current\) saveTypedRoster\(\);/);
+});
