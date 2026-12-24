@@ -24,43 +24,28 @@
   /* Blue brand scale */
   --primary: #2563eb;
   --primary-700: #1d4ed8;
-  --primary-600: #2563eb;
   --primary-500: #3b82f6;
   --primary-100: #d7e6ff;
   --primary-050: #eef5ff;
   --primary-rgb: 37, 99, 235;
-  --accent: #f59e0b;
 
   /* Lines */
   --border: #e7ecf4;
   --border-strong: #d3dceb;
 
   /* Brand surfaces */
-  --sidebar: #f1f4f9;
   --rail: #0a1b33;
   --rail-2: #0e2a4d;
   --rail_text: #eaf2ff;
   --ws-bg: #f4f7fc;
-  --ws-card: #ffffff;
-  --ws-ink: #0b1b33;
-  --ws-muted: #647488;
-  --ws-accent: #f59e0b;
-  --ws-primary: #2563eb;
-  --ws-rail: #0a1b33;
 
   /* Layout */
-  --header-h: 72px;
-  --sb-w: 300px;
-  --sb-w-collapsed: 84px;
-  --sb-dur: 1s;
-  --sb-ease: cubic-bezier(.2,.7,.1,1);
   --ui-zoom: 0.92;
 
   /* Radii */
   --radius: 14px;
   --radius-sm: 10px;
   --radius-lg: 18px;
-  --radius-pill: 999px;
 
   /* Soft, layered shadows (cool navy ink) */
   --shadow-xs: 0 1px 2px rgba(10, 27, 51, 0.05);
@@ -78,7 +63,6 @@
   /* Fonts */
   --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-display: "Space Grotesk Variable", "Space Grotesk", "Inter Variable", system-ui, sans-serif;
-  --font-serif: "Fraunces Variable", "Fraunces", "Space Grotesk Variable", serif;
 }
 html { 
   zoom: var(--ui-zoom); 
@@ -658,6 +642,7 @@ summary:focus-visible,
   color: inherit;
   font-size: 16px;
   cursor: pointer;
+  filter: invert(0) grayscale(100%) brightness(200%);
 }
 
 .btn-outline {
@@ -734,6 +719,8 @@ summary:focus-visible,
    the left like the row names; numbers stay centred. More specific than the rule above and
    after it, so it wins (RD9-3). */
 .table td.cell-text:not(:first-child) { text-align: left; }
+/* .num asks for right alignment, header and cells alike. */
+.table td.num:not(:first-child), .table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .table th {
   font-weight: 700;
@@ -824,7 +811,7 @@ summary:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 10px;
-  z-index: 60;
+  z-index: 10000; /* above .ws-modal-backdrop */
 }
 
 .toast {
@@ -1179,11 +1166,6 @@ summary:focus-visible,
   background: linear-gradient(120deg, #ffffff 0%, #f4f7ff 100%);
 }
 
-.home-plans .table-wrap {
-  width: 100%;
-  overflow-x: auto;
-}
-
 .left-pane {
   flex: 2;
   display: flex;
@@ -1253,6 +1235,8 @@ summary:focus-visible,
 
 /* Every active plan is listed; a long list scrolls inside the card (HP-2). */
 .home-plans .table-wrap {
+  width: 100%;
+  overflow-x: auto;
   max-height: 420px;
   overflow-y: auto;
 }
@@ -1354,40 +1338,20 @@ summary:focus-visible,
   background: #eb2525;
 }
 
-.kpi-card--blue .kpi-spark {
-  background: linear-gradient(90deg, #febfbf, #eb2525);
-}
-
 .kpi-card--mint .kpi-dot {
   background: #14b8a6;
-}
-
-.kpi-card--mint .kpi-spark {
-  background: linear-gradient(90deg, #99f6e4, #14b8a6);
 }
 
 .kpi-card--indigo .kpi-dot {
   background: #6366f1;
 }
 
-.kpi-card--indigo .kpi-spark {
-  background: linear-gradient(90deg, #c7d2fe, #6366f1);
-}
-
 .kpi-card--peach .kpi-dot {
   background: #f97316;
 }
 
-.kpi-card--peach .kpi-spark {
-  background: linear-gradient(90deg, #fed7aa, #f97316);
-}
-
 .kpi-card--teal .kpi-dot {
   background: #10b981;
-}
-
-.kpi-card--teal .kpi-spark {
-  background: linear-gradient(90deg, #a7f3d0, #10b981);
 }
 
 .kpi-card--sun .kpi-dot {
@@ -1406,13 +1370,8 @@ summary:focus-visible,
   background: #16a34a;
 }
 
-.kpi-card--sun .kpi-spark {
-  background: linear-gradient(90deg, #fde68a, #eab308);
-}
-
-/* The KPI spark is now an embedded SVG trend line, not a gradient bar. This
-   override (same specificity as the per-tone rules above, but later in source)
-   turns the slot into a container the Sparkline fills. */
+/* The KPI spark is an embedded SVG trend line: the slot is a container the
+   Sparkline fills. */
 .kpi-card .kpi-spark {
   height: 44px;
   margin-top: 4px;
@@ -1432,7 +1391,7 @@ summary:focus-visible,
 .kpi-spark-empty {
   margin: auto;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .home-ops {
@@ -1486,6 +1445,7 @@ summary:focus-visible,
 .home-ops-tab--warning.active {
   background: #f59e0b;
   border-color: #f59e0b;
+  color: #1f1300;
 }
 
 .home-ops-tab--info.active {
@@ -2064,20 +2024,17 @@ fieldset {
 }
 
 .ws-root {
-  background: #f6f8fb;
-  padding: 12px 12px 32px;
-  /* margin-top: 10px; */
+  background: var(--ws-bg);
+  padding: 0 12px 32px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-  /* margin-top: 0px !important; */
-  padding-top: 0px !important;
 }
 
 .ws-message {
   margin-left: auto;
   font-size: 13px;
-  color: #1f6feb;
+  color: var(--primary-700);
 }
 
 .ws-card-empty {
@@ -2085,16 +2042,7 @@ fieldset {
   border: 1px dashed #e5ebf3;
   border-radius: 10px;
   text-align: center;
-  color: #6b7280;
-}
-
-.ws-del-btn {
-  background: transparent;
-  border: 0;
-  cursor: pointer;
-  font-size: 14px;
-  line-height: 1;
-  padding: 0 4px;
+  color: var(--muted);
 }
 
 .ws-modal-backdrop {
@@ -2190,7 +2138,7 @@ fieldset {
 
 .ws-error {
   margin-top: 12px;
-  color: #dc2626;
+  color: var(--neg);
   font-size: 13px;
 }
 
@@ -2470,10 +2418,6 @@ fieldset {
   grid-column: 1 / -1;
 }
 
-.plan-options-actions .btn {
-  font-size: large;
-}
-
 .plan-options-whatif h5 {
   margin: 0 0 8px;
   font-size: 14px;
@@ -2595,7 +2539,7 @@ fieldset {
 }
 .plan-scenario-ts {
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--muted);
 }
 .plan-scenario-actions {
   display: flex;
@@ -2686,22 +2630,16 @@ fieldset {
   font-weight: 500;
 }
 
-.nav-item:focus {
-  background-color: #ffaa42;
+/* The general blue ring does not show on the navy rail; inset so the sidebar does not clip it. */
+.nav-item:focus-visible {
+  outline: 2px solid #ffaa42;
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 #plan-tabs {
   display: flex !important;
   justify-content: space-between !important;
-}
-
-/* DASH planning workspace polish (planning_ws.css) */
-.ws-root {
-  background: var(--ws-bg);
-}
-
-.btn-close {
-  filter: invert(0) grayscale(100%) brightness(200%);
 }
 
 .plan-toolbar-spacer {
@@ -2718,7 +2656,7 @@ fieldset {
 .plan-modal-hint {
   margin-top: 6px;
   font-size: 12px;
-  color: #6b7280;
+  color: var(--muted);
 }
 
 .plan-nh-grid {
@@ -2852,7 +2790,7 @@ fieldset {
 }
 
 .table td.cell-neg {
-  color: #dc2626;
+  color: var(--neg);
   font-weight: 600;
 }
 
@@ -2926,12 +2864,6 @@ fieldset {
   flex: 0 0 auto;
 }
 
-.user-menu-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-}
-
 .user-menu {
   position: absolute;
   right: 0;
@@ -2968,7 +2900,7 @@ fieldset {
 }
 
 .user-menu-item--danger {
-  color: #dc2626;
+  color: var(--neg);
 }
 
 .user-menu-item--danger:hover {
@@ -3116,11 +3048,6 @@ fieldset {
 }
 .plan-hiring-unclosed { margin: 6px 0 10px; font-size: 13px; }
 .plan-hiring-unclosed ul { margin: 4px 0 0; padding-left: 18px; }
-html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
-.plan-hiring-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
 
 /* Risk-based staffing panel */
 .plan-options-risk {
@@ -3148,10 +3075,6 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
   font-size: 12px;
   color: #475569;
   flex: 1 1 200px;
-}
-.plan-risk-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .plan-risk-row--upper {
   background: rgba(37, 99, 235, 0.05);
@@ -3216,7 +3139,7 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24; }
 }
 .plan-mc-stat__label {
   font-size: 11px;
-  color: #64748b;
+  color: var(--text-2);
 }
 .plan-mc-stat__value {
   font-size: 16px;
@@ -3346,10 +3269,10 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
   border-radius: 999px;
 }
 .plan-approval-chip--draft { color: #475569; background: rgba(100, 116, 139, 0.14); }
-.plan-approval-chip--submitted { color: #b45309; background: rgba(245, 158, 11, 0.16); }
+.plan-approval-chip--submitted { color: #92400e; background: rgba(245, 158, 11, 0.16); }
 .plan-approval-chip--approved { color: #047857; background: rgba(16, 185, 129, 0.16); }
 .plan-approval-chip--rejected { color: #b91c1c; background: rgba(239, 68, 68, 0.14); }
-.plan-approval-meta { font-size: 11px; color: #94a3b8; }
+.plan-approval-meta { font-size: 11px; color: var(--muted); }
 .plan-approval-history {
   list-style: none;
   margin: 10px 0 0;
@@ -3381,11 +3304,6 @@ html[data-theme="dark"] .plan-mc-weeks__risk td { color: #fca5a5; }
 }
 .plan-optimizer-result {
   margin-top: 10px;
-}
-.plan-alloc-table .num,
-.plan-optimizer-table .num {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 
 /* ============================================================================
@@ -3541,18 +3459,13 @@ html[data-theme="dark"] {
   --muted-2: #6f7f97;
   --primary: #4f8cff;
   --primary-700: #8db4ff;
-  --primary-600: #4f8cff;
   --primary-500: #6aa0ff;
   --primary-100: #1d2f52;
   --primary-050: #16233d;
   --primary-rgb: 79, 140, 255;
   --border: #22304a;
   --border-strong: #2e3e5c;
-  --sidebar: #0f1828;
   --ws-bg: #0b1220;
-  --ws-card: #111a2b;
-  --ws-ink: #e6edf7;
-  --ws-muted: #93a3ba;
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.4);
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 2px 6px rgba(0, 0, 0, 0.35);
   --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
@@ -3585,6 +3498,10 @@ html[data-theme="dark"] :is(.input, .select, .textarea, input, select, textarea)
 }
 html[data-theme="dark"] .table :is(th) { background: var(--panel-2) !important; color: var(--muted) !important; border-color: var(--border) !important; }
 html[data-theme="dark"] .table :is(td) { background: var(--panel) !important; color: var(--text) !important; border-color: var(--border) !important; }
+/* The rule above would hide sign colours and row highlights. */
+html[data-theme="dark"] .table td:is(.cell-neg, .neg) { color: var(--neg) !important; }
+html[data-theme="dark"] .table td:is(.cell-pos, .pos) { color: var(--pos) !important; }
+html[data-theme="dark"] .table :is(.hiring-dirty, .gov-selected, .plan-risk-row--upper) td { background: color-mix(in srgb, var(--primary) 14%, var(--panel)) !important; }
 html[data-theme="dark"] :is(.btn-light, .btn-outline, .btn-ghost) { background: var(--panel-2) !important; color: var(--text) !important; border-color: var(--border-strong) !important; }
 html[data-theme="dark"] :is(h1, h2, h3, h4, h5, .ghanii, .plan-title, .user-name, .fw-semibold) { color: var(--text); }
 html[data-theme="dark"] :is(.forecast-muted, .label, .plan-subtitle, .user-email) { color: var(--muted) !important; }
@@ -3598,8 +3515,6 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 @media (max-width: 1100px) {
   .plan-header { flex-wrap: wrap; gap: 6px; }
   .plan-header-actions { flex-wrap: wrap; }
-}
-@media (max-width: 1100px) {
   .plan-tabs { display: flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: thin; }
   .plan-tabs .plan-tab { flex: 0 0 auto; }
 }
@@ -3654,6 +3569,8 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 .bulk-fill-range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .bulk-fill-kinds { border: 0; padding: 0; margin: 4px 0; display: grid; gap: 4px; }
 .hub-upload { position: relative; cursor: pointer; }
+/* The file input inside is visually hidden, so the label shows its focus. */
+.hub-upload:focus-within { outline: 2px solid var(--primary); outline-offset: 2px; }
 .hub-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; }
 .hub-tab { border: 0; background: none; padding: 10px 14px; font-weight: 600; color: var(--muted); border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
 .hub-tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--primary); }
@@ -3667,7 +3584,7 @@ html[data-theme="dark"] .ws-modal-header { background: #1b2740 !important; }
 .echart-actions { display: inline-flex; gap: 4px; }
 .echart-clickable { cursor: pointer; }
 .btn-xs { padding: 2px 8px !important; font-size: 11px !important; min-height: 0 !important; }
-.visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.sr-only, .visually-hidden { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .rollup-tile small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; line-height: 1.3; }
 .rag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .rag--green { background: #dcfce7; color: #14532d; }
@@ -3773,6 +3690,14 @@ html[data-theme="dark"] .uploads-warn { color: #fbbf24; }
   .sidebar, .sidebar.expanded { transition: none; }
 }
 /* Dark-mode contrast fixes (WCAG AA 4.5:1) */
+/* The dark brand blues are light, for text; white text needs the light theme's blues behind it. */
+html[data-theme="dark"] .btn-primary { background: linear-gradient(180deg, #2563eb, #1d4ed8); }
+html[data-theme="dark"] :is(.skip-link, .plan-options-toggle:hover) { background: #1d4ed8 !important; color: #fff !important; }
+html[data-theme="dark"] .crumbs-link:hover { color: var(--primary-700); }
+html[data-theme="dark"] .plan-approval-chip--submitted { color: #fbbf24; }
+html[data-theme="dark"] .plan-approval-chip--approved { color: #34d399; }
+html[data-theme="dark"] .plan-approval-chip--rejected { color: #f87171; }
+html[data-theme="dark"] .plan-mc-stat--risk .plan-mc-stat__value { color: var(--neg) !important; }
 html[data-theme="dark"] .user-email { opacity: 1; }
 html[data-theme="dark"] .seg button.active { color: #0b1220; }
 html[data-theme="dark"] .budget-message { color: #4ade80; }
@@ -3787,7 +3712,7 @@ html[data-theme="dark"] .plan-toolbar-meta { color: var(--muted); }
 html[data-theme="dark"] .plan-tab.active { background-color: #f59d0d !important; border-color: #f59d0d !important; color: #1f1300 !important; }
 html[data-theme="dark"] .plan-header :is(.btn.back, .btn.expcoll) { background: #f59d0d !important; border-color: #f59d0d !important; color: #1f1300 !important; }
 
-/* ==== GENERATED DARK OVERRIDES (python3 scripts/gen_dark.py app/globals.css; keep hand-written rules above this line) ==== */
+/* Dark overrides for hard-coded light colours. Edit by hand. */
 html[data-theme="dark"] .nav-item:hover { background-color: var(--panel) !important; }
 html[data-theme="dark"] .nav-item.active::before { background-color: var(--panel) !important; }
 html[data-theme="dark"] .topbar { background-color: var(--panel) !important; }
@@ -3821,10 +3746,13 @@ html[data-theme="dark"] .kpi-pill { background-color: var(--panel-2) !important;
 html[data-theme="dark"] .home-ops { background: var(--panel) !important; }
 html[data-theme="dark"] .home-ops-title { color: var(--text) !important; }
 html[data-theme="dark"] .home-ops-tab { background-color: var(--panel) !important; color: var(--text-2) !important; }
+html[data-theme="dark"] .home-ops-tab--critical.active { background-color: #dc2626 !important; color: #fff !important; }
+html[data-theme="dark"] .home-ops-tab--warning.active { background-color: #f59e0b !important; color: #1f1300 !important; }
+html[data-theme="dark"] .home-ops-tab--info.active { background-color: #2563eb !important; color: #fff !important; }
 html[data-theme="dark"] .home-ops-item { border-color: var(--border) !important; background-color: var(--panel) !important; }
-html[data-theme="dark"] .home-ops-item--critical { background-color: var(--panel-2) !important; }
-html[data-theme="dark"] .home-ops-item--warning { background-color: var(--panel) !important; }
-html[data-theme="dark"] .home-ops-item--info { background-color: var(--panel-2) !important; }
+html[data-theme="dark"] .home-ops-item--critical { background-color: color-mix(in srgb, #dc2626 14%, var(--panel)) !important; border-color: color-mix(in srgb, #dc2626 45%, var(--border)) !important; }
+html[data-theme="dark"] .home-ops-item--warning { background-color: color-mix(in srgb, #f59e0b 12%, var(--panel)) !important; border-color: color-mix(in srgb, #f59e0b 45%, var(--border)) !important; }
+html[data-theme="dark"] .home-ops-item--info { background-color: color-mix(in srgb, #3b82f6 12%, var(--panel)) !important; border-color: color-mix(in srgb, #3b82f6 45%, var(--border)) !important; }
 html[data-theme="dark"] .home-ops-item-title { color: var(--text) !important; }
 html[data-theme="dark"] .plans-table th, html[data-theme="dark"] .plans-table td { border-color: var(--border) !important; }
 html[data-theme="dark"] .timeline-header { color: var(--text-2) !important; }
@@ -3855,6 +3783,7 @@ html[data-theme="dark"] .plan-options-scenarios h5 { color: var(--text) !importa
 html[data-theme="dark"] .plan-scenario-row { background-color: var(--panel) !important; }
 html[data-theme="dark"] .plan-scenario-name { color: var(--text) !important; }
 html[data-theme="dark"] .plan-subtab { background-color: var(--panel) !important; color: var(--text-2) !important; }
+html[data-theme="dark"] .plan-subtab.active { background-color: #1d4ed8 !important; border-color: #1d4ed8 !important; color: #fff !important; }
 html[data-theme="dark"] .timeline-item::before { border-color: var(--border) !important; }
 html[data-theme="dark"] .plan-nh-card { background-color: var(--panel) !important; }
 html[data-theme="dark"] .compare-pick-card { background-color: var(--panel) !important; }
@@ -3884,12 +3813,11 @@ html[data-theme="dark"] .plan-dim-field { color: var(--text-2) !important; }
 html[data-theme="dark"] .plan-approval-chip--draft { color: var(--text-2) !important; }
 html[data-theme="dark"] .plan-approval-history li { color: var(--text-2) !important; }
 html[data-theme="dark"] .plan-alloc-controls label { color: var(--text-2) !important; }
-html[data-theme="dark"] .type-badge--demand { background-color: var(--panel-2) !important; }
 
 
 /* ---- Compare Plans: aligned result view ---- */
 .ws-modal.ws-modal-xl { width: min(1240px, 96vw); max-height: 92vh; }
-.ws-modal-xl .ws-modal-body.plan-compare { display: block; overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
+.ws-modal-xl .ws-modal-body.plan-compare { overflow: hidden; display: flex; flex-direction: column; min-height: 0; }
 .pcmp { display: flex; flex-direction: column; gap: 12px; min-height: 0; flex: 1; }
 .pcmp-names { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .pcmp-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; color: var(--text); }
@@ -3905,7 +3833,7 @@ html[data-theme="dark"] .type-badge--demand { background-color: var(--panel-2) !
 .pcmp-card-vals small { font-size: 11px; font-weight: 600; color: var(--muted); }
 .pcmp-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .seg-toggle { display: inline-flex; background: var(--bg-subtle); border-radius: 10px; padding: 3px; }
-.seg-toggle button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font-weight: 600; font-size: 13px; color: var(--muted); cursor: pointer; }
+.seg-toggle button { border: 0; background: transparent; padding: 6px 12px; border-radius: 8px; font-weight: 600; font-size: 13px; color: var(--text-2); cursor: pointer; }
 .seg-toggle button.on { background: var(--panel); color: var(--text); box-shadow: 0 1px 3px rgba(11, 27, 51, .12); }
 .seg-toggle button:disabled { opacity: .5; cursor: not-allowed; }
 .pcmp-field { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
@@ -3917,6 +3845,8 @@ html[data-theme="dark"] .type-badge--demand { background-color: var(--panel-2) !
 .pcmp-scroll { overflow: auto; border: 1px solid var(--border); border-radius: 12px; min-height: 160px; max-height: 56vh; }
 .pcmp-table { margin: 0; border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; }
 .pcmp-table th, .pcmp-table td { white-space: nowrap; padding: 6px 12px; text-align: right; font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--border); background: var(--panel); }
+/* Beats the centring of .table td:not(:first-child). */
+.pcmp-table td:not(:first-child) { text-align: right; }
 .pcmp-table thead th { position: sticky; top: 0; z-index: 2; background: var(--bg-subtle); font-size: 12px; color: var(--text-2); }
 .pcmp-table .pcmp-sticky { position: sticky; left: 0; z-index: 1; text-align: left !important; width: 200px; min-width: 200px; max-width: 200px; white-space: normal; text-transform: none; letter-spacing: 0; font-size: 13px; }
 .pcmp-table .pcmp-sticky2 { position: sticky; left: 200px; z-index: 1; text-align: left !important; width: 100px; min-width: 100px; max-width: 100px; color: var(--muted); font-size: 12px; box-shadow: 1px 0 0 var(--border); }
@@ -3943,15 +3873,14 @@ html[data-theme="dark"] .pcmp .neg { color: #f87171; }
 html[data-theme="dark"] .pcmp-table td.pcmp-d.pos { color: #34d399 !important; }
 html[data-theme="dark"] .pcmp-table td.pcmp-d.neg { color: #f87171 !important; }
 html[data-theme="dark"] .pcmp-table th, html[data-theme="dark"] .pcmp-table td { background: var(--panel); }
-html[data-theme="dark"] .pcmp-table thead th, html[data-theme="dark"] .pcmp-table tr.pcmp-r2 td { background: var(--panel-2); }
+html[data-theme="dark"] .pcmp-table thead th { background: var(--panel-2); }
+html[data-theme="dark"] .pcmp-table tr.pcmp-r2 td { background: var(--panel-2) !important; }
 .scn-dials { display: flex; flex-direction: column; gap: 1px; margin-top: 3px; font-weight: 500; font-size: 11px; color: var(--muted); text-transform: none; letter-spacing: 0; }
 .scn-delta { font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .scn-delta.pos { color: #047857; }
 .scn-delta.neg { color: #b91c1c; }
 html[data-theme="dark"] .scn-delta.pos { color: #34d399; }
 html[data-theme="dark"] .scn-delta.neg { color: #f87171; }
-.seg-toggle button { color: var(--text-2); }
-.seg-toggle button.on { color: var(--text); }
 html[data-theme="dark"] :is(.plan-scenarios-hint, .plan-scenarios-empty) { color: var(--muted) !important; }
 .pcmp-table thead .pcmp-sticky2 { color: var(--text-2); }
 html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24 !important; }
@@ -3959,7 +3888,6 @@ html[data-theme="dark"] .plan-hiring-warn { color: #fbbf24 !important; }
 .plan-interval-sources strong { color: var(--text); }
 
 /* ---------- Planning Workspace (redesign) ---------- */
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .wsx { --wsx-red: #b91c1c; --wsx-green: #15803d; --wsx-amber: #92400e; --wsx-violet: #6d28d9; }
 html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-amber: #fbbf24; --wsx-violet: #c4b5fd; }
 .wsx-sp { flex: 1; }
@@ -4039,7 +3967,6 @@ html[data-theme="dark"] .wsx { --wsx-red: #f87171; --wsx-green: #4ade80; --wsx-a
 .wsx-empty .btn-link { border: 0; background: none; color: var(--primary-700); font-weight: 700; cursor: pointer; }
 .wsx-list-wrap { overflow-x: auto; }
 .wsx-list th[scope="row"] { text-align: left; font-weight: 600; }
-.wsx-list .num { text-align: right; font-variant-numeric: tabular-nums; }
 html[data-theme="dark"] .wsx-ba-list button.on { background: rgba(59, 130, 246, .18); color: #bfdbfe; }
 html[data-theme="dark"] .wsx-bahead a, html[data-theme="dark"] .wsx-empty .btn-link, html[data-theme="dark"] .wsx-ci { color: #93c5fd; }
 html[data-theme="dark"] .wsx-ci { background: rgba(59, 130, 246, .18); }
@@ -4090,7 +4017,6 @@ html[data-theme="dark"] .sup-warn { color: #fbbf24; }
 .gov-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .gov-controls .select { min-width: 260px; max-width: 420px; padding: 6px 10px; }
 .gov-table td:first-child, .gov-table th:first-child { text-align: left; min-width: 200px; }
-.gov-table td.num, .gov-table th.num { text-align: right; }
 .gov-table tr.gov-selected td { background: color-mix(in srgb, var(--primary) 7%, var(--panel)); }
 .gov-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .gov-note { font-size: 12px; font-weight: 400; margin-top: 2px; }
@@ -4148,7 +4074,7 @@ html[data-theme="dark"] .gov-explain { background: color-mix(in srgb, var(--prim
 /* Feeds & notifications, data quality */
 .dq-issues { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .dq-issue { padding: 6px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--panel-2); }
-.dq-issue--error { border-color: var(--danger, #dc2626); }
+.dq-issue--error { border-color: var(--neg); }
 .dq-issue details { margin-top: 4px; font-size: 12px; }
 .dq-issue details ul { margin: 4px 0 0; padding-left: 18px; max-height: 180px; overflow: auto; }
 .dq-panel { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--panel); }
@@ -4209,5 +4135,5 @@ html[data-theme="dark"] .topbar-user .avatar-fallback { background: #1e3a78 !imp
 
 /* The "plan not found" panel had no padding (RC12-1). */
 .plan-missing {
-  padding: var(--space-6, 24px);
+  padding: 24px;
 }

@@ -45,6 +45,13 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const { isTenantAdmin } = useMe();
   const userButtonRef = useRef<HTMLButtonElement>(null);
+  const userMenuWrap = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDoc = (e: MouseEvent) => { if (!userMenuWrap.current?.contains(e.target as Node)) setMenuOpen(false); };
+    document.addEventListener("mousedown", onDoc);
+    return () => document.removeEventListener("mousedown", onDoc);
+  }, [menuOpen]);
   const [theme, setThemeState] = useState<ThemeChoice>("light");
   useEffect(() => {
     const t = getTheme();
@@ -261,7 +268,7 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </div>
           </div>
           <AlertBell />
-          <div className="topbar-user-wrap" onKeyDown={(event) => {
+          <div className="topbar-user-wrap" ref={userMenuWrap} onKeyDown={(event) => {
             // Escape closes the user menu and returns to its button (review RC6-6).
             if (event.key === "Escape" && menuOpen) {
               event.stopPropagation();
@@ -293,7 +300,6 @@ export default function AppShell({ title, crumbs, crumbIcon, userLabel, crumbLin
             </button>
             {menuOpen ? (
               <>
-                <div className="user-menu-backdrop" onClick={() => setMenuOpen(false)} />
                 {/* A plain list of actions (no role="menu": that promises arrow-key navigation). */}
                 <div className="user-menu" id="user-menu">
                   <button type="button" className="user-menu-item" onClick={openProfile} autoFocus>

@@ -1251,3 +1251,24 @@ test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try
     for (const [k, v] of Object.entries(before.env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
 });
+
+test("Stylesheet: toasts above dialogs, .num cells right-aligned, dark theme keeps tones and the open tab", () => {
+  const css = readFileSync(join(FRONT, "app/globals.css"), "utf8");
+  const z = (sel) => Number(css.slice(css.indexOf(`\n${sel} {`)).match(/z-index:\s*(\d+)/)[1]);
+  assert.ok(z(".toast-container") > z(".ws-modal-backdrop"), "a toast must not hide behind a dialog");
+  const centre = css.indexOf(".table td:not(:first-child) {");
+  assert.ok(centre >= 0 && css.indexOf(".table td.num:not(:first-child)") > centre, "the .num rule must come after the centring rule");
+  assert.ok(css.indexOf(".pcmp-table td:not(:first-child)") > centre);
+  assert.doesNotMatch(css, /\.nav-item:focus \{/, "a filled focus colour hides the link text");
+  const plainCell = css.indexOf('html[data-theme="dark"] .table :is(td) {');
+  for (const sel of [".table td:is(.cell-neg, .neg)", ".table td:is(.cell-pos, .pos)"])
+    assert.ok(css.indexOf(`html[data-theme="dark"] ${sel} {`) > plainCell, `${sel} must come after the plain dark cell rule`);
+  for (const sel of [".home-ops-tab--critical.active", ".home-ops-tab--warning.active", ".home-ops-tab--info.active", ".plan-subtab.active"])
+    assert.match(css, new RegExp(`html\\[data-theme="dark"\\] ${sel.replaceAll(".", "\\.")} \\{ background-color`));
+});
+
+test("User menu: a press outside closes it (a fixed backdrop only covered the blurred top bar)", () => {
+  const src = readFileSync(join(FRONT, "app/_components/AppShell.tsx"), "utf8");
+  assert.doesNotMatch(src, /user-menu-backdrop/);
+  assert.match(src, /userMenuWrap\.current\?\.contains\(e\.target as Node\)\) setMenuOpen\(false\)/);
+});
