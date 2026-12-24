@@ -205,7 +205,7 @@ def test_demand_validation(client):
 def test_ops_and_dataset_views(client):
     new_plan(client, ERIN, ba="Mortgages", name="ops plan")
     f = {"start_date": MON, "end_date": (dt.date.fromisoformat(MON) + dt.timedelta(days=13)).isoformat(), "grain": "W"}
-    r = client.post("/api/forecast/ops/summary/part", headers=ERIN, json={**f, "part": "kpis"})
+    r = client.post("/api/forecast/ops/summary", headers=ERIN, json=f)
     assert r.status_code == 200 and "kpis" in r.json()["data"]
     assert client.post("/api/forecast/dataset", headers=ERIN, json=f).status_code == 200
 

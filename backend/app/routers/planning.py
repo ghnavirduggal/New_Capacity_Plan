@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 
 from .. import dq, notify
 from .. import feeds as feeds_mod
-from ..access import access, mask_row, tenant_visible_columns
+from ..access import access, mask_row, planner_areas, tenant_visible_columns
 from ..api_route import GuardedRoute
 from ..calc import engine, grain_edit
 from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute, fingerprint as cache_fingerprint
@@ -48,7 +48,7 @@ from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
 from .cost import can_see_costs, can_see_costs_for
-from ..scope import SCOPE_FIELDS, name_key, same_name, same_scope, scope_norm, sql_name
+from ..scope import SCOPE_FIELDS, name_key, name_set, same_name, same_scope, scope_norm, sql_name
 from ..store import (
     append_table_row,
     save_snapshot_table,
@@ -256,6 +256,9 @@ def business_areas(status: str | None = "current", db: Db = Depends(get_db, scop
     bas = sorted({p["business_area"] for p in list_plans(db, status=status) if p.get("business_area")})
     if for_ == "costs":
         bas = [b for b in bas if can_see_costs(db, b)]
+    else:       # the caller's own areas too: an empty one is where the first plan is made (spec 0006)
+        known = name_set(bas)
+        bas = sorted([*bas, *(b for b in planner_areas(db.principal) if name_key(b) not in known)])
     return {"business_areas": bas}
 
 
@@ -357,6 +360,21 @@ def _known_spelling(db: Db, field: str, value: str) -> str:
     return value
 
 
+def _refuse_name_in_use(db: Db, ba: str, name: str, own_id: int | None = None) -> None:
+    """Plan names are unique among a business area's active plans (current and alternatives),
+    compared like every scope name; the answer suggests a free one. Plans that already share a
+    name keep it."""
+    used = {name_key(r["plan_name"]) for r in db.all(
+        "SELECT plan_name FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft')"  # guard: active plans
+        f" AND {sql_name('business_area')}=%s AND id IS DISTINCT FROM %s", (name_key(ba), own_id))}  # nosec B608 - fixed column
+    if name_key(name) not in used:
+        return
+    stem, n = re.sub(r" \(\d+\)$", "", name)[:190], 2
+    while name_key(f"{stem} ({n})") in used:
+        n += 1
+    raise HTTPException(409, f"A plan named '{name}' already exists in {ba}. Choose another name, for example '{stem} ({n})'.")
+
+
 @router.post("/api/planning/plan")
 def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     data = dict(payload or {})
@@ -408,6 +426,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
         existing = get_plan(db, data["id"])
         _require_write(db, int(existing["id"]))
         before = _definition(existing)
+        if name_key(name) != name_key(existing["plan_name"]) or name_key(ba) != name_key(existing["business_area"]):
+            _refuse_name_in_use(db, ba, name, existing["id"])
         if is_current:
             # Same single-current-per-scope rule as on create (excluding this plan).
             _confirm_demote(db, data, values[:5], existing["id"])
@@ -426,15 +446,7 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
             _reopen_if_signed_off(db, pid, "plan details")
     else:
         # Same scope can't have two current plans: demote the old one to history.
-        dup = db.one(
-            # Names are unique among active plans (current and alternatives) of a scope,
-            # compared like every scope name (app.scope).
-            "SELECT id FROM app.plans WHERE deleted_at IS NULL AND status IN ('current','draft')"  # guard: active plans
-            f" AND {_SAME_SCOPE_SQL} AND {sql_name('plan_name')}=%s",  # nosec B608 - fixed columns
-            (*_scope_params(values[:5]), name_key(name)),
-        )
-        if dup:
-            raise HTTPException(409, "A plan with this name already exists for the same scope")
+        _refuse_name_in_use(db, ba, name)
         if is_current:
             _confirm_demote(db, data, values[:5])
             _demote_current(db, values[:5])
@@ -496,6 +508,7 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
     if not name:
         raise HTTPException(422, "name is required")
     src = get_plan(db, pid)
+    _refuse_name_in_use(db, src["business_area"], name)
     new_id = db.one(
         "INSERT INTO app.plans (business_area, sub_business_area, channel, location, site, org, business_entity, plan_name,"
         " plan_type, start_week, end_week, ft_weekly_hours, pt_weekly_hours, status, is_current, meta, created_by)"
@@ -511,6 +524,10 @@ def save_as(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         " WHERE plan_id=%s AND name NOT IN ('approval', 'whatif')",
         (new_id, src["id"]),
     )
+    # Recorded joiners count in the plan's supply, so the copy starts with the same figures.
+    db.run("INSERT INTO app.hiring_actuals (plan_id, class_reference, requisitions, offers, offers_accepted, joined,"
+           " early_dropouts, join_date, notes) SELECT %s, class_reference, requisitions, offers, offers_accepted, joined,"
+           " early_dropouts, join_date, notes FROM app.hiring_actuals WHERE plan_id=%s", (new_id, src["id"]))
     db.activity(f"saved plan as '{name}'", "plan", new_id, {"source": src["id"]})
     return {"status": "created", "id": new_id}
 
@@ -2391,7 +2408,7 @@ def left_out(plan: dict, exc: Exception) -> dict:
 
 def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = False) -> tuple[list[dict], list[list[dict]], list[dict]]:
     """Each plan at the given grains, for a roll-up: (plans counted, their results per grain,
-    plans left out). One plan with a mistyped volume or AHT (TooManyAgents) used to fail the
+    plans left out). One plan that cannot be calculated (TooManyAgents: a volume that is no number) used to fail the
     whole business area; it is left out and named with the reason, as the optimiser does
     (B21-10). Any other error still fails the request."""
     used: list[dict] = []
@@ -2436,16 +2453,23 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
         saved = _series(res["upper"], (engine.FTE_SAVED_ROW,))
         prod = _series(res["upper"], ("Productive FTE Required (#)", "Billable FTE Required (#)"))
         fw = {r["metric"]: r for r in res["tables"]["fw"]}
+        # Completed weeks as they really went (spec 0006); None for the week in progress and later.
+        real = next((r for r in res["upper"] if r["metric"] == "FTE Over/Under vs Actual"), {})
         for period in res["meta"]["periods"]:
             d = to_date(period)
             if (start and d and d < start) or (end and d and d > end):
                 continue
             vol = fw.get("Forecast", {}).get(period) or 0.0
             aht = fw.get("Forecast AHT/SUT", {}).get(period)
+            over = real.get(period)
             out.append({"plan_id": p["id"], "plan_name": p["plan_name"], "ba": p["business_area"], "sba": p["sub_business_area"],
                         "ch": p["channel"], "site": p["site"], "location": p["location"], "plan_type": p["plan_type"],
                         "date": period, "required_fte": req.get(period, 0.0), "supply_fte": sup.get(period, 0.0),
                         "productive_fte": prod.get(period), "volume": vol, "aht": aht,
+                        "actual": None if over is None else {
+                            "required_fte": sup.get(period, 0.0) - over, "volume": fw.get("Actual Volume", {}).get(period) or 0.0,
+                            "aht": fw.get("Actual AHT/SUT", {}).get(period),
+                            "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
@@ -2701,7 +2725,12 @@ def combine_plan_results(results: list[dict]) -> dict:
     _people_rates(results, out)
     upper = out.pop("upper")
     _add_canonical_totals(results, upper, covered)
-    return {"upper": upper, "tables": out}
+    # Periods in which any plan's "vs Actual" figure uses a planned one (spec 0006).
+    used: dict[str, set[str]] = {}
+    for res in results:
+        for p, names in ((res.get("meta") or {}).get("planned_used") or {}).items():
+            used.setdefault(p, set()).update(names)
+    return {"upper": upper, "tables": out, "planned_used": {p: sorted(n) for p, n in sorted(used.items())}}
 
 
 def _add_canonical_totals(results: list[dict], upper: list[dict], covered: list[dict] | None) -> None:
@@ -3094,31 +3123,3 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     fname = f"plan_{pid}.xlsx"
     return StreamingResponse(buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": content_disposition(fname)})
-
-
-@router.post("/api/planning/calc/consolidated")
-def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    """Per-channel weekly/monthly capacity for a scope (plan-detail 'capacity' tables).
-
-    Each value is a JSON string ``{"data": [...]}`` to match the page's parser.
-    """
-    from ..calc.util import channel_kind, plan_channels
-
-    scope = payload.get("scope") or {}
-    if not isinstance(scope, dict):
-        raise HTTPException(422, "scope must be an object")
-    plans = list_plans(db, text(scope.get("business_area")) or None, text(scope.get("sub_business_area")) or None,
-                       text(scope.get("channel")) or None, None, text(scope.get("site")) or None, "current")
-    out: dict[str, list[dict]] = {}
-    used, results, excluded = compute_plans(db, plans[:20], "week", "month")
-    for p, *by_grain in zip(used, *results):
-        for res, key in zip(by_grain, ("week", "month")):
-            req = _series(res["upper"], REQ_METRICS)
-            cap = _series(res["upper"], ("Projected Handling Capacity (#)", "Projected Supply HC"))
-            sl = _series(res["upper"], ("Projected Service Level",))
-            for ch in plan_channels(p["channel"]):
-                bucket = out.setdefault(f"{channel_kind(ch)}_{key}", [])
-                for period in res["meta"]["periods"]:
-                    bucket.append({key: period, "program": p["plan_name"], "fte_req": round(req.get(period, 0.0), 2),
-                                   "phc": round(cap.get(period, 0.0), 2), "service_level": round(sl.get(period, 0.0), 2)})
-    return {"status": "ready", "job": {"plans": len(used), "excluded": excluded}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}

@@ -21,7 +21,7 @@ import { costSummary, scopeCurrency, scopeMoney } from "../../lib/money";
 
 type ScopeType = "global" | "site" | "ba" | "ba_site";
 type Version = { effective_date: string; settings: Record<string, any> };
-type ScopeRow = { scope_key: string; scope_type: ScopeType; ba: string; site: string; versions: number; latest: Version | null; can_edit: boolean };
+type ScopeRow = { scope_key: string; scope_type: ScopeType; ba: string; site: string; versions: number; latest: Version | null; can_edit: boolean; not_used?: boolean };
 
 const SCOPE_LABEL: Record<ScopeType, string> = {
   global: "Organisation-wide", site: "Site", ba: "Business area", ba_site: "Business area at a site"
@@ -371,6 +371,7 @@ export default function CostSettings() {
                   <button type="button" className="link-button" onClick={() => { setScopeType(s.scope_type); setBa(s.ba); setSite(s.site); }}>
                     {SCOPE_LABEL[s.scope_type]}{s.ba ? ` · ${s.ba}` : ""}{s.site ? ` · ${s.site}` : ""}
                   </button>
+                  {s.not_used ? <div className="field-problem">Duplicate, not used: a newer row for this scope is saved as another spelling.</div> : null}
                 </td>
                 <td>{s.latest?.effective_date ?? "—"}</td>
                 <td className="forecast-muted">{s.latest ? costSummary(s.latest.settings, s.scope_type) : "—"}</td>

@@ -524,8 +524,6 @@ def solve_hiring(
             for cap, name in ((limits.max_trainees, "trainer capacity"), (limits.seats, "classroom seats")):
                 if cap is not None and cap - used < room:
                     room, why = max(cap - used, 0.0), name
-            if limits.max_classes is not None and nclasses.get(t, 0) >= limits.max_classes:
-                return 0.0, "trainer capacity (concurrent classes)"
         return room, why
 
     for i, w in enumerate(wk):

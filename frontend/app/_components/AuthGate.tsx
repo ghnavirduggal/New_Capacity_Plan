@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { startTransition, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ensureSignedIn } from "../../lib/auth";
+import SessionNotice from "./SessionNotice";
 
 /** Renders nothing until the user has a valid session (or is redirected to sign in). */
 export default function AuthGate({ children }: { children: ReactNode }) {
@@ -30,7 +31,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       });
   }, [router]);
 
-  if (state === "ready") return <>{children}</>;
+  if (state === "ready") return <><SessionNotice />{children}</>;
   return (
     <div style={{ display: "grid", placeItems: "center", minHeight: "60vh", color: state === "error" ? "#c2352b" : "#627084" }}>
       {state === "error" ? `Sign-in failed: ${error}` : "Signing in…"}

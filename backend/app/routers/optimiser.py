@@ -33,7 +33,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from ..api_route import GuardedRoute
 from ..scope import name_key, same_name, scope_norm
 from ..calc import engine
-from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, rates
+from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, nearest_priced, rates
 from ..calc.lending import lending_group
 from ..calc.loader import load_inputs
 from ..calc.supply_model import MAX_CLASS_SIZE
@@ -195,7 +195,9 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         else:
             ag_cost[w] = wh * rt[w].agency_hourly * fx
     meta["_agency_rate"] = any(rt[w].agency_hourly is not None for w in weeks)   # captive tenants set none
-    weekly = {w: (rt[w].weekly or 0.0) * fx for w in weeks}
+    salary, filled = nearest_priced(rt, weeks)
+    weekly = {w: v * fx for w, v in salary.items()}
+    meta["salary_filled_weeks"] = filled
     limits, tw, nw, lead = hc["limits"], hc["tw"], hc["nw"], hc["lead"]
     soonest = this_w
     while limits.start_date(soonest) < today:
@@ -216,7 +218,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
             st = {**engine.DEFAULT_SETTINGS, **(inputs.settings_for(s) or {})}
             tp_train, tp_nest = engine.class_throughput(st, nw > 0)
             rs = rates(cfg.settings_for(s), ft)
-            w_s = (rs.weekly or 0.0) * fx
+            w_s = weekly.get(s.isoformat(), (rs.weekly or 0.0) * fx)
             options.append(ClassOption(
                 week=s.isoformat(), start_date=sd.isoformat(), production_week=(s + dt.timedelta(weeks=lead)).isoformat(),
                 coef=coef, train_weeks=[(s + dt.timedelta(weeks=k)).isoformat() for k in range(tw)],

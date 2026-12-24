@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import Modal from "./Modal";
 import EChart from "./EChart";
 import { useGlobalLoader } from "./GlobalLoader";
 import { useToast } from "./ToastProvider";
@@ -63,11 +64,12 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
     return () => { live = false; setLoading(false); };
   }, [filters, version, notify, setLoading]);
 
-  const save = async (rows: Array<Record<string, unknown>>) => {
+  const [uploaded, setUploaded] = useState<Array<Record<string, unknown>> | null>(null);   // read, not saved yet
+  const save = async (rows: Array<Record<string, unknown>>, mode: "append" | "replace" = "append") => {
     if (!rows.length) return;
     setLoading(true);
     try {
-      const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows });
+      const res = await apiPost<{ rows: number }>("/api/hiring/actuals", { rows, mode });
       notify("success", `Saved hiring results for ${res.rows} class${res.rows === 1 ? "" : "es"}.`);
       setVersion((v) => v + 1);
     } catch (e: any) {
@@ -90,7 +92,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
         notify("error", "No rows with plan_id and class_reference were found. Start from the template.");
         return;
       }
-      await save(clean);
+      setUploaded(clean);
     } catch (e: any) {
       notify("error", e?.message || "Could not read the file.");
     }
@@ -159,6 +161,23 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
 
   return (
     <div className="hiring">
+      {uploaded ? (
+        <Modal className="ws-modal ws-modal-sm" role="alertdialog" onClose={() => setUploaded(null)}>
+          <div className="ws-modal-header"><h3>Save uploaded hiring results</h3></div>
+          <div className="ws-modal-body">
+            <p style={{ margin: 0 }}>
+              The file has {uploaded.length} class{uploaded.length === 1 ? "" : "es"}. <strong>Append</strong> adds or updates these classes and
+              keeps every other saved result. <strong>Replace</strong> first deletes the entire existing hiring results of the{" "}
+              {new Set(uploaded.map((r) => String(r.plan_id))).size} plan(s) in the file, also for classes the file does not name.
+            </p>
+          </div>
+          <div className="ws-modal-footer">
+            <button type="button" className="btn btn-light" data-autofocus onClick={() => setUploaded(null)}>Cancel</button>
+            <button type="button" className="btn btn-danger" onClick={() => { setUploaded(null); void save(uploaded, "replace"); }}>Replace</button>
+            <button type="button" className="btn btn-primary" onClick={() => { setUploaded(null); void save(uploaded, "append"); }}>Append</button>
+          </div>
+        </Modal>
+      ) : null}
       <div className="rollup-tiles hiring-tiles">
         {tiles.map((t) => (
           <div key={t.label} className={`rollup-tile ${t.tone ?? ""}`} title={t.hint}>
@@ -203,7 +222,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
               <>
                 <label className="btn btn-light hub-upload">
                   Upload results
-                  <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden"
+                  <input type="file" accept=".csv,.xlsx" className="visually-hidden"
                     onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void upload(f); }} />
                 </label>
                 <button type="button" className="btn btn-primary" disabled={!dirty} onClick={() => void saveEdits()}>

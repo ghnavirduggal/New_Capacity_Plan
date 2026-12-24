@@ -8,7 +8,7 @@ import math
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
-from .erlang import MAX_AGENTS, required_agents
+from .erlang import MAX_WALK, required_agents
 from .schemas import (
     check_one_time_form,
     DailyResult,
@@ -41,7 +41,7 @@ def _check_work(request: PlanRequest, interval_seconds: int) -> None:
     work = 0
     for item in request.intervals:
         a = item.calls * (item.aht_seconds or s.aht_seconds) / interval_seconds
-        work += min(MAX_AGENTS, math.ceil(a / s.max_occupancy) + 1)
+        work += min(MAX_WALK, math.ceil(a / s.max_occupancy) + 1)
     if work > WORK_BUDGET:
         raise ValueError("This forecast is too large to calculate in one request "
                          f"(about {work:,} agent-intervals; the limit is {WORK_BUDGET:,}). "

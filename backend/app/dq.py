@@ -16,6 +16,7 @@ Blocking errors (the load is rejected, nothing is saved; row-level reasons):
 Warnings (the data is saved and flagged):
   gaps        missing periods between the first and last period of the file
   stale       the newest period is older than the staleness limit for the kind
+  huge        volumes far above the rest of the file, or asking for over 10,000 agents
   outlier     a period far from history: robust z-score against the trailing
               median (|0.6745 x (value - median) / MAD| > dq_outlier_z), or a
               change of more than dq_outlier_pct % against the same week last year
@@ -492,6 +493,35 @@ def covered_issues(new: list[dict], stored: list[dict]) -> list[dict]:
                                          " file instead.", hit)]
 
 
+# Hours one agent works in a period of each grain, for the size of the team a volume asks for.
+_AGENT_HOURS = {"interval": 0.5, "day": 8.0, "week": 40.0, "month": 160.0}
+HUGE_TEAM, HUGE_JUMP, HUGE_MIN_VOLUME = 10_000, 10.0, 100.0
+
+
+def _huge(rows: list[dict], grain: str) -> list[dict]:
+    """Volumes that look mistyped: they alone ask for more than 10,000 agents, or are at least
+    10 times every ordinary value of the file. A warning that lists them; the upload page asks
+    before it saves (decision, spec 0005: a plan calculates whatever the volume)."""
+    at = []
+    for r in rows:
+        vol = to_float(r.get("volume") if r.get("volume") is not None else r.get("items"))
+        if vol and vol > 0:
+            hours = vol * (to_float(r.get("aht_sec") if r.get("aht_sec") is not None else r.get("sut_sec")) or 0.0) / 3600.0
+            at.append((vol, hours / _AGENT_HOURS.get(str(r.get("_grain") or grain), 8.0), r))
+    vols = sorted(v for v, _team, _r in at)
+    # The first tenfold jump in the upper half of the file's own values: what lies above it stands out.
+    limit = next((b for i, (a, b) in enumerate(zip(vols, vols[1:]), start=1)
+                  if i * 2 >= len(vols) and b >= HUGE_JUMP * a and b >= HUGE_MIN_VOLUME), None) if len(vols) >= 3 else None
+    odd = [(v, team, r) for v, team, r in at if team > HUGE_TEAM or (limit is not None and v >= limit)]
+    if not odd:
+        return []
+    usual = statistics.median(vols)
+    details = [f"{r.get('date')}{' ' + str(r['interval']) if r.get('interval') else ''}: {v:,.10g}"
+               + (f" (about {team:,.0f} agents)" if team > HUGE_TEAM else f" (the file's usual value is {usual:,.10g})")
+               for v, team, r in odd]
+    return [_issue("huge", "warning", f"{len(odd)} row(s) have a very large volume. Check them for a mistyped figure.", details)]
+
+
 def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
     """Warnings on the normalised rows (new = this load, combined = dataset after it)."""
     today = today or dt.date.today()
@@ -542,6 +572,8 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
             if end < today - dt.timedelta(days=limit):
                 issues.append(_issue("stale", "warning", f"{spec.label} ends on {end.isoformat()}, which is in the past"
                                                          f"{f' by more than {limit} days' if limit else ''}: no future periods."))
+
+    issues += _huge(new, grain)
 
     # outliers vs history
     if spec.outlier_field:

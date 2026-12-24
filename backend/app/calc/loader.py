@@ -180,7 +180,8 @@ def cost_config_for(db: Db, plan: dict) -> CostConfig:
     keys = cost_scope_keys(plan)
     wanted = {scope_norm(k): k for k in keys}
     versions: dict[str, list[dict]] = {}
-    for row in db.all("SELECT scope_key, versions FROM app.cost_settings"):
+    # Two rows can name one scope in different spellings: the newest is used (read last).
+    for row in db.all("SELECT scope_key, versions FROM app.cost_settings ORDER BY updated_at, scope_key DESC"):
         k = wanted.get(scope_norm(row["scope_key"]))
         if k and isinstance(row["versions"], list):
             versions[k] = row["versions"]

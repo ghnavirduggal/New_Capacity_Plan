@@ -105,7 +105,7 @@ class TokenVerifier:
             raise jwt.InvalidTokenError("The token could not be checked") from exc
         raw_roles = claims.get(self.settings.roles_claim, [])
         if isinstance(raw_roles, str):
-            raw_roles = raw_roles.split()
+            raw_roles = raw_roles.split()     # one string holds roles separated by spaces; a list's are whole
         if not isinstance(raw_roles, list):
             raw_roles = []
         roles = frozenset(str(r)[:250] for r in raw_roles if _ROLE_RANK.get(_role_base(str(r))))

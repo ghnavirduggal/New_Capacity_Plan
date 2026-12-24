@@ -14,6 +14,8 @@ type DataTableProps = {
   wrapperRef?: Ref<HTMLDivElement>;
   /** Add a small trend line after the first column, drawn from the row's date columns. */
   rowTrend?: boolean;
+  /** A note on one cell: marked with * and shown as its tooltip. */
+  cellNote?: (row: Record<string, any>, col: string) => string | null;
 };
 
 const DATE_COL = /^\d{4}-\d{2}-\d{2}$/;
@@ -119,7 +121,8 @@ export default function DataTable({
   className,
   dateMode = "auto",
   wrapperRef,
-  rowTrend
+  rowTrend,
+  cellNote
 }: DataTableProps) {
   const rows = data ?? [];
   // Hooks must run unconditionally and in the same order every render, so they
@@ -170,6 +173,7 @@ export default function DataTable({
                     data-col={col}
                     aria-colindex={colIndex(win, drawnIdx)}
                     className={colIdx > 0 && isTextCell(row?.[col]) ? "cell-text" : undefined}
+                    title={(colIdx > 0 && cellNote?.(row, col)) || undefined}
                   >
                     {rowTrend && colIdx === 0 ? (
                       // Trend sits inside the pinned first cell so it stays visible when the table scrolls.
@@ -178,7 +182,7 @@ export default function DataTable({
                         <Sparkline points={rowSeries(row, columns)} width={72} height={22} strokeWidth={1.6} />
                       </span>
                     ) : (
-                      content
+                      <>{content}{colIdx > 0 && cellNote?.(row, col) ? "*" : null}</>
                     )}
                   </td>
                   {win.active && drawnIdx === 0 ? <td aria-hidden="true" className="col-spacer" /> : null}

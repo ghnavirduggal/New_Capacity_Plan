@@ -54,7 +54,8 @@ and in the leavers behind them. Everything else is kept, whatever the mode. Only
 
 **Transfer and promotion dates.** `transfer_date`, `transfer_return_date`, `promotion_date` and
 `promotion_stop_date` are saved on the roster row. Return and stop dates are kept only for an interim
-or temporary move; a new move replaces the old dates. They are for reference and change no figure.
+or temporary move; a new move replaces the old dates. They were for reference only until spec 0006, where a temporary
+move ends on its return or stop date.
 
 ## Edge cases
 
@@ -91,7 +92,7 @@ or temporary move; a new move replaces the old dates. They are for reference and
 
 ## Out of scope
 
-Moving supply between plans on a transfer, return or stop date; keeping the earlier version of an
+Supply on a return or stop date (spec 0006); keeping the earlier version of an
 attrition week that is uploaded again.
 
 ## Review

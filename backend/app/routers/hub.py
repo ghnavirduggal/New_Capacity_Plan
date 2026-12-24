@@ -21,7 +21,7 @@ from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
 from ..calc.loader import load_inputs
 from ..calc.periods import flow_in_range, forward_start, partial_buckets
-from ..calc.util import monday, to_date
+from ..calc.util import demand_runs_out, monday, to_date
 from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
@@ -224,7 +224,7 @@ def freshness_tab(db: Db, f: dict) -> dict:
         status = "ok"
         if needs_demand and not dem.get("rows"):
             status = "missing"
-        elif needs_demand and dem_to and dem_to < today + dt.timedelta(weeks=4):
+        elif needs_demand and demand_runs_out(dem_to, to_date(p["end_week"]), today):
             status = "stale"
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=stale_days)):
             status = "stale" if status == "ok" else status

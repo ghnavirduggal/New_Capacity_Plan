@@ -498,7 +498,7 @@ export function FreshnessTab({ data }: { data: any }) {
         </div>
         <p className="forecast-muted hub-hint">
           Organisation defaults: shortfall above {t.alert_shortfall_fte} FTE in the next 12 weeks · supply more than {t.alert_budget_variance_pct}% off budget ·
-          hiring achievement below {t.alert_achievement_pct}% · shrinkage older than {t.alert_stale_days} days · FTE demand missing or running out within 4 weeks.
+          hiring achievement below {t.alert_achievement_pct}% · shrinkage older than {t.alert_stale_days} days · FTE demand missing, or running out within 4 weeks and before the plan ends.
           A business area, LOB or site can set its own thresholds in Settings. Snoozing is just for you, and an alert comes back early if its numbers change.
         </p>
         {kinds.length > 1 ? (

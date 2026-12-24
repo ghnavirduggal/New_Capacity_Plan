@@ -222,7 +222,9 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
 
 def _row_key(row: dict) -> tuple:
     d = to_date(pick(row, "date", "week", "month", "day", "start_date"))
-    return (d, to_hhmm(pick(row, "interval", "time", "interval_start", "start_time")))
+    # The grain too: a week's total and its Monday's own row share a date.
+    grain = str(pick(row, "_grain", "grain") or "").strip().lower()
+    return (d, to_hhmm(pick(row, "interval", "time", "interval_start", "start_time")), grain)
 
 
 def _is_aht_col(col: str) -> bool:
@@ -231,7 +233,7 @@ def _is_aht_col(col: str) -> bool:
 
 def mix_volume_aht(vol_rows: list[dict], aht_rows: list[dict]) -> list[dict]:
     """Rows with the volumes of ``vol_rows`` and the AHT/SUT of ``aht_rows`` (matched by
-    date and interval). Rows with no counterpart keep their own AHT."""
+    date, interval and grain). Rows with no counterpart keep their own AHT."""
     by_key: dict[tuple, list[dict]] = {}
     for r in aht_rows:
         if isinstance(r, dict):

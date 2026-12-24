@@ -246,22 +246,26 @@ def ops_summary_endpoint(payload: dict = Body(...), db: Db = Depends(get_db, sco
     return {"status": "ready", "data": ops_summary(db, payload)}
 
 
-PARTS = {"kpis": ("kpis", "insights"), "line": ("line",), "bar": ("bar",), "pie": ("pie",), "site": ("site",),
-         "waterfall": ("waterfall",), "summary": ("summary",), "workforce": ("workforce",)}
-
-
-@router.post("/api/forecast/ops/summary/part")
-def ops_summary_part(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    part = str(payload.get("part") or "")
-    if part not in PARTS:
-        raise HTTPException(422, "Unknown part")
-    full = ops_summary(db, payload)
-    return {"status": "ready", "data": {k: full[k] for k in PARTS[part]}}
+def _on_actuals(r: dict) -> dict:
+    """A portfolio row of a completed week with what really happened in place of the plan."""
+    real = r["actual"]
+    out = {**r, "required_fte": real["required_fte"], "planned_used": real["planned_used"]}
+    if "volume" not in real["planned_used"]:
+        out["volume"] = real["volume"]
+        out["aht"] = r["aht"] if "AHT" in real["planned_used"] or real["aht"] is None else real["aht"]
+    return out
 
 
 @router.post("/api/forecast/dataset")
 def dataset(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    rows = _rows(db, payload, "day")
+    """One row per plan and day. ``series``: "forecast" is the plan's own figures; "actual" the
+    completed weeks as they really went; "auto" those weeks on actuals and the rest as planned.
+    A figure with no actual is the planned one, named in ``planned_used`` (spec 0006)."""
+    series = str(payload.get("series") or "auto").strip().lower()
+    if series not in ("auto", "actual", "forecast"):
+        raise HTTPException(422, "series must be auto, actual or forecast")
+    rows = [_on_actuals(r) if r["actual"] and series != "forecast" else r
+            for r in _rows(db, payload, "day") if r["actual"] or series != "actual"]
     per_day: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     detail = []
     for r in rows:
@@ -271,6 +275,7 @@ def dataset(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
         detail.append({"date": r["date"], "business_area": r["ba"], "sub_business_area": r["sba"], "channel": r["ch"],
                        "site": r["site"], "plan": r["plan_name"], "plan_type": r["plan_type"],
                        "volume": round(r["volume"] or 0.0, 2), "aht_sec": r["aht"], "total_req_fte": round(r["required_fte"], 2),
-                       "supply_fte": round(r["supply_fte"], 2), "gap_fte": round(r["required_fte"] - r["supply_fte"], 2)})
+                       "supply_fte": round(r["supply_fte"], 2), "gap_fte": round(r["required_fte"] - r["supply_fte"], 2),
+                       "planned_used": ", ".join(r.get("planned_used") or ())})
     chart = [{"date": d, **{k: round(v, 2) for k, v in vals.items()}} for d, vals in sorted(per_day.items())]
-    return {"rows": detail[:20000], "chart": chart}
+    return {"rows": detail, "chart": chart}     # every row: the page shows 100 at a time

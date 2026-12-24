@@ -36,6 +36,8 @@ type GapResult = {
   gap_fte_weeks?: number;
   weeks_short?: number;
   options?: GapOption[];
+  /** Weeks with no salary price: the nearest priced week's is used. */
+  salary_filled_weeks?: string[];
   cheapest_per_fte_week?: string | null;
   /** False when no agency rate is set (a captive operation): agency is not offered. */
   agency_offered?: boolean;
@@ -47,6 +49,12 @@ function fmtWeek(iso?: string) {
   if (!iso) return "";
   const d = new Date(`${iso}T00:00:00`);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" });
+}
+
+/** "the week of 4 Jan 2027", or the first and last of several with their count. */
+export function filledWeeks(weeks: string[]) {
+  return weeks.length === 1 ? `the week of ${fmtWeek(weeks[0])}`
+    : `${weeks.length} weeks between ${fmtWeek(weeks[0])} and ${fmtWeek(weeks[weeks.length - 1])}`;
 }
 
 export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
@@ -135,6 +143,11 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
                 Shortfall from the week of {fmtWeek(res.from_week)}: <strong>{res.gap_fte_weeks?.toLocaleString()} FTE-weeks</strong> across{" "}
                 <strong>{res.weeks_short}</strong> week{res.weeks_short === 1 ? "" : "s"}.
               </p>
+              {res.salary_filled_weeks?.length ? (
+                <p className="forecast-muted" style={{ margin: "0 0 8px" }}>
+                  No salary cost is set for {filledWeeks(res.salary_filled_weeks)}: the nearest priced week&apos;s cost is used (Settings › Cost).
+                </p>
+              ) : null}
               <div className="pcmp-scroll" tabIndex={0} aria-label="Cost of closing the gap by option">
                 <table className="table pcmp-table">
                   <thead>

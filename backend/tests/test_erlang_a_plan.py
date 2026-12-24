@@ -192,7 +192,7 @@ def test_large_interval_plan_is_fast():
                              roster=[{"brid": f"E{i}", "role": "Agent"} for i in range(4000)]), "week")
     assert time.perf_counter() - t < 20
     assert all(0 < v <= 100 for k, v in row(res, AB_ROWS[0]).items() if k != "metric")
-    assert erlang_mod.MAX_AGENTS == 10_000
+    assert erlang_mod.MAX_WALK == 10_000
 
 
 def test_erlang_a_costs_at_most_four_times_erlang_c():

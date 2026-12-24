@@ -15,6 +15,7 @@ export const authDisabled = process.env.NEXT_PUBLIC_AUTH_DISABLED === "true";
 
 let manager: UserManager | null = null;
 let currentUser: User | null = null;
+let renewFailed = false;
 let signInPromise: Promise<boolean> | null = null;
 
 function getManager(): UserManager {
@@ -39,12 +40,15 @@ function getManager(): UserManager {
   });
   manager.events.addUserLoaded((u) => {
     currentUser = u;
+    renewFailed = false;
   });
   manager.events.addUserSignedOut(() => {
     currentUser = null;
   });
+  // A renewal that failed leaves the session as it is: it still holds until its own end, and
+  // SessionNotice says so.
   manager.events.addSilentRenewError(() => {
-    currentUser = null;
+    renewFailed = true;
   });
   return manager;
 }
@@ -85,6 +89,19 @@ export function ensureSignedIn(): Promise<boolean> {
 export function accessToken(): string | null {
   if (authDisabled) return null;
   return currentUser && !currentUser.expired ? currentUser.access_token : null;
+}
+
+/** Seconds until the sign-in ends (0 or less: ended); null when there is none, or when it renews
+ * by itself (the provider gave a refresh token and no renewal has failed). */
+export function sessionSecondsLeft(): number | null {
+  if (authDisabled || !currentUser || (currentUser.refresh_token && !renewFailed)) return null;
+  return currentUser.expires_in ?? null;
+}
+
+/** To the sign-in page and back to this one. */
+export async function signInAgain(): Promise<void> {
+  currentUser = null;
+  await ensureSignedIn();
 }
 
 export function forgetSession(): void {

@@ -298,7 +298,8 @@ channel never replaces another. Back-office in-office shrinkage is measured agai
 
 | Where | Rule |
 |---|---|
-| Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded`. A plan that cannot be calculated because it needs more than 10,000 agents at once (a mistyped volume or AHT) answers 422 with the reason on its own page; roll-ups leave it out and name it in `excluded` (B21-10) |
+| Which plans | every page that adds plans together (roll-ups, Operational Dashboard, alerts, rebalancing, allocation, optimiser, site trainer load, BA PDF pack, tenure-rate suggestion) uses `status = 'current'`, the plan of record per scope. Save-As alternatives (`draft`) are listed by the workspace (`status=active`) but never added in; roll-ups report `alternatives_excluded`. A plan is calculated whatever its volume (`app/erlang.py`: the incomplete gamma function instead of the agent-by-agent walk for large teams); the upload check `huge` (`app/dq.py`) lists volumes that would need over 10,000 agents before they are saved. A plan that still cannot be calculated is left out of roll-ups and named in `excluded` (B21-10) |
+| Completed weeks (spec 0006) | `FTE Over/Under vs Actual` and `FTE Required @ Actual Volume`: actual volume × actual AHT ÷ (1 − actual shrinkage) per channel, `engine._actual_requirement`; a missing actual is the planned figure, named in `meta.planned_used`. Weeks from the current Monday on are the plan's own requirement |
 | Plan, week → month | hours re-divided by the month's paid hours (above), never an average of weeks |
 | Operational Dashboard, Planner Dataset | plans computed at the selected grain (day, week, month), summed per period, then averaged across periods; quarter/year average their months. FTE is a level, so daily values are never averaged into weeks (that would count back-office weekends as zero) |
 | Business-area roll-up (Plan › BA view) | volumes, hours, FTE, headcount summed; AHT/SUT volume-weighted (SUMPRODUCT); percentages, ratios, occupancy and service level weighted by each plan's required FTE; recruitment achievement and seat utilisation recomputed from summed numerator and denominator |
@@ -360,8 +361,9 @@ current plan at the site in any business area through `app.site_training_load(si
 DEFINER, `search_path` pinned, planners/admins only (42501), always the caller's tenant; returns only site, week,
 trainees and classes in training; an owner-only SELECT policy on `plan_tables` rows named `nh_classes` lets it read them).
 An optional `loan_cost_per_fte_week` prices each FTE-week lent (paid by the borrower, in the Lending line).
-Objective: lever costs + penalty × unmet (default far above any lever, so infeasible weeks are reported with their
-binding constraints; or a priced penalty per FTE-week). HiGHS runs with a time limit (default 5 s) and a 0.1% relative
+Objective: in cover-all mode two solves (spec 0005): the fewest unmet FTE-weeks, then the lowest lever cost at that
+cover, so infeasible weeks are reported with their binding constraints; with a typed price per unmet FTE-week, one solve
+of lever costs + price × unmet. HiGHS runs with a time limit (default 5 s) and a 0.1% relative cost
 gap and returns the best solution found with its gap and a note when the limit was reached; the whole run has a budget of
 the time limit + 10 s for loading, loans are indexed by receiver/donor week, at most 10 donors per receiver-week are
 considered and models above 200,000 decisions are refused (422). Run loads all inputs in one short transaction and
@@ -387,8 +389,7 @@ Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pt
 plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
 requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
 utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation) with each working day's Settings and shrinkage, so a plan staffed exactly to a
-workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards, roll-ups and
-`/api/planning/calc/consolidated` read these rows.
+workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards and roll-ups read these rows.
 
 **Queue model: Erlang C or Erlang A** (Voice and Chat; `app/erlang.py`). Settings keys (same effective-dated,
 scope-keyed `settings` dataset as every channel parameter, so the same write rules: tenant admins for global/location,
@@ -419,7 +420,7 @@ achievement.
 Alerts (`backend/app/routers/alerts.py`) are computed on demand from the plans the caller can read:
 shortfall above `alert_shortfall_fte` in the next 12 weeks (gross, per plan); projected supply more than
 `alert_budget_variance_pct` off budget; new-hire classes below `alert_achievement_pct`; FTE demand
-missing or running out within 4 weeks; shrinkage older than `alert_stale_days`. Thresholds resolve per
+missing, or running out within 4 weeks and before the plan's last week; shrinkage older than `alert_stale_days`. Thresholds resolve per
 plan scope like any setting (site › BA/SBA/LOB › location › global), so a team can be stricter than the
 organisation default. Snooze is per person, stored on the caller's own `app.users.profile` row (which only
 they may update); every alert carries a signature of its key numbers and comes back early when that

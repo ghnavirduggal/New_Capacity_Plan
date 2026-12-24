@@ -11,7 +11,6 @@ import { singleFlight } from "../lib/single-flight.ts";
 import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
-import { deriveInsights } from "../app/ops/insights.ts";
 import {
   PERCENT_ROWS, applyCsv, applyPaste, applyValues, cleanNumber, cleanNumberIn, csvRows, decimalPointHint, detectDateOrder,
   detectNumberLocale, fillValues, headerDate, inputsForCsv, isPercentRow, looksLikeDecimalComma, misplacedPercent, parseCsv,
@@ -295,17 +294,6 @@ test("mouse positions are converted to the chart's own pixels when the page is z
   const plain = { offsetWidth: 800, getBoundingClientRect: () => ({ left: 10, top: 0, width: 800, height: 300 }) };
   assert.equal(localPoint(plain, 410, 0).x, 400);
   assert.equal(zoomOf({ offsetWidth: 0, getBoundingClientRect: () => ({ left: 0, top: 0, width: 0, height: 0 }) }), 1);
-});
-
-test("the weekday-cluster insight runs only at Day grain and reads dates as local days (RB8-9)", () => {
-  const short = (dates) => dates.map((date) => ({ date, gap_fte: 5, required_fte: 10, supply_fte: 5 }));
-  const ids = (summary) => deriveInsights(summary).map((i) => i.id);
-  // Week grain: every period is a Monday, so "clusters on Mondays" says nothing.
-  assert.ok(!ids({ insights: { grain: "W", top_shortfalls: short(["2027-01-04", "2027-01-11", "2027-01-18"]) } }).includes("shortfall-dow"));
-  // Day grain: three Tuesdays out of four is a pattern, named as Tuesday in every time zone.
-  const day = deriveInsights({ insights: { grain: "D", top_shortfalls: short(["2027-01-05", "2027-01-12", "2027-01-19", "2027-01-07"]) } });
-  const dow = day.find((i) => i.id === "shortfall-dow");
-  assert.ok(dow && dow.title.includes("Tuesday"), JSON.stringify(day.map((i) => i.title)));
 });
 
 test("numbers that could be read two ways are refused, not guessed (RB8-8 / RC8-4)", () => {
@@ -942,7 +930,7 @@ test("RC12-2/3/11a: 'may I edit' and 'is it History' are separate questions on t
 });
 
 test("B13-28: typing in a field cancels its reset; other edits do not", async () => {
-  const { settingsSaveBody, stillReset } = await import("../lib/settings-payload.ts");
+  const { settingChanged, settingsSaveBody, stillReset } = await import("../lib/settings-payload.ts");
   const loaded = { shrinkage_pct: 0.3, tl_agent_ratio: 12, nesting_weeks: 2, nesting_productivity_pct: [50, 75] };
   const typed = { ...loaded, shrinkage_pct: 0.35 };
   assert.deepEqual(stillReset(["shrinkage_pct"], typed, loaded), []);
@@ -1125,8 +1113,6 @@ test("spec 0004: the transfer and promotion dates are saved on the roster", () =
     assert.match(src, new RegExp(`\\{ id: "${id}", label: `));
     assert.match(src, new RegExp(`^  ${id.replaceAll("_", "")}: "${id}",$`, "m"));
   }
-  assert.match(src, /row\.transfer_return_date = \(f\.transfer_type === "interim" && f\.date_to\) \|\| "";/);
-  assert.match(src, /row\.promotion_stop_date = \(f\.promo_type === "interim" && f\.date_to\) \|\| "";/);
   for (const off of ["tpForm.transfer_type", "promoForm.promo_type", "twpForm.transfer_type"]) {
     assert.ok(src.includes(`disabled={${off} !== "interim"}`), off);
   }
@@ -1170,12 +1156,104 @@ test("B17-22/26/V1: files are read by the server or refused, never read wrongly"
   assert.match(parse, /new TextDecoder\("utf-8", \{ fatal: true \}\)/);
   assert.doesNotMatch(parse, /await file\.text\(\)/);
   const excel = readFileSync(join(FRONT, "lib/excel.ts"), "utf8");
-  // Only .xls goes to the browser's reader, and there a formula is refused.
-  assert.match(excel, /return \/\\\.xls\$\/i\.test\(file\.name\) \? parseXls\(file\) : parseXlsx\(file\);/);
-  const xlsx = excel.slice(excel.indexOf("async function parseXlsx"), excel.indexOf("async function parseXls("));
-  assert.match(xlsx, /\/api\/forecast\/ingest\/original/);
-  assert.doesNotMatch(xlsx, /tabularjs/);
-  assert.match(excel, /startsWith\("="\)/);
+  assert.match(excel, /\/api\/forecast\/ingest\/original/);
+  // The old .xls format is not offered and is refused (spec 0005).
+  assert.doesNotMatch(excel, /tabularjs/);
+  assert.match(parse, /if \(ext !== "csv"\) throw/);
+  for (const page of ["app/settings/DataUploads.tsx", "app/_components/HiringCadence.tsx", "app/shrinkage/shrinkage-client.tsx", "app/plan/plan-detail-client.tsx"]) {
+    assert.doesNotMatch(readFileSync(join(FRONT, page), "utf8"), /\bxls\b/, page);
+  }
+});
+
+test("spec 0006: a temporary move keeps the old team and role; another area needs its lower levels", async () => {
+  const { applyPromotion, applyTransfer, moveProblem } = await import("../lib/roster-rules.ts");
+  const plan = { business_area: "Retail", sub_business_area: "Cards", channel: "Voice", site: "Leeds" };
+  const agent = { brid: "A1", role: "Agent", biz_area: "Retail", sub_biz_area: "Cards", lob: "Voice", site: "", class_ref: "C1" };
+  const to = { biz_area: "Loans", sub_biz_area: "Home", lob: "Chat", site: "York", transfer_type: "interim", date_from: "2030-02-04", date_to: "2030-03-04" };
+  const away = applyTransfer(agent, to, plan);
+  assert.deepEqual([away.biz_area, away.site, away.old_biz_area, away.old_sub_biz_area, away.old_lob, away.old_site, away.old_class_ref],
+    ["Loans", "York", "Retail", "Cards", "Voice", "Leeds", "C1"]);       // a blank level is the plan's own
+  assert.deepEqual([away.transfer_date, away.transfer_return_date, away.current_status], ["2030-02-04", "2030-03-04", "Interim Transfer"]);
+  assert.equal(agent.old_biz_area, undefined, "the row given is not changed");
+  // A second move after the return starts from the old team; one before it from the team the agent is in.
+  assert.equal(applyTransfer(away, { ...to, date_from: "2030-04-01", date_to: "" }, plan).old_biz_area, "Retail");
+  assert.equal(applyTransfer(away, { ...to, date_from: "2030-02-20", date_to: "" }, plan).old_biz_area, "Loans");
+  const perm = applyTransfer(away, { ...to, transfer_type: "perm", site: "" }, plan);
+  assert.deepEqual([perm.old_biz_area, perm.transfer_return_date, perm.site], ["", "", ""]);
+  const lead = applyPromotion(agent, { promo_type: "interim", role: "Team Leader", date_from: "2030-02-04", date_to: "2030-03-04" });
+  assert.deepEqual([lead.role, lead.old_role, lead.promotion_stop_date], ["Team Leader", "Agent", "2030-03-04"]);
+  assert.equal(applyPromotion(lead, { promo_type: "perm", role: "SME", date_from: "2030-05-01" }).old_role, "");
+
+  const lists = { sub_business_areas: ["Home"], channels: ["Chat"], sites: ["York"] };
+  assert.equal(moveProblem(to, "transfer", lists), null);
+  assert.match(moveProblem({ biz_area: "Loans", transfer_type: "perm" }, "transfer", lists), /sub business area, channel, site/);
+  assert.equal(moveProblem({ biz_area: "Loans", lob: "Chat", sub_biz_area: "Home", transfer_type: "perm" }, "transfer", { ...lists, sites: [] }), null);
+  assert.match(moveProblem({ ...to, date_from: "" }, "transfer", lists), /effective date/);
+  assert.match(moveProblem({ ...to, date_to: "2030-02-04" }, "transfer", lists), /after the effective date/);
+  assert.match(moveProblem({ promo_type: "perm" }, "promotion", lists), /new role/);
+});
+
+test("spec 0006: a warning a few minutes before the sign-in ends", async () => {
+  const { sessionNotice } = await import("../lib/session-notice.ts");
+  assert.deepEqual([null, 3600, 301].map(sessionNotice), [null, null, null]);
+  assert.match(sessionNotice(300), /ends in about 5 minutes\. Save your work/);
+  assert.match(sessionNotice(59), /less than a minute/);
+  assert.match(sessionNotice(0), /has ended/);
+  // A provider that renews by itself is not warned about, unless a renewal failed.
+  assert.match(readFileSync(join(FRONT, "lib/auth.ts"), "utf8"), /currentUser\.refresh_token && !renewFailed\)\) return null;/);
+  assert.match(readFileSync(join(FRONT, "app/_components/AuthGate.tsx"), "utf8"), /<SessionNotice \/>\{children\}/);
+});
+
+test("spec 0006: long lists are shown 100 at a time and exported whole", () => {
+  const read = (p) => readFileSync(join(FRONT, p), "utf8");
+  assert.match(read("app/_components/Pager.tsx"), /export const PAGE_ROWS = 100;/);
+  const data = read("app/dataset/page.tsx");
+  assert.match(data, /<DataTable data=\{pageRows\} maxRows=\{0\}/);
+  assert.match(data, /downloadCsv\(`planner_dataset[^\n]*, rows\)/);
+  const plans = read("app/planning/planning-client.tsx");
+  assert.match(plans, /const rows = visiblePlans\.map/);
+  assert.match(plans, /\{shownPlans\.map/);
+  assert.match(plans, /\{planPager\}/);
+});
+
+test("spec 0006: a completed week's gap is explained by its actuals", async () => {
+  const { gapDrivers, plannedUsed } = await import("../lib/home-kpi.ts");
+  const [w1, w2] = ["2030-01-07", "2030-01-14"];
+  const row = (metric, a, b) => ({ metric, [w1]: a, [w2]: b });
+  const upper = [row("FTE Required @ Forecast Volume", 100, 100), row("FTE Required @ Actual Volume", 40, 50), row("Projected Supply HC", 100, 100)];
+  const fw = [row("Forecast", 4000, 4000), row("Actual Volume", 4000, 4800), row("Forecast AHT/SUT", 300, 330), row("Actual AHT/SUT", null, null)];
+  const shr = [row("Overall Shrinkage %", 20, 20), row("Planned Shrinkage %", 30, 40)];
+  const attr = [row("Actual Attrition %", 1, 3), row("Planned Attrition %", 1, 1)];
+  const run = (thisWeek, t = {}) => gapDrivers({ upper, fw, shr, attr, nh: [], ...t }, w2, w1, "2030-01-15", thisWeek)
+    .map((d) => [d.title, Number(d.fte.toFixed(2)), d.detail]);
+  // Completed: actual volume and attrition, on the actual requirement; the AHT has no actuals and says so.
+  assert.deepEqual(run("2030-01-21"), [["Volume", -10, "4000 → 4800 contacts"], ["AHT/SUT", -5, "300 → 330 sec, planned used"],
+    ["Attrition", -2, "1.0% → 3.0%"]]);
+  // In progress: the plan's figures.
+  assert.deepEqual(run("2030-01-14"), [["Shrinkage", -16.67, "30.0% → 40.0%"], ["AHT/SUT", -10, "300 → 330 sec"]]);
+  // Actuals in one week only: never an actual against a planned figure.
+  assert.deepEqual(run("2030-01-21", { fw: [row("Forecast", 4000, 4400), row("Actual Volume", 0, 9000)], shr: [], attr: [] }),
+    [["Volume", -5, "4000 → 4400 contacts, planned used"]]);
+  assert.deepEqual(plannedUsed({ fw, shr }, w2), ["AHT"]);
+  assert.deepEqual(plannedUsed({ fw: [row("Forecast", 4, 4), row("Actual Volume", 0, 0)], shr: [] }, w2), ["volume", "shrinkage"]);
+  assert.deepEqual(plannedUsed({ fw: [], shr }, w2), []);        // no volume in this plan type
+});
+
+test("spec 0005: a replace or a mistyped volume asks before it saves", () => {
+  const page = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
+  assert.match(page, /onClick=\{askThenSave\}/);
+  assert.equal(page.match(/void save\(\)/g).length, 2);          // only askThenSave and its dialog save
+  assert.match(page, /Save anyway/);
+  assert.match(page, /replace the entire existing/);
+});
+
+test("spec 0005: a stored value out of range blocks only its own change", async () => {
+  const { settingChanged } = await import("../lib/settings-payload.ts");
+  const loaded = { shrinkage_pct: 1.5, interval_minutes: 30 };
+  assert.equal(settingChanged("shrinkage_pct", { shrinkage_pct: 1.5, interval_minutes: 15 }, loaded), false);
+  assert.equal(settingChanged("interval_minutes", { shrinkage_pct: 1.5, interval_minutes: 15 }, loaded), true);
+  assert.equal(settingChanged("shrinkage_pct", { shrinkage_pct: null }, loaded), false);      // reset to inherited
+  assert.equal(settingChanged("shrinkage_pct", {}, loaded), false);
 });
 
 test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try again", async () => {
@@ -1231,6 +1309,7 @@ test("B17-17/18: a refused or failed sign-in is shown once, and a reload can try
       assert.notEqual(wanted, state);
       const auth = await load(`/?code=good&state=${wanted}`);
       assert.equal(await auth.ensureSignedIn(), true);
+      assert.equal(auth.sessionSecondsLeft(), null, "no end known: nothing to warn about");
       assert.deepEqual([auth.accessToken(), location.pathname + location.search + location.hash], ["AT", "/plan/5?tab=roster#notes"]);
     });
   } finally {

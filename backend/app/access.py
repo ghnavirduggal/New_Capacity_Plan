@@ -63,7 +63,8 @@ ROSTER_SAFE_FIELDS = {
     "classreference", "emptype", "businessarea", "bizarea", "subbusinessarea", "subbizarea", "program", "journey",
     "level3", "lob", "channel", "site", "location", "hiredate", "dateofjoining", "doj", "joiningdate", "trainingstart",
     "trainingend", "nestingstart", "nestingend", "productionstart", "terminatedate", "terminationdate", "exitdate",
-    "loadate", "backfromloadate", "transferdate", "transferreturndate", "promotiondate", "promotionstopdate", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
+    "loadate", "backfromloadate", "transferdate", "transferreturndate", "promotiondate", "promotionstopdate",
+    "oldbizarea", "oldsubbizarea", "oldlob", "oldsite", "oldclassref", "oldtrainingstart", "oldrole", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
 }
 
 
@@ -385,6 +386,17 @@ class Access:
 
 def _untagged(ba: Any) -> bool:
     return name_key(ba) in ("", "all", "*")
+
+
+def planner_areas(principal: Principal) -> list[str]:
+    """The business areas the caller's own roles let them plan in, by name (organisation-wide
+    roles name none). Offered even while an area has no plans or headcount yet."""
+    out = []
+    for r in principal.roles:
+        base, _, ba = r.partition("@")
+        if ba and ba != "*" and _ROLE_RANK.get(base, 0) >= _ROLE_RANK[ROLE_PLANNER]:
+            out.append(" ".join(ba.split()))
+    return sorted(out)
 
 
 def access(principal: Principal) -> Access:

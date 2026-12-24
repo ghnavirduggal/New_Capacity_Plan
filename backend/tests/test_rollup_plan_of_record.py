@@ -109,7 +109,7 @@ def test_rollup_accepts_current_and_history(client, status):
 
 
 def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(client):
-    """B21-10: a mistyped volume (or AHT) needing more than 10,000 agents answered 500 on the plan
+    """B21-10: a mistyped volume (or AHT) that is too large for any number answered 500 on the plan
     and on every roll-up of its business area."""
     good = new_plan(client, DAVE, ba="TooMany", name="Good BO").json()["id"]
     bad = new_plan(client, DAVE, ba="TooMany", name="Bad Voice", ptype="Volume Based", channel="Voice").json()["id"]
@@ -130,12 +130,16 @@ def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(cli
             "rows": [{"date": MON, "volume": volume, "aht_sec": aht}]})
         assert r.status_code == 200, r.text
 
-    for volume, aht in ((1e200, 1e200), (1_100_000, 300), (100_000, 30_000)):
+    for volume, aht in ((1_100_000, 300), (100_000, 30_000), (1e200, 1e200)):
         forecast(volume, aht)
+        fits = volume < 1e100                     # spec 0005: only a workload that is no number is refused
         for grain in ("week", "month", "day", "interval"):
             r = post("plan/detail/compute", plan_id=bad, grain=grain, interval_date=MON)
-            assert r.status_code == 422, (grain, r.text)
-            assert "10,000 agents" in r.json()["detail"] and "volume or the AHT" in r.json()["detail"]
+            assert r.status_code == (200 if fits else 422), (grain, r.text)
+        if fits:
+            data = post("rollup", business_area="TooMany").json()["data"]
+            assert data["plans"] == 2 and data["excluded"] == []
+    assert "volume or the AHT" in r.json()["detail"]
     reason = r.json()["detail"]
     named = [{"plan_id": bad, "plan_name": "Bad Voice", "excluded": reason}]
 
@@ -152,8 +156,6 @@ def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(cli
     assert hier["summary"]["plans"] == 1 and sum(c["plans"] for c in hier["children"]) == 1
     assert {p["id"] for p in hier["plan_list"]} == {good, bad}      # still listed, so it can be opened and corrected
     assert hier["summary"]["excluded"] == named and max(hier["series"]["required"]) == 50
-    cons = post("calc/consolidated", scope={"business_area": "TooMany"}).json()
-    assert cons["job"]["plans"] == 1 and cons["job"]["excluded"] == named and cons["data"]
     assert post("optimiser/run", business_area="TooMany").json()["excluded"][0] == named[0]
     pdf = post("rollup/pdf", business_area="TooMany")
     assert pdf.status_code == 200 and "Bad Voice" in pdf_text(pdf.content)

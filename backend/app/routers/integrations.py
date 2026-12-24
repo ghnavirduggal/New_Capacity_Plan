@@ -173,7 +173,7 @@ def _key_auth(request: Request) -> tuple[Any, dict]:
 
 @router.post("/api/feeds/push/{kind}")
 async def push(kind: str, request: Request, business_area: str = "", sub_business_area: str = "", channel: str = "",
-               site: str = "", mode: str = "replace", format: str = "") -> Any:  # noqa: A002
+               site: str = "", mode: str = "", format: str = "") -> Any:  # noqa: A002
     """Load rows for one dataset kind with an API key.
 
     JSON body: {"scope": {"business_area", "sub_business_area", "channel", "site"}, "rows": [...],

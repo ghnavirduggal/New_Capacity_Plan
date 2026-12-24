@@ -119,8 +119,8 @@ def test_daily_volume_sizing_setting_is_validated(value, ok):
 
 @pytest.mark.parametrize("model", ["erlang_c", "erlang_a"])
 @pytest.mark.parametrize("daily", [True, False], ids=["daily volume", "interval volume"])
-def test_a_plan_needing_too_many_agents_gets_a_reason_under_both_queue_models(model, daily):
-    """B21-10: the reason names the volume and the AHT; every grain gives it, also the interval view."""
+def test_a_very_large_plan_is_calculated_under_both_queue_models(model, daily):
+    """Spec 0005: no volume is refused for its size; every grain answers, also the interval view."""
     row = {"date": W, "volume": 1_100_000, "aht_sec": 300, "_grain": "day"}
     if not daily:
         row.update(interval="09:00", volume=110_000, _grain="interval")
@@ -129,5 +129,9 @@ def test_a_plan_needing_too_many_agents_gets_a_reason_under_both_queue_models(mo
                            "pt_weekly_hours": 20, "business_area": "Retail"}, settings_for=lambda d: s,
                      timeseries={"voice_forecast": [row]})
     for grain in ("week", "month", "day", "interval"):
-        with pytest.raises(TooManyAgents, match="exceeds 10,000 agents at once.* volume or the AHT is probably too high"):
-            compute(inp, grain, interval_date=W)
+        res = compute(inp, grain, interval_date=W)
+        req = next(r for r in res["upper"] if r["metric"].startswith("FTE Required"))
+        assert max(v for k, v in req.items() if k != "metric" and v is not None) > 300
+    row["volume"], row["aht_sec"] = 1e200, 1e200          # not a number any more
+    with pytest.raises(TooManyAgents, match="too large to be a number"):
+        compute(inp, "week")

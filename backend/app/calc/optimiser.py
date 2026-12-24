@@ -38,10 +38,10 @@ Other constraints:
               counting classes already planned
     overtime  o <= (max overtime % x contracted hours - planned overtime) / FT hours
 
-Objective: sum of lever costs + penalty x unmet FTE-weeks (+ a tiny tie-break on loans
-and class counts). The default penalty is far above any lever's cost, so the solver
+Objective: first the fewest unmet FTE-weeks, then the lowest sum of lever costs (+ a tiny tie-break on loans
+and class counts) that reaches it, so uncovered need has no made-up price. The solver
 covers every week it can and reports the rest with the constraint that binds; a priced
-penalty (e.g. the value of a lost FTE-week) lets it leave weeks short when that is
+value (e.g. of a lost FTE-week) is added to the costs instead and lets it leave weeks short when that is
 cheaper.
 """
 
@@ -147,7 +147,7 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
              time_limit: float = 5.0, mip_rel_gap: float = 1e-3, loan_cost: float = 0.0,
              deadline: float | None = None) -> dict:
     """Solve the portfolio. ``unmet_penalty`` = cost per unmet FTE-week (None: cover
-    whatever can be covered, i.e. a penalty far above every lever's cost). ``loan_cost``
+    whatever can be covered, then look for the lowest cost). ``loan_cost``
     = cost per FTE-week lent (recharges, travel; reporting currency, default 0).
     ``deadline`` (a ``time.perf_counter()`` value) bounds the whole call: the solver
     gets what is left of it (at most ``time_limit``) and returns the best plan found."""
@@ -167,20 +167,10 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
 
     by_id = {p.plan_id: p for p in plans}
     gap_weeks = {p.plan_id: [w for w in p.weeks if p.gap.get(w, 0.0) > TOL] for p in plans}
-    # Penalty for an unmet FTE-week: far above the dearest way of covering one.
-    dearest = 1.0
-    for p in plans:
-        for w in p.weeks:
-            for v in (p.ot_cost_fte.get(w), p.agency_cost_fte.get(w)):
-                if v:
-                    dearest = max(dearest, v)
-        for o in p.options:
-            best = max(o.coef.values(), default=0.0)
-            if best > 0:
-                dearest = max(dearest, o.cost / best)
-        if loan_cost and p.efficiency > 0:
-            dearest = max(dearest, loan_cost / p.efficiency)
-    penalty = float(unmet_penalty) if unmet_penalty is not None else 100.0 * dearest
+    # Priced need: its typed cost. Otherwise uncovered need has no price: it is made as small as
+    # possible first, and the cheapest way of doing so is found second (owner decision, spec 0005).
+    cover_first = unmet_penalty is None
+    penalty = 0.0 if unmet_penalty is None else float(unmet_penalty)
 
     x_of: dict[tuple[int, str], int] = {}
     n_of: dict[tuple[int, str], int] = {}
@@ -334,14 +324,34 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     build_s = time.perf_counter() - t0
     left = time_limit if deadline is None else min(time_limit, deadline - time.perf_counter())
     budget = max(left, MIN_SOLVE_S)
-    res = milp(c, integrality=integ_a, bounds=Bounds(np.array(lb), np.array(ub)), constraints=constraints,
-               options={"time_limit": float(budget), "mip_rel_gap": float(mip_rel_gap), "disp": False})
+    bounds = Bounds(np.array(lb), np.array(ub))
+
+    def solve(objective: np.ndarray, cons: list, seconds: float, rel_gap: float):
+        return milp(objective, integrality=integ_a, bounds=bounds, constraints=cons,
+                    options={"time_limit": float(seconds), "mip_rel_gap": rel_gap, "disp": False})
+
+    if cover_first and u_of:
+        short = np.zeros(nvar)
+        short[list(u_of.values())] = 1.0
+        t1 = time.perf_counter()
+        first = solve(short, constraints, budget / 2, 1e-6)
+        res = first
+        if first.x is not None:
+            least = float(short.dot(first.x))
+            cap = LinearConstraint(short.reshape(1, -1), -np.inf, least + 1e-9 * max(least, 1.0))
+            second = solve(c, [*constraints, cap], max(budget - (time.perf_counter() - t1), MIN_SOLVE_S), float(mip_rel_gap))
+            res = second if second.x is not None else first
+            if first.status == 1:          # the least shortfall itself was not proven in time
+                res.status = 1
+    else:
+        res = solve(c, constraints, budget, float(mip_rel_gap))
     fallback = None
     if res.x is None and integ_a.any():
         # No whole-number plan found in time: fall back to the plan without new classes
         # (a linear programme, solved in a fraction of the time).
         ub_lp = np.where(integ_a == 1, 0.0, np.array(ub, dtype=float))
-        res = milp(c, integrality=np.zeros(nvar), bounds=Bounds(np.array(lb), ub_lp), constraints=constraints,
+        lp_c = c + (short * 1e3 * max(float(c.max()), 1.0) if cover_first and u_of else 0.0)
+        res = milp(lp_c, integrality=np.zeros(nvar), bounds=Bounds(np.array(lb), ub_lp), constraints=constraints,
                    options={"time_limit": float(max(MIN_SOLVE_S, 1.0)), "disp": False})
         fallback = ("The time limit was reached before a plan with new-hire classes was found: this plan uses "
                     "overtime, agency and lending only. Narrow the filters or allow more time.")

@@ -378,7 +378,7 @@ export default function FeedsSettings() {
               ) : null}
               <label><span className="label">When it loads</span>
                 <select className="select" value={draft.mode} onChange={(e) => setDraft({ ...draft, mode: e.target.value })}>
-                  <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
+                  <option value="replace">Replace (deletes existing data)</option><option value="append">Append (add or update rows)</option>
                 </select></label>
             </div>
             <label style={{ display: "block", marginTop: 10 }}><span className="label">Column mapping (one per line: source column = field, e.g. Week Start = week)</span>

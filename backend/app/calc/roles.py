@@ -120,7 +120,8 @@ def ftpt_class(value: Any) -> str | None:
     return None
 
 
-def validate_role_mapping(value: Any) -> list[str]:
+def validate_role_mapping(value: Any, stored: Any = None) -> list[str]:
+    """``stored`` is the mapping saved before: its names never block another change."""
     if value in (None, "", {}):
         return []
     if not isinstance(value, dict):
@@ -129,5 +130,10 @@ def validate_role_mapping(value: Any) -> list[str]:
         return ["role_mapping: at most 200 roles"]
     bad = [str(k)[:40] for k, v in value.items()
            if not isinstance(k, str) or not k.strip() or len(k) > 80 or v not in ROLE_CLASSES]
-    return [f"role_mapping: each role (at most 80 characters) maps to one of {', '.join(ROLE_CLASSES)}"
-            f" (check: {', '.join(bad[:5])})"] if bad else []
+    if bad:
+        return [f"role_mapping: each role (at most 80 characters) maps to one of {', '.join(ROLE_CLASSES)}"
+                f" (check: {', '.join(bad[:5])})"]
+    # Roles are read by their English words, so a name in another alphabet would match nothing.
+    known = stored if isinstance(stored, dict) else {}
+    other = [k[:40] for k in value if k not in known and any(c.isalpha() and not c.isascii() for c in k)]
+    return [f"role_mapping: write role names in English letters (check: {', '.join(other[:5])})"] if other else []

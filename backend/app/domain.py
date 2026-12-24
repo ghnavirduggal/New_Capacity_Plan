@@ -240,7 +240,8 @@ def normalize_demand(rows: list[dict], channel: str, default_shrink: float | Non
     if has_ivl and ch == "Back Office":
         raise HTTPException(422, "Back office demand cannot be provided at interval level (use day, week or month)")
     first = parsed[0][5]
-    hint = None
+    # One Monday in a date column is a day; in a week column it is a week.
+    hint = "day" if len({p[0] for p in parsed}) == 1 else None
     if pick(first, "date", "day", "start_date") is None:
         # The column the date is read from (week before month, as above and in normalize_timeseries).
         hint = "week" if pick(first, "week", "week_start") is not None else ("month" if pick(first, "month") is not None else None)
@@ -326,8 +327,9 @@ def _hhmm_hours(value: Any) -> float:
             return int(parts[0]) + int(parts[1]) / 60.0 + (int(parts[2]) / 3600.0 if len(parts) > 2 else 0.0)
         except ValueError:
             return 0.0
-    f = to_float(s, 0.0) or 0.0
-    return f * 24 if 0 < f < 1 else f
+    # A plain number is always hours: 0.5 is 30 minutes. A time cell of a spreadsheet arrives as
+    # hh:mm:ss (decision, spec 0005: a file of short activities was read as fractions of a day).
+    return to_float(s, 0.0) or 0.0
 
 
 def _bo_bucket(activity: Any) -> str:
@@ -684,6 +686,32 @@ def roster_long_count(rows: list[dict]) -> int:
     return sum(1 for _ in _roster_cells(canonical_columns(rows, ROSTER_ID_COLS)))
 
 
+def merge_roster(existing: list[dict], new: list[dict]) -> list[dict]:
+    """The stored shift schedule with the file's people added or updated by BRID: the dates in the
+    file replace the same dates (an empty cell clears that day), other dates and people stay."""
+    names: dict[str, str] = {}
+
+    def column(k: str) -> str:
+        if k not in names:
+            d = to_date(k) if k not in ROSTER_ID_COLS and any(ch.isdigit() for ch in str(k)) else None
+            names[k] = d.isoformat() if d else k
+        return names[k]
+
+    def tidy(rows: list[dict]) -> list[dict]:
+        return [{column(k): v for k, v in r.items()} for r in canonical_columns(rows, ROSTER_ID_COLS)]
+
+    out = tidy(existing)
+    at = {brid: i for i, r in enumerate(out) if (brid := name_key(r.get("BRID")))}
+    for r in tidy(new):
+        i = at.get(name_key(r.get("BRID")))
+        if i is None:
+            out.append(r)
+        else:
+            # A person's details left empty in the file keep their stored value.
+            out[i] = {**out[i], **{k: v for k, v in r.items() if k not in ROSTER_ID_COLS or v not in (None, "")}}
+    return out
+
+
 def _roster_cells(rows: list[dict]):
     """(row, date, entry) for every dated, non-empty roster cell: the ONE rule for counting and
     expanding. Each distinct header is read as a date once."""
@@ -958,7 +986,7 @@ HEADCOUNT_COLUMNS = [
 
 
 def headcount_template(rows: int = 5) -> list[dict]:
-    sample = ["BUK", "COO", "Operations", "Retail", "Cards", "Servicing", "Team A", "BR0001", "Sam Patel", "Agent",
+    sample = ["BUK", "Operations", "Retail", "Cards", "Servicing", "Team A", "", "BR0001", "Sam Patel", "Agent",
               "Active", "Permanent", "BA4", "BR0100", "Chris Lee", "OU1", "Cards Servicing", "UK", "Glasgow",
               "Glasgow Campus", "CC1", "Cards Ops", "Retail", "Voice"]
     return [dict(zip(HEADCOUNT_COLUMNS, sample))] + [{c: "" for c in HEADCOUNT_COLUMNS} for _ in range(max(rows - 1, 0))]
@@ -979,7 +1007,7 @@ def hierarchy_from_headcount(rows: list[dict]) -> list[dict]:
     out = set()
     for r in rows:
         ba = str(ba_of(r, BA_FIELDS["headcount"])[0] or "").strip()
-        sba = str(pick(r, "sub business area", "level 4") or "").strip()
+        sba = str(pick(r, "sub business area", "level 3") or "").strip()
         ch = str(pick(r, "position group", "channel", "lob") or "").strip()
         loc = str(pick(r, "position location country", "location", "country") or "").strip()
         site = str(pick(r, "position location building description", "site", "position location city") or "").strip()

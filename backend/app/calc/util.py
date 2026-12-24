@@ -293,12 +293,18 @@ def channel_kind(channel: str) -> str:
     return {"Voice": "voice", "Back Office": "bo", "Chat": "chat", "Outbound": "ob"}.get(channel, "bo")
 
 
+def demand_runs_out(covered_to: dt.date | None, end_week: dt.date, today: dt.date) -> bool:
+    """Uploaded demand ends within 4 weeks, and before the plan's last week (after which
+    none is needed). One rule for the alert and the freshness table."""
+    return covered_to is not None and covered_to < end_week and covered_to < today + dt.timedelta(weeks=4)
+
+
 def detect_grain(dates: Iterable[dt.date], has_interval: bool) -> str:
     if has_interval:
         return "interval"
     ds = sorted(set(dates))
     if len(ds) <= 1:
-        return "day" if not ds or ds[0].weekday() != 0 else "week"
+        return "day"             # one Monday in a date column is a day: weeks have a week column
     if all(d.day == 1 for d in ds):
         return "month"
     if all(d.weekday() == 0 for d in ds):

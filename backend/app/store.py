@@ -297,7 +297,6 @@ def list_plans(
     location: str | None = None,
     site: str | None = None,
     status: str | None = None,
-    limit: int = 1000,
 ) -> list[dict]:
     where = ["deleted_at IS NULL"]
     params: list[Any] = []
@@ -319,11 +318,10 @@ def list_plans(
         where.append("status IN ('current', 'draft')")  # guard: active plans (workspace listing)
     elif status_l == "history":
         where.append("status = 'history'")
-    params.append(max(1, min(int(limit), 5000)))
     # Only hard-coded column names/operators enter the SQL text; every value is a
     # bound parameter.
     rows = db.all(
-        f"SELECT {PLAN_COLUMNS} FROM app.plans WHERE {' AND '.join(where)} ORDER BY updated_at DESC LIMIT %s",  # nosec B608
+        f"SELECT {PLAN_COLUMNS} FROM app.plans WHERE {' AND '.join(where)} ORDER BY updated_at DESC",  # nosec B608
         tuple(params),
     )
     return plans_out(db, rows)
@@ -332,7 +330,7 @@ def list_plans(
 def plans_of_record(db: Db, **filters: Any) -> list[dict]:
     """The current plan of each scope (never a Save-As alternative): what every total,
     roll-up, dashboard, alert and optimiser run adds up (review RB6-10). Filters as
-    list_plans (ba, sba, channel, location, site, limit)."""
+    list_plans (ba, sba, channel, location, site)."""
     return list_plans(db, status="current", **filters)
 
 

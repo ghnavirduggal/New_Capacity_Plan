@@ -137,7 +137,20 @@ export const ATTRITION_ROWS = ["Actual Attrition %", "Planned Attrition %"];
 
 // Forecast volume first: the gap on the card is supply minus this, and the "Actual Volume" row
 // is 0, not blank, while no actuals are loaded.
+const REQUIRED_ROWS_PAST = ["FTE Required @ Actual Volume", "FTE Required @ Forecast Volume", "FTE Required (#)", "Billable FTE Required (#)"];
 const REQUIRED_ROWS = ["FTE Required @ Forecast Volume", "FTE Required @ Actual Volume", "FTE Required (#)", "Billable FTE Required (#)"];
+
+/** The planned figures a completed week's staffing gap falls back on: no actual was uploaded. */
+export function plannedUsed(tables: { fw: MetricRow[]; shr: MetricRow[] }, column: string): string[] {
+  const out: string[] = [];
+  const has = (rows: MetricRow[], name: string) => Boolean(toNumber(metricValue(rows, [name], column)));
+  if (has(tables.fw, "Forecast")) {
+    if (!has(tables.fw, "Actual Volume")) out.push("volume");
+    else if (!has(tables.fw, "Actual AHT/SUT")) out.push("AHT");
+  }
+  if (toNumber(metricValue(tables.shr, ["Overall Shrinkage %"], column)) === null) out.push("shrinkage");
+  return out;
+}
 
 export type GapDriver = { title: string; fte: number; detail: string };
 
@@ -149,12 +162,17 @@ export const fmtShort = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.to
  * the shortfall. This makes %, contacts, seconds and headcount changes directly comparable,
  * instead of ranking raw magnitudes in mismatched units (where volume always dominated).
  * A driver with no previous figure is left out. ``today`` is an ISO date.
+ *
+ * A completed week (before ``thisWeek``, a Monday) is explained by its actual volume, AHT,
+ * shrinkage and attrition; a figure without actuals in both weeks is compared as planned and
+ * says so. The current week and later weeks use the planned figures.
  */
 export function gapDrivers(
   tables: { upper: MetricRow[]; fw: MetricRow[]; shr: MetricRow[]; attr: MetricRow[]; nh: MetricRow[] },
   current: string | null,
   previous: string | null,
   today: string,
+  thisWeek: string = today,
 ): GapDriver[] {
   const { upper, fw, shr, attr, nh } = tables;
   const num = (rows: MetricRow[], names: string[], column: string | null) => toNumber(metricValue(rows, names, column));
@@ -163,23 +181,33 @@ export function gapDrivers(
     if (Math.abs(fte) > 0.05) impacts.push({ title, fte, detail });
   };
   const pct = (n: number) => `${n.toFixed(1)}%`;
-  const required = num(upper, REQUIRED_ROWS, current) || num(upper, REQUIRED_ROWS, previous) || 0;
+  const past = Boolean(current && current < thisWeek);
+  const requiredRows = past ? REQUIRED_ROWS_PAST : REQUIRED_ROWS;
+  const required = num(upper, requiredRows, current) || num(upper, requiredRows, previous) || 0;
+  /** Both weeks' actuals for a completed week (0 is "not uploaded" for a count), else planned. */
+  const pair = (rows: MetricRow[], actual: string[], planned: string[], zeroIsBlank = false) => {
+    const real = metricPair(rows, actual, current, previous);
+    const usable = real && (!zeroIsBlank || (real.now && real.before)) ? real : null;
+    const plan = metricPair(rows, planned, current, previous);
+    if (past) return usable ? { ...usable, note: "" } : plan ? { ...plan, note: ", planned used" } : null;
+    return plan ? { ...plan, note: "" } : usable ? { ...usable, note: "" } : null;
+  };
   const supply = num(upper, ["Projected Supply HC"], current) ?? 0;
 
   // Volume and AHT/SUT: required FTE scales ~linearly with each.
-  const vol = metricPair(fw, ["Forecast", "Actual Volume"], current, previous);
-  if (vol?.before) add("Volume", -required * ((vol.now - vol.before) / vol.before), `${fmtShort(vol.before)} → ${fmtShort(vol.now)} contacts`);
-  const aht = metricPair(fw, ["Forecast AHT/SUT", "AHT/SUT"], current, previous);
-  if (aht?.before) add("AHT/SUT", -required * ((aht.now - aht.before) / aht.before), `${fmtShort(aht.before)} → ${fmtShort(aht.now)} sec`);
+  const vol = pair(fw, ["Actual Volume"], ["Forecast"], true);
+  if (vol?.before) add("Volume", -required * ((vol.now - vol.before) / vol.before), `${fmtShort(vol.before)} → ${fmtShort(vol.now)} contacts${vol.note}`);
+  const aht = pair(fw, ["Actual AHT/SUT"], ["Forecast AHT/SUT", "AHT/SUT"], true);
+  if (aht?.before) add("AHT/SUT", -required * ((aht.now - aht.before) / aht.before), `${fmtShort(aht.before)} → ${fmtShort(aht.now)} sec${aht.note}`);
   // Shrinkage: required FTE ∝ 1 / (1 - shrink).
-  const shrink = metricPair(shr, SHRINKAGE_ROWS, current, previous);
+  const shrink = pair(shr, ["Overall Shrinkage %"], ["Planned Shrinkage %"]);
   if (shrink) {
     add("Shrinkage", -required * ((1 - shrink.before / 100) / Math.max(0.01, 1 - shrink.now / 100) - 1),
-      `${pct(shrink.before)} → ${pct(shrink.now)}`);
+      `${pct(shrink.before)} → ${pct(shrink.now)}${shrink.note}`);
   }
   // Attrition: the share of people leaving in the week (already weekly), taken from supply.
-  const attrition = metricPair(attr, ATTRITION_ROWS, current, previous);
-  if (attrition) add("Attrition", -((attrition.now - attrition.before) / 100) * supply, `${pct(attrition.before)} → ${pct(attrition.now)}`);
+  const attrition = pair(attr, ["Actual Attrition %"], ["Planned Attrition %"]);
+  if (attrition) add("Attrition", -((attrition.now - attrition.before) / 100) * supply, `${pct(attrition.before)} → ${pct(attrition.now)}${attrition.note}`);
   // Hiring: actual starts below plan reduce supply vs plan. The actual is 0, not blank, in a
   // week still ahead: a class that is not due yet is not a shortfall.
   if (current && current <= today) {

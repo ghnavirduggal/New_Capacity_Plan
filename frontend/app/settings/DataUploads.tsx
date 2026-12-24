@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import ConfirmDialog from "../_components/ConfirmDialog";
 import DataTable from "../_components/DataTable";
 import SupplyDemandChart from "../_components/SupplyDemandChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -70,6 +71,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
   const [grain, setGrain] = useState<"interval" | "day" | "week" | "month">("week");
   const [defaultShrink, setDefaultShrink] = useState(30);
   const [mode, setMode] = useState<"replace" | "append">("replace");
+  const [question, setQuestion] = useState<{ title: string; body: string; lines: string[]; confirmLabel: string } | null>(null);
   const [rows, setRows] = useState<Array<Record<string, any>>>([]);
   const [preview, setPreview] = useState<Array<Record<string, any>>>([]);
   const [fileName, setFileName] = useState("");
@@ -111,8 +113,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
     : scopeMode === "location" ? `Location ${scope.location}` : "Global";
 
   useEffect(() => {
-    // Billable figures share dates with volume: default to updating rows, not replacing them.
-    setMode(item === "billable" ? "append" : "replace");
+    // Billable figures share dates with volume, and a budget file is often one more month: start on Append.
+    setMode(item === "billable" || item === "budget" ? "append" : "replace");
   }, [item]);
   useEffect(() => {
     setRows([]); setPreview([]); setFileName(""); setDq(null);
@@ -216,6 +218,30 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
     }
   };
 
+  const supportsMode = item !== "holidays";
+  /** Asks first when the save deletes stored rows or the file has volumes that look mistyped. */
+  const askThenSave = () => {
+    const found = (dq?.result.issues ?? []).find((i) => i.check === "huge");
+    const huge = found?.details ?? [];
+    const more = (found?.count ?? 0) - huge.length;
+    // Saved volume is not loaded on this page, so replacing it always asks.
+    const replaces = supportsMode && mode === "replace" && (current === null || current.rows.length > 0);
+    if (!huge.length && !replaces) {
+      void save();
+      return;
+    }
+    const what = item === "volume" || item === "billable" ? `${series} volume, AHT and billable figures` : `${meta.label.replace(" (optional)", "").toLowerCase()} data`;
+    setQuestion({
+      title: huge.length ? "Check these volumes" : `Replace all ${meta.label.replace(" (optional)", "").toLowerCase()} data?`,
+      body: [
+        huge.length ? "These rows have a very large volume, which can be a mistyped figure. Save them anyway, or cancel and check the file." : "",
+        replaces ? `You are about to replace the entire existing ${what} of ${meta.needsHier ? scopeLabel : "the whole organisation"}. Everything saved there that is not in this file is deleted.` : ""
+      ].filter(Boolean).join(" "),
+      lines: more > 0 ? [...huge, `and ${more} more`] : huge,
+      confirmLabel: huge.length ? "Save anyway" : "Replace all"
+    });
+  };
+
   const save = async () => {
     if (!rows.length) return;
     setLoading(true);
@@ -226,13 +252,13 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
       } else if (item === "fte_demand") {
         res = await apiPost("/api/demand", { scope: hier, rows, default_shrinkage_pct: defaultShrink, mode });
       } else if (item === "budget") {
-        res = await apiPost("/api/forecast/budget", { scope: hier, rows });
+        res = await apiPost("/api/forecast/budget", { scope: hier, rows, mode });
       } else if (item === "holidays") {
         res = await apiPost("/api/forecast/holidays", { scope: scopePayload, rows });
       } else if (item === "shift") {
-        res = await apiPost("/api/forecast/roster", { wide: rows });
+        res = await apiPost("/api/forecast/roster", { wide: rows, mode });
       } else if (item === "headcount") {
-        res = await apiPost("/api/forecast/headcount", { rows });
+        res = await apiPost("/api/forecast/headcount", { rows, mode });
         onHeadcountSaved();
       }
       if (res?.data_quality) {
@@ -270,7 +296,6 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
     return { periods, total: periods.map((p) => by.get(p)!.t), prod: periods.map((p) => by.get(p)!.p) };
   }, [item, current]);
 
-  const supportsMode = item === "volume" || item === "billable" || item === "fte_demand";
   const setHolidayClosed = (index: number, closed: boolean) => {
     setCurrent((cur) => (cur ? { ...cur, rows: cur.rows.map((r, i) => (i === index ? { ...r, closed } : r)) } : cur));
   };
@@ -304,6 +329,11 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
           </ul>
         </div>
       ) : null}
+      {question ? (
+        <ConfirmDialog title={question.title} body={question.body} lines={question.lines} confirmLabel={question.confirmLabel}
+          cancelLabel={question.lines.length ? "Cancel and check the file" : "Cancel"}
+          onCancel={() => setQuestion(null)} onConfirm={() => { setQuestion(null); void save(); }} />
+      ) : null}
     <div className="uploads">
       <div className="uploads-items" role="radiogroup" aria-label="What are you updating?">
         {ITEMS.map((i) => (
@@ -335,13 +365,14 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
           ) : null}
           {item === "billable" || item === "volume" ? (
           <p className="forecast-muted hub-hint">
-            Volume and billable figures for the same dates are kept together: “Add / update rows” changes only the columns in your file;
-            “Replace existing” clears this scope&apos;s {series} series first.
+            Volume and billable figures for the same dates are kept together: “Append” changes only the columns in your file;
+            “Replace” clears this scope&apos;s {series} series first.
           </p>
         ) : null}
         {item === "shift" ? (
           <p className="forecast-muted hub-hint">
-            Saving replaces the whole schedule for the organisation. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
+            “Append” adds the file&apos;s people and dates to the saved schedule, matched by BRID: dates in the file replace the same
+            dates, every other date and person stays. “Replace” deletes the whole saved schedule of the organisation first. Not the same as a plan&apos;s Employee Roster tab (the headcount list a plan
             counts as supply). Only needed if you look at the interval view of voice/chat plans or upload attrition from raw files.
           </p>
         ) : null}
@@ -362,7 +393,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
           {supportsMode ? (
             <label className="hub-filter"><span>When saving</span>
               <select className="select" aria-label="When saving" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
-                <option value="replace">Replace existing</option><option value="append">Add / update rows</option>
+                <option value="replace">Replace (deletes existing data)</option><option value="append">Append (add or update rows)</option>
               </select>
             </label>
           ) : null}
@@ -379,13 +410,13 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
             <span>Upload your file (CSV or Excel)</span>
             <label className={`btn btn-light hub-upload${blocked ? " disabled" : ""}`} aria-disabled={blocked}>
               {fileName || "Choose file"}
-              <input type="file" accept=".csv,.xlsx,.xls" className="visually-hidden" disabled={blocked}
+              <input type="file" accept=".csv,.xlsx" className="visually-hidden" disabled={blocked}
                 onChange={(e) => { const f = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (f) void onFile(f); }} />
             </label>
           </li>
           <li>
             <span>Check the preview, then save</span>
-            <button type="button" className="btn btn-primary" disabled={!rows.length || blocked} onClick={() => void save()}>
+            <button type="button" className="btn btn-primary" disabled={!rows.length || blocked} onClick={askThenSave}>
               Save {meta.label}
             </button>
           </li>

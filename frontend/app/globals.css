@@ -2874,6 +2874,10 @@ fieldset {
 .plan-hiring-summary strong {
   color: #1f2937;
 }
+.session-notice {
+  position: sticky; top: 0; z-index: 60; display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;
+  padding: 8px 16px; background: #fef3c7; color: #78350f; font-weight: 600;
+}
 .plan-hiring-warn {
   color: #b45309;
   font-weight: 600;
@@ -3487,6 +3491,8 @@ tr.row-input td.cell-locked { cursor: not-allowed; }
 .uploads-panel { min-width: 0; border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
 .uploads-scope { font-size: 13px; margin-bottom: 10px; }
 .uploads-warn { color: #b45309; }
+.confirm-lines { margin: 8px 0 0 18px; max-height: 240px; overflow: auto; }
+.field-problem { color: #b45309; font-size: 12px; margin-top: 4px; }
 .uploads-warn a { color: inherit; text-decoration: underline; font-weight: 700; }
 html[data-theme="dark"] .uploads-warn { color: #fbbf24; }
 .uploads-warn--block { margin: 0 0 12px; }

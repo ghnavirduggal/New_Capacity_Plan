@@ -338,6 +338,24 @@ def to_reporting(cost: dict | None) -> dict | None:
 # Close the gap: hiring vs overtime vs agency vs a blend (analysis only)
 # ---------------------------------------------------------------------------
 
+def nearest_priced(rt: dict[str, Rates], weeks: list[str]) -> tuple[dict[str, float], list[str]]:
+    """The weekly salary cost per FTE of every week, and the weeks that had none.
+
+    A week without a price takes the one of the nearest priced week (the earlier one when two
+    are equally near): a class is paid in every week, so an unpriced week is not a free one
+    (decision, spec 0005). All 0 when no week is priced."""
+    priced = [(dt.date.fromisoformat(w), rt[w].weekly) for w in weeks if rt[w].weekly is not None]
+    out, filled = {}, []
+    for w in weeks:
+        value = rt[w].weekly
+        if value is None and priced:
+            d = dt.date.fromisoformat(w)
+            value = min(priced, key=lambda p: (abs((p[0] - d).days), p[0]))[1]
+            filled.append(w)
+        out[w] = value or 0.0
+    return out, filled
+
+
 def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], supply: dict[str, float],
               ft_hours: float, today: dt.date, hiring: dict, training_weeks: int, nesting_weeks: int,
               planned_ot_hours: dict[str, float] | None = None, unmet_penalty: float | None = None,
@@ -375,8 +393,8 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
     if not base["weeks_short"]:
         return {**base, "status": "no_gap", "reason": "The plan has no shortfall from this week on.", "options": []}
 
-    def weekly(w: str) -> float:
-        return rt[w].weekly or 0.0
+    salary, filled = nearest_priced(rt, weeks)
+    base["salary_filled_weeks"] = [w for w in filled if w in gap]
 
     # (a) hiring -----------------------------------------------------------------
     added = {w: hiring["added"][idx[w]] for w in future}
@@ -387,12 +405,12 @@ def close_gap(cfg: CostConfig, weeks: list[str], required: dict[str, float], sup
         sw = c["start_week"]
         rs = rates(cfg.settings_for(dt.date.fromisoformat(sw)), ft_hours)
         one_off += c["grads_needed"] * rs.per_hire
-        salary_train += to_float(c.get("trainee_fte_weeks"), c["grads_needed"] * lead) * (rs.weekly or 0.0)
+        salary_train += to_float(c.get("trainee_fte_weeks"), c["grads_needed"] * lead) * salary.get(sw, rs.weekly or 0.0)
     # Production pay from the graduates paid each week (RB11-5): ``added`` is output, which also
     # counts nesting weeks (already paid above as trainee weeks) and leaves out the SDA ramp.
     paid_series = hiring.get("added_paid")
     paid = {w: paid_series[idx[w]] for w in future} if paid_series else added
-    salary_prod = sum(paid[w] * weekly(w) for w in future)
+    salary_prod = sum(paid[w] * salary[w] for w in future)
     hire_cost = one_off + salary_train + salary_prod
     hire_opt = _option("hiring", "Hire (new classes)", hire_cost, hire_cov, gap,
                        {"classes": hiring["classes"], "new_hires": sum(c["grads_needed"] for c in hiring["classes"]),

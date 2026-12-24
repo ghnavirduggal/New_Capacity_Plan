@@ -61,7 +61,7 @@ LARGE_BODY_PATHS = frozenset({
     "/api/uploads/timeseries", "/api/uploads/timeseries/preview", "/api/demand", "/api/demand/preview",
     "/api/dq/check", "/api/forecast/attrition", "/api/forecast/attrition/raw", "/api/forecast/budget",
     "/api/forecast/dataset", "/api/forecast/headcount", "/api/forecast/holidays", "/api/forecast/ingest/original",
-    "/api/forecast/new-hire", "/api/forecast/new-hire/ingest", "/api/forecast/roster", "/api/forecast/roster/normalize",
+    "/api/forecast/new-hire", "/api/forecast/roster", "/api/forecast/roster/normalize",
     "/api/forecast/shrinkage", "/api/forecast/shrinkage/raw", "/api/hiring/actuals", "/api/planning/plan/table",
     "/api/planning/plan/table/append", "/api/planning/plan/new-hire/classes", "/api/staffing/plan",
     "/api/staffing/upload",

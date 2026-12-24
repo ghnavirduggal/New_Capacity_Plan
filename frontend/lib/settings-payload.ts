@@ -33,6 +33,11 @@ export function settingsSaveBody(
   return body;
 }
 
+/** Whether a save sends a value of ``key`` that differs from the one loaded. */
+export function settingChanged(key: string, body: Record<string, unknown>, loaded: Record<string, unknown> | null): boolean {
+  return key in body && body[key] !== null && (!loaded || !same(body[key], loaded[key]));
+}
+
 /** The fields still reset to their inherited value after an edit: typing in a field cancels its
  *  reset, which otherwise threw the typed value away at Save (B13-28). */
 export function stillReset(

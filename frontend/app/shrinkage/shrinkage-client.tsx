@@ -4,7 +4,6 @@ import { downloadCsv } from "../../lib/csv";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Modal from "../_components/Modal";
 import DataTable from "../_components/DataTable";
-import EditableTable from "../_components/EditableTable";
 import LineChart from "../_components/LineChart";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -511,7 +510,7 @@ export default function ShrinkageClient() {
 
           {activeShrinkTab === "weekly" ? (
             <div className="shrinkage-weekly">
-              <EditableTable data={weeklyRows} onChange={setWeeklyRows} maxRows={10} />
+              <DataTable data={weeklyRows} maxRows={10} />
               <div className="shrinkage-action-row">
                 <button type="button" className="btn btn-primary" onClick={saveWeekly} disabled={!weeklyRows.length || shrinkReadOnly}>
                   Save Weekly Shrinkage
@@ -526,7 +525,7 @@ export default function ShrinkageClient() {
                 <div className="upload-box">
                   <input
                     type="file"
-                    accept=".csv,.xlsx,.xls"
+                    accept=".csv,.xlsx"
                     onChange={(event) => { const file = event.currentTarget; handleRawUpload(activeShrinkTab, event.target.files?.[0] ?? null); file.value = ""; }}
                   />
                   <button type="button" className="btn btn-primary" onClick={() => openSaveRawModal(activeShrinkTab)} disabled={shrinkReadOnly}
@@ -641,7 +640,7 @@ export default function ShrinkageClient() {
             Sub Business Area, Channel, Site.
           </div>
           <div className="upload-box">
-            <input type="file" accept=".csv,.xlsx,.xls" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
+            <input type="file" accept=".csv,.xlsx" onChange={(event) => { const file = event.currentTarget; handleAttritionUpload(event.target.files?.[0] ?? null); file.value = ""; }} />
             <button type="button" className="btn btn-primary" onClick={openSaveAttritionModal} disabled={attrReadOnly}
               title={attrReadOnly ? "Saving attrition for this business area needs planner rights there." : undefined}>
               Save Attrition
@@ -656,7 +655,7 @@ export default function ShrinkageClient() {
             </div>
           ) : null}
           {attrMessage ? <div className="forecast-muted" style={{ marginTop: 8 }}>{attrMessage}</div> : null}
-          <EditableTable data={attrRows} onChange={setAttrRows} maxRows={10} />
+          <DataTable data={attrRows} maxRows={10} />
           <LineChart data={attrChart} />
 
           <div className="attr-forecast">

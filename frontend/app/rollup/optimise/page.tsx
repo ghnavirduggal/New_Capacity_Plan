@@ -10,6 +10,7 @@ import Modal from "../../_components/Modal";
 import { useGlobalLoader } from "../../_components/GlobalLoader";
 import { useToast } from "../../_components/ToastProvider";
 import { apiGet, apiPost } from "../../../lib/api";
+import { filledWeeks } from "../../plan/CloseGap";
 import { downloadCsv } from "../../../lib/csv";
 import { fmtMoney } from "../../../lib/money";
 
@@ -34,7 +35,7 @@ type PlanOut = {
   gap_fte_weeks: number; unmet_fte_weeks: number; cost: Record<string, number>; total_cost: number; classes: OptClass[];
   starters: number; overtime_hours: number; agency_fte_weeks: number; borrowed_fte_weeks: number; lent_fte_weeks: number;
   weeks: Week[]; approval_status: string; can_apply: boolean; training_weeks: number; nesting_weeks: number;
-  group_label: string; version: string;
+  group_label: string; version: string; salary_filled_weeks?: string[];
   baseline?: { cost: number | null; uncovered_fte_weeks: number | null; parts?: Record<string, { cost: number }> };
 };
 type Result = {
@@ -590,6 +591,16 @@ function OptimiseView() {
               </section>
             ) : null}
 
+            {result.plans.some((p) => p.salary_filled_weeks?.length) ? (
+              <div className="forecast-muted" style={{ marginTop: 10 }}>
+                <strong>Weeks without a salary cost</strong> (the nearest priced week&apos;s cost is used; Settings › Cost):
+                <ul style={{ margin: "4px 0 0 18px" }}>
+                  {result.plans.filter((p) => p.salary_filled_weeks?.length).map((p) => (
+                    <li key={p.plan_id}>{p.plan_name}: {filledWeeks(p.salary_filled_weeks!)}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {result.excluded.length ? (
               <section className="section rollup-card">
                 <h4 className="ghanii" style={{ marginTop: 0 }}>Plans left out</h4>

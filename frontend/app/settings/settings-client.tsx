@@ -9,7 +9,7 @@ import NotificationPrefs from "./NotificationPrefs";
 
 import { useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
-import { pct2, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
+import { pct2, settingChanged, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import { useToast } from "../_components/ToastProvider";
@@ -625,7 +625,13 @@ export default function SettingsClient() {
         : "The settings for this scope are still loading. Try again in a moment.");
       return;
     }
+    // Only what changed here, with its consistency group; null for a field reset to its
+    // inherited value (RC6-1: a team save used to copy every Global value into the team).
+    const payload = settingsSaveBody(buildPayload(settings, supply), loadedPayloadRef.current, resetKeys);
+    // A value saved before today's ranges is shown with its range and never stops another change.
+    const isNew = (api: string) => settingChanged(api, payload, loadedPayloadRef.current);
     for (const [key, b] of Object.entries(shownBoundsRef.current)) {
+      if (FIELD_SETTING[key] && !isNew(FIELD_SETTING[key])) continue;
       const problem = rangeProblem((settings as Record<string, unknown>)[key], b.label, b.min, b.max, b);
       if (problem) {
         notify("error", problem);
@@ -641,6 +647,8 @@ export default function SettingsClient() {
       ["Voice", settings.voiceQueueModel, settings.voicePatienceSec, settings.voiceMaxAbandonPct],
       ["Chat", settings.chatQueueModel, settings.chatPatienceSec, settings.chatMaxAbandonPct]
     ] as const) {
+      const ch = label.toLowerCase();
+      if (!["queue_model", "patience_sec", "max_abandon_rate"].some((k) => isNew(`${k}_${ch}`))) continue;
       if (model === "erlang_a" && !(patience > 0)) {
         notify("error", `${label} uses Erlang A: mean customer patience must be more than 0 seconds.`);
         return;
@@ -650,9 +658,6 @@ export default function SettingsClient() {
         return;
       }
     }
-    // Only what changed here, with its consistency group; null for a field reset to its
-    // inherited value (RC6-1: a team save used to copy every Global value into the team).
-    const payload = settingsSaveBody(buildPayload(settings, supply), loadedPayloadRef.current, resetKeys);
     if (!Object.keys(payload).length) {
       notify("warning", "Nothing to save: no setting was changed.");
       return;
@@ -743,6 +748,7 @@ export default function SettingsClient() {
           value={Number.isFinite(settings[key] as number) ? (settings[key] as number) : ""}
           aria-invalid={problem ? true : undefined} title={problem ?? undefined}
           onChange={(event) => setSettings({ ...settings, [key]: event.target.value === "" ? 0 : Number(event.target.value) })} />
+        {problem ? <div className="field-problem" role="note">{problem}</div> : null}
       </div>
     );
   };

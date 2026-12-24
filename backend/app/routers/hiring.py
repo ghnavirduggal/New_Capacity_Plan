@@ -183,7 +183,8 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
 
     Body: {"rows": [{"plan_id", "class_reference", "requisitions", "offers",
     "offers_accepted", "joined", "early_dropouts", "join_date", "notes"}]}.
-    Fields left out keep their saved value; an empty value clears it.
+    Fields left out keep their saved value; an empty value clears it. ``mode`` "replace" first
+    deletes every saved result of the plans named in the rows.
     """
     rows = payload.get("rows")
     if not isinstance(rows, list) or not rows:
@@ -192,7 +193,10 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
         raise HTTPException(413, "At most 2000 classes per upload")
     first = rows[0] if isinstance(rows[0], dict) else {}
     gate = dq.start(db, "hiring_actuals", get_plan(db, first.get("plan_id"))["business_area"], [r for r in rows if isinstance(r, dict)])
+    replace = str(payload.get("mode") or "").lower() == "replace"
     classes_cache: dict[int, dict[str, str]] = {}
+    before: dict[int, dict[str, dict]] = {}       # what each plan had when the save began
+    now: dict[int, dict[str, dict]] = {}
     saved = 0
     for i, r in enumerate(rows, start=1):
         if not isinstance(r, dict):
@@ -211,12 +215,17 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             cls = load_table(db, plan["id"], "nh_classes")
             classes_cache[plan["id"]] = {str(c.get("class_reference") or "").strip().lower(): str(c.get("class_reference") or "").strip()
                                          for c in (cls if isinstance(cls, list) else [])}
+            stored = db.all("SELECT class_reference, requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes"
+                            " FROM app.hiring_actuals WHERE plan_id = %s", (plan["id"],))
+            before[plan["id"]] = {a["class_reference"]: a for a in stored}
+            now[plan["id"]] = {} if replace else dict(before[plan["id"]])
+            if replace:
+                db.run("DELETE FROM app.hiring_actuals WHERE plan_id = %s", (plan["id"],))
         if not ref or ref.lower() not in classes_cache[plan["id"]]:
             raise HTTPException(422, f"Row {i}: class '{ref[:60]}' is not a new-hire class of plan {plan['id']}")
         ref = classes_cache[plan["id"]][ref.lower()]   # store the class's own spelling
-        existing = db.one("SELECT requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes"
-                          " FROM app.hiring_actuals WHERE plan_id = %s AND class_reference = %s", (plan["id"], ref)) or {}
-        rec: dict[str, Any] = {k: existing.get(k) for k in (*ACTUAL_FIELDS, "join_date", "notes")}
+        saved_now = now[plan["id"]].get(ref) or {}
+        rec: dict[str, Any] = {k: saved_now.get(k) for k in (*ACTUAL_FIELDS, "join_date", "notes")}
         for k in ACTUAL_FIELDS:
             if k in r:
                 rec[k] = _int(r[k], k.replace("_", " "))
@@ -239,8 +248,14 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             (plan["id"], ref, rec["requisitions"], rec["offers"], rec["offers_accepted"], rec["joined"], rec["early_dropouts"],
              rec["join_date"], rec["notes"]),
         )
+        now[plan["id"]][ref] = rec
+        existing = before[plan["id"]].get(ref) or {}
         db.activity(f"updated hiring results for {ref[:60]}", "hiring", plan["id"],
                     payload={**{k: rec[k] for k in ACTUAL_FIELDS},
                              "old": {k: existing.get(k) for k in ACTUAL_FIELDS} if existing else {}})
         saved += 1
+    for pid, had in before.items() if replace else ():
+        for ref in had.keys() - now[pid].keys():
+            db.activity(f"deleted hiring results for {ref[:60]} (replaced by an upload)", "hiring", pid,
+                        payload={"old": {k: had[ref].get(k) for k in ACTUAL_FIELDS}})
     return {"status": "saved", "rows": saved, "data_quality": gate.finish([])}

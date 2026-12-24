@@ -20,7 +20,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Upl
 from fastapi.concurrency import run_in_threadpool
 
 from .. import domain, dq
-from ..access import access, access_for, canonical_columns, visible_rows
+from ..access import access, access_for, canonical_columns, planner_areas, visible_rows
 from ..api_route import GuardedRoute
 from ..calc import roles as role_rules
 from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
@@ -200,11 +200,13 @@ def save_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         if v is None:
             merged.pop(k, None)
     # Checked as a whole, so related limits (e.g. min and max class size) stay consistent.
-    problems = validate_supply_settings(merged) + validate_queue_settings(merged)
-    # Ranges of the values sent now (RC6-5); a value stored before these checks keeps
-    # working (the engine clamps it) until someone changes it.
-    problems += validate_general_settings({k: v for k, v in body.items() if v is not None})
-    problems += role_rules.validate_role_mapping(body.get("role_mapping"))
+    # A value stored before these checks keeps working (the engine clamps it) and never stops
+    # another change: only what is new or changed in this save is refused.
+    changed = {k: v for k, v in body.items() if v is not None and v != base.get(k)}
+    old, new = (validate_supply_settings(s) + validate_queue_settings(s) for s in (base, changed))
+    problems = [p for p in validate_supply_settings(merged) + validate_queue_settings(merged) if p in new or p not in old]
+    problems += validate_general_settings(changed)
+    problems += role_rules.validate_role_mapping(changed.get("role_mapping"), base.get("role_mapping"))
     grp = merged.get("cross_skill_group")
     if grp not in (None, "") and (not isinstance(grp, str) or len(grp.strip()) > 60 or "|" in grp):
         problems.append("cross_skill_group must be a short name (at most 60 characters, no '|')")
@@ -547,11 +549,14 @@ def save_budget(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "budget", key, raw) if raw else None
     rows = domain.normalize_budget(raw)
-    existing = ds_get(db, "budget", key)
-    merged = domain.merge_rows(existing, rows, ("week",))
+    # Only an asked-for replace deletes the weeks the file does not name.
+    replace = str(payload.get("mode") or "").lower() == "replace"
+    if replace:
+        _refuse_empty_replace(db, "budget", key, rows, payload)
+    merged = rows if replace else domain.merge_rows(ds_get(db, "budget", key), rows, ("week",))
     quality = gate.finish(rows, merged) if gate else None
     ds_put(db, "budget", key, merged)
-    db.activity("updated budget", "budget", payload={"scope": key, "rows": len(rows)})
+    db.activity("replaced budget" if replace else "updated budget", "budget", payload={"scope": key, "rows": len(rows)})
     return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
@@ -631,7 +636,9 @@ def headcount_options(ba: str | None = None, sba: str | None = None, location: s
         return sorted((max(c.items(), key=lambda kv: (kv[1], kv[0]))[0] for c in counts.values()), key=str.casefold)
     channels = uniq(in_sba, "channel") or ["Voice", "Back Office", "Chat", "Outbound", "Blended", "MessageUs"]
     return {
-        "business_areas": uniq(h, "ba"),
+        # The caller's own areas too, even with no headcount or plans yet (spec 0006); a spelling
+        # already in use wins.
+        "business_areas": uniq([*h, *({"ba": b} for b in planner_areas(db.principal) if not any(same_name(r["ba"], b) for r in h))], "ba"),
         "sub_business_areas": uniq(in_ba, "sba") if ba else [],
         "locations": uniq(in_ba, "location"),
         "sites": uniq(in_loc, "site") if ba else [],
@@ -675,20 +682,29 @@ def save_roster(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     if len(as_rows(payload.get("long"))) > MAX_ROSTER_LONG_ROWS or domain.roster_long_count(wide) > MAX_ROSTER_LONG_ROWS:
         raise HTTPException(413, f"This roster makes more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
                                  "Split it by site or business area and upload each part.")
-    _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
+    append = str(payload.get("mode") or "").lower() == "append"
+    if not append:
+        _refuse_empty_replace(db, "roster_wide", "global", wide, payload)
     # The gate reads the file's dates (values AND the day-column headers) in one order BEFORE
     # the long form is built from them (RB11-10: a US schedule's 01/02..01/12 landed on the 1st
     # of February to December).
     gate = dq.start(db, "roster_wide", "global", wide) if wide else None
+    combined = wide
+    if append:
+        with heavy_read():      # the whole schedule, decoded in the fair read lane (RA12-6)
+            combined = domain.merge_roster(ds_get(db, "roster_wide", "global"), wide)
+    if append and domain.roster_long_count(combined) > MAX_ROSTER_LONG_ROWS:
+        raise HTTPException(413, f"With this file the schedule would have more than {MAX_ROSTER_LONG_ROWS:,} person-day rows. "
+                                 "Choose Replace to start again from this file.")
     # Always from the checked schedule: a long form sent by the browser skipped every check, and
     # the two stored copies could disagree (review on #123).
-    long = domain.roster_wide_to_long(wide)
+    long = domain.roster_wide_to_long(combined)
     if gate:
-        gate.finish(wide)
-    ds_put(db, "roster_wide", "global", wide)
+        gate.finish(wide, combined)
+    ds_put(db, "roster_wide", "global", combined)
     ds_put(db, "roster_long", "global", long)
-    db.activity("saved roster", "roster", payload={"wide": len(wide), "long": len(long), "scope": "global"})
-    return {"status": "saved", "counts": {"wide": len(wide), "long": len(long)}, "data_quality": db.dq_last}
+    db.activity("saved roster", "roster", payload={"wide": len(combined), "long": len(long), "scope": "global"})
+    return {"status": "saved", "counts": {"wide": len(combined), "long": len(long)}, "data_quality": db.dq_last}
 
 
 # The long form of a saved roster is stored whole; above this it is refused (RA9-7: one body
@@ -748,8 +764,8 @@ def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     return {"status": "saved", "rows": len(rows), "data_quality": quality}
 
 
-@router.post("/api/forecast/new-hire/ingest")
-def ingest_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+def append_new_hires(payload: dict, db: Db) -> dict:
+    """Add or update classes by reference (feeds and API pushes in append mode)."""
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
     new = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db), stored=ds_get(db, "new_hire", "global"))

@@ -5,9 +5,11 @@ import AppShell from "../_components/AppShell";
 import DataTable from "../_components/DataTable";
 import LineChart from "../_components/LineChart";
 import MultiSelect from "../_components/MultiSelect";
+import { usePages } from "../_components/Pager";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { downloadCsv } from "../../lib/csv";
 import { addDaysIso, localIsoDate } from "../../lib/dates";
 
 type HeadcountOptions = {
@@ -24,8 +26,8 @@ type DatasetResponse = {
 };
 
 const SERIES_OPTIONS = [
-  { label: "Auto", value: "auto" },
-  { label: "Actual", value: "actual" },
+  { label: "Auto (actual for past weeks)", value: "auto" },
+  { label: "Actual (past weeks only)", value: "actual" },
   { label: "Forecast", value: "forecast" }
 ];
 
@@ -120,6 +122,8 @@ export default function DatasetPage() {
   }, [filterKey]);
 
   const chartData = useMemo(() => buildLineData(chartRows), [chartRows]);
+  const { pageRows, pager } = usePages(rows, filterKey);
+  const plannedInPast = rows.some((row) => row.planned_used);
 
   return (
     <AppShell crumbs="CAP-CONNECT / Planner Dataset">
@@ -212,7 +216,17 @@ export default function DatasetPage() {
         </section>
 
         <section className="section">
-          <DataTable data={rows} maxRows={12} />
+          <div className="table-footer" style={{ margin: "0 0 8px" }}>
+            <button type="button" className="btn" disabled={!rows.length}
+              onClick={() => downloadCsv(`planner_dataset_${filters.series}_${filters.startDate}_${filters.endDate}.csv`, rows)}>
+              Download all rows
+            </button>
+          </div>
+          <DataTable data={pageRows} maxRows={0} emptyLabel={filters.series === "actual" ? "No completed weeks in these dates." : undefined} />
+          {pager}
+          {plannedInPast ? (
+            <p className="forecast-muted">planned_used names the figures with no actual uploaded: the planned one is used for them.</p>
+          ) : null}
           <LineChart data={chartData} />
         </section>
       </div>

@@ -4,9 +4,8 @@ import { parseExcelFile } from "./excel";
 
 export async function parseFile(file: File): Promise<Record<string, any>[]> {
   const ext = file.name.split(".").pop()?.toLowerCase();
-  if (ext === "xlsx" || ext === "xls") {
-    return parseExcelFile(file);
-  }
+  if (ext === "xlsx") return parseExcelFile(file);
+  if (ext !== "csv") throw new Error("Upload a CSV or an Excel .xlsx file. In Excel choose Save As to change an older format.");
   let text: string;
   try {
     // file.text() would turn every é or £ of another encoding into "\ufffd" without a word (B17-26).

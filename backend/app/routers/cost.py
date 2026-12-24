@@ -104,11 +104,15 @@ def _require_cost_reader(db: Db, key: str) -> None:
 def list_scopes(db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
     """Cost scopes the caller can read (RLS), newest version first in each."""
     out = []
-    for row in db.all("SELECT scope_key, versions, updated_at FROM app.cost_settings ORDER BY scope_key"):
+    stored = db.all("SELECT scope_key, versions, updated_at FROM app.cost_settings ORDER BY scope_key")
+    # Rows of one scope in two spellings: plans use the newest, the page names the others.
+    newest = {scope_norm(r["scope_key"]): r["scope_key"] for r in sorted(stored, key=lambda r: (r["updated_at"], r["scope_key"]))}
+    for row in stored:
         vs = row["versions"] if isinstance(row["versions"], list) else []
         out.append({"scope_key": row["scope_key"], **_describe(row["scope_key"]), "versions": len(vs),
                     "latest": vs[-1] if vs else None, "updated_at": clean(row["updated_at"]),
-                    "can_edit": _can_write(db, row["scope_key"])})
+                    "can_edit": _can_write(db, row["scope_key"]),
+                    "not_used": newest[scope_norm(row["scope_key"])] != row["scope_key"]})
     return {"scopes": out, "can_edit_tenant_wide": _can_write(db, "global")}
 
 

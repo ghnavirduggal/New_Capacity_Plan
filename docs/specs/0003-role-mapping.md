@@ -26,7 +26,7 @@ names, and every reader uses the same mapping at the same date.
 | Input | Source | Unit | Allowed | When missing or out of range |
 |---|---|---|---|---|
 | role / position / job_role | roster row | text | any | blank reads as agent |
-| role_mapping | Settings (versioned) | {role name: class} | at most 200 roles of at most 80 characters; class agent, sme, team_leader or support | refused by `validate_role_mapping` |
+| role_mapping | Settings (versioned) | {role name: class} | at most 200 roles of at most 80 characters, in English letters (spec 0005; a stored one in other letters stays); class agent, sme, team_leader or support | refused by `validate_role_mapping` |
 
 ## Rules
 
@@ -69,7 +69,7 @@ names, and every reader uses the same mapping at the same date.
 
 ## Out of scope
 
-Role changes over time for one person (one class per roster row); per-day classification.
+Role changes over time for one person (one class per roster row; spec 0006 adds temporary promotions); per-day classification.
 
 ## Review
 

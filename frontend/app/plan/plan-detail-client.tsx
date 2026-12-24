@@ -21,7 +21,7 @@ import BulkEditBar from "./BulkEditBar";
 import { scrollToColumn } from "../../lib/use-column-window";
 import { firstBusySlot, slotKeys } from "../../lib/interval-scroll";
 import { applyPaste, cleanNumberIn, misplacedPercent, parsePaste } from "../../lib/bulk-edit";
-import { ftptClass } from "../../lib/roster-rules";
+import { applyPromotion, applyTransfer, ftptClass, moveProblem } from "../../lib/roster-rules";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
@@ -194,6 +194,9 @@ export function notesFor(meta: { warnings: string[]; topics: string[] }, topics:
   });
 }
 
+/** The upper rows built on actuals in completed weeks (spec 0006). */
+const ACTUAL_ROWS = ["FTE Over/Under vs Actual", "FTE Required @ Actual Volume"];
+
 const TABLES: PlanTableConfig[] = [
   { key: "fw", label: "Forecast & Workload", editable: true },
   { key: "hc", label: "Headcount", editable: true },
@@ -278,7 +281,15 @@ const ROSTER_COLUMNS = [
   { id: "transfer_return_date", label: "Transfer Return Date" },
   { id: "promotion_date", label: "Promotion Date" },
   { id: "promotion_stop_date", label: "Promotion Stop Date" },
-  { id: "site", label: "Site" }
+  { id: "site", label: "Site" },
+  // Filled in by a temporary move: what the agent goes back to on the return or stop date.
+  { id: "old_biz_area", label: "Old Business Area" },
+  { id: "old_sub_biz_area", label: "Old Sub Business Area" },
+  { id: "old_lob", label: "Old LOB" },
+  { id: "old_site", label: "Old Site" },
+  { id: "old_class_ref", label: "Old Class Reference" },
+  { id: "old_training_start", label: "Old Training Start" },
+  { id: "old_role", label: "Old Role" }
 ];
 
 const ROSTER_BULK_TEMPLATE_ROWS = [
@@ -378,7 +389,14 @@ const ROSTER_HEADER_ALIASES: Record<string, string> = {
   transferreturndate: "transfer_return_date",
   promotiondate: "promotion_date",
   promotionstopdate: "promotion_stop_date",
-  site: "site"
+  site: "site",
+  oldbusinessarea: "old_biz_area",
+  oldsubbusinessarea: "old_sub_biz_area",
+  oldlob: "old_lob",
+  oldsite: "old_site",
+  oldclassreference: "old_class_ref",
+  oldtrainingstart: "old_training_start",
+  oldrole: "old_role"
 };
 
 const NH_FORM_DEFAULT = {
@@ -1039,6 +1057,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   // Interval view: where its numbers come from, and which days have interval demand.
   const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[]; topics: string[] }>({ tenure: false, warnings: [], topics: [] });
+  // Past periods whose "vs Actual" figure falls back on planned volume, AHT or shrinkage.
+  const [plannedUsed, setPlannedUsed] = useState<Record<string, string[]>>({});
   // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
   const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
   /** Day grain (RC5-11): days that are not worked and the rate rows that cannot be typed on them. */
@@ -1555,6 +1575,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         }
         setUpperRows(res.data?.upper ?? []);
         setPlanCost(((res.data as any)?.cost as PlanCost | undefined) ?? null);
+        setPlannedUsed((res.data as any)?.meta?.planned_used ?? {});
         if (String(res.data?.grain || "") !== "interval") {
           const m = (res.data as any)?.meta ?? {};
           setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [],
@@ -1635,6 +1656,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       // written into the same map isn't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
       setUpperRows(res.data?.upper ?? []);
+      setPlannedUsed((res.data as any)?.planned_used ?? {});
       setRollupCost(res.data?.cost ?? null);
       for (const x of res.data?.excluded ?? []) notify("warning", `Left out of the totals: ${x.plan_name}. ${x.excluded}`);
     } catch (error: any) {
@@ -2993,11 +3015,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
       const rawRows = await parseFile(file);
       const rosterRows = normalizeRosterUploadRows(rawRows);
       const ext = (file.name.split(".").pop() || "").toLowerCase();
-      const validExt = ext === "csv" || ext === "xlsx" || ext === "xls";
+      const validExt = ext === "csv" || ext === "xlsx";
       const hasBrid = rosterRows.some((row) => hasAnyValue(row?.brid));
       const validUpload = validExt && rosterRows.length > 0 && hasBrid;
       const invalidStatus = !validExt
-        ? "Invalid format (supported: csv/xlsx/xls)"
+        ? "Invalid format (supported: csv/xlsx)"
         : rosterRows.length === 0
           ? "Invalid format (no valid roster rows found)"
           : "Invalid format (BRID column/value missing)";
@@ -3183,9 +3205,9 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (editLocked || !rosterSelected.size) return;
     if (rosterAction === "tp") {
       const form = { "tp-transfer": tpForm, "tp-promo": promoForm, "tp-both": twpForm }[tpTab];
-      const temporary = (tpTab === "tp-promo" ? form?.promo_type : form?.transfer_type) === "interim";
-      if (temporary && form?.date_from && form?.date_to && form.date_to < form.date_from) {
-        notify("warning", "The return or stop date is before the effective date.");
+      const problem = moveProblem(form, tpTab === "tp-transfer" ? "transfer" : tpTab === "tp-promo" ? "promotion" : "both", tpOptions);
+      if (problem) {
+        notify("warning", problem);
         return;
       }
     }
@@ -3214,40 +3236,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         row.current_status = "Terminated";
         row.terminate_date = rosterActionValue.terminate_date || row.terminate_date;
       } else if (rosterAction === "tp") {
-        // Mirror the backend (_callbacks_core.py _apply_transfer/_apply_promo):
-        // the interim-vs-permanent distinction is carried by current_status/
-        // work_status, which the UI previously dropped — so an interim transfer
-        // behaved identically to a permanent one.
-        const applyTransfer = (f: Record<string, any>) => {
-          if (f.biz_area) row.biz_area = f.biz_area;
-          if (f.sub_biz_area) row.sub_biz_area = f.sub_biz_area;
-          if (f.lob) row.lob = f.lob;
-          if (f.site) row.site = f.site;
-          if (f.new_class && f.class_ref) {
-            row.class_ref = f.class_ref;
-            if (f.date_from) row.training_start = f.date_from;
-          }
-          row.transfer_date = f.date_from || "";
-          row.transfer_return_date = (f.transfer_type === "interim" && f.date_to) || "";
-          row.current_status = f.transfer_type === "interim" ? "Interim Transfer" : "Transferred";
-          row.work_status = row.current_status;
-        };
-        const applyPromo = (f: Record<string, any>) => {
-          if (f.role) row.role = f.role;
-          row.promotion_date = f.date_from || "";
-          row.promotion_stop_date = (f.promo_type === "interim" && f.date_to) || "";
-          row.current_status = f.promo_type === "interim" ? "Promotion (Temp)" : "Promotion";
-          row.work_status = "Production";
-        };
-        if (tpTab === "tp-transfer") {
-          applyTransfer(tpForm);
-        } else if (tpTab === "tp-promo") {
-          applyPromo(promoForm);
-        } else if (tpTab === "tp-both") {
-          // "Both" reuses the transfer type as the promotion type (backend b_type).
-          applyTransfer(twpForm);
-          applyPromo({ ...twpForm, promo_type: twpForm.transfer_type });
-        }
+        const plan = (planMeta ?? {}) as Record<string, any>;
+        if (tpTab !== "tp-promo") Object.assign(row, applyTransfer(row, tpTab === "tp-both" ? twpForm : tpForm, plan));
+        // "Both" uses its transfer type as the promotion type.
+        if (tpTab === "tp-promo") Object.assign(row, applyPromotion(row, promoForm));
+        else if (tpTab === "tp-both") Object.assign(row, applyPromotion(row, { ...twpForm, promo_type: twpForm.transfer_type }));
       }
       rows[idx] = row;
     });
@@ -3535,7 +3528,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 <Icon name="upload" size={14} /> Upload CSV/Excel
                 <input
                   type="file"
-                  accept=".csv,.xlsx,.xls"
+                  accept=".csv,.xlsx"
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) void handleRosterUpload(file);
@@ -3884,9 +3877,18 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   dateMode={grain === "month" ? "month" : "day"}
                   wrapperRef={upperTableRef}
                   rowTrend={grain !== "interval"}
+                  cellNote={(row, col) => (ACTUAL_ROWS.includes(String(row.metric)) && row[col] != null && plannedUsed[col]?.length
+                    ? `Planned ${plannedUsed[col].join(", ")} used: no actual was uploaded` : null)}
                 />
               )}
             </div>
+            {summaryView === "table" && filteredUpperRows.some((row) => ACTUAL_ROWS.includes(String(row.metric))
+              && Object.keys(plannedUsed).some((col) => row[col] != null)) ? (
+              <p className="forecast-muted" style={{ margin: "6px 0 0" }}>
+                * Planned used: a completed week is worked out from its actual volume, AHT and shrinkage; where one was not uploaded, the planned
+                figure is used (point at the cell to see which).
+              </p>
+            ) : null}
             {viewLevel === "plan" && !isRollup && planId ? (
               <PlanDeflectionCard planId={planId} refreshKey={upperRows} />
             ) : null}
@@ -5847,6 +5849,10 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                       </label>
                     </div>
                   ) : null}
+                  <div className="plan-toolbar-meta">
+                    A temporary move keeps the old team or role: the agent counts there again from the return or stop date. While in a team outside
+                    this plan, the agent is not counted here.
+                  </div>
                   <div className="plan-toolbar-meta">Selected: {rosterSelected.size} employee(s)</div>
                 </div>
                 <div className="ws-modal-footer">

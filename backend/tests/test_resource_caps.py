@@ -27,7 +27,7 @@ def _linear_walk(calls, aht, iv, slt, sls, occ):
     """The previous algorithm (a fresh Erlang C at every step), kept as the reference."""
     a = erlang.traffic_intensity(calls, aht, iv)
     n = max(math.floor(a) + 1, math.ceil(a / occ - 1e-9))
-    while n <= erlang.MAX_AGENTS:
+    while n <= erlang.MAX_WALK:
         sl = erlang.service_level(n, a, aht, sls)
         if sl >= slt:
             return n, sl, erlang.average_speed_of_answer(n, a, aht), a / n, erlang.erlang_c(n, a)
@@ -46,8 +46,9 @@ def test_required_agents_worst_case_is_fast():
     started = time.perf_counter()
     r = erlang.required_agents(57000, 300, 1800, 0.999, 0, 1.0)     # ~9,800 agents, SL 99.9% at 0 s
     assert r.agents > 9000 and time.perf_counter() - started < 0.05
-    with pytest.raises(ValueError, match="exceeds"):
-        erlang.required_agents(1_000_000, 3000, 900, 0.8, 20, 1.0)
+    started = time.perf_counter()     # over 3 million agents: answered as fast (spec 0005)
+    r = erlang.required_agents(1_000_000, 3000, 900, 0.8, 20, 1.0)
+    assert r.agents > 3_333_333 and time.perf_counter() - started < 0.05
 
 
 def _plan(n, calls, **settings):

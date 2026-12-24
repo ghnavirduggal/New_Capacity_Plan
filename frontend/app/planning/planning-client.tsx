@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "../_components/AppShell";
 import Icon, { channelIconName } from "../_components/Icon";
+import { usePages } from "../_components/Pager";
 import Modal from "../_components/Modal";
 import MultiSelect from "../_components/MultiSelect";
 import { useGlobalLoader } from "../_components/GlobalLoader";
@@ -465,11 +466,24 @@ export default function PlanningClient() {
     if (dimFilterVal !== "All" && !dimValueOptions.includes(dimFilterVal)) setDimFilterVal("All");
   }, [dimFilterVal, dimValueOptions]);
 
+  // Pages of 100 plans; the export holds every one. The board's pages run column by column.
+  const orderedPlans = useMemo(() => {
+    if (view !== "board") return visiblePlans;
+    const place = (p: PlanRecord) => {
+      const i = headcountSbas.map(sbaLabel).indexOf(sbaLabel(p.sub_business_area));
+      return i < 0 ? headcountSbas.length : i;
+    };
+    const names = (p: PlanRecord) => [sbaLabel(p.sub_business_area), channelLabel(p), String(p.plan_name)].join("\u0000");
+    return [...visiblePlans].sort((a, b) => place(a) - place(b) || names(a).localeCompare(names(b)));
+  }, [headcountSbas, view, visiblePlans]);
+  const { pageRows: shownPlans, pager: planPager } = usePages(orderedPlans,
+    [selectedBa, statusFilter, typeFilter, segmentFilter, dimFilterKey, dimFilterVal, stateFilter, planQuery, view].join("|"));
+
   // Each plan sits in exactly one channel group (a multi-channel plan is grouped as
   // "Voice + Chat"), so a plan is never listed twice.
   const groupedKanban = useMemo(() => {
     const grouped: Record<string, Record<string, PlanRecord[]>> = {};
-    visiblePlans.forEach((plan) => {
+    shownPlans.forEach((plan) => {
       const sba = sbaLabel(plan.sub_business_area);
       const ch = channelLabel(plan);
       grouped[sba] = grouped[sba] || {};
@@ -477,7 +491,7 @@ export default function PlanningClient() {
       grouped[sba][ch].push(plan);
     });
     return grouped;
-  }, [visiblePlans]);
+  }, [shownPlans]);
 
   // Sub-areas of the headcount hierarchy first, then any others the plans name.
   const sbaOrder = useMemo(() => {
@@ -485,7 +499,7 @@ export default function PlanningClient() {
     return order.length ? order : ["Overall"];
   }, [headcountSbas, visiblePlans]);
 
-  /** Fill in the first sub-area for the person? Not once they chose one themselves, or chose none
+  /** Fill in the area's only sub-area for the person? With several they choose. Not once they chose one themselves, or chose none
    * (a plan for the whole business area), nor for "+" on a column, which already says which. */
   const prefillSba = useRef(true);
   const openNewPlan = (sba?: string) => {
@@ -534,7 +548,7 @@ export default function PlanningClient() {
         const next = { ...prev };
         if (prev.business_area) {
           if (!nextSubBas.includes(next.sub_business_area)) {
-            next.sub_business_area = (prefill && nextSubBas[0]) || "";
+            next.sub_business_area = (prefill && nextSubBas.length === 1 && nextSubBas[0]) || "";
           }
           if (!next.location || !nextLocations.includes(next.location)) {
             next.location = nextLocations[0] || "";
@@ -869,6 +883,7 @@ export default function PlanningClient() {
                             <div className="wsx-empty">
                               {plans.length && visiblePlans.length !== plans.length
                                 ? "No plans here match the filters."
+                                : visiblePlans.some((p) => sbaLabel(p.sub_business_area) === sba) ? "Its plans are on another page."
                                 : statusFilter === "history" ? "No history plans here." : "No plan here yet."}
                               <button type="button" className="btn btn-link" onClick={() => openNewPlan(sba)} disabled={!canCreate} title={createTitle}>+ Create a plan here</button>
                             </div>
@@ -888,7 +903,7 @@ export default function PlanningClient() {
                         </tr>
                       </thead>
                       <tbody>
-                        {visiblePlans.map((p) => {
+                        {shownPlans.map((p) => {
                           const sm = sumOf(p);
                           const [al, at] = APPROVAL_LABEL[sm.approval ?? "draft"] ?? [String(sm.approval), ""];
                           return (
@@ -914,6 +929,7 @@ export default function PlanningClient() {
                     </table>
                   </div>
                 )}
+                {planPager}
               </>
             ) : (
               <div className="ws-card-empty">Choose a business area, or create the first capacity plan.</div>

@@ -29,7 +29,7 @@ from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import demand_runs_out, monday, to_date, to_float
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
 from .insights import _filtered_plans, _list
@@ -86,7 +86,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
             dem_to = to_date(dem.get("covered_to"))
             if not dem.get("rows"):
                 alerts.append(_alert("stale_demand", "red", p, f"{p['plan_name']}: no FTE demand uploaded", "none"))
-            elif dem_to and dem_to < today + dt.timedelta(weeks=4):
+            elif demand_runs_out(dem_to, to_date(p["end_week"]), today):
                 alerts.append(_alert("stale_demand", "amber", p, f"{p['plan_name']}: FTE demand runs out on {dem_to.isoformat()}", dem_to))
         shr_to = to_date(shr.get("to")) if shr.get("to") else None
         if shr.get("all_uploaded_rows") and (not shr_to or shr_to < today - dt.timedelta(days=int(t["alert_stale_days"]))):

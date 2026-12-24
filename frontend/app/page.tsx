@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ATTRITION_ROWS, SHRINKAGE_ROWS, fmtShort, gapDrivers, hasPlanData, hasWorkload, kpiStatus, metricDelta, metricSeries, metricValue,
+  ATTRITION_ROWS, SHRINKAGE_ROWS, fmtShort, gapDrivers, hasPlanData, hasWorkload, kpiStatus, metricDelta, metricSeries, metricValue, plannedUsed,
   pickKpiColumns
 } from "../lib/home-kpi";
 import Link from "next/link";
@@ -11,7 +11,7 @@ import Sparkline from "./_components/Sparkline";
 import PersonName from "./_components/PersonName";
 import { apiGet, apiPost } from "../lib/api";
 import { initialsAvatar } from "../lib/avatar";
-import { localIsoDate } from "../lib/dates";
+import { localIsoDate, localMondayIso } from "../lib/dates";
 import { currentUser as loadCurrentUser } from "../lib/me";
 
 type PlanRecord = {
@@ -376,7 +376,7 @@ export default function HomePage() {
     }
     setKpiLoading(true);
     const loadKpis = async () => {
-      const tableNames = ["upper", "fw", "shr", "attr", "nh", "emp", "seat", "ratio"] as const;
+      const tableNames = ["upper", "fw", "shr", "attr", "nh", "emp"] as const;
       // null = the request failed: nothing is known, so nothing is reported as missing.
       const readRows = async (path: string): Promise<Array<Record<string, any>> | null> => {
         try {
@@ -431,7 +431,8 @@ export default function HomePage() {
           const prevActualCol = picked.previous;
           const kpiMeta = lastActualCol ? picked.label : dateFrom || dateTo ? "No data in selected range" : "Plan detail";
 
-          const staffingRows = ["FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"];
+          // A completed week is judged on what really happened; that row is blank for the others.
+          const staffingRows = ["FTE Over/Under vs Actual", "FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"];
           const staffingValue = metricValue(upper, staffingRows, lastActualCol);
           const staffingDelta = metricDelta(upper, staffingRows, lastActualCol, prevActualCol);
           /** One card: value, change, trend from the same metric rows; ``status`` grades the value unless given. */
@@ -455,8 +456,10 @@ export default function HomePage() {
           const vsPlanned = (title: string, rows: Array<Record<string, any>>, [actual, planned]: string[]) =>
             kpiStatus(title, metricValue(rows, [actual], lastActualCol), metricValue(rows, [planned], lastActualCol));
 
+          const staffingCard = card("Staffing Gap", "blue", upper, staffingRows, "FTE");
+          const used = lastActualCol && lastActualCol < localMondayIso() ? plannedUsed({ fw, shr }, lastActualCol) : [];
           setKpis([
-            card("Staffing Gap", "blue", upper, staffingRows, "FTE"),
+            { ...staffingCard, meta: used.length ? `${kpiMeta} · planned ${used.join(", ")} used` : kpiMeta },
             card("Hiring", "mint", nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], "starts"),
             card("Shrinkage", "indigo", shr, SHRINKAGE_ROWS, "%", vsPlanned("Shrinkage", shr, SHRINKAGE_ROWS), "%"),
             card("Attrition", "peach", attr, ATTRITION_ROWS, "%", vsPlanned("Attrition", attr, ATTRITION_ROWS), "%"),
@@ -479,10 +482,8 @@ export default function HomePage() {
           const missingAttr = isEmpty(attritionUploadRows);
           const missingRoster = isEmpty(tables.emp);
           const missingFw = tables.fw !== null && !hasWorkload(fw);
-          const missingSeat = isEmpty(tables.seat);
-          const missingRatio = isEmpty(tables.ratio);
           // With a check that could not run, nothing may say that all is well.
-          const unchecked = [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw, tables.seat, tables.ratio]
+          const unchecked = [shrinkageUploadRows, attritionUploadRows, tables.emp, tables.fw]
             .some((rows) => rows === null);
           const ops: OpsItem[] = [];
           if (missingShrink) {
@@ -503,26 +504,6 @@ export default function HomePage() {
               meta: "Attrition is missing for this scope. Please upload the latest file.",
               cta: "Upload",
               href: "/shrinkage"
-            });
-          }
-          if (missingSeat) {
-            ops.push({
-              id: "warning-seat",
-              severity: "warning",
-              title: "Update seat utilization",
-              meta: "Seat utilization is missing for this scope. Please update it.",
-              cta: "Update Seats",
-              href: `/plan/${primary.id}`
-            });
-          }
-          if (missingRatio) {
-            ops.push({
-              id: "warning-ratio",
-              severity: "warning",
-              title: "Update ratios",
-              meta: "Ratios are missing for this scope. Please update them.",
-              cta: "Update Ratios",
-              href: `/plan/${primary.id}`
             });
           }
           if (missingRoster) {
@@ -587,7 +568,7 @@ export default function HomePage() {
           }
           setOpsItems(ops);
 
-          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, lastActualCol, prevActualCol, localIsoDate());
+          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, lastActualCol, prevActualCol, localIsoDate(), localMondayIso());
           // The column's own date: it can be this week, a past week or a week ahead.
           const when = lastActualCol ? ` in the week of ${lastActualCol}` : "";
           const adverse = ranked.filter((d) => d.fte < 0);

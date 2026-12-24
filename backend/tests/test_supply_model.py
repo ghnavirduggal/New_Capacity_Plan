@@ -337,11 +337,11 @@ def test_classroom_seats_and_existing_classes_count():
 
 
 def test_concurrent_classes_limit():
-    # One class at a time: the second gap (W7, ideal start W3) overlaps the W2 class
-    # (training W2–W3), and so would W1 and W2; W0 is free.
+    # One class at a time: the second gap (W7, ideal start W3) would need another class while the
+    # W2 class trains (W2–W3), so the W2 class grows instead: no extra class (owner decision, spec 0005).
     short = [0.0] * 6 + [10.0] + [15.0] * 5
     out = run(HiringLimits(max_classes=1), short=short)
-    assert starts(out) == [(iso(W[2]), 10), (iso(W[0]), 5)]
+    assert starts(out) == [(iso(W[2]), 15)]
 
 
 def test_min_class_size_rounds_up_and_min_gap_between_starts():
