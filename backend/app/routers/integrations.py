@@ -496,17 +496,6 @@ def run_feed_now(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             "message": f"{f['name']}: queued. It runs within a minute; the result appears in its run history."}
 
 
-@router.post("/api/integrations/feeds/preview")
-def preview_feed_file(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    """Column mapping helper: apply a mapping to sample rows and run the data-quality
-    checks without saving anything."""
-    _require_tenant_admin(db)
-    kind = str(payload.get("kind") or "")
-    scope = ingest.clean_scope(kind, payload.get("scope"))
-    rows = apply_mapping(as_rows(payload.get("rows"), 5000), _clean_mapping(payload.get("mapping")))
-    return {"rows": rows[:50], "issues": _dry_run(db, kind, scope, rows)}
-
-
 @router.get("/api/integrations/runs")
 def list_runs(feed_id: int | None = None, key_id: str | None = None, limit: int = Query(20, ge=1, le=200),
               db: Db = Depends(get_db, scope="function")) -> dict:

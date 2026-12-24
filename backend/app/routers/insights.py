@@ -241,11 +241,6 @@ def ops_options(ba: str | None = None, sba: str | None = None, ch: str | None = 
             "plan_types": uniq(matching("plan_type"), "plan_type")}
 
 
-@router.post("/api/forecast/ops/summary")
-def ops_summary_endpoint(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"status": "ready", "data": ops_summary(db, payload)}
-
-
 def _on_actuals(r: dict) -> dict:
     """A portfolio row of a completed week with what really happened in place of the plan."""
     real = r["actual"]

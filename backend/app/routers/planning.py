@@ -565,11 +565,6 @@ def set_segment(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     return {"status": "saved", "segment": seg}
 
 
-@router.get("/api/planning/segments")
-def segments(status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"segments": sorted({p["segment"] for p in list_plans(db, status=status) if p.get("segment")})}
-
-
 # ---------------------------------------------------------------------------
 # Custom dimensions
 # ---------------------------------------------------------------------------
@@ -623,12 +618,6 @@ def set_plan_dimensions(payload: dict = Body(...), db: Db = Depends(get_db, scop
                     {"changes": plan_changes({"dimensions": plan.get("dimensions") or {}}, {"dimensions": dims})})
     db.run("UPDATE app.plans SET meta = meta || jsonb_build_object('dimensions', %s::jsonb) WHERE id=%s", (jsonb(dims), pid))
     return {"status": "saved", "dimensions": dims}
-
-
-@router.get("/api/planning/dimension-values")
-def dimension_values(key: str, status: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
-    k = _slug(key)
-    return {"key": k, "values": sorted({(p.get("dimensions") or {}).get(k) for p in list_plans(db, status=status)} - {None, ""})}
 
 
 def _scope_dimension_map(db: Db) -> dict[str, dict]:

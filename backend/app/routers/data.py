@@ -733,12 +733,6 @@ def roster_template(start: str = Query(...), end: str = Query(...), sample: bool
 # New hire (org-level class register)
 # ---------------------------------------------------------------------------
 
-@router.get("/api/forecast/new-hire")
-def get_new_hires(db: Db = Depends(get_db, scope="function")) -> dict:
-    rows, _ = visible_rows(ds_get(db, "new_hire", "global"), access(db.principal), BA_FIELDS["new_hire"], mask=False)
-    return {"rows": rows}
-
-
 def _class_nesting(db: Db):
     """Settings nesting weeks for an organisation-wide class without its own: the
     organisation's Settings at its training start (a class names no sub business area or
@@ -751,8 +745,8 @@ def _class_nesting(db: Db):
     return nesting_for
 
 
-@router.post("/api/forecast/new-hire")
-def save_new_hires(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"), _=Depends(planner)) -> dict:
+def save_new_hires(payload: dict, db: Db) -> dict:
+    """Replace the class register (feeds and API pushes; no page or route saves it)."""
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "new_hire", "global", raw) if raw else None
     rows = domain.normalize_new_hire(raw, nesting_for=_class_nesting(db), stored=ds_get(db, "new_hire", "global"))
@@ -772,11 +766,6 @@ def append_new_hires(payload: dict, db: Db) -> dict:
     quality = gate.finish(new, merged) if gate else None
     ds_put(db, "new_hire", "global", merged)
     return {"rows": merged, "data_quality": quality}
-
-
-@router.get("/api/forecast/new-hire/template")
-def new_hire_template(_db: Db = Depends(get_db, scope="function")) -> dict:
-    return {"rows": domain.new_hire_template()}
 
 
 # ---------------------------------------------------------------------------

@@ -64,7 +64,9 @@ grow (class size, trainer and seat limits still apply).
 **Alerts.** Demand that reaches the plan's last week never "runs out".
 
 **Removed.** `.xls` files, `/calc/consolidated`, `/ops/summary/part` and the web route for new-hire ingest (the
-push route stays).
+push route stays). Also the routes no page called: `/forecast/new-hire` (read, save, template),
+`/forecast/ops/summary` (the dashboard reads `/ops/hub`), `/integrations/feeds/preview`, `/planning/segments` and
+`/planning/dimension-values`.
 
 ## Edge cases
 

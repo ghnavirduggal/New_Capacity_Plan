@@ -952,16 +952,6 @@ def normalize_new_hire(rows: list[dict],
     return out
 
 
-def new_hire_template() -> list[dict]:
-    start = monday(dt.date.today()) + dt.timedelta(weeks=2)
-    return [auto_dates({
-        "business_area": "Retail", "class_reference": "NH-SAMPLE-001", "source_system_id": "", "emp_type": "full-time",
-        "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent", "grads_needed": 12, "billable_hc": 0,
-        "training_weeks": 4, "nesting_weeks": 2, "induction_start": "", "training_start": start.isoformat(),
-        "training_end": "", "nesting_start": "", "nesting_end": "", "production_start": "",
-    })]
-
-
 # ---------------------------------------------------------------------------
 # Headcount hierarchy
 # ---------------------------------------------------------------------------

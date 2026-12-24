@@ -56,8 +56,8 @@ def test_ops_kpis_at_day_grain_equal_week_grain(client):
     end = iso(dt.date.fromisoformat(weeks[-1]) + dt.timedelta(days=6))
 
     def kpis(g):
-        r = client.post("/api/forecast/ops/summary", headers=ALICE, json={"ba": ["Retail"], "sba": ["Cards"], "grain": g,
-                                                                         "start_date": weeks[0], "end_date": end})
+        r = client.post("/api/ops/hub", headers=ALICE, json={"filters": {"ba": ["Retail"], "sba": ["Cards"], "grain": g,
+                                                                         "start_date": weeks[0], "end_date": end}})
         assert r.status_code == 200, r.text
         data = r.json()["data"]
         return data["kpis"], data["insights"]["coverage_pct"], len(data["line"]["x"])

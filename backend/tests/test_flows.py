@@ -92,7 +92,7 @@ def test_ops_dashboard_matches_the_plan(client):  # noqa: F811
     agents(client, pid, 40)
     f = {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "FlowB"}
     for grain in ("W", "M"):
-        data = client.post("/api/forecast/ops/summary", headers=BOSS, json={**f, "grain": grain}).json()["data"]
+        data = client.post("/api/ops/hub", headers=BOSS, json={"filters": {**f, "grain": grain}}).json()["data"]
         assert data["kpis"]["required_fte"] == pytest.approx(50, abs=0.01), (grain, data["kpis"])
         assert data["kpis"]["supply_fte"] == pytest.approx(40, abs=0.01)
         assert data["kpis"]["gap_fte"] == pytest.approx(10, abs=0.01)  # ops convention: required - supply
@@ -116,8 +116,8 @@ def test_multi_plan_ops_totals_and_channel_split(client):  # noqa: F811
     demand(client, "FlowC", "Loans", "Voice", "Glasgow", [{"week": w, "total_fte": 20} for w in WEEKS])
     agents(client, a, 35)
     agents(client, b, 10)
-    data = client.post("/api/forecast/ops/summary", headers=BOSS,
-                       json={"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "FlowC", "grain": "W"}).json()["data"]
+    data = client.post("/api/ops/hub", headers=BOSS,
+                       json={"filters": {"start_date": WEEKS[0], "end_date": LAST_DAY, "ba": "FlowC", "grain": "W"}}).json()["data"]
     assert data["kpis"]["required_fte"] == pytest.approx(50, abs=0.01)
     assert data["kpis"]["supply_fte"] == pytest.approx(45, abs=0.01)
     pie = dict(zip(data["pie"]["labels"], data["pie"]["values"]))
@@ -236,7 +236,6 @@ def test_dataflow_debug_lists_sources(client):  # noqa: F811
 _NEXT_MON = (dt.date.today() - dt.timedelta(days=dt.date.today().weekday()) + dt.timedelta(weeks=1)).isoformat()
 EMPTY_SAVE = [  # (url, key in the POST body, one valid row, key in the GET reply)
     ("/api/forecast/headcount", "rows", {"Business Area": "Retail", "Level 4": "Cards", "BRID": "B1", "Full Name": "A"}, "rows"),
-    ("/api/forecast/new-hire", "rows", {"business_area": "Retail", "class_reference": "NH-E1", "training_start": _NEXT_MON}, "rows"),
     ("/api/forecast/roster", "wide", {"BRID": "R1", "Business Area": "Retail"}, "wide"),
     ("/api/forecast/shrinkage", "rows", {"week": _NEXT_MON, "program": "Retail", "overall_pct": 30}, "rows"),
 ]
@@ -244,7 +243,7 @@ EMPTY_SAVE = [  # (url, key in the POST body, one valid row, key in the GET repl
 
 @pytest.mark.parametrize("url, body_key, row, get_key", EMPTY_SAVE, ids=[d[0].rsplit("/", 1)[-1] for d in EMPTY_SAVE])
 def test_empty_save_does_not_wipe_org_data(client, url, body_key, row, get_key):  # noqa: F811
-    """RE12-3: only headcount was stored before the empty saves, so the other three returned 200
+    """RE12-3: only headcount was stored before the empty saves, so the others returned 200
     with nothing to lose and the test passed with their guards removed."""
     assert client.post(url, headers=BOSS, json={body_key: [row]}).status_code == 200
     stored = client.get(url, headers=BOSS).json()[get_key]

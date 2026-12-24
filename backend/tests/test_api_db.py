@@ -205,7 +205,7 @@ def test_demand_validation(client):
 def test_ops_and_dataset_views(client):
     new_plan(client, ERIN, ba="Mortgages", name="ops plan")
     f = {"start_date": MON, "end_date": (dt.date.fromisoformat(MON) + dt.timedelta(days=13)).isoformat(), "grain": "W"}
-    r = client.post("/api/forecast/ops/summary", headers=ERIN, json=f)
+    r = client.post("/api/ops/hub", headers=ERIN, json={"filters": f})
     assert r.status_code == 200 and "kpis" in r.json()["data"]
     assert client.post("/api/forecast/dataset", headers=ERIN, json=f).status_code == 200
 
@@ -494,7 +494,6 @@ def test_tenant_wide_reference_data_needs_tenant_admin(client):
         ("/api/forecast/holidays", {"scope": {"scope_type": "global"}, "rows": [{"date": "2040-12-25", "name": "x"}]}),
         ("/api/forecast/roster", {"wide": [{"BRID": "R1", "Business Area": "Retail"}]}),
         ("/api/forecast/headcount", {"rows": [{"BRID": "R1", "Journey": "Retail"}]}),
-        ("/api/forecast/new-hire", {"rows": [{"business_area": "Retail", "class_reference": "NH-T", "training_start": MON}]}),
         ("/api/forecast/shrinkage", {"rows": wk}),
         ("/api/forecast/attrition", {"rows": [{"week": MON, "program": "Retail", "attrition_pct": 1}]}),
         ("/api/uploads/timeseries", {"kind": "voice_forecast", "scope_key": "global", "rows": [{"date": MON, "volume": 1}]}),
