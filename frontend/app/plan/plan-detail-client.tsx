@@ -4275,427 +4275,417 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div>
 
-            {!isRollup ? (
-              <div className="plan-options-scenarios">
-                <h5>Saved Scenarios</h5>
-                <p className="plan-scenarios-hint">
-                  Save the current What-If dials as a named, reusable case — then re-apply or compare them side by side.
-                </p>
-                <div className="plan-scenarios-save">
-                  <input
-                    className="input"
-                    type="text"
-                    placeholder="Scenario name (e.g. Peak season, Downside)"
-                    value={scenarioName}
-                    onChange={(event) => setScenarioName(event.target.value)}
-                    disabled={scenarioBusy || editLocked}
-                  />
+            <div className="plan-options-scenarios">
+              <h5>Saved Scenarios</h5>
+              <p className="plan-scenarios-hint">
+                Save the current What-If dials as a named, reusable case — then re-apply or compare them side by side.
+              </p>
+              <div className="plan-scenarios-save">
+                <input
+                  className="input"
+                  type="text"
+                  placeholder="Scenario name (e.g. Peak season, Downside)"
+                  value={scenarioName}
+                  onChange={(event) => setScenarioName(event.target.value)}
+                  disabled={scenarioBusy || editLocked}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveScenario}
+                  disabled={scenarioBusy || editLocked}
+                >
+                  Save current dials
+                </button>
+              </div>
+              {scenarios.length ? (
+                <ul className="plan-scenarios-list">
+                  {scenarios.map((scenario) => (
+                    <li key={scenario.scenario_id} className="plan-scenario-row">
+                      <div className="plan-scenario-meta">
+                        <span className="plan-scenario-name">{scenario.name}</span>
+                        {scenario.updated_ts ? (
+                          <span className="plan-scenario-ts">{String(scenario.updated_ts).slice(0, 10)}</span>
+                        ) : null}
+                      </div>
+                      <div className="plan-scenario-actions">
+                        <button
+                          type="button"
+                          className="btn btn-light btn-sm"
+                          onClick={() => void handleApplyScenario(scenario)}
+                          disabled={scenarioBusy || isHistory}
+                          title={isHistory ? lockedReason : undefined}
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-light btn-sm"
+                          onClick={() => setAskDeleteScenario(scenario)}
+                          disabled={scenarioBusy || editLocked}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="plan-scenarios-empty">No saved scenarios yet.</div>
+              )}
+              {scenarios.length ? (
+                <div className="plan-scenarios-compare-actions">
                   <button
                     type="button"
-                    className="btn btn-primary"
-                    onClick={handleSaveScenario}
-                    disabled={scenarioBusy || editLocked}
+                    className="btn btn-light"
+                    ref={compareScenariosRef}
+                    onClick={handleCompareScenarios}
+                    aria-disabled={scenarioBusy || undefined}
                   >
-                    Save current dials
+                    Compare scenarios
                   </button>
                 </div>
-                {scenarios.length ? (
-                  <ul className="plan-scenarios-list">
-                    {scenarios.map((scenario) => (
-                      <li key={scenario.scenario_id} className="plan-scenario-row">
-                        <div className="plan-scenario-meta">
-                          <span className="plan-scenario-name">{scenario.name}</span>
-                          {scenario.updated_ts ? (
-                            <span className="plan-scenario-ts">{String(scenario.updated_ts).slice(0, 10)}</span>
-                          ) : null}
-                        </div>
-                        <div className="plan-scenario-actions">
-                          <button
-                            type="button"
-                            className="btn btn-light btn-sm"
-                            onClick={() => void handleApplyScenario(scenario)}
-                            disabled={scenarioBusy || isHistory}
-                            title={isHistory ? lockedReason : undefined}
-                          >
-                            Apply
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-light btn-sm"
-                            onClick={() => setAskDeleteScenario(scenario)}
-                            disabled={scenarioBusy || editLocked}
-                          >
-                            Delete
-                          </button>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="plan-scenarios-empty">No saved scenarios yet.</div>
-                )}
-                {scenarios.length ? (
-                  <div className="plan-scenarios-compare-actions">
-                    <button
-                      type="button"
-                      className="btn btn-light"
-                      ref={compareScenariosRef}
-                      onClick={handleCompareScenarios}
-                      aria-disabled={scenarioBusy || undefined}
-                    >
-                      Compare scenarios
-                    </button>
+              ) : null}
+            </div>
+
+            <div className="plan-options-risk">
+              <h5>Risk-Based Staffing</h5>
+              <p className="plan-scenarios-hint">
+                Required FTE if you staffed to a higher percentile of demand. The demand band uses the Demand CV
+                you type (a fraction: 0.12 = 12%), or 10% when blank.
+              </p>
+              <div className="plan-risk-controls">
+                <label>
+                  Demand CV (blank = 10%; fraction, e.g. 0.12)
+                  <input
+                    className="input"
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    placeholder="e.g. 0.12"
+                    value={riskCv}
+                    onChange={(e) => setRiskCv(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="btn btn-primary" onClick={handleRiskBand} disabled={riskBusy}>
+                  Compute risk band
+                </button>
+              </div>
+              {riskBand?.percentiles?.length ? (
+                <div className="plan-risk-result">
+                  <div className="plan-scenarios-hint">
+                    CV {riskBand.cv} ({riskBand.cv_source})
                   </div>
+                  <div className="table-wrap">
+                    <table className="table plan-risk-table">
+                      <thead>
+                        <tr>
+                          <th>Percentile</th>
+                          <th className="num">Demand ×</th>
+                          <th className="num">Req FTE (avg)</th>
+                          <th className="num">Req FTE (peak)</th>
+                          <th className="num">vs P50 (peak)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {riskBand.percentiles.map((p) => {
+                          const basePeak = riskBand.baseline_peak;
+                          const delta =
+                            p.peak !== null && basePeak !== null ? Math.round((p.peak - basePeak) * 10) / 10 : null;
+                          return (
+                            <tr key={p.percentile} className={p.percentile === "p50" ? "" : "plan-risk-row--upper"}>
+                              <td>{p.percentile.toUpperCase()}</td>
+                              <td className="num">{p.demand_multiplier.toFixed(2)}</td>
+                              <td className="num">{p.avg ?? "—"}</td>
+                              <td className="num">{p.peak ?? "—"}</td>
+                              <td className="num">{delta === null ? "—" : delta > 0 ? `+${delta}` : delta}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="plan-options-hiring">
+              <h5>Hiring Plan Solver</h5>
+              <p className="plan-scenarios-hint">
+                Recommends new-hire class start weeks and sizes to close the projected FTE shortfall, accounting for
+                the training + nesting lead time and this site&apos;s hiring limits (Settings › Hiring limits: trainer
+                capacity, classroom seats, class sizes, gap between starts, recruiting lead time, start days, blackouts).
+              </p>
+              <div className="plan-hiring-params">
+                <label>
+                  Training wks
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    value={hiringParams.trainingWeeks}
+                    onChange={(e) => setHiringParams((p) => ({ ...p, trainingWeeks: Number(e.target.value) }))}
+                  />
+                </label>
+                <label>
+                  Nesting wks
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    value={hiringParams.nestingWeeks ?? ""}
+                    placeholder="Settings"
+                    onChange={(e) => setHiringParams((p) => ({ ...p, nestingWeeks: e.target.value === "" ? null : Number(e.target.value) }))}
+                  />
+                </label>
+                <label>
+                  Buffer %
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    value={hiringParams.bufferPct}
+                    onChange={(e) => setHiringParams((p) => ({ ...p, bufferPct: Number(e.target.value) }))}
+                  />
+                </label>
+                <label>
+                  Weekly attrition %
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    value={hiringParams.attritionPct}
+                    placeholder="Plan's planned attrition"
+                    title="Leave blank to use the plan's planned attrition (its tenure bands when set, which also count people leaving during training and nesting)"
+                    onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: e.target.value }))}
+                  />
+                </label>
+              </div>
+              <div className="plan-whatif-actions">
+                <button type="button" className="btn btn-primary" onClick={handleRecommendHiring} disabled={hiringBusy}>
+                  Recommend hiring plan
+                </button>
+                {hiringPlan?.classes?.length ? (
+                  <button type="button" className="btn btn-light" onClick={handleApplyHiring} disabled={hiringBusy || editLocked}>
+                    Apply as classes
+                  </button>
                 ) : null}
               </div>
-            ) : null}
-
-            {!isRollup ? (
-              <div className="plan-options-risk">
-                <h5>Risk-Based Staffing</h5>
-                <p className="plan-scenarios-hint">
-                  Required FTE if you staffed to a higher percentile of demand. The demand band uses the Demand CV
-                  you type (a fraction: 0.12 = 12%), or 10% when blank.
-                </p>
-                <div className="plan-risk-controls">
-                  <label>
-                    Demand CV (blank = 10%; fraction, e.g. 0.12)
-                    <input
-                      className="input"
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      placeholder="e.g. 0.12"
-                      value={riskCv}
-                      onChange={(e) => setRiskCv(e.target.value)}
-                    />
-                  </label>
-                  <button type="button" className="btn btn-primary" onClick={handleRiskBand} disabled={riskBusy}>
-                    Compute risk band
-                  </button>
-                </div>
-                {riskBand?.percentiles?.length ? (
-                  <div className="plan-risk-result">
-                    <div className="plan-scenarios-hint">
-                      CV {riskBand.cv} ({riskBand.cv_source})
+              {hiringPlan?.status === "ok" ? (
+                <div className="plan-hiring-result">
+                  <div className="plan-hiring-summary">
+                    <span>
+                      Weeks short: <strong>{hiringPlan.summary?.weeks_short_before ?? 0}</strong> →{" "}
+                      <strong>{hiringPlan.summary?.weeks_short_after ?? 0}</strong>
+                    </span>
+                    <span>
+                      Starters: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
+                      {hiringPlan.summary?.total_expected_graduates != null &&
+                      hiringPlan.summary.total_expected_graduates !== hiringPlan.summary.total_grads ? (
+                        <> (expected graduates <strong>{hiringPlan.summary.total_expected_graduates}</strong>)</>
+                      ) : null}
+                    </span>
+                    <span>
+                      Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
+                      <strong>{hiringPlan.summary?.peak_shortfall_after ?? 0}</strong>
+                    </span>
+                    {hiringPlan.too_soon_weeks?.length ? (
+                      <span className="plan-hiring-warn" role="note">
+                        ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
+                        {hiringPlan.too_soon_weeks[0]}
+                        {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
+                        before a class starting at the earliest allowed start ({hiringPlan.earliest_start_week}, after any
+                        recruiting lead time) could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
+                        so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
+                        other levers.
+                      </span>
+                    ) : null}
+                    {hiringPlan.attrition_source === "tenure" ? (
+                      <span>
+                        Attrition: <strong>tenure bands</strong> from production start (class sizes allow for training and
+                        nesting throughput, then for leavers by tenure)
+                      </span>
+                    ) : null}
+                  </div>
+                  {hiringPlan.unclosed?.length ? (
+                    <div className="plan-hiring-unclosed" role="note" aria-label="Gaps the hiring plan cannot close">
+                      <strong>Not closed, and why:</strong>
+                      <ul>
+                        {hiringPlan.unclosed.map((u) => (
+                          <li key={`${u.constraint}-${u.weeks[0]}`}>
+                            <span className="plan-hiring-warn">{u.message}</span> — up to {u.peak_gap_fte} FTE short
+                          </li>
+                        ))}
+                      </ul>
                     </div>
+                  ) : null}
+                  {hiringPlan.classes?.length ? (
                     <div className="table-wrap">
-                      <table className="table plan-risk-table">
+                      <table className="table plan-hiring-table">
                         <thead>
                           <tr>
-                            <th>Percentile</th>
-                            <th className="num">Demand ×</th>
-                            <th className="num">Req FTE (avg)</th>
-                            <th className="num">Req FTE (peak)</th>
-                            <th className="num">vs P50 (peak)</th>
+                            <th>Start date</th>
+                            <th>Production week</th>
+                            <th className="num">Starters</th>
+                            <th className="num">Expected graduates</th>
+                            <th>Notes</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {riskBand.percentiles.map((p) => {
-                            const basePeak = riskBand.baseline_peak;
-                            const delta =
-                              p.peak !== null && basePeak !== null ? Math.round((p.peak - basePeak) * 10) / 10 : null;
-                            return (
-                              <tr key={p.percentile} className={p.percentile === "p50" ? "" : "plan-risk-row--upper"}>
-                                <td>{p.percentile.toUpperCase()}</td>
-                                <td className="num">{p.demand_multiplier.toFixed(2)}</td>
-                                <td className="num">{p.avg ?? "—"}</td>
-                                <td className="num">{p.peak ?? "—"}</td>
-                                <td className="num">{delta === null ? "—" : delta > 0 ? `+${delta}` : delta}</td>
-                              </tr>
-                            );
-                          })}
+                          {hiringPlan.classes.map((c, idx) => (
+                            <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
+                              <td>{c.start_date || c.start_week}</td>
+                              <td>{c.production_week}</td>
+                              <td className="num">{c.grads_needed}</td>
+                              <td className="num">{c.expected_graduates ?? c.grads_needed}</td>
+                              <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {!isRollup ? (
-              <div className="plan-options-hiring">
-                <h5>Hiring Plan Solver</h5>
-                <p className="plan-scenarios-hint">
-                  Recommends new-hire class start weeks and sizes to close the projected FTE shortfall, accounting for
-                  the training + nesting lead time and this site&apos;s hiring limits (Settings › Hiring limits: trainer
-                  capacity, classroom seats, class sizes, gap between starts, recruiting lead time, start days, blackouts).
-                </p>
-                <div className="plan-hiring-params">
-                  <label>
-                    Training wks
-                    <input
-                      className="input"
-                      type="number"
-                      min={0}
-                      value={hiringParams.trainingWeeks}
-                      onChange={(e) => setHiringParams((p) => ({ ...p, trainingWeeks: Number(e.target.value) }))}
-                    />
-                  </label>
-                  <label>
-                    Nesting wks
-                    <input
-                      className="input"
-                      type="number"
-                      min={0}
-                      value={hiringParams.nestingWeeks ?? ""}
-                      placeholder="Settings"
-                      onChange={(e) => setHiringParams((p) => ({ ...p, nestingWeeks: e.target.value === "" ? null : Number(e.target.value) }))}
-                    />
-                  </label>
-                  <label>
-                    Buffer %
-                    <input
-                      className="input"
-                      type="number"
-                      min={0}
-                      value={hiringParams.bufferPct}
-                      onChange={(e) => setHiringParams((p) => ({ ...p, bufferPct: Number(e.target.value) }))}
-                    />
-                  </label>
-                  <label>
-                    Weekly attrition %
-                    <input
-                      className="input"
-                      type="number"
-                      min={0}
-                      value={hiringParams.attritionPct}
-                      placeholder="Plan's planned attrition"
-                      title="Leave blank to use the plan's planned attrition (its tenure bands when set, which also count people leaving during training and nesting)"
-                      onChange={(e) => setHiringParams((p) => ({ ...p, attritionPct: e.target.value }))}
-                    />
-                  </label>
-                </div>
-                <div className="plan-whatif-actions">
-                  <button type="button" className="btn btn-primary" onClick={handleRecommendHiring} disabled={hiringBusy}>
-                    Recommend hiring plan
-                  </button>
-                  {hiringPlan?.classes?.length ? (
-                    <button type="button" className="btn btn-light" onClick={handleApplyHiring} disabled={hiringBusy || editLocked}>
-                      Apply as classes
-                    </button>
-                  ) : null}
-                </div>
-                {hiringPlan?.status === "ok" ? (
-                  <div className="plan-hiring-result">
-                    <div className="plan-hiring-summary">
-                      <span>
-                        Weeks short: <strong>{hiringPlan.summary?.weeks_short_before ?? 0}</strong> →{" "}
-                        <strong>{hiringPlan.summary?.weeks_short_after ?? 0}</strong>
-                      </span>
-                      <span>
-                        Starters: <strong>{hiringPlan.summary?.total_grads ?? 0}</strong>
-                        {hiringPlan.summary?.total_expected_graduates != null &&
-                        hiringPlan.summary.total_expected_graduates !== hiringPlan.summary.total_grads ? (
-                          <> (expected graduates <strong>{hiringPlan.summary.total_expected_graduates}</strong>)</>
-                        ) : null}
-                      </span>
-                      <span>
-                        Peak gap: <strong>{hiringPlan.summary?.peak_shortfall_before ?? 0}</strong> →{" "}
-                        <strong>{hiringPlan.summary?.peak_shortfall_after ?? 0}</strong>
-                      </span>
-                      {hiringPlan.too_soon_weeks?.length ? (
-                        <span className="plan-hiring-warn" role="note">
-                          ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
-                          {hiringPlan.too_soon_weeks[0]}
-                          {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
-                          before a class starting at the earliest allowed start ({hiringPlan.earliest_start_week}, after any
-                          recruiting lead time) could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
-                          so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
-                          other levers.
-                        </span>
-                      ) : null}
-                      {hiringPlan.attrition_source === "tenure" ? (
-                        <span>
-                          Attrition: <strong>tenure bands</strong> from production start (class sizes allow for training and
-                          nesting throughput, then for leavers by tenure)
-                        </span>
-                      ) : null}
+                  ) : (
+                    <div className="plan-scenarios-empty">
+                      {hiringPlan.too_soon_weeks?.length
+                        ? "No new classes would help: every short week comes before new hires could be productive."
+                        : "No shortfall — no hiring needed."}
                     </div>
-                    {hiringPlan.unclosed?.length ? (
-                      <div className="plan-hiring-unclosed" role="note" aria-label="Gaps the hiring plan cannot close">
-                        <strong>Not closed, and why:</strong>
-                        <ul>
-                          {hiringPlan.unclosed.map((u) => (
-                            <li key={`${u.constraint}-${u.weeks[0]}`}>
-                              <span className="plan-hiring-warn">{u.message}</span> — up to {u.peak_gap_fte} FTE short
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null}
-                    {hiringPlan.classes?.length ? (
-                      <div className="table-wrap">
-                        <table className="table plan-hiring-table">
-                          <thead>
-                            <tr>
-                              <th>Start date</th>
-                              <th>Production week</th>
-                              <th className="num">Starters</th>
-                              <th className="num">Expected graduates</th>
-                              <th>Notes</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {hiringPlan.classes.map((c, idx) => (
-                              <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
-                                <td>{c.start_date || c.start_week}</td>
-                                <td>{c.production_week}</td>
-                                <td className="num">{c.grads_needed}</td>
-                                <td className="num">{c.expected_graduates ?? c.grads_needed}</td>
-                                <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : (
-                      <div className="plan-scenarios-empty">
-                        {hiringPlan.too_soon_weeks?.length
-                          ? "No new classes would help: every short week comes before new hires could be productive."
-                          : "No shortfall — no hiring needed."}
-                      </div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {!isRollup ? (
-              <div className="plan-options-mc">
-                <h5>Monte Carlo (Demand Risk)</h5>
-                <p className="plan-scenarios-hint">
-                  Simulates uncertain demand (one demand level per draw, applied to every current and future week) and
-                  shows the probability that supply covers demand in every week, week by week. The spread uses the
-                  Demand CV you type (a fraction), or 10% when blank.
-                </p>
-                <div className="plan-risk-controls">
-                  <label>
-                    Demand CV (blank = 10%; fraction, e.g. 0.12)
-                    <input
-                      className="input"
-                      type="number"
-                      step="0.01"
-                      min={0}
-                      placeholder="e.g. 0.12"
-                      value={mcCv}
-                      onChange={(e) => setMcCv(e.target.value)}
-                    />
-                  </label>
-                  <button type="button" className="btn btn-primary" onClick={handleMonteCarlo} disabled={mcBusy}>
-                    {mcBusy ? "Simulating…" : "Run simulation"}
-                  </button>
+                  )}
                 </div>
-                {mcResult?.status === "ok" ? (
-                  <div className="plan-mc-result">
-                    <div className="plan-scenarios-hint">
-                      {mcResult.draws} draws · CV {mcResult.cv} ({mcResult.cv_source})
-                      {mcResult.requirement_model === "recalculated"
-                        ? " · requirement recalculated at each demand level (queue-sized plan)"
-                        : mcResult.requirement_model === "proportional"
-                          ? " · requirement scaled in proportion to demand"
-                          : ""}
-                    </div>
-                    <div className="plan-mc-grid">
-                      <div
-                        className={`plan-mc-stat ${
-                          (mcResult.shortfall_prob ?? 0) > 0.25 ? "plan-mc-stat--risk" : ""
-                        }`}
-                      >
-                        <span className="plan-mc-stat__label">P(every week covered)</span>
-                        <span className="plan-mc-stat__value">
-                          {mcResult.coverage_prob === null || mcResult.coverage_prob === undefined
-                            ? "—"
-                            : `${Math.round(mcResult.coverage_prob * 100)}%`}
-                        </span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Expected short weeks</span>
-                        <span className="plan-mc-stat__value">
-                          {mcResult.expected_short_weeks ?? "—"}
-                          {mcResult.weeks_considered ? ` of ${mcResult.weeks_considered}` : ""}
-                        </span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Peak week required P50</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Peak week required P90</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Peak week required P95</span>
-                        <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
-                      </div>
-                      <div className="plan-mc-stat">
-                        <span className="plan-mc-stat__label">Peak week supply</span>
-                        <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
-                      </div>
-                    </div>
-                    {mcResult.coverage_by_week?.length ? (
-                      <div className="plan-mc-weeks">
-                        <table className="plan-mc-weeks__table">
-                          <caption className="plan-scenarios-hint">
-                            Chance each week is covered{mcResult.peak_week ? ` (peak week ${mcResult.peak_week})` : ""}
-                          </caption>
-                          <thead>
-                            <tr>
-                              <th scope="col">Week</th>
-                              <th scope="col">Required</th>
-                              <th scope="col"><abbr title="Required FTE at the 90th percentile of demand">P90</abbr></th>
-                              <th scope="col">Supply</th>
-                              <th scope="col">P(covered)</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {mcResult.coverage_by_week.map((w) => (
-                              <tr key={w.week} className={w.coverage_prob < 0.75 ? "plan-mc-weeks__risk" : undefined}>
-                                <td>{w.week}</td>
-                                <td>{w.required}</td>
-                                <td>{w.required_p90}</td>
-                                <td>{w.supply}</td>
-                                <td>{Math.round(w.coverage_prob * 100)}%</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+              ) : null}
+            </div>
 
-            {!isRollup ? (
-              <div className="plan-options-segment">
-                <h5>Segment</h5>
-                <p className="plan-scenarios-hint">
-                  An optional tag for this plan (e.g. tenure, language, LOB, customer tier) you can filter by on the
-                  Planning list. It does not affect any calculation.
-                </p>
-                <div className="plan-segment-controls">
+            <div className="plan-options-mc">
+              <h5>Monte Carlo (Demand Risk)</h5>
+              <p className="plan-scenarios-hint">
+                Simulates uncertain demand (one demand level per draw, applied to every current and future week) and
+                shows the probability that supply covers demand in every week, week by week. The spread uses the
+                Demand CV you type (a fraction), or 10% when blank.
+              </p>
+              <div className="plan-risk-controls">
+                <label>
+                  Demand CV (blank = 10%; fraction, e.g. 0.12)
                   <input
                     className="input"
-                    type="text"
-                    placeholder="e.g. Tenured, Spanish, Premier"
-                    value={segmentInput}
-                    onChange={(e) => setSegmentInput(e.target.value)}
-                    disabled={segmentBusy || editLocked}
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    placeholder="e.g. 0.12"
+                    value={mcCv}
+                    onChange={(e) => setMcCv(e.target.value)}
                   />
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleSaveSegment}
-                    disabled={segmentBusy || editLocked}
-                  >
-                    {segmentBusy ? "Saving…" : "Save"}
-                  </button>
-                </div>
+                </label>
+                <button type="button" className="btn btn-primary" onClick={handleMonteCarlo} disabled={mcBusy}>
+                  {mcBusy ? "Simulating…" : "Run simulation"}
+                </button>
               </div>
-            ) : null}
+              {mcResult?.status === "ok" ? (
+                <div className="plan-mc-result">
+                  <div className="plan-scenarios-hint">
+                    {mcResult.draws} draws · CV {mcResult.cv} ({mcResult.cv_source})
+                    {mcResult.requirement_model === "recalculated"
+                      ? " · requirement recalculated at each demand level (queue-sized plan)"
+                      : mcResult.requirement_model === "proportional"
+                        ? " · requirement scaled in proportion to demand"
+                        : ""}
+                  </div>
+                  <div className="plan-mc-grid">
+                    <div
+                      className={`plan-mc-stat ${
+                        (mcResult.shortfall_prob ?? 0) > 0.25 ? "plan-mc-stat--risk" : ""
+                      }`}
+                    >
+                      <span className="plan-mc-stat__label">P(every week covered)</span>
+                      <span className="plan-mc-stat__value">
+                        {mcResult.coverage_prob === null || mcResult.coverage_prob === undefined
+                          ? "—"
+                          : `${Math.round(mcResult.coverage_prob * 100)}%`}
+                      </span>
+                    </div>
+                    <div className="plan-mc-stat">
+                      <span className="plan-mc-stat__label">Expected short weeks</span>
+                      <span className="plan-mc-stat__value">
+                        {mcResult.expected_short_weeks ?? "—"}
+                        {mcResult.weeks_considered ? ` of ${mcResult.weeks_considered}` : ""}
+                      </span>
+                    </div>
+                    <div className="plan-mc-stat">
+                      <span className="plan-mc-stat__label">Peak week required P50</span>
+                      <span className="plan-mc-stat__value">{mcResult.required_p50}</span>
+                    </div>
+                    <div className="plan-mc-stat">
+                      <span className="plan-mc-stat__label">Peak week required P90</span>
+                      <span className="plan-mc-stat__value">{mcResult.required_p90}</span>
+                    </div>
+                    <div className="plan-mc-stat">
+                      <span className="plan-mc-stat__label">Peak week required P95</span>
+                      <span className="plan-mc-stat__value">{mcResult.required_p95}</span>
+                    </div>
+                    <div className="plan-mc-stat">
+                      <span className="plan-mc-stat__label">Peak week supply</span>
+                      <span className="plan-mc-stat__value">{mcResult.supply ?? "—"}</span>
+                    </div>
+                  </div>
+                  {mcResult.coverage_by_week?.length ? (
+                    <div className="plan-mc-weeks">
+                      <table className="plan-mc-weeks__table">
+                        <caption className="plan-scenarios-hint">
+                          Chance each week is covered{mcResult.peak_week ? ` (peak week ${mcResult.peak_week})` : ""}
+                        </caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">Week</th>
+                            <th scope="col">Required</th>
+                            <th scope="col"><abbr title="Required FTE at the 90th percentile of demand">P90</abbr></th>
+                            <th scope="col">Supply</th>
+                            <th scope="col">P(covered)</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {mcResult.coverage_by_week.map((w) => (
+                            <tr key={w.week} className={w.coverage_prob < 0.75 ? "plan-mc-weeks__risk" : undefined}>
+                              <td>{w.week}</td>
+                              <td>{w.required}</td>
+                              <td>{w.required_p90}</td>
+                              <td>{w.supply}</td>
+                              <td>{Math.round(w.coverage_prob * 100)}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
 
-            {!isRollup && editableDims.length ? (
+            <div className="plan-options-segment">
+              <h5>Segment</h5>
+              <p className="plan-scenarios-hint">
+                An optional tag for this plan (e.g. tenure, language, LOB, customer tier) you can filter by on the
+                Planning list. It does not affect any calculation.
+              </p>
+              <div className="plan-segment-controls">
+                <input
+                  className="input"
+                  type="text"
+                  placeholder="e.g. Tenured, Spanish, Premier"
+                  value={segmentInput}
+                  onChange={(e) => setSegmentInput(e.target.value)}
+                  disabled={segmentBusy || editLocked}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleSaveSegment}
+                  disabled={segmentBusy || editLocked}
+                >
+                  {segmentBusy ? "Saving…" : "Save"}
+                </button>
+              </div>
+            </div>
+
+            {editableDims.length ? (
               <div className="plan-options-dimensions">
                 <h5>Dimensions</h5>
                 <p className="plan-scenarios-hint">
@@ -4745,7 +4735,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             ) : null}
 
-            {!isRollup && approval ? (
+            {approval ? (
               <div className="plan-options-approval">
                 <h5>Approval</h5>
                 <div className="plan-approval-status">
@@ -4813,141 +4803,137 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             ) : null}
 
-            {!isRollup ? (
-              <div className="plan-options-alloc">
-                <h5>Top-Down Allocation</h5>
-                <p className="plan-scenarios-hint">
-                  Spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis.
-                </p>
-                <div className="plan-alloc-controls">
-                  <label>
-                    Target
-                    <input
-                      className="input"
-                      type="number"
-                      min={0}
-                      placeholder="e.g. 120"
-                      value={allocTarget}
-                      onChange={(e) => setAllocTarget(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    Basis
-                    <select className="input" value={allocBasis} onChange={(e) => setAllocBasis(e.target.value)}>
-                      <option value="required">Required FTE</option>
-                      <option value="shortfall">Shortfall</option>
-                      <option value="supply">Supply FTE</option>
-                      <option value="equal">Equal split</option>
-                    </select>
-                  </label>
-                  <label className="plan-whatif-checkbox" style={{ alignSelf: "end" }}>
-                    <input type="checkbox" checked={allocInteger} onChange={(e) => setAllocInteger(e.target.checked)} />
-                    Whole numbers
-                  </label>
+            <div className="plan-options-alloc">
+              <h5>Top-Down Allocation</h5>
+              <p className="plan-scenarios-hint">
+                Spread an org/BA-level target (a hiring number, an FTE cap) down to the child scopes by a chosen basis.
+              </p>
+              <div className="plan-alloc-controls">
+                <label>
+                  Target
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    placeholder="e.g. 120"
+                    value={allocTarget}
+                    onChange={(e) => setAllocTarget(e.target.value)}
+                  />
+                </label>
+                <label>
+                  Basis
+                  <select className="input" value={allocBasis} onChange={(e) => setAllocBasis(e.target.value)}>
+                    <option value="required">Required FTE</option>
+                    <option value="shortfall">Shortfall</option>
+                    <option value="supply">Supply FTE</option>
+                    <option value="equal">Equal split</option>
+                  </select>
+                </label>
+                <label className="plan-whatif-checkbox" style={{ alignSelf: "end" }}>
+                  <input type="checkbox" checked={allocInteger} onChange={(e) => setAllocInteger(e.target.checked)} />
+                  Whole numbers
+                </label>
+              </div>
+              <div className="plan-whatif-actions">
+                <button type="button" className="btn btn-primary" onClick={handleAllocate} disabled={allocBusy}>
+                  {allocBusy ? "Allocating…" : "Allocate"}
+                </button>
+              </div>
+              {allocResult?.status === "ok" ? (
+                <div className="plan-alloc-result">
+                  <div className="plan-scenarios-hint">
+                    {allocResult.target} by {allocResult.basis} → allocated {allocResult.allocated_total} across{" "}
+                    {allocResult.allocations.length} scopes
+                  </div>
+                  <div className="table-wrap">
+                    <table className="table plan-alloc-table">
+                      <thead>
+                        <tr>
+                          <th>Scope</th>
+                          <th className="num">Share</th>
+                          <th className="num">Allocation</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {allocResult.allocations.slice(0, 40).map((a) => (
+                          <tr key={a.scope}>
+                            <td>{a.scope}</td>
+                            <td className="num">{a.share_pct}%</td>
+                            <td className="num">{a.allocation}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {allocResult.allocations.length > 40 ? (
+                    <p className="plan-scenarios-hint">Showing the first 40 of {allocResult.allocations.length} scopes.</p>
+                  ) : null}
                 </div>
-                <div className="plan-whatif-actions">
-                  <button type="button" className="btn btn-primary" onClick={handleAllocate} disabled={allocBusy}>
-                    {allocBusy ? "Allocating…" : "Allocate"}
-                  </button>
-                </div>
-                {allocResult?.status === "ok" ? (
-                  <div className="plan-alloc-result">
-                    <div className="plan-scenarios-hint">
-                      {allocResult.target} by {allocResult.basis} → allocated {allocResult.allocated_total} across{" "}
-                      {allocResult.allocations.length} scopes
-                    </div>
+              ) : null}
+            </div>
+
+            <div className="plan-options-optimizer">
+              <h5>Cross-Skill Optimiser</h5>
+              <p className="plan-scenarios-hint">
+                Week-by-week borrow/lend moves from this week on (a surplus in one week never covers another week&apos;s
+                shortfall). Teams lend only as the cost optimiser allows: the same channel at the same site, or teams
+                sharing a Cross-skill group (Settings). Uses the Cross-Skill Efficiency and Max Lend dials above. Lend FTE
+                is the average over the weeks; Peak is the largest weekly lend.
+              </p>
+              <label className="plan-check">
+                <input type="checkbox" checked={xskillCrossSite} onChange={(event) => setXskillCrossSite(event.target.checked)} />
+                {" "}Allow lending to the same channel at other sites
+              </label>
+              <div className="plan-whatif-actions">
+                <button type="button" className="btn btn-primary" onClick={handleOptimizeRebalance} disabled={optimizeBusy}>
+                  {optimizeBusy ? "Optimising…" : "Optimise transfers"}
+                </button>
+              </div>
+              {optimizedRebalance ? (
+                <div className="plan-optimizer-result">
+                  <div className="plan-scenarios-hint">
+                    {optimizedRebalance.summary.within_ba_pct ?? 0}% within BA ·{" "}
+                    {optimizedRebalance.summary.within_channel_pct ?? 0}% within channel · residual shortfall{" "}
+                    {optimizedRebalance.summary.post_rebalance_shortfall_fte ?? 0} FTE
+                  </div>
+                  {optimizedRebalance.moves.length ? (
                     <div className="table-wrap">
-                      <table className="table plan-alloc-table">
+                      <table className="table plan-optimizer-table">
                         <thead>
                           <tr>
-                            <th>Scope</th>
-                            <th className="num">Share</th>
-                            <th className="num">Allocation</th>
+                            <th>From</th>
+                            <th>To</th>
+                            <th className="num">Lend FTE (avg)</th>
+                            <th className="num">Peak</th>
+                            <th className="num">Weeks</th>
+                            <th>Within</th>
                           </tr>
                         </thead>
                         <tbody>
-                          {allocResult.allocations.slice(0, 40).map((a) => (
-                            <tr key={a.scope}>
-                              <td>{a.scope}</td>
-                              <td className="num">{a.share_pct}%</td>
-                              <td className="num">{a.allocation}</td>
+                          {optimizedRebalance.moves.slice(0, 25).map((m, idx) => (
+                            <tr key={`${m.from_scope}-${m.to_scope}-${idx}`}>
+                              <td>{String(m.from_scope)}</td>
+                              <td>{String(m.to_scope)}</td>
+                              <td className="num">{m.lend_fte}</td>
+                              <td className="num">{m.peak_lend_fte ?? "—"}</td>
+                              <td className="num">{m.weeks ?? "—"}</td>
+                              <td>{m.same_ba ? "BA" : m.same_channel ? "channel" : "cross-org"}</td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
+                      {optimizedRebalance.moves.length > 25 ? (
+                        <p className="plan-scenarios-hint">Showing the first 25 of {optimizedRebalance.moves.length} moves.</p>
+                      ) : null}
                     </div>
-                    {allocResult.allocations.length > 40 ? (
-                      <p className="plan-scenarios-hint">Showing the first 40 of {allocResult.allocations.length} scopes.</p>
-                    ) : null}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {!isRollup ? (
-              <div className="plan-options-optimizer">
-                <h5>Cross-Skill Optimiser</h5>
-                <p className="plan-scenarios-hint">
-                  Week-by-week borrow/lend moves from this week on (a surplus in one week never covers another week&apos;s
-                  shortfall). Teams lend only as the cost optimiser allows: the same channel at the same site, or teams
-                  sharing a Cross-skill group (Settings). Uses the Cross-Skill Efficiency and Max Lend dials above. Lend FTE
-                  is the average over the weeks; Peak is the largest weekly lend.
-                </p>
-                <label className="plan-check">
-                  <input type="checkbox" checked={xskillCrossSite} onChange={(event) => setXskillCrossSite(event.target.checked)} />
-                  {" "}Allow lending to the same channel at other sites
-                </label>
-                <div className="plan-whatif-actions">
-                  <button type="button" className="btn btn-primary" onClick={handleOptimizeRebalance} disabled={optimizeBusy}>
-                    {optimizeBusy ? "Optimising…" : "Optimise transfers"}
-                  </button>
+                  ) : (
+                    <div className="plan-scenarios-empty">No transferable surplus to move.</div>
+                  )}
                 </div>
-                {optimizedRebalance ? (
-                  <div className="plan-optimizer-result">
-                    <div className="plan-scenarios-hint">
-                      {optimizedRebalance.summary.within_ba_pct ?? 0}% within BA ·{" "}
-                      {optimizedRebalance.summary.within_channel_pct ?? 0}% within channel · residual shortfall{" "}
-                      {optimizedRebalance.summary.post_rebalance_shortfall_fte ?? 0} FTE
-                    </div>
-                    {optimizedRebalance.moves.length ? (
-                      <div className="table-wrap">
-                        <table className="table plan-optimizer-table">
-                          <thead>
-                            <tr>
-                              <th>From</th>
-                              <th>To</th>
-                              <th className="num">Lend FTE (avg)</th>
-                              <th className="num">Peak</th>
-                              <th className="num">Weeks</th>
-                              <th>Within</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {optimizedRebalance.moves.slice(0, 25).map((m, idx) => (
-                              <tr key={`${m.from_scope}-${m.to_scope}-${idx}`}>
-                                <td>{String(m.from_scope)}</td>
-                                <td>{String(m.to_scope)}</td>
-                                <td className="num">{m.lend_fte}</td>
-                                <td className="num">{m.peak_lend_fte ?? "—"}</td>
-                                <td className="num">{m.weeks ?? "—"}</td>
-                                <td>{m.same_ba ? "BA" : m.same_channel ? "channel" : "cross-org"}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        {optimizedRebalance.moves.length > 25 ? (
-                          <p className="plan-scenarios-hint">Showing the first 25 of {optimizedRebalance.moves.length} moves.</p>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <div className="plan-scenarios-empty">No transferable surplus to move.</div>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
+              ) : null}
+            </div>
 
-            {editableDims.length ? demandByDimensionPanel : null}
+            {demandByDimensionPanel}
 
             <div className="plan-options-debug">
               <div className="plan-options-debug-head">
