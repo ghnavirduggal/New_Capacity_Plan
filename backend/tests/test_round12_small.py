@@ -7,6 +7,11 @@ import io
 
 import pytest
 
+from app.calc import engine
+from app.calc.engine import PlanInputs, compute
+
+MON = dt.date(2030, 1, 7)
+
 
 def test_feed_xlsx_time_formatted_aht_reads_seconds():
     """RB12-6: an Excel mm:ss AHT cell reached feeds and API pushes as a time object and was
@@ -29,16 +34,12 @@ def test_feed_xlsx_time_formatted_aht_reads_seconds():
 
 
 def _bo(monkeypatch, settings, **ts):
-    from app.calc import engine
-    from app.calc.engine import PlanInputs, compute
-
     monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
-    mon = dt.date(2030, 1, 7)
-    p = {"plan_type": "Volume Based", "start_week": mon.isoformat(), "end_week": (mon + dt.timedelta(weeks=3)).isoformat(),
+    p = {"plan_type": "Volume Based", "start_week": MON.isoformat(), "end_week": (MON + dt.timedelta(weeks=3)).isoformat(),
          "channel": "Back Office", "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
     s = {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.3, "hours_per_fte": 8, **settings}
     res = compute(PlanInputs(plan=p, settings_for=lambda d: s, timeseries=ts))
-    row = lambda m: next(r for r in res["upper"] if r["metric"] == m).get(mon.isoformat())  # noqa: E731
+    row = lambda m: next(r for r in res["upper"] if r["metric"] == m).get(MON.isoformat())  # noqa: E731
     return row
 
 
@@ -46,8 +47,7 @@ def _bo(monkeypatch, settings, **ts):
 def test_bo_opening_backlog_not_in_empty_actual_or_tactical(monkeypatch, model):
     """RB12-7: with no actuals or tactical data, the opening backlog alone made FTE Required @
     Actual Volume 8.4 and a tactical gap of -8.4."""
-    mon = dt.date(2030, 1, 7)
-    fc = [{"date": (mon + dt.timedelta(weeks=w, days=d)).isoformat(), "items": 1000, "sut_sec": 360, "_grain": "day"}
+    fc = [{"date": (MON + dt.timedelta(weeks=w, days=d)).isoformat(), "items": 1000, "sut_sec": 360, "_grain": "day"}
           for w in range(4) for d in range(5)]
     row = _bo(monkeypatch, {"bo_opening_backlog": 2000, **model}, bo_forecast=fc)
     assert row("FTE Required @ Forecast Volume")
@@ -61,24 +61,24 @@ def test_bo_opening_backlog_not_in_empty_actual_or_tactical(monkeypatch, model):
     assert with_actuals("FTE Required @ Actual Volume") > no_backlog("FTE Required @ Actual Volume")
 
 
+def _interval_forecast(monkeypatch, channel, settings, **ts):
+    """The Forecast row of the interval view on MON: slot -> contacts."""
+    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+    p = {"plan_type": "Volume Based", "start_week": MON.isoformat(), "end_week": MON.isoformat(), "channel": channel,
+         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
+    s = {"shrinkage_pct": 0.3, "hours_per_fte": 8, **settings}
+    iv = compute(PlanInputs(plan=p, settings_for=lambda d: s, timeseries=ts), grain="interval", interval_date=MON.isoformat())
+    fc = next(r for r in iv["upper"] + sum(iv["tables"].values(), []) if r["metric"] == "Forecast")
+    return {k: v for k, v in fc.items() if k != "metric" and isinstance(v, (int, float))}
+
+
 @pytest.mark.parametrize("open_h, ivl", [(7.5, 60), (10.25, 30), (10, 30)])
 def test_interval_view_day_total_matches_day(monkeypatch, open_h, ivl):
     """RB12-12: 7.5 open hours at 60-min intervals were laid into 8 slots (640 of 600 calls);
     10.25 h at 30 min into 20 (585)."""
-    from app.calc import engine
-    from app.calc.engine import PlanInputs, compute
-
-    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
-    mon = dt.date(2030, 1, 7)
-    p = {"plan_type": "Volume Based", "start_week": mon.isoformat(), "end_week": mon.isoformat(), "channel": "Voice",
-         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
-    s = {"shrinkage_pct": 0.3, "hours_per_fte": 8, "open_hours_per_day": open_h, "interval_minutes": ivl}
-    inp = PlanInputs(plan=p, settings_for=lambda d: s,
-                     timeseries={"voice_forecast": [{"date": mon.isoformat(), "volume": 600, "aht_sec": 300, "_grain": "day"}]})
-    iv = compute(inp, grain="interval", interval_date=mon.isoformat())
-    rows = iv["upper"] + sum(iv["tables"].values(), [])
-    fc = next(r for r in rows if r["metric"] == "Forecast")
-    assert sum(v for k, v in fc.items() if k != "metric" and isinstance(v, (int, float))) == pytest.approx(600, abs=0.1)   # slots are shown to 2 decimals
+    fc = _interval_forecast(monkeypatch, "Voice", {"open_hours_per_day": open_h, "interval_minutes": ivl},
+                            voice_forecast=[{"date": MON.isoformat(), "volume": 600, "aht_sec": 300, "_grain": "day"}])
+    assert sum(fc.values()) == pytest.approx(600, abs=0.1)   # slots are shown to 2 decimals
 
 
 @pytest.mark.parametrize("why", ["overtime cap (no supply to work overtime)",
@@ -96,12 +96,31 @@ def test_unmet_reason_overtime_says_why_the_cap_is_zero(why):
     assert why in reasons
 
 
-def test_optimiser_records_why_the_overtime_cap_is_zero():
-    import inspect
-
+@pytest.mark.parametrize("roster, max_ot, planned_h, why", [
+    (0, 10, 0, "overtime cap (no supply to work overtime)"),
+    (0, 0, 0, "overtime cap (no supply to work overtime)"),          # both true: the missing team is said first
+    (10, 0, 0, "overtime cap (max overtime % is 0, Settings › Cost)"),
+    (10, 10, 50, "overtime cap (max overtime % already used by planned overtime)"),    # 10% of 400 h is 40 h
+])
+def test_optimiser_records_why_the_overtime_cap_is_zero(monkeypatch, roster, max_ot, planned_h, why):
+    """RB12-13, where the cap is worked out: 20 FTE needed, ``roster`` agents of 40 h."""
+    from app.calc.cost import CostConfig
     from app.routers import optimiser as R
-    src = inspect.getsource(R)
-    assert "no supply to work overtime" in src and "max overtime % is 0" in src and "ot_why=ot_why" in src
+
+    today, w = dt.date(2030, 1, 1), MON.isoformat()
+    monkeypatch.setattr(engine, "TODAY", lambda: today)
+    plan = {"id": 1, "plan_name": "P", "plan_type": "FTE Demand Based", "start_week": w, "end_week": w, "channel": "Back Office",
+            "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail", "sub_business_area": "Cards", "site": "Leeds"}
+    inputs = PlanInputs(
+        plan=plan, settings_for=lambda d: {}, demand_rows=[{"week": w, "total_fte": 20}],
+        roster=[{"brid": f"b{i}", "role": "Agent", "ftpt_status": "FT"} for i in range(roster)],
+        overrides={"fw": {"Overtime Hours (#)": {w: planned_h}}} if planned_h else {},
+        cost=CostConfig(lambda d: {"annual_cost_per_fte": 52000, "max_overtime_pct": max_ot}, as_of=today))
+    monkeypatch.setattr(R, "load_inputs", lambda *a, **k: inputs)
+    model, meta = R._plan_model(None, plan, 1.0, {}, today)
+    assert model is not None, meta
+    assert model.gap[w] > 0 and model.ot_cap_fte[w] == 0
+    assert model.ot_why[w] == why
 
 
 def test_negative_duration_cell_keeps_its_sign():
@@ -113,20 +132,10 @@ def test_negative_duration_cell_keeps_its_sign():
 def test_partial_last_slot_spreads_only_over_its_part(monkeypatch):
     """Review on #143: the partial last slot kept the full interval length, so a finer grid on
     the same day spread its contacts over time it does not cover. Day totals still hold."""
-    from app.calc import engine
-    from app.calc.engine import PlanInputs, compute
-
-    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
-    mon = dt.date(2030, 1, 7)
-    p = {"plan_type": "Volume Based", "start_week": mon.isoformat(), "end_week": mon.isoformat(), "channel": "Voice, Chat",
-         "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
-    s = {"shrinkage_pct": 0.3, "hours_per_fte": 8, "open_hours_per_day": 7.5, "interval_minutes": 60}
-    voice = [{"date": mon.isoformat(), "interval": f"{h:02d}:{m:02d}", "volume": 10, "aht_sec": 300}
+    voice = [{"date": MON.isoformat(), "interval": f"{h:02d}:{m:02d}", "volume": 10, "aht_sec": 300}
              for h in range(8, 16) for m in (0, 15, 30, 45)]
-    inp = PlanInputs(plan=p, settings_for=lambda d: s, timeseries={
-        "voice_forecast": voice, "chat_forecast": [{"date": mon.isoformat(), "volume": 600, "aht_sec": 300, "_grain": "day"}]})
-    iv = compute(inp, grain="interval", interval_date=mon.isoformat())
-    rows = iv["upper"] + sum(iv["tables"].values(), [])
-    fc = next(r for r in rows if r["metric"] == "Forecast")
-    total = sum(v for k, v in fc.items() if k != "metric" and isinstance(v, (int, float)))
-    assert total == pytest.approx(600 + 10 * len(voice), abs=0.5)
+    fc = _interval_forecast(monkeypatch, "Voice, Chat", {"open_hours_per_day": 7.5, "interval_minutes": 60}, voice_forecast=voice,
+                            chat_forecast=[{"date": MON.isoformat(), "volume": 600, "aht_sec": 300, "_grain": "day"}])
+    assert sum(fc.values()) == pytest.approx(600 + 10 * len(voice), abs=0.5)
+    # Chat's last slot is 15:00-15:30: its 40 chats are in the first two quarters, none after.
+    assert [fc[k] for k in ("15:00", "15:15", "15:30", "15:45")] == [30, 30, 10, 10]

@@ -11,17 +11,21 @@ Q = {"scope_type": "hier", "ba": "Retail", "sba": "Inherit", "channel": "Voice"}
 DATE = "2027-03-01"
 
 
-def _read(c, who=PLANNER):
-    r = c.get("/api/forecast/settings", headers=who, params={**Q, "effective_date": DATE})
+def _read(c, sba="Inherit"):
+    r = c.get("/api/forecast/settings", headers=PLANNER, params={**Q, "sba": sba, "effective_date": DATE})
     assert r.status_code == 200, r.text
     return r.json()
 
 
-def test_team_save_one_field_then_global_change_flows_through(env):
-    c = env.c
+def _save_global(c):
     g = c.post("/api/forecast/settings", headers=ADMIN, json={"scope": {"scope_type": "global"}, "effective_date": "2027-01-04",
                                                               "settings": {"planned_attrition_annual_pct": 10, "tl_agent_ratio": 12}})
     assert g.status_code == 200, g.text
+
+
+def test_team_save_one_field_then_global_change_flows_through(env):
+    c = env.c
+    _save_global(c)
     # What the form now sends for a team: only the changed field.
     t = c.post("/api/forecast/settings", headers=PLANNER, json={"scope": SCOPE, "effective_date": "2027-02-01",
                                                                 "settings": {"shrinkage_pct": 0.31}})
@@ -39,18 +43,20 @@ def test_team_save_one_field_then_global_change_flows_through(env):
 
 
 def test_use_inherited_clears_the_team_value(env):
-    c = env.c
-    assert c.post("/api/forecast/settings", headers=PLANNER, json={"scope": SCOPE, "effective_date": "2027-02-22",
+    c, scope = env.c, {**SCOPE, "sub_business_area": "Clear"}       # its own team: versions saved here stay stored
+    _save_global(c)
+    assert c.post("/api/forecast/settings", headers=PLANNER, json={"scope": scope, "effective_date": "2027-02-22",
                                                                    "settings": {"tl_agent_ratio": 8}}).status_code == 200
-    assert _read(c)["source"]["tl_agent_ratio"] == "scope"
+    assert _read(c, "Clear")["source"]["tl_agent_ratio"] == "scope"
     # "Use inherited" sends null for the key.
-    assert c.post("/api/forecast/settings", headers=PLANNER, json={"scope": SCOPE, "effective_date": "2027-02-22",
+    assert c.post("/api/forecast/settings", headers=PLANNER, json={"scope": scope, "effective_date": "2027-02-22",
                                                                    "settings": {"tl_agent_ratio": None}}).status_code == 200
-    got = _read(c)
+    got = _read(c, "Clear")
     assert "tl_agent_ratio" not in got["own"] and got["source"]["tl_agent_ratio"] == "global"
 
 
 def test_global_read_reports_global_source(env):
+    _save_global(env.c)
     got = env.c.get("/api/forecast/settings", headers=ADMIN, params={"scope_type": "global", "effective_date": DATE}).json()
     assert got["scope_key"] == "global" and all(v == "global" for v in got["source"].values())
-    assert got["own"] == got["settings"] or set(got["own"]) <= set(got["settings"])
+    assert got["source"]["tl_agent_ratio"] == "global" and got["own"] == got["settings"]

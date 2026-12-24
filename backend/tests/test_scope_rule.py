@@ -63,18 +63,18 @@ def test_history_attrition_averages_the_last_8_weeks_not_rows():
 
 # ------------------------------------------------------------------ attrition default (RB7-1)
 
-def _attrition_rate(c, pid):
-    res = c.post("/api/planning/plan/detail/compute", headers=ALICE, json={"plan_id": pid, "grain": "week"})
+def _attrition_rate(c, pid, headers=ALICE):
+    res = c.post("/api/planning/plan/detail/compute", headers=headers, json={"plan_id": pid, "grain": "week"})
     assert res.status_code == 200, res.text
     attr = next(r for r in res.json()["data"]["tables"]["attr"] if r["metric"] == "Planned Attrition %")
     return {v for k, v in attr.items() if k != "metric"}
 
 
 def test_plan_uses_only_its_own_business_areas_attrition_rows(client, monkeypatch):
-    c = client
+    c = client                    # its own business area: other tests here store attrition for Retail
     m = dt.date.fromisoformat(MON)
     past = [m - dt.timedelta(weeks=20 - i) for i in range(16)]
-    rows = [{"week": w.isoformat(), "program": "Retail", "attrition_pct": 13.0} for w in past[:8]]
+    rows = [{"week": w.isoformat(), "program": "Attrition BA", "attrition_pct": 13.0} for w in past[:8]]
     rows += [{"week": w.isoformat(), "program": "Collections", "attrition_pct": 260.0} for w in past[8:]]
     # "All" rows are refused at upload (every row needs its business area)...
     old_all = [{"week": w.isoformat(), "program": "All", "attrition_pct": 500.0} for w in past[8:]]
@@ -84,9 +84,9 @@ def test_plan_uses_only_its_own_business_areas_attrition_rows(client, monkeypatc
     with monkeypatch.context() as m:
         m.setattr(dq, "business_area_issues", lambda *a: [])
         assert c.post("/api/forecast/attrition", headers=DAVE, json={"rows": rows + old_all}).status_code == 200
-    pid = new_plan(c, ALICE, name="attr scope").json()["id"]
+    pid = new_plan(c, DAVE, ba="Attrition BA", name="attr scope").json()["id"]
     # 13 % a year -> 0.25 % a week; Collections' 260 % (5 % a week) and the "All" rows are not used.
-    assert _attrition_rate(c, pid) == {0.25}
+    assert _attrition_rate(c, pid, DAVE) == {0.25}
 
 
 def test_business_area_level_attrition_upload_is_read(client):

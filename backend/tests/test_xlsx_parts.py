@@ -21,10 +21,11 @@ CT = ('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-type
       '</Types>')
 
 
-def _book(shared_xml: bytes, part: str = "xl/sharedStrings.xml", declare: bool = True) -> bytes:
+def _book(shared_xml: bytes, part: str = "xl/sharedStrings.xml") -> bytes:
+    """A stub workbook; part="" declares the usual shared-strings part but leaves it out."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("[Content_Types].xml", CT.format(ss="xl/s.dat" if not declare else part))
+        zf.writestr("[Content_Types].xml", CT.format(ss=part or "xl/sharedStrings.xml"))
         zf.writestr("xl/workbook.xml", "<workbook/>")
         zf.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
         if part:
@@ -81,7 +82,10 @@ def test_tags_that_only_look_like_si_are_not_counted(monkeypatch):
 
 
 def test_declared_shared_strings_part_missing_is_refused():
-    assert _code(_book(b"", part="", declare=True))[0] == 422
+    # The check itself: openpyxl also refuses this stub, with the same 422.
+    with pytest.raises(HTTPException) as e:
+        fileparse._check_xlsx_parts(zipfile.ZipFile(io.BytesIO(_book(b"", part=""))))
+    assert e.value.status_code == 422
 
 
 def test_large_undeclared_part_is_refused(monkeypatch):

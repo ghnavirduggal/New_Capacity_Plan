@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -6,8 +6,17 @@ from app.staffing import ForecastParseError, build_plan, parse_forecast_csv, sam
 from app.schemas import IntervalInput, PlanRequest, PlanSettings, SampleForecastRequest
 
 
+def _rows(days: int = 7):
+    """7,000 calls a week, open every day, from Monday 5 January 2026."""
+    return sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=days, weekly_calls=7000))
+
+
+def _plan(rows):
+    return build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+
+
 def test_sample_forecast_totals_weekly_calls():
-    rows = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))
+    rows = _rows()
     assert len(rows) == 7 * 24  # 12 open hours x 2 intervals x 7 days
     assert sum(r.calls for r in rows) == pytest.approx(7000, rel=0.01)
 
@@ -66,8 +75,8 @@ def test_parse_csv_errors(content, msg):
 
 
 def test_sample_partial_week_gets_daily_share():
-    one = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=1, weekly_calls=7000))
-    two_weeks = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+    one = _rows(1)
+    two_weeks = _rows(14)
     assert sum(r.calls for r in one) == pytest.approx(7000 * 1.25 / 6.0, rel=0.01)
     assert sum(r.calls for r in two_weeks) == pytest.approx(14000, rel=0.01)
 
@@ -77,7 +86,6 @@ def test_rows_are_sized_at_their_own_spacing(step, selector):
     """800 calls 09:00-17:00 at 300 s = 8.33 Erlangs all day: 12 agents at 80/20, 96 agent-hours,
     however far apart the rows are (RB8-3: 15-minute rows under a 30-minute selector gave 112 h and
     a peak of 7; hourly rows gave 84 h and a peak of 21)."""
-    from datetime import timedelta
     start = datetime(2026, 1, 5, 9)
     n = 8 * 60 // step
     rows = [IntervalInput(start=start + timedelta(minutes=step * i), calls=800 / n, aht_seconds=300) for i in range(n)]
@@ -91,7 +99,6 @@ def test_rows_are_sized_at_their_own_spacing(step, selector):
 
 def test_one_stray_gap_does_not_resize_every_row():
     """30-minute data with one extra row 15 minutes after another stays 30-minute (review on #92)."""
-    from datetime import timedelta
     start = datetime(2026, 1, 5, 9)
     rows = [IntervalInput(start=start + timedelta(minutes=30 * i), calls=50, aht_seconds=300) for i in range(16)]
     rows.append(IntervalInput(start=start + timedelta(minutes=15), calls=1, aht_seconds=300))
@@ -100,7 +107,6 @@ def test_one_stray_gap_does_not_resize_every_row():
 
 
 def test_tied_gaps_do_not_depend_on_row_order():
-    from datetime import timedelta
     day1 = [datetime(2026, 1, 5, 9) + timedelta(minutes=15 * i) for i in range(3)]      # two 15-min gaps
     day2 = [datetime(2026, 1, 6, 9) + timedelta(minutes=30 * i) for i in range(3)]      # two 30-min gaps
     from app.staffing import data_interval_minutes
@@ -108,13 +114,13 @@ def test_tied_gaps_do_not_depend_on_row_order():
 
 
 def _mon_fri(weeks: int):
-    rows = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=7 * weeks, weekly_calls=7000))
+    rows = _rows(7 * weeks)
     return [r for r in rows if r.start.weekday() < 5]          # a Monday-Friday operation
 
 
 def test_staffing_headline_mon_fri_not_extrapolated():
     """RB9-8: two Mon-Fri weeks said 32.0 FTE (x 7/5) while the weekly table said 22.86."""
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=_mon_fri(2)))
+    plan = _plan(_mon_fri(2))
     assert all(w.days_covered == 5 for w in plan.weekly)
     assert plan.summary.required_fte == pytest.approx(max(w.required_fte for w in plan.weekly))
     assert any("weekday(s)" in n for n in plan.notes)
@@ -122,7 +128,7 @@ def test_staffing_headline_mon_fri_not_extrapolated():
 
 def test_staffing_headline_three_days_scaled_with_note():
     rows = [r for r in _mon_fri(1) if r.start.weekday() < 3]
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+    plan = _plan(rows)
     scheduled = sum(d.scheduled_hours for d in plan.daily)
     assert plan.summary.required_fte == pytest.approx(scheduled / 3 * 7 / 37.5)
     assert any("less than a week" in n for n in plan.notes)
@@ -132,11 +138,10 @@ def test_staffing_headline_three_days_scaled_with_note():
 def test_staffing_partial_edge_weeks_of_a_7_day_operation_are_scaled():
     """Review on #107: Wednesday to the next Friday of a 7-day operation has no full week; each
     cut-off week is scaled to the 7 open weekdays instead of read as closed days."""
-    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+    rows = [r for r in _rows(14)
             if date(2026, 1, 7) <= r.start.date() <= date(2026, 1, 16)]
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
-    full = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5),
-                                  intervals=sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))))
+    plan = _plan(rows)
+    full = _plan(_rows())
     assert plan.summary.required_fte == pytest.approx(full.summary.required_fte, rel=0.01)
     assert any("scaled up" in n for n in plan.notes) and not any("weekday(s)" in n for n in plan.notes)
 
@@ -146,11 +151,10 @@ def test_staffing_interior_gap_is_not_filled():
     """Review on #107: a missing day inside the upload (a holiday) is never filled with an
     average, not even inside the first or last week. Two Monday-to-Sunday weeks, each with its
     Tuesday closed: nothing is cut off by the range, so nothing is added back."""
-    week = sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))
-    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+    rows = [r for r in _rows(14)
             if r.start.date() not in (date(2026, 1, 6), date(2026, 1, 13))]
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
-    full = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=week)).summary.required_fte
+    plan = _plan(rows)
+    full = _plan(_rows()).summary.required_fte
     assert [w.days_covered for w in plan.weekly] == [6, 6]
     assert plan.summary.required_fte == pytest.approx(plan.weekly[0].scheduled_hours / 37.5)
     assert plan.summary.required_fte < full * 0.95                # filling the Tuesdays would give the full week
@@ -161,11 +165,10 @@ def test_staffing_interior_gap_is_not_filled():
 def test_staffing_cut_off_edge_and_interior_hole_together():
     """Review on #107: an upload from a Wednesday to a Friday two weeks later (no full week):
     the cut-off Mon-Tue and Sat-Sun are filled, the closed second Friday inside the range is not."""
-    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=21, weekly_calls=7000))
+    rows = [r for r in _rows(21)
             if date(2026, 1, 7) <= r.start.date() <= date(2026, 1, 23) and r.start.date() != date(2026, 1, 16)]
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
-    full = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5),
-                                  intervals=sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), weekly_calls=7000))))
+    plan = _plan(rows)
+    full = _plan(_rows())
     assert [w.days_covered for w in plan.weekly] == [5, 6, 5]
     assert plan.summary.required_fte == pytest.approx(full.summary.required_fte, rel=0.01)       # edges filled
     assert plan.summary.required_fte > max(w.scheduled_hours for w in plan.weekly) / 37.5 * 1.05   # not as uploaded
@@ -174,9 +177,9 @@ def test_staffing_cut_off_edge_and_interior_hole_together():
 
 def test_staffing_note_only_when_something_was_filled():
     """Open days Mon/Wed/Fri, upload Monday to Friday of the next week: nothing open is cut off."""
-    rows = [r for r in sample_forecast(SampleForecastRequest(start_date=date(2026, 1, 5), days=14, weekly_calls=7000))
+    rows = [r for r in _rows(14)
             if r.start.weekday() in (0, 2, 4) and r.start.date() <= date(2026, 1, 16)]
-    plan = build_plan(PlanRequest(settings=PlanSettings(hours_per_fte_week=37.5), intervals=rows))
+    plan = _plan(rows)
     assert not any("scaled up" in n for n in plan.notes)
 
 

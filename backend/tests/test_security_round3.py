@@ -169,7 +169,9 @@ def test_send_email_never_logs_in_over_plain_smtp(monkeypatch):
 # ---------------------------------------------------------------------------- RA-7 / RA-10: slow work stays off the event loop
 
 def _health_while(app, slow_request) -> tuple[float, int]:
-    """Start ``slow_request`` and, while it runs, time GET /api/health. Returns (health seconds, slow status)."""
+    """Start ``slow_request`` and, while it runs, time GET /api/health. Returns (health seconds, slow status).
+    The clock starts before the 0.3 s pause: slow work on the event loop holds up the pause itself,
+    and the health call after it is then fast again."""
     import asyncio
     import time as _t
 
@@ -179,8 +181,8 @@ def _health_while(app, slow_request) -> tuple[float, int]:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             slow = asyncio.create_task(slow_request(client))
-            await asyncio.sleep(0.3)                          # the slow request is in progress
             t0 = _t.perf_counter()
+            await asyncio.sleep(0.3)                          # the slow request is in progress
             h = await client.get("/api/health")
             took = _t.perf_counter() - t0
             assert h.status_code == 200
@@ -206,7 +208,7 @@ def test_spreadsheet_parsing_does_not_block_other_requests(monkeypatch):
     took, code = _health_while(app, lambda cl: cl.post("/api/forecast/ingest/original", headers=auth(make_token()),
                                                         files={"file": ("a.csv", b"a,b\n1,2\n", "text/csv")}))
     assert code == 200
-    assert took < 0.5, f"health waited {took:.2f}s behind the parse"
+    assert took < 1.0, f"pause and health took {took:.2f}s behind the parse"
 
 
 def test_jwks_fetch_does_not_block_other_requests():
@@ -221,15 +223,13 @@ def test_jwks_fetch_does_not_block_other_requests():
     app.state.verifier._jwks = SimpleNamespace(get_signing_key_from_jwt=slow_key)
     took, code = _health_while(app, lambda cl: cl.get("/api/me", headers=auth(make_token())))
     assert code == 200
-    assert took < 0.5, f"health waited {took:.2f}s behind the JWKS fetch"
+    assert took < 1.0, f"pause and health took {took:.2f}s behind the JWKS fetch"
 
 
 def test_jwks_client_has_short_timeout_and_long_cache():
-    v = _secured().app.state.verifier
     c = TestClient(create_app(Settings(env="production", oidc_issuer=ISSUER, oidc_audience=AUDIENCE,
                                        oidc_jwks_url="https://idp.example.test/jwks"))).app.state.verifier._jwks
     assert c.timeout <= 5 and c.jwk_set_cache.lifespan >= 3600
-    assert v is not None
 
 
 def test_cell_and_column_caps():

@@ -25,8 +25,6 @@ def test_merged_prefs_ignores_malformed_parts():
 def test_pdf_footer_says_saved_values_not_plan_of_record():
     """The footer is checked in the drawn PDF (RE12-4e: a source-text check passed with the
     sentence left in a comment and no longer drawn)."""
-    import pytest
-
     pytest.importorskip("reportlab")
     from app.pdf_pack import build_pack
     from tests.pdftext import pdf_text

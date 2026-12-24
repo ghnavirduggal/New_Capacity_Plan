@@ -57,6 +57,6 @@ def test_a_stored_bad_dq_threshold_cannot_break_uploads(monkeypatch):
                         lambda db, keys: (lambda d: {"dq_max_years_back": 3000, "dq_max_years_ahead": -4, "dq_outlier_z": "x"}))
     cfg = dq.thresholds(object(), "Retail|Cards|Voice|Glasgow")
     assert cfg["dq_max_years_back"] == 100 and cfg["dq_max_years_ahead"] == 1 and cfg["dq_outlier_z"] == dq.DEFAULTS["dq_outlier_z"]
-    spec = next(iter(dq.SPECS.values())) if hasattr(dq, "SPECS") else None
-    if spec is not None:
-        dq.check_raw(spec, [{"date": dt.date.today().isoformat(), "volume": 1}], {**cfg, "dq_max_years_back": 3000.0})
+    # check_raw clamps it too: 3000 years back is no date at all.
+    rows = [{"week": dt.date.today().isoformat(), "productive_fte": 1}]
+    assert dq.check_raw(dq.SPECS["fte_demand"], rows, {**cfg, "dq_max_years_back": 3000.0}) == []
