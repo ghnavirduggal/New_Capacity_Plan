@@ -33,8 +33,8 @@ def test_feed_xlsx_time_formatted_aht_reads_seconds():
     assert [duration_seconds(r["aht"]) for r in rows] == [330.0, 360.0]
 
 
-def _bo(monkeypatch, settings, **ts):
-    monkeypatch.setattr(engine, "TODAY", lambda: dt.date(2030, 1, 1))
+def _bo(monkeypatch, settings, today=dt.date(2030, 1, 1), **ts):
+    monkeypatch.setattr(engine, "TODAY", lambda: today)
     p = {"plan_type": "Volume Based", "start_week": MON.isoformat(), "end_week": (MON + dt.timedelta(weeks=3)).isoformat(),
          "channel": "Back Office", "ft_weekly_hours": 40, "pt_weekly_hours": 20, "business_area": "Retail"}
     s = {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.3, "hours_per_fte": 8, **settings}
@@ -51,13 +51,14 @@ def test_bo_opening_backlog_not_in_empty_actual_or_tactical(monkeypatch, model):
           for w in range(4) for d in range(5)]
     row = _bo(monkeypatch, {"bo_opening_backlog": 2000, **model}, bo_forecast=fc)
     assert row("FTE Required @ Forecast Volume")
-    assert not row("FTE Required @ Actual Volume")
+    assert row("FTE Required @ Actual Volume") is None
     assert row("FTE Over/Under vs Tactical") in (None, 0)
     if model:
         return    # the TAT model reads the backlog in place of pre-plan arrivals, so totals match
-    # With actuals in the backlog window, the backlog is part of the actual requirement.
-    with_actuals = _bo(monkeypatch, {"bo_opening_backlog": 2000, **model}, bo_forecast=fc, bo_actual=fc)
-    no_backlog = _bo(monkeypatch, model, bo_forecast=fc, bo_actual=fc)
+    # With actuals in the backlog window, the backlog is part of a completed week's actual requirement.
+    later = MON + dt.timedelta(weeks=1)
+    with_actuals = _bo(monkeypatch, {"bo_opening_backlog": 2000, **model}, later, bo_forecast=fc, bo_actual=fc)
+    no_backlog = _bo(monkeypatch, model, later, bo_forecast=fc, bo_actual=fc)
     assert with_actuals("FTE Required @ Actual Volume") > no_backlog("FTE Required @ Actual Volume")
 
 

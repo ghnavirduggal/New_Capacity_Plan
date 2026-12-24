@@ -147,7 +147,7 @@ export const SHRINKAGE_ROWS = ["Overall Shrinkage %", "Planned Shrinkage %"];
 export const ATTRITION_ROWS = ["Actual Attrition %", "Planned Attrition %"];
 
 // Forecast volume first: the gap on the card is supply minus this, and the "Actual Volume" row
-// is 0, not blank, while no actuals are loaded.
+// is blank until a week is completed.
 const REQUIRED_ROWS_PAST = ["FTE Required @ Actual Volume", "FTE Required @ Forecast Volume", "FTE Required (#)", "Billable FTE Required (#)"];
 const REQUIRED_ROWS = ["FTE Required @ Forecast Volume", "FTE Required @ Actual Volume", "FTE Required (#)", "Billable FTE Required (#)"];
 

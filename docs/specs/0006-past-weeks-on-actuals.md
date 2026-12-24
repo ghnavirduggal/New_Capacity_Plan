@@ -120,5 +120,5 @@ before it; cost, service level and handling capacity of past weeks, which stay a
 |---|---|---|
 | Rules: worked example reproduced in the app | Pass | Running app: vs MTP 0, vs Actual −1.11; without shrinkage 12.70, marked "shrinkage"; the part-uploaded week is 3 × 512 + 2 × 448, marked; away Monday to Thursday, back on Friday |
 | E1–E22: each answered row holds | Pass | Running app: an uploaded 0; current week blank; plan without volume; future plan; the three dataset series; temporary promotion; another area needs its lower levels; own empty area offered; 100 rows to a page; read-only tables; Home's reasons compare the last two completed weeks; star and sentence for "planned used". By tests only: the sign-in warning, which development sign-in cannot show; the tests named above pass |
-| Behaviour not described in the spec | None found |  |
+| Behaviour not described in the spec | One, fixed | FTE Required @ Actual Volume read 0 instead of blank for weeks not yet completed. Found by the browser test after the first check; `test_the_worked_example` and `scripts/e2e.mjs` now hold it |
 | Help text checked | Pass | Past weeks, planned used, temporary moves, 100 to a page, the sign-in bar |

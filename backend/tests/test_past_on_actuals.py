@@ -47,7 +47,7 @@ def test_the_worked_example():
     week = lambda m: [up[m][w.isoformat()] for w in (W1, W2, W3)]  # noqa: E731
     assert week("FTE Required @ Forecast Volume") == [10, 10, 10]               # the forecast rows stay
     assert week("FTE Over/Under vs MTP") == [-10, -10, -10]
-    assert week("FTE Required @ Actual Volume") == [11.11, 10, 0]
+    assert week("FTE Required @ Actual Volume") == [11.11, 10, None]
     assert week(ROW) == [-11.11, -10, None]                                     # nobody on the roster; week 3 is not over
     assert planned == {W2.isoformat(): ["shrinkage", "volume"]}
 

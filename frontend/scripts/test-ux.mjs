@@ -784,7 +784,10 @@ test("RE12-1: every TypeScript file is type-checked and every test script runs",
   const run = pkg.scripts.test;
   const runner = readFileSync(join(FRONT, "scripts/run-tz-tests.mjs"), "utf8");
   // Browser checks run by their own CI job are not unit tests.
-  const browser = new Set(["a11y.mjs", "chart-hover.mjs", "run-tz-tests.mjs"]);
+  const ci = readFileSync(join(FRONT, "../.github/workflows/ci.yml"), "utf8");
+  const inBrowser = ["a11y.mjs", "chart-hover.mjs", "e2e.mjs"];
+  for (const f of inBrowser) assert.ok(ci.includes(`node scripts/${f}`), `${f} is not run by CI`);
+  const browser = new Set([...inBrowser, "run-tz-tests.mjs"]);
   for (const f of readdirSync(join(FRONT, "scripts")).filter((f) => f.endsWith(".mjs") && !browser.has(f))) {
     assert.ok(run.includes(`scripts/${f}`) || runner.includes(f), `${f} is not run by npm test`);
   }

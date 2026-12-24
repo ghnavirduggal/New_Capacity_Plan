@@ -515,7 +515,6 @@ class Demand:
     # but not of the capacity that answers connected calls (review RB6-2).
     ob_dial_hours: dict[dt.date, float] = field(default_factory=dict)
     total_hours: dict[dt.date, float] = field(default_factory=dict)      # incl. shrinkage
-    actual_total_hours: dict[dt.date, float] = field(default_factory=dict)
     # Productive hours per channel at the forecast and at the actual volume, and what the actual
     # upload gave: the past weeks' requirement on actuals is built from these (spec 0006).
     channel_prod: dict[str, dict[dt.date, float]] = field(default_factory=dict)
@@ -956,7 +955,6 @@ def _bo_model_hours(ctx: Ctx, dem: Demand, held: dict[str, dict[dt.date, float]]
                 dem.add(dem.prod_hours, d, h)
                 dem.add(dem.total_hours, d, total)
             elif which == "actual":
-                dem.add(dem.actual_total_hours, d, total)
                 dem.add(dem.actual_prod.setdefault(channel, {}), d, h)
             else:
                 dem.add(dem.tactical_total_hours, d, total)
@@ -1473,7 +1471,6 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                             dem.fw_wavg("Connect Rate %", day, cr * 100, w_)
                     elif which == "actual":
                         if not bo_reroute:
-                            dem.add(dem.actual_total_hours, day, total)
                             dem.add(dem.actual_prod.setdefault(channel, {}), day, h)
                         dem.fw_wavg("Actual AHT/SUT", day, aht, w_)
                     elif which == "budget":
@@ -3077,7 +3074,6 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     # ---- requirement ------------------------------------------------------
     req_total = _fte(_sum(total_hours, ids, grain), ctx, grain)
     req_prod = _fte(_sum(prod_hours, ids, grain), ctx, grain)
-    req_actual = _fte(_sum(dem.actual_total_hours, ids, grain), ctx, grain)
     req_tactical = _fte(_sum(dem.tactical_total_hours, ids, grain), ctx, grain)
     req_budget = _fte(_sum(dem.budget_total_hours, ids, grain), ctx, grain)
 
@@ -3159,7 +3155,6 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     this_week = monday(ctx.today)
     has_past = {p for p, ds in ctx.days_in(grain).items() if any(monday(d) < this_week for d in ds)}
     up["FTE Over/Under vs Actual"] = {p: supply[p] - req_real[p] if p in has_past else None for p in ids}
-    req_actual = {p: req_real[p] if p in has_past else v for p, v in req_actual.items()}
     planned_used = {p: sorted(used) for p in ids if (used := set().union(
         *(planned_weeks.get(w, set()) for w in {monday(d) for d in ctx.days_in(grain).get(p, [])})))}
     if grain == "day":      # the day itself is known: planned, or on its actuals
@@ -3170,7 +3165,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
         planned_used = {p: used for p, used in planned_used.items() if used}
     if ptype == "Volume Based":
         up["FTE Required @ Forecast Volume"] = req_total
-        up["FTE Required @ Actual Volume"] = req_actual
+        up["FTE Required @ Actual Volume"] = {p: req_real[p] if p in has_past else None for p in ids}
         up["FTE Over/Under vs MTP"] = over
         up["FTE Over/Under vs Tactical"] = {p: (supply[p] - req_tactical[p]) if req_tactical[p] else None for p in ids}
         bud_req = {p: (req_budget[p] or budget_fte.get(p) or 0.0) for p in ids}

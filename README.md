@@ -132,6 +132,9 @@ The web proxy's guards (client address, body cap) have Node unit tests: `cd fron
 (WCAG 2.1 A/AA) on the main pages and a plan page, light and dark, desktop and phone, against a
 running app; CI's `a11y` job builds the app, seeds a demo plan (`backend/scripts/seed_demo.py`) and
 fails on any violation.
+**A planner's journey in a browser:** `cd frontend && node scripts/e2e.mjs` (`BASE_URL`, `API_URL` as
+above) uploads, plans, compares and exports through the pages, and checks the figures against the worked
+example of spec 0006. Only for a local app with sign-in disabled. The same CI job runs it.
 The type check is `cd frontend && npx tsc --noEmit -p .`. There is no linter yet (Next.js 16 dropped
 `next lint`); adding ESLint with a flat config is a planned task.
 
