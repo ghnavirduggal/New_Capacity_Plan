@@ -29,7 +29,7 @@ type Rollup = {
   child_level: { key: string; label: string } | null;
   periods: string[];
   series: { required: number[]; supply: number[]; over_under: number[]; hiring_need: number[]; productive_required: number[] };
-  summary: { plans: number; alternatives_excluded?: number; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number;
+  summary: { plans: number; alternatives_excluded?: number; excluded?: Array<{ plan_id: number; plan_name: string; excluded: string }>; avg_required: number; avg_supply: number; avg_over_under: number; peak_hiring_need: number; periods_short: number;
     short_from?: string | null; short_whole_span?: boolean };
   children: Child[];
   plan_list: Array<{ id: number; plan_name: string; plan_type: string; business_area: string; sub_business_area: string; channel: string; location: string; site: string }>;
@@ -223,6 +223,9 @@ function RollupView() {
                 (roll-ups add up current plans only).
               </p>
             ) : null}
+            {data.summary.excluded?.map((x) => (
+              <p key={x.plan_id} role="note"><strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</p>
+            ))}
             {data.plan_list.length > 200 ? (
               <p className="forecast-muted" role="note">Showing the first 200 of {data.plan_list.length} plans.</p>
             ) : null}

@@ -36,7 +36,7 @@ from ..history import TYPE_LABELS, render, scope_matches
 from ..access import tenant_visible_columns
 from ..security import ROLE_ADMIN, ROLE_PLANNER, require_role
 from ..store import clean, get_plan, load_table, person, plans_of_record, text, user_names
-from .planning import _approval, _can_write_plan, _pid, combine_plan_results
+from .planning import _approval, _can_write_plan, _pid, combine_plan_results, compute_plans
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -457,11 +457,9 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
     plans = plans_of_record(db, ba=ba)
     if not plans:
         raise HTTPException(404, "No current plans in this business area")
-    weeks, months = [], []
-    for p in plans:
-        inputs = load_inputs(db, p)
-        weeks.append(compute(inputs, "week"))
-        months.append(compute(inputs, "month"))
+    plans, (weeks, months), excluded = compute_plans(db, plans, "week", "month")
+    if not plans:
+        raise HTTPException(422, f"No plan in this business area can be calculated. {excluded[0]['plan_name']}: {excluded[0]['excluded']}")
     # Requirement and supply summed across plans (canonical totals when plan types are mixed).
     week = {"upper": _total_rows(combine_plan_results(weeks)["upper"])}
     short = _plans_shortfall(weeks)
@@ -484,6 +482,7 @@ def rollup_pdf(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
         "title": f"{ba} roll-up",
         "kind": "rollup",
         "scope": [("Business area", ba), ("Plans", str(len(plans))),
+                  *[("Plan left out", f"{x['plan_name']}: {x['excluded']}") for x in excluded],
                   ("Approval", ", ".join(f"{v} {k}" for k, v in sorted(counts.items())))],
         "approval": None,
         "kpis": _kpis(week["upper"], today, short),

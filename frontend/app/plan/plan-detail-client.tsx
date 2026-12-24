@@ -920,6 +920,9 @@ type QueueModelNote = { channel: string; model: string; from_week: string; patie
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// A plan a roll-up could not calculate, with the reason (B21-10).
+type LeftOut = { plan_id: number; plan_name: string; excluded: string };
+
 // Roll-ups add up the plan of record per scope only (RB6-10).
 const alternativesNote = (n: number) =>
   `${n} alternative${n === 1 ? "" : "s"} not included (roll-ups use current plans only).`;
@@ -988,7 +991,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const viewLevelRef = useRef(viewLevel);
   viewLevelRef.current = viewLevel;
   const rollupRunRef = useRef(0);
-  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }>; alternatives?: number; replaces?: { id: number; plan_name: string } | null } | null>(null);
+  const [rollupInfo, setRollupInfo] = useState<{ label: string; value: string; plans: Array<{ id: number; plan_name: string }>; alternatives?: number; excluded?: LeftOut[]; replaces?: { id: number; plan_name: string } | null } | null>(null);
   const [activeTab, setActiveTab] = useState("fw");
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
@@ -1599,12 +1602,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     setLoading(true);
     try {
       const res = await apiPost<{ data: { upper: Array<Record<string, any>>; tables: Record<string, Array<Record<string, any>>>; label: string; value: string;
-        plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost; alternatives_excluded?: number; replaces_plan?: { id: number; plan_name: string } | null } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain });
+        plans: Array<{ id: number; plan_name: string }>; cost?: RollupCost; alternatives_excluded?: number; excluded?: LeftOut[]; replaces_plan?: { id: number; plan_name: string } | null } }>("/api/planning/plan/rollup-view", { plan_id: planId, level: viewLevel, grain });
       if (run !== rollupRunRef.current) return;
       setTables((prev) => ({ ...prev, ...res.data.tables }));
       setUpperRows(res.data.upper);
       setRollupCost(res.data.cost ?? null);
-      setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans, alternatives: res.data.alternatives_excluded ?? 0,
+      setRollupInfo({ label: res.data.label, value: res.data.value, plans: res.data.plans, alternatives: res.data.alternatives_excluded ?? 0, excluded: res.data.excluded,
         replaces: res.data.replaces_plan ?? null });
     } catch (error) {
       if (run === rollupRunRef.current) throw error;
@@ -1617,13 +1620,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[] };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so the rebalance-preview table (xskill)
       // written into the same map isn't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
       setUpperRows(res.data?.upper ?? []);
       setRollupCost(res.data?.cost ?? null);
+      for (const x of res.data?.excluded ?? []) notify("warning", `Left out of the totals: ${x.plan_name}. ${x.excluded}`);
     } catch (error: any) {
       notify("error", error?.message || "Could not load rollup data.");
     }
@@ -3817,7 +3821,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   <> This plan is counted <strong>in place of</strong> the plan of record for its scope,{" "}
                     <Link className="link-button" href={`/plan/${rollupInfo.replaces.id}`}>{rollupInfo.replaces.plan_name}</Link>.</>
                 ) : null}
-                {rollupInfo.alternatives ? ` ${alternativesNote(rollupInfo.alternatives)}` : ""}{" "}
+                {rollupInfo.alternatives ? ` ${alternativesNote(rollupInfo.alternatives)}` : ""}
+                {rollupInfo.excluded?.map((x) => <span key={x.plan_id}> <strong>Left out of the totals: {x.plan_name}.</strong> {x.excluded}</span>)}{" "}
                 <button type="button" className="link-button" onClick={() => setViewLevel("plan")}>Back to this plan</button>
               </div>
             ) : null}

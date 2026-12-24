@@ -21,13 +21,27 @@ from functools import lru_cache
 MAX_AGENTS = 10_000
 
 
+class TooManyAgents(ValueError):
+    """More than MAX_AGENTS agents at once: the volume or AHT is almost certainly wrong. main.py
+    answers a plan's own calculation with 422 and this text; roll-ups leave the plan out and
+    name it (B21-10)."""
+
+    def __init__(self) -> None:
+        super().__init__(f"Required staffing exceeds {MAX_AGENTS:,} agents at once. The volume or the AHT is probably too high: check "
+                         "the forecast for a mistyped figure, or an AHT that is not in seconds. If both are right, check the "
+                         "opening hours and the occupancy cap in Settings.")
+
+
 def traffic_intensity(calls: float, aht_seconds: float, interval_seconds: float) -> float:
     """Offered load in Erlangs."""
     if interval_seconds <= 0:
         raise ValueError("interval_seconds must be positive")
     if calls < 0 or aht_seconds < 0:
         raise ValueError("calls and aht_seconds must be non-negative")
-    return calls * aht_seconds / interval_seconds
+    a = calls * aht_seconds / interval_seconds
+    if math.isinf(a):
+        raise TooManyAgents()
+    return a
 
 
 @lru_cache(maxsize=65536)
@@ -105,7 +119,7 @@ def required_agents(
     # Start at the smallest stable size that also respects the occupancy cap.
     n = max(min_agents, math.floor(a) + 1, math.ceil(a / max_occupancy - 1e-9))
     if n > MAX_AGENTS:
-        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+        raise TooManyAgents()
     # Walk up one agent at a time, advancing the Erlang B recursion by one step each time
     # (review RA5-1): the same numbers as service_level / erlang_c / average_speed_of_answer
     # (same operations in the same order), in O(n) total instead of a fresh O(n) recursion
@@ -129,7 +143,7 @@ def required_agents(
         if n > MAX_AGENTS:
             break
         b = a * b / (n + a * b)
-    raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+    raise TooManyAgents()
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +500,7 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
 
     floor_n = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
     if floor_n > MAX_AGENTS:
-        raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+        raise TooManyAgents()
     # First guess (it only speeds the search up; the answer is the same whatever the
     # guess): the last answer for the same targets scaled by the traffic (consecutive
     # intervals of a plan differ a little), else Erlang C's answer (closed form).
@@ -517,7 +531,7 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
             if ok(hi):
                 break
             if hi == MAX_AGENTS:
-                raise ValueError(f"Required staffing exceeds {MAX_AGENTS} agents; check inputs")
+                raise TooManyAgents()
             lo, step = hi, step * 2
     while hi - lo > 1:                         # lo fails (or is below the bound), hi passes
         mid = (lo + hi) // 2

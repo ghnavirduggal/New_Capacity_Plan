@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import pytest
 
-from tests.test_api_db import ALICE, MON, client, new_plan, upper  # noqa: F401
+from tests.pdftext import pdf_text
+from tests.test_api_db import ALICE, DAVE, MON, client, new_plan, upper  # noqa: F401
 
 
 def _rollup(client):
@@ -108,3 +109,62 @@ def test_rollup_refuses_a_status_that_would_add_alternatives(client, status):
 def test_rollup_accepts_current_and_history(client, status):
     r = client.post("/api/planning/rollup", headers=ALICE, json={"business_area": "Retail", "status_filter": status})
     assert r.status_code == 200, r.text
+
+
+def test_a_plan_needing_too_many_agents_says_so_and_is_named_by_the_roll_ups(client):
+    """B21-10: a mistyped volume (or AHT) needing more than 10,000 agents answered 500 on the plan
+    and on every roll-up of its business area."""
+    good = new_plan(client, DAVE, ba="TooMany", name="Good BO").json()["id"]
+    bad = new_plan(client, DAVE, ba="TooMany", name="Bad Voice", ptype="Volume Based", channel="Voice").json()["id"]
+    d = client.post("/api/demand", headers=DAVE, json={
+        "scope": {"business_area": "TooMany", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"},
+        "rows": [{"week": MON, "productive_fte": 35}], "default_shrinkage_pct": 30})
+    assert d.status_code == 200, d.text
+
+    def post(url, **body):
+        return client.post(f"/api/planning/{url}", headers=DAVE, json=body)
+
+    clean = post("rollup", business_area="TooMany").json()["data"]
+    assert clean["plans"] == 2 and clean["excluded"] == []
+
+    def forecast(volume, aht):
+        r = client.post("/api/uploads/timeseries", headers=DAVE, json={
+            "kind": "voice_forecast", "scope_key": "TooMany|Cards|Voice|Glasgow", "mode": "replace",
+            "rows": [{"date": MON, "volume": volume, "aht_sec": aht}]})
+        assert r.status_code == 200, r.text
+
+    for volume, aht in ((1e200, 1e200), (1_100_000, 300), (100_000, 30_000)):
+        forecast(volume, aht)
+        for grain in ("week", "month", "day", "interval"):
+            r = post("plan/detail/compute", plan_id=bad, grain=grain, interval_date=MON)
+            assert r.status_code == 422, (grain, r.text)
+            assert "10,000 agents" in r.json()["detail"] and "volume or the AHT" in r.json()["detail"]
+    reason = r.json()["detail"]
+    named = [{"plan_id": bad, "plan_name": "Bad Voice", "excluded": reason}]
+
+    roll = post("rollup", business_area="TooMany")
+    assert roll.status_code == 200, roll.text
+    data = roll.json()["data"]
+    assert data["plans"] == 1 and data["excluded"] == named
+    alone = post("plan/detail/compute", plan_id=good, grain="week").json()
+    assert upper({"data": data}, "FTE Required (#)")[MON] == upper(alone, "FTE Required (#)")[MON] == 50
+    for pid in (good, bad):         # also from the page of the plan that is left out
+        view = post("plan/rollup-view", plan_id=pid, level="ba").json()["data"]
+        assert [p["id"] for p in view["plans"]] == [good] and view["excluded"] == named
+    hier = post("rollup/hierarchy", dimension="business", path={"ba": "TooMany"}).json()
+    assert hier["summary"]["excluded"] == named and max(hier["series"]["required"]) == 50
+    cons = post("calc/consolidated", scope={"business_area": "TooMany"}).json()
+    assert cons["job"]["excluded"] == named and cons["data"]
+    assert post("optimiser/run", business_area="TooMany").json()["excluded"][0] == named[0]
+    pdf = post("rollup/pdf", business_area="TooMany")
+    assert pdf.status_code == 200 and "Bad Voice" in pdf_text(pdf.content)
+    assert post("plan/pdf", plan_id=bad).status_code == 422
+    # The Workspace refreshes the other cards.
+    out = post("workspace-refresh", plan_ids=[bad, good]).json()
+    assert out["refreshed_ids"] == [good] and out["skipped"] == [bad]
+
+    # Only the broken plan is left: still an answer, not a crash.
+    assert client.post("/api/planning/plan/delete", headers=DAVE, json={"id": good}).status_code == 200
+    only = post("rollup", business_area="TooMany").json()["data"]
+    assert only["plans"] == 0 and only["excluded"] == named
+    assert post("rollup/pdf", business_area="TooMany").status_code == 422

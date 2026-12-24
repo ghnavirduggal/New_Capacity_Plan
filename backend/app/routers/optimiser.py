@@ -46,7 +46,7 @@ from ..store import get_plan, list_plans, load_table, save_table, text
 from ..calc.cache import Busy, TooMany
 from .cost import can_see_costs
 from .planning import (_actor_name, _plan_class_defaults, _apply_overrides, _approval, _can_write_plan, _hiring_context, _next_class_ref,
-                       _reopen_if_signed_off, _solve_hiring_plan)
+                       _reopen_if_signed_off, _solve_hiring_plan, left_out)
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -337,9 +337,9 @@ def _load(db: Db, q: dict, today: dt.date) -> dict:
             m, meta = _plan_model(db, p, q["coverage"], q["policy"], today, q["cross_site"])
         except (HTTPException, Busy, TooMany):
             raise
-        except Exception:  # a broken plan must not take the optimiser down
+        except Exception as exc:  # a broken plan must not take the optimiser down
             log.warning("optimiser: plan %s could not be prepared", p.get("id"), exc_info=True)
-            m, meta = None, {"plan_id": p["id"], "plan_name": p["plan_name"], "excluded": "The plan could not be calculated."}
+            m, meta = None, left_out(p, exc)
         if m is None:
             excluded.append({k: v for k, v in meta.items() if not k.startswith("_")})
             continue

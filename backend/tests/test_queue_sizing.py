@@ -11,7 +11,7 @@ import pytest
 
 from app.calc import engine
 from app.calc.engine import PlanInputs, compute, validate_queue_settings
-from app.erlang import required_agents, service_level
+from app.erlang import TooManyAgents, required_agents, service_level
 
 MON = dt.date(2030, 1, 7)
 W = MON.isoformat()
@@ -115,3 +115,19 @@ def test_daily_chat_requirement_uses_concurrency_in_the_queue_model():
 def test_daily_volume_sizing_setting_is_validated(value, ok):
     problems = validate_queue_settings({"daily_volume_sizing": value})
     assert (not problems) is ok, problems
+
+
+@pytest.mark.parametrize("model", ["erlang_c", "erlang_a"])
+@pytest.mark.parametrize("daily", [True, False], ids=["daily volume", "interval volume"])
+def test_a_plan_needing_too_many_agents_gets_a_reason_under_both_queue_models(model, daily):
+    """B21-10: the reason names the volume and the AHT; every grain gives it, also the interval view."""
+    row = {"date": W, "volume": 1_100_000, "aht_sec": 300, "_grain": "day"}
+    if not daily:
+        row.update(interval="09:00", volume=110_000, _grain="interval")
+    s = {"queue_model_voice": model, "patience_sec_voice": 120, "open_hours_per_day": 10}
+    inp = PlanInputs(plan={"plan_type": "Volume Based", "start_week": W, "end_week": W, "channel": "Voice", "ft_weekly_hours": 40,
+                           "pt_weekly_hours": 20, "business_area": "Retail"}, settings_for=lambda d: s,
+                     timeseries={"voice_forecast": [row]})
+    for grain in ("week", "month", "day", "interval"):
+        with pytest.raises(TooManyAgents, match="exceeds 10,000 agents at once.* volume or the AHT is probably too high"):
+            compute(inp, grain, interval_date=W)

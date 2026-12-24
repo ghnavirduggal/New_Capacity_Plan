@@ -13,6 +13,7 @@ from psycopg_pool import PoolTimeout
 
 from .config import Settings, load_settings
 from .calc.cache import Busy, TooMany
+from .erlang import TooManyAgents
 from .db import active_viewer_if_db, create_pool, request_scope
 from .routers import (alerts, cost, data, deflection, governance, hiring, hub, insights, integrations, optimiser, planning, rollup,
                       staffing, users)
@@ -136,6 +137,11 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         log.warning("too many calculations rid=%s", _rid(request))
         return JSONResponse({"detail": "You already have calculations running. Please wait for them to finish."},
                             status_code=429, headers={"Retry-After": "5"})
+
+    @app.exception_handler(TooManyAgents)
+    async def _too_many_agents(request: Request, exc: Exception):
+        # Bad input (a mistyped volume or AHT), not a server fault: say what to check (B21-10).
+        return JSONResponse({"detail": str(exc)}, status_code=422)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):

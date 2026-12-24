@@ -77,7 +77,8 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
     if status.strip().lower() == "current":
         alternatives = sum(1 for p in list_plans(db, status="active")
                            if p.get("status") == "draft" and under(p))
-    rows = portfolio(db, plans, grain)  # guard: whole span (the roll-up series shows every period)
+    excluded: list[dict] = []
+    rows = portfolio(db, plans, grain, excluded=excluded)  # guard: whole span (the roll-up series shows every period)
 
     # Period totals.
     per: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -156,6 +157,7 @@ def hierarchy_rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="
         "summary": {
             "plans": len(plans),
             "alternatives_excluded": alternatives,
+            "excluded": excluded,
             "avg_required": round(sum(series["required"]) / n, 2),
             "avg_supply": round(sum(series["supply"]) / n, 2),
             "avg_over_under": round(sum(series["over_under"]) / n, 2),

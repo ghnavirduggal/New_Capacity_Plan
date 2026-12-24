@@ -43,6 +43,7 @@ from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_default
 from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, localize_dates, monday, parse_user_number, pick, to_date, to_float
 from ..downloads import content_disposition
+from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
 from ..history import plan_changes, row_changes, rows_summary
 from ..security import _ROLE_RANK, ROLE_ADMIN, ROLE_PLANNER, require_role
@@ -160,8 +161,8 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     """Bring the stale cards the Workspace shows as updating up to date (RC9-11), at most 20 per
     call. A card whose inputs did not change is only re-stamped; one whose inputs changed is
     recalculated. Each plan is committed on its own (RA10-6), so a colleague opening a plan
-    never waits for the rest of the batch. Plans the caller cannot write and History plans are
-    skipped and returned as such (RC10-1)."""
+    never waits for the rest of the batch. Plans the caller cannot write, History plans and plans
+    needing more agents than the calculation allows are skipped and returned as such (RC10-1)."""
     ids = [int(x) for x in list_param(payload, "plan_ids", (int,))][:WORKSPACE_REFRESH_LIMIT]
     started = _now(db)
     done: list[int] = []
@@ -180,7 +181,11 @@ def workspace_refresh(payload: dict = Body(...), db: Db = Depends(get_db, scope=
         if meta_at is not None and meta_at >= started:
             done.append(int(pid))
             continue
-        current_snapshot(db, plan, "upper", restamp=True)
+        try:
+            current_snapshot(db, plan, "upper", restamp=True)
+        except TooManyAgents:       # opening the plan says why; the other cards still refresh (B21-10)
+            skipped.append(int(pid))
+            continue
         db.commit_and_release()
         done.append(int(pid))
     return {"refreshed": len(done), "refreshed_ids": done, "skipped": skipped}
@@ -2377,23 +2382,53 @@ def rollup_cost(results: list[dict], plans: list[dict]) -> dict:
             "total": round(sum(totals.get("Total Cost", {}).values()), 2) if totals else None}
 
 
+def left_out(plan: dict, exc: Exception) -> dict:
+    """A plan a total could not include, for the page to name (B21-10; also the optimiser)."""
+    return {"plan_id": plan["id"], "plan_name": plan["plan_name"],
+            "excluded": str(exc) if isinstance(exc, TooManyAgents) else "The plan could not be calculated."}
+
+
+def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = False) -> tuple[list[dict], list[list[dict]], list[dict]]:
+    """Each plan at the given grains, for a roll-up: (plans counted, their results per grain,
+    plans left out). One plan with a mistyped volume or AHT (TooManyAgents) used to fail the
+    whole business area; it is left out and named with the reason, as the optimiser does
+    (B21-10). Any other error still fails the request."""
+    used: list[dict] = []
+    results: list[list[dict]] = [[] for _ in grains]
+    excluded: list[dict] = []
+    for p in plans:
+        inputs = load_inputs(db, p, with_cost=with_cost)
+        try:
+            res = [compute(inputs, g) for g in grains]
+        except TooManyAgents as exc:
+            excluded.append(left_out(p, exc))
+            continue
+        used.append(p)
+        for out, r in zip(results, res):
+            out.append(r)
+    return used, results, excluded
+
+
 def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | None = None, end: dt.date | None = None,
-              weight_levels: bool = True) -> list[dict]:
+              weight_levels: bool = True, excluded: list[dict] | None = None) -> list[dict]:
     """Per-plan, per-period required vs supply (used by roll-ups, ops, dataset, rebalancing).
 
     At month (and longer) grain a plan's FTE is its average over the days IT covers, so the
     rows' FTE fields are weighted by those days over the days any listed plan covers (RB11-6):
     summing the rows of a period gives the combined level (Σ FTE × days / days covered), not
     a full month for a plan that covers four days of it. ``weight_levels=False`` keeps each
-    plan's own level (rebalancing moves FTE between plans)."""
+    plan's own level (rebalancing moves FTE between plans). Plans that cannot be calculated are
+    left out, and listed in ``excluded`` when given (B21-10)."""
     out = []
     for p in plans:
         try:
             res = compute(load_inputs(db, p), grain)
         except (Busy, TooMany):
             raise   # busy is not "broken": a total missing this plan would be wrong (RC7-4)
-        except Exception:  # a broken plan must not take the dashboard down
+        except Exception as exc:  # a broken plan must not take the dashboard down
             log.warning("portfolio: plan %s could not be computed", p.get("id"), exc_info=True)
+            if excluded is not None:
+                excluded.append(left_out(p, exc))
             continue
         req = _series(res["upper"], REQ_METRICS)
         sup = _series(res["upper"], ("Projected Supply HC",))
@@ -2725,13 +2760,13 @@ def plan_rollup_view(payload: dict = Body(...), db: Db = Depends(get_db, scope="
                        if p.get("status") == "draft" and p["id"] != plan["id"]
                        and all(name_key(p.get(k)) == v for k, v in want.items()))
     show_cost = can_see_costs_for(db, peers)
-    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in peers]
+    peers, (results,), excluded = compute_plans(db, peers, grain, with_cost=show_cost)
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, peers)
     return {"status": "ready", "data": {**combined, "grain": grain, "level": level, "label": label,
                                         "value": " / ".join(str(plan.get(k) or "") for k in keys),
-                                        "alternatives_excluded": alternatives,
+                                        "alternatives_excluded": alternatives, "excluded": excluded,
                                         "replaces_plan": ({"id": replaced["id"], "plan_name": replaced["plan_name"]}
                                                           if replaced else None),
                                         "plans": [{"id": p["id"], "plan_name": p["plan_name"], "plan_type": p["plan_type"]}
@@ -2753,13 +2788,14 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
                     if status.strip().lower() == "current" else 0)
     if not plans:
         return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain, "plans": 0,
-                                            "alternatives_excluded": alternatives}}
+                                            "alternatives_excluded": alternatives, "excluded": []}}
     show_cost = can_see_costs_for(db, plans)
-    results = [compute(load_inputs(db, p, with_cost=show_cost), grain) for p in plans]
+    plans, (results,), excluded = compute_plans(db, plans, grain, with_cost=show_cost)
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, plans)
-    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives}}
+    return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives,
+                                        "excluded": excluded}}
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
@@ -3073,10 +3109,9 @@ def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
     plans = list_plans(db, text(scope.get("business_area")) or None, text(scope.get("sub_business_area")) or None,
                        text(scope.get("channel")) or None, None, text(scope.get("site")) or None, "current")
     out: dict[str, list[dict]] = {}
-    for p in plans[:20]:
-        inputs = load_inputs(db, p)
-        for grain, key in (("week", "week"), ("month", "month")):
-            res = compute(inputs, grain)
+    used, results, excluded = compute_plans(db, plans[:20], "week", "month")
+    for p, *by_grain in zip(used, *results):
+        for res, key in zip(by_grain, ("week", "month")):
             req = _series(res["upper"], REQ_METRICS)
             cap = _series(res["upper"], ("Projected Handling Capacity (#)", "Projected Supply HC"))
             sl = _series(res["upper"], ("Projected Service Level",))
@@ -3085,4 +3120,4 @@ def consolidated(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
                 for period in res["meta"]["periods"]:
                     bucket.append({key: period, "program": p["plan_name"], "fte_req": round(req.get(period, 0.0), 2),
                                    "phc": round(cap.get(period, 0.0), 2), "service_level": round(sl.get(period, 0.0), 2)})
-    return {"status": "ready", "job": {"plans": len(plans)}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}
+    return {"status": "ready", "job": {"plans": len(plans), "excluded": excluded}, "data": {k: json.dumps({"data": v}) for k, v in out.items()}}
