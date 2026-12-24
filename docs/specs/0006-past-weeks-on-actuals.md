@@ -45,6 +45,10 @@ With 10 people: FTE Over/Under vs MTP 0, **FTE Over/Under vs Actual −1.11**. I
 8.89 ÷ 0.7 = 12.70, marked "planned used: shrinkage". An uploaded 0 is an actual. FTE Required @ Actual Volume
 follows the same rule. The forecast rows of past weeks stay. A period with no completed week is blank.
 
+**A week uploaded in part** (daily or interval files). A day the plan has work on but no actual row covers is as
+planned, and the week is marked "planned used: volume on some days". It counted as no work before. Example: 5 days
+of 448 planned items, actuals of 512 for Monday to Wednesday only: 3 × 512 + 2 × 448. An uploaded 0 is an actual.
+
 **Plans without volume** use the plan's productive hours with the actual shrinkage.
 
 **Home.** The Staffing Gap of a completed week is the actual one. Its reasons compare the actual volume, AHT,

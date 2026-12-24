@@ -519,6 +519,7 @@ class Demand:
     channel_prod: dict[str, dict[dt.date, float]] = field(default_factory=dict)
     actual_prod: dict[str, dict[dt.date, float]] = field(default_factory=dict)
     actual_weeks: dict[str, set[dt.date]] = field(default_factory=dict)       # channel -> weeks with an actual volume
+    actual_vol_days: dict[str, set[dt.date]] = field(default_factory=dict)    # ... and the days its rows cover
     planned_aht_weeks: dict[str, set[dt.date]] = field(default_factory=dict)  # ... whose actual rows had no AHT
     tactical_total_hours: dict[dt.date, float] = field(default_factory=dict)
     budget_total_hours: dict[dt.date, float] = field(default_factory=dict)
@@ -1262,7 +1263,9 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                 aht = to_float(pick(row, *AHT_KEYS), None)
                 s = ctx.settings(start)
                 if which == "actual" and pick(row, *VOLUME_KEYS) is not None:
-                    weeks = {monday(x) for x in _row_days(d, grain)}
+                    covered = _row_days(d, grain)
+                    weeks = {monday(x) for x in covered}
+                    dem.actual_vol_days.setdefault(channel, set()).update(covered)
                     dem.actual_weeks.setdefault(channel, set()).update(weeks)
                     if aht is None:
                         # An actual volume without its AHT: the planned AHT of the same week(s).
@@ -1498,19 +1501,24 @@ def _planned_aht(dem: Demand, before: dict, weeks: set[dt.date]) -> float | None
     return num / den if den > 1e-9 else None
 
 
-def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], dict[dt.date, set[str]]]:
+SOME_DAYS = "volume on some days"
+
+
+def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], dict[dt.date, set[str]], set[dt.date]]:
     """Hours needed per day for what really happened, and which figures were planned (spec 0006).
 
     A completed week: actual volume x actual AHT / (1 - actual shrinkage), per channel; a figure
-    that was never uploaded is the planned one, named under its week. The week in progress and
-    later weeks are the plan's own requirement."""
+    that was never uploaded is the planned one, named under its week. In a week uploaded in part,
+    a day the plan has work on but no actual row covers is as planned; those days are the third
+    result. The week in progress and later weeks are the plan's own requirement."""
     this_week = monday(ctx.today)
     hours = {d: h for d, h in dem.total_hours.items() if monday(d) >= this_week}
     planned: dict[dt.date, set[str]] = {}
+    days_as_planned: set[dt.date] = set()
     volume_plan = ctx.ptype == "Volume Based"
     past = [w for w in ctx.span.weeks if w < this_week]
     if not past:
-        return hours, planned
+        return hours, planned, days_as_planned
     week_ids = [w.isoformat() for w in past]
     for channel in ctx.channels if volume_plan else [None]:
         shrinkage = _uploaded_shrinkage(ctx, week_ids, "week", [channel] if channel else ctx.channels)[-1]
@@ -1525,6 +1533,14 @@ def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], di
                 prod = dem.prod_hours
             elif w in dem.actual_weeks.get(channel, ()):
                 prod = dem.actual_prod.get(channel, {})
+                as_planned = dem.channel_prod.get(channel, {})
+                gaps = {d for d in (w + dt.timedelta(days=i) for i in range(7))
+                        if as_planned.get(d) and d not in dem.actual_vol_days.get(channel, ())}
+                if gaps:
+                    # The larger: back-office work carried over from an uploaded day may be there too.
+                    prod = {**prod, **{d: max(prod.get(d, 0.0), as_planned[d]) for d in gaps}}
+                    missing.add(SOME_DAYS)
+                    days_as_planned |= gaps
                 if w in dem.planned_aht_weeks.get(channel, ()):
                     missing.add("AHT")
             else:
@@ -1536,7 +1552,7 @@ def _actual_requirement(ctx: Ctx, dem: Demand) -> tuple[dict[dt.date, float], di
                     hours[d] = dem.total_hours.get(d, 0.0)
                 elif prod.get(d):
                     dem.add(hours, d, prod[d] / (1 - (ctx.shrink(d, channel) if real is None else real)))
-    return hours, {w: m for w, m in planned.items() if m}
+    return hours, {w: m for w, m in planned.items() if m}, days_as_planned
 
 
 def _forecast_week_volumes(ctx: Ctx, channel: str) -> dict[dt.date, float]:
@@ -3135,7 +3151,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     over = {p: supply[p] - req_total[p] for p in ids}
     # Completed weeks on actuals (spec 0006). A month in progress is its past weeks on actuals and
     # the rest as planned; a period with no completed week has no actual figure.
-    actual_hours, planned_weeks = _actual_requirement(ctx, dem)
+    actual_hours, planned_weeks, planned_days = _actual_requirement(ctx, dem)
     req_real = _fte(_sum(actual_hours, ids, grain), ctx, grain)
     this_week = monday(ctx.today)
     has_past = {p for p, ds in ctx.days_in(grain).items() if any(monday(d) < this_week for d in ds)}
@@ -3143,6 +3159,12 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
     req_actual = {p: req_real[p] if p in has_past else v for p, v in req_actual.items()}
     planned_used = {p: sorted(used) for p in ids if (used := set().union(
         *(planned_weeks.get(w, set()) for w in {monday(d) for d in ctx.days_in(grain).get(p, [])})))}
+    if grain == "day":      # the day itself is known: planned, or on its actuals
+        for p, used in list(planned_used.items()):
+            if SOME_DAYS in used:
+                is_gap = dt.date.fromisoformat(p) in planned_days
+                planned_used[p] = sorted({*used} - {SOME_DAYS} | ({"volume"} if is_gap else set()))
+        planned_used = {p: used for p, used in planned_used.items() if used}
     if ptype == "Volume Based":
         up["FTE Required @ Forecast Volume"] = req_total
         up["FTE Required @ Actual Volume"] = req_actual
