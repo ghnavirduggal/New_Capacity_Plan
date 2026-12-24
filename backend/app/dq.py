@@ -9,7 +9,7 @@ Blocking errors (the load is rejected, nothing is saved; row-level reasons):
               Weekly shrinkage and attrition files are keyed on every identity
               column present (site, team, ...): legitimate multi-site rows are
               fine, and repeats on that grain are only a warning (the loaders
-              sum shrinkage hours; attrition append keeps the last row)
+              sum shrinkage hours; attrition keeps every row)
   date_range  a date more than dq_max_years_back years in the past or
               dq_max_years_ahead years in the future
 
@@ -463,12 +463,33 @@ def _grain(spec: Spec, rows: list[dict], date_field: str) -> str:
 
 def _series(rows: list[dict], date_field: str, value: str, grain: str) -> dict[dt.date, float]:
     out: dict[dt.date, float] = defaultdict(float)
+    # A date's interval rows are its total; a daily total row beside them is not added again.
+    by_ivl = {r.get(date_field) for r in rows if r.get("interval") and to_float(r.get(value)) is not None}
     for r in rows:
         d, v = to_date(r.get(date_field)), to_float(r.get(value))
-        if d is None or v is None:
+        if d is None or v is None or (r.get(date_field) in by_ivl and not r.get("interval")):
             continue
         out[_period_of(d, "day" if grain == "interval" else grain)] += v
     return dict(out)
+
+
+def covered_issues(new: list[dict], stored: list[dict]) -> list[dict]:
+    """Rows added beside finer rows already saved for the same days: the plan uses the finer ones
+    (docs/specs/0004), so the person is told rather than left wondering why nothing moved."""
+    from .calc.engine import VOLUME_KEYS, _finer_days, _row_days, _rows_by_grain
+
+    old, sent = _rows_by_grain(stored)[1], _rows_by_grain(new)[1]
+    hit: list[str] = []
+    for names in (VOLUME_KEYS, ("billable_hours",), ("billable_fte",), ("billable_txns",)):
+        finer = _finer_days(old, *names)
+        hit += [f"{d.isoformat()} ({g} total)" for d, _ivl, row, g in sent
+                if to_float(pick(row, *names)) is not None and finer[g].intersection(_row_days(d, g))]
+    hit = sorted(set(hit))
+    if not hit:
+        return []
+    return [_issue("covered", "warning", f"{len(hit)} total(s) cover days that already have more detailed rows saved; the plan uses"
+                                         f" the detailed rows for those days (first: {hit[0]}). Choose Replace existing to use this"
+                                         " file instead.", hit)]
 
 
 def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[str, float], today: dt.date | None = None) -> list[dict]:
@@ -568,7 +589,7 @@ def check_loaded(spec: Spec, new: list[dict], combined: list[dict], cfg: dict[st
     # totals that don't reconcile
     tol = cfg["dq_reconcile_tolerance_pct"]
     mismatches: list[str] = []
-    if spec.interval and any(r.get("interval") for r in new):
+    if spec.interval and spec.outlier_field != "total_fte" and any(r.get("interval") for r in new):   # FTE is a level: no sum
         vf = "items" if any("items" in r for r in new) else ("volume" if spec.outlier_field == "volume" else spec.outlier_field)
         ivl_sum: dict[str, float] = defaultdict(float)
         day_total: dict[str, float] = {}

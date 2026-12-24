@@ -63,7 +63,7 @@ ROSTER_SAFE_FIELDS = {
     "classreference", "emptype", "businessarea", "bizarea", "subbusinessarea", "subbizarea", "program", "journey",
     "level3", "lob", "channel", "site", "location", "hiredate", "dateofjoining", "doj", "joiningdate", "trainingstart",
     "trainingend", "nestingstart", "nestingend", "productionstart", "terminatedate", "terminationdate", "exitdate",
-    "loadate", "backfromloadate", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
+    "loadate", "backfromloadate", "transferdate", "transferreturndate", "promotiondate", "promotionstopdate", "weeklyhours", "contractedhours", "fte", "skill", "skills", "language", "shift",
 }
 
 
@@ -71,7 +71,7 @@ ROSTER_SAFE_FIELDS = {
 BUILT_IN_VISIBLE = [
     "Role / position", "FT/PT status and hours", "Work status and current status", "Class reference",
     "Business area, sub business area, journey, LOB, channel, program", "Site, location, country",
-    "Hire, training, nesting, production, leave-of-absence and termination dates",
+    "Hire, training, nesting, production, leave-of-absence, transfer, promotion and termination dates",
     "Weekly / contracted hours and FTE", "Skills, language and shift", "Shift schedule dates and entries",
     "Organisation levels, position, organisation unit and cost centre",
 ]

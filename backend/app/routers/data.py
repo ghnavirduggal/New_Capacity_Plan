@@ -502,6 +502,8 @@ def save_timeseries(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
     gate = dq.start(db, f"ts_{kind}", key, raw) if raw else None
     # The clock change's repeated hour (the only repeat the gate lets through) is one slot (RB11-2).
     rows = domain.sum_repeated_intervals(domain.normalize_timeseries(kind, raw)) if raw else []
+    if gate and mode == "append":
+        gate.issues += dq.covered_issues(rows, ds_get(db, f"ts_{kind}", key))
     # Outliers are judged against everything already saved for this scope, even on replace.
     history = domain.merge_timeseries(ds_get(db, f"ts_{kind}", key), rows)
     merged = history if mode == "append" else domain.merge_timeseries([], rows)
@@ -885,13 +887,13 @@ def save_attrition(payload: dict = Body(...), db: Db = Depends(get_db, scope="fu
     raw = as_rows(payload.get("rows"), 20000)
     gate = dq.start(db, "attrition_weekly", key, raw) if raw else None
     rows = domain.normalize_attrition_weekly(raw)
-    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
-    combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), rows, ("week", "program")) if mode == "append" else rows
+    # Weeks the file does not name are always kept; only an empty save with allow_empty clears.
+    combined = domain.replace_attrition_weeks(ds_get(db, "attrition_weekly", key), rows) if rows else []
     _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
     quality = gate.finish(rows, combined) if gate else None
     ds_put(db, "attrition_weekly", key, combined)
     db.activity("uploaded attrition", "attrition", payload={"rows": len(rows), "scope": key})
-    return {"status": "saved", "rows": combined, "count": len(rows), "mode": mode, "data_quality": quality}
+    return {"status": "saved", "rows": combined, "count": len(rows), "data_quality": quality}
 
 
 @router.post("/api/forecast/attrition/raw")
@@ -915,25 +917,28 @@ def attrition_raw(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
         db.release()            # no pooled connection held while it decodes (review on #137)
         roster = visible_rows(stored, acc, ROSTER_BA_FIELDS, mask=False)[0]
         weekly = domain.attrition_from_raw(raw, roster, scope)
-    mode = "append" if str(payload.get("mode") or "").lower() == "append" else "replace"
     combined = weekly
     if payload.get("save"):
         if not db.principal.has_at_least(ROLE_PLANNER):
             raise HTTPException(403, "Insufficient permissions")
-        combined = domain.merge_rows(ds_get(db, "attrition_weekly", key), weekly, ("week", "program")) if mode == "append" else weekly
+        combined = domain.replace_attrition_weeks(ds_get(db, "attrition_weekly", key), weekly) if weekly else []
         # A file whose leaving-date column is not recognised gives no weekly rows.
         _refuse_empty_replace(db, "attrition_weekly", key, combined, payload)
         if weekly:
             dq.start(db, "attrition_weekly", key, weekly).finish(weekly, combined)
-        if mode == "append":
-            # As in the weekly rows, a (week, program) in the new file replaces the stored one.
-            sent = {(r["week"], r["program"]) for r in weekly}
+        if weekly:
+            # As in the weekly rows, a week and business area in the new file replaces the stored one.
             ba = (scope or {}).get("business_area") or ""
-            raw = [r for r in ds_get(db, "attrition_raw", key) if domain.leaver_week(r, ba) not in sent] + raw
+
+            def booked(r: dict) -> tuple[str, str] | None:
+                at = domain.leaver_week(r, ba)
+                return (at[0], name_key(at[1])) if at else None
+            sent = {(r["week"], name_key(r["program"])) for r in weekly}
+            raw = [r for r in ds_get(db, "attrition_raw", key) if booked(r) not in sent] + raw
         ds_put(db, "attrition_raw", key, raw)
         ds_put(db, "attrition_weekly", key, combined)
         db.activity("uploaded attrition", "attrition", payload={"rows": sent_rows, "scope": key})
-    return {"weekly": weekly, "combined": combined, "mode": mode, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
+    return {"weekly": weekly, "combined": combined, "roster_sync": {"updated_plans": 0, "updated_rows": 0},
             "data_quality": ba_check or db.dq_last}
 
 

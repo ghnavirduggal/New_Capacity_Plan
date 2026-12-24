@@ -530,6 +530,15 @@ def shrinkage_template(kind: str, business_area: str = "Retail") -> list[dict]:
 # Attrition
 # ---------------------------------------------------------------------------
 
+def replace_attrition_weeks(existing: list[dict], new: list[dict]) -> list[dict]:
+    """The stored weekly rows with ``new`` put in: a week and business area in ``new`` replaces the
+    stored one, everything else is kept, so past weeks stay there to be audited (owner decision)."""
+    def key(r: dict) -> tuple[str, str]:
+        return str(r.get("week", "")), name_key(r.get("program"))
+    sent = {key(r) for r in new}
+    return sorted([r for r in existing if key(r) not in sent] + new, key=key)
+
+
 def leaver_week(row: dict, scope_ba: str = "") -> tuple[str, str] | None:
     """The (week, program) a leaver is counted in, or None without a readable leaving date."""
     term = to_date(pick(row, "termination date", "terminate date", "resignation date", "term date", "termination_date"))

@@ -374,9 +374,22 @@ def test_appended_leaver_file_keeps_the_stored_leavers(client):  # noqa: F811
     assert save_leavers(client, sc, [leaver("C", 3), leaver("D", 3)], "append").status_code == 200
     weekly, tenure = attrition_history(client, sc)
     assert [n for _w, n in weekly] == [1, 1, 2] and tenure == 4
-    # A file with no readable leaving date adds nothing and loses nothing.
-    assert save_leavers(client, sc, UNREADABLE, "append").status_code == 200
+    # A file with no readable leaving date is refused and loses nothing.
+    assert save_leavers(client, sc, UNREADABLE, "append").status_code == 422
     assert attrition_history(client, sc) == (weekly, 4)
+
+
+def test_replace_keeps_the_weeks_the_file_does_not_name(client):  # noqa: F811
+    """Owner decision: past weeks stay for an audit, whatever the mode."""
+    sc = scope("LeaveK", "Cards", "Voice", "Leeds")
+    assert save_leavers(client, sc, [leaver("A", 10), leaver("B", 6)]).status_code == 200
+    assert save_leavers(client, sc, [leaver("C", 6), leaver("D", 6), leaver("E", 2)], "replace").status_code == 200
+    weekly, tenure = attrition_history(client, sc)
+    assert [n for _w, n in weekly] == [1, 2, 1] and tenure == 4            # A; C and D instead of B; E
+    r = client.post("/api/forecast/attrition", headers=BOSS, json={
+        "scope": sc, "mode": "replace", "rows": [{"week": weekly[0][0], "program": "leavek", "leavers_fte": 9}]})
+    assert r.status_code == 200, r.text
+    assert [n for _w, n in attrition_history(client, sc)[0]] == [9, 2, 1]  # same area in another spelling: replaced
 
 
 def test_tenure_suggestions_count_each_leaver_of_the_scope_once(client):  # noqa: F811

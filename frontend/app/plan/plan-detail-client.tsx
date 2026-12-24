@@ -274,6 +274,10 @@ const ROSTER_COLUMNS = [
   { id: "lob", label: "LOB" },
   { id: "loa_date", label: "LOA Date" },
   { id: "back_from_loa_date", label: "Back From LOA Date" },
+  { id: "transfer_date", label: "Transfer Date" },
+  { id: "transfer_return_date", label: "Transfer Return Date" },
+  { id: "promotion_date", label: "Promotion Date" },
+  { id: "promotion_stop_date", label: "Promotion Stop Date" },
   { id: "site", label: "Site" }
 ];
 
@@ -369,6 +373,11 @@ const ROSTER_HEADER_ALIASES: Record<string, string> = {
   loadate: "loa_date",
   backfrom: "back_from_loa_date",
   backfromloa: "back_from_loa_date",
+  backfromloadate: "back_from_loa_date",
+  transferdate: "transfer_date",
+  transferreturndate: "transfer_return_date",
+  promotiondate: "promotion_date",
+  promotionstopdate: "promotion_stop_date",
   site: "site"
 };
 
@@ -3172,6 +3181,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
   const applyRosterAction = () => {
     if (editLocked || !rosterSelected.size) return;
+    if (rosterAction === "tp") {
+      const form = { "tp-transfer": tpForm, "tp-promo": promoForm, "tp-both": twpForm }[tpTab];
+      const temporary = (tpTab === "tp-promo" ? form?.promo_type : form?.transfer_type) === "interim";
+      if (temporary && form?.date_from && form?.date_to && form.date_to < form.date_from) {
+        notify("warning", "The return or stop date is before the effective date.");
+        return;
+      }
+    }
     const rows = [...(tables.emp ?? [])];
     rosterSelected.forEach((idx) => {
       if (!rows[idx]) return;
@@ -3210,11 +3227,15 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
             row.class_ref = f.class_ref;
             if (f.date_from) row.training_start = f.date_from;
           }
+          row.transfer_date = f.date_from || "";
+          row.transfer_return_date = (f.transfer_type === "interim" && f.date_to) || "";
           row.current_status = f.transfer_type === "interim" ? "Interim Transfer" : "Transferred";
           row.work_status = row.current_status;
         };
         const applyPromo = (f: Record<string, any>) => {
           if (f.role) row.role = f.role;
+          row.promotion_date = f.date_from || "";
+          row.promotion_stop_date = (f.promo_type === "interim" && f.date_to) || "";
           row.current_status = f.promo_type === "interim" ? "Promotion (Temp)" : "Promotion";
           row.work_status = "Production";
         };
@@ -5674,7 +5695,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <input
                           className="input"
                           type="date"
-                          value={tpForm.date_to ?? ""}
+                          disabled={tpForm.transfer_type !== "interim"}
+                          value={tpForm.transfer_type === "interim" ? tpForm.date_to ?? "" : ""}
                           onChange={(event) => setTpForm((prev) => ({ ...prev, date_to: event.target.value }))}
                         />
                       </label>
@@ -5732,7 +5754,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <input
                           className="input"
                           type="date"
-                          value={promoForm.date_to ?? ""}
+                          disabled={promoForm.promo_type !== "interim"}
+                          value={promoForm.promo_type === "interim" ? promoForm.date_to ?? "" : ""}
                           onChange={(event) => setPromoForm((prev) => ({ ...prev, date_to: event.target.value }))}
                         />
                       </label>
@@ -5791,7 +5814,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <input
                           className="input"
                           type="date"
-                          value={twpForm.date_to ?? ""}
+                          disabled={twpForm.transfer_type !== "interim"}
+                          value={twpForm.transfer_type === "interim" ? twpForm.date_to ?? "" : ""}
                           onChange={(event) => setTwpForm((prev) => ({ ...prev, date_to: event.target.value }))}
                         />
                       </label>

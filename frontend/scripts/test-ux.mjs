@@ -1116,7 +1116,20 @@ test("Pages drop a late reply for filters, an area or a scope left since (B16-2/
   assert.match(shr, /if \(run === scopeRun\.current\) setAttrRows\(res\.rows \?\? \[\]\);/);
   const upload = shr.slice(shr.indexOf("const handleAttritionUpload"), shr.indexOf("const saveAttrition"));
   assert.equal((upload.match(/if \(run !== scopeRun\.current\) return;/g) ?? []).length, 2);
-  assert.match(shr, /Replace deletes all attrition saved for this scope and keeps\s+only these rows\./);   // B16-38
+  assert.match(shr, /Every other week is kept, so past weeks stay available for an audit\./);   // B16-38 (owner decision)
+});
+
+test("spec 0004: the transfer and promotion dates are saved on the roster", () => {
+  const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
+  for (const id of ["transfer_date", "transfer_return_date", "promotion_date", "promotion_stop_date"]) {
+    assert.match(src, new RegExp(`\\{ id: "${id}", label: `));
+    assert.match(src, new RegExp(`^  ${id.replaceAll("_", "")}: "${id}",$`, "m"));
+  }
+  assert.match(src, /row\.transfer_return_date = \(f\.transfer_type === "interim" && f\.date_to\) \|\| "";/);
+  assert.match(src, /row\.promotion_stop_date = \(f\.promo_type === "interim" && f\.date_to\) \|\| "";/);
+  for (const off of ["tpForm.transfer_type", "promoForm.promo_type", "twpForm.transfer_type"]) {
+    assert.ok(src.includes(`disabled={${off} !== "interim"}`), off);
+  }
 });
 
 test("B15-16: the Fill dialog reads numbers by the grid's rule", async () => {

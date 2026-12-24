@@ -409,7 +409,7 @@ export default function ShrinkageClient() {
     }
   };
 
-  const saveAttrition = async (mode: "replace" | "append" = "replace") => {
+  const saveAttrition = async () => {
     if (!attrScopeReady) {
       notify("warning", "Select Business Area, Sub Business Area, Channel and Site before saving attrition.");
       return;
@@ -422,14 +422,14 @@ export default function ShrinkageClient() {
     setLoading(true);
     try {
       if (attrRawRows.length) {
-        await apiPost("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, mode, scope: attrScopePayload });
+        await apiPost("/api/forecast/attrition/raw", { rows: attrRawRows, save: true, scope: attrScopePayload });
       }
-      const res = await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, mode, scope: attrScopePayload });
+      const res = await apiPost<{ rows?: any[] }>("/api/forecast/attrition", { rows: attrRows, scope: attrScopePayload });
       if (run === scopeRun.current) {
         setAttrRows(res.rows ?? attrRows);
         setAttrMessage("");
       }
-      notify("success", `Saved attrition (${mode}).`);
+      notify("success", "Saved attrition. Weeks not in this upload were kept.");
     } catch (error: any) {
       notify("error", error?.message || "Could not save attrition rows.");
     } finally {
@@ -474,9 +474,9 @@ export default function ShrinkageClient() {
     setSaveAttritionModalOpen(true);
   };
 
-  const confirmSaveAttrition = (mode: "replace" | "append") => {
+  const confirmSaveAttrition = () => {
     setSaveAttritionModalOpen(false);
-    void saveAttrition(mode);
+    void saveAttrition();
   };
 
   return (
@@ -736,16 +736,13 @@ export default function ShrinkageClient() {
           </div>
           <div className="ws-modal-body">
             <p style={{ margin: 0 }}>
-              Scope: <strong>{attrScopeLabel}</strong>. Replace deletes all attrition saved for this scope and keeps
-              only these rows. Append keeps the other weeks and updates the ones in this upload.
+              Scope: <strong>{attrScopeLabel}</strong>. Weeks in this upload replace the same
+              weeks already saved. Every other week is kept, so past weeks stay available for an audit.
             </p>
           </div>
           <div className="ws-modal-footer">
-            <button type="button" className="btn btn-primary" onClick={() => confirmSaveAttrition("replace")}>
-              Replace Existing
-            </button>
-            <button type="button" className="btn btn-light" onClick={() => confirmSaveAttrition("append")}>
-              Append to Existing
+            <button type="button" className="btn btn-primary" onClick={confirmSaveAttrition}>
+              Save Attrition
             </button>
             <button type="button" className="btn btn-light" onClick={() => setSaveAttritionModalOpen(false)} data-autofocus>
               Cancel

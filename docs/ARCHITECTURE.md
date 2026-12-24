@@ -225,7 +225,8 @@ leave placement (`leave_year`, `training_hours`); demand and staffing are unchan
 specific and the more specific flag wins for a date (`loader.holiday_sets`). Baselines freeze `open_holidays` too.
 
 Coarser inputs are spread evenly over the period's working days (closed holidays excluded), so totals are
-preserved at every grain. The plan is computed at the grain the demand arrives in and can be viewed
+preserved at every grain. Each day uses its finest row (`engine._finer_days`): a day, week or month
+total counts only for days no finer row covers, never on top (docs/specs/0004). The plan is computed at the grain the demand arrives in and can be viewed
 at that grain or any coarser one.
 
 **Supply** is a daily FTE built from:
@@ -233,6 +234,7 @@ at that grain or any coarser one.
 * new-hire classes moving through training → nesting (nesting productivity curve) → production,
   with training and nesting throughput (the only losses before production: attrition, flat or by
   tenure, starts at the production start; `engine.class_throughput` is shared with the hiring solver);
+* days between two phases count as the ramp-up, for roster agents and classes alike (docs/specs/0004);
 * planned attrition on future weeks (plan override, then settings annual % ÷ 52, then the uploaded
   history);
 * tactical HC overrides, which re-base the projection;
