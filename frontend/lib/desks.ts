@@ -22,8 +22,9 @@ export function deskWorking(r: DeskResult): string[] {
       + `with ${people(s.most_on_shift)} on shift. After home working and spare desks: ${desks(s.desks)}.`;
   });
   const all = r.desks ?? 0;
-  lines.push(`${people(r.people)} in the schedule from ${r.from} to ${r.to} ÷ ${desks(all)} = ${r.suggested} per desk`
-    + `${r.people < all ? " (never below 1)" : ", rounded down"}. The schedule should include trainees and team leaders.`);
+  const raw = r.people / Math.max(all, 1);
+  lines.push(`${people(r.people)} in the schedule from ${r.from} to ${r.to} ÷ ${desks(all)} = ${raw.toFixed(2)}, `
+    + `${raw > 10 ? "above the most the setting takes" : raw < 1 ? "below the least the setting takes" : "rounded down"}: ${r.suggested} per desk. The schedule should include trainees and team leaders.`);
   if (r.unread) lines.push(`${r.unread.toLocaleString()} ${r.unread === 1 ? "entry" : "entries"} could not be read as a shift and ${r.unread === 1 ? "is" : "are"} not counted.`);
   return lines;
 }
