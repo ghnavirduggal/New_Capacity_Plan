@@ -3076,7 +3076,13 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     pid = _pid(payload)
     plan = get_plan(db, pid)
     show_cost = can_see_costs(db, plan["business_area"])
-    res = compute(load_inputs(db, plan, with_cost=show_cost), "week")
+    if plan["status"] == "history":
+        # The frozen figures the page shows, never today's data and Settings; costs are not frozen.
+        res = {"upper": current_snapshot(db, plan, "upper"), "tables": {k: current_snapshot(db, plan, k) for k in GRID_KEYS}}
+        if not res["upper"]:
+            raise HTTPException(409, "Plan is locked (history) and no snapshot is available.")
+    else:
+        res = compute(load_inputs(db, plan, with_cost=show_cost), "week")
     from openpyxl import Workbook
 
     wb = Workbook()

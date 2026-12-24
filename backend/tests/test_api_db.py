@@ -156,6 +156,30 @@ def test_history_plan_is_locked(client):
     assert new_plan(client, ERIN, name="lockme v2", channel="Chat").status_code == 200
     assert client.get(f"/api/planning/plan?plan_id={old}", headers=ERIN).json()["plan"]["status"] == "history"
     assert client.post("/api/planning/plan/table", headers=ERIN, json={"plan_id": old, "name": "emp", "rows": []}).status_code == 409
+
+
+def test_history_export_has_the_frozen_figures(client):
+    """The Excel file of a History plan was calculated again with today's data and Settings."""
+    import io
+
+    from openpyxl import load_workbook
+
+    old = new_plan(client, ERIN, ba="Frozen", name="frozen").json()["id"]
+    demand = {"scope": {"business_area": "Frozen", "sub_business_area": "Cards", "channel": "Back Office", "site": "Glasgow"}, "mode": "replace"}
+    assert client.post("/api/demand", headers=ERIN, json={**demand, "rows": [{"week": MON, "total_fte": 10}]}).status_code == 200
+    page = {"plan_id": old, "grain": "week"}
+    assert client.post("/api/planning/plan/detail/compute", headers=ERIN, json=page).status_code == 200
+    assert new_plan(client, ERIN, ba="Frozen", name="frozen v2").status_code == 200
+    assert client.post("/api/demand", headers=ERIN, json={**demand, "rows": [{"week": MON, "total_fte": 99}]}).status_code == 200
+    shown = client.post("/api/planning/plan/detail/compute", headers=ERIN, json=page).json()["data"]["upper"]
+    r = client.post("/api/planning/plan/export", headers=ERIN, json={"plan_id": old})
+    assert r.status_code == 200, r.text
+    sheet = [list(row) for row in load_workbook(io.BytesIO(r.content))["Summary"].iter_rows(values_only=True)]
+    cells = {row[0]: dict(zip(sheet[0], row)) for row in sheet[1:]}
+    for row in shown:
+        if isinstance(row.get(MON), (int, float)):
+            assert cells[row["metric"]][MON] == pytest.approx(row[MON]), row["metric"]
+    assert 99 not in [c for row in sheet for c in row]
     # The append route has the same lock (RE12-B-2: only the replace route was tested).
     assert client.post("/api/planning/plan/table/append", headers=ERIN,
                        json={"plan_id": old, "name": "notes", "row": {"note": "x"}}).status_code == 409

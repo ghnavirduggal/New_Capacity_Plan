@@ -25,7 +25,7 @@ from ..calc.util import monday, to_date
 from ..db import Db, get_db, jsonb
 from ..scope import scope_norm
 from ..security import _ROLE_RANK, ROLE_PLANNER, require_role
-from ..store import clean, text
+from ..store import clean, lock_scope, text
 
 router = APIRouter(route_class=GuardedRoute)
 planner = require_role(ROLE_PLANNER)
@@ -138,6 +138,7 @@ def save_cost_settings(payload: dict = Body(...), db: Db = Depends(get_db, scope
     eff = to_date(raw_eff) if raw_eff else monday(dt.date.today())
     if eff is None:
         raise HTTPException(422, "effective_date must be a date (YYYY-MM-DD)")
+    lock_scope(db, "cost_settings", key)
     stored = _versions(db, key)
     if any(str(v.get("effective_date")) == eff.isoformat() for v in stored) and payload.get("replace") is not True:
         # Replacing a version re-prices every plan from its date: only when asked for (RD12-5:
@@ -164,6 +165,7 @@ def delete_cost_version(payload: dict = Body(...), db: Db = Depends(get_db, scop
         raise HTTPException(422, "effective_date is required")
     key = _stored_key(db, key)
     _require_writer(db, key, stype, ba)
+    lock_scope(db, "cost_settings", key)
     before = _versions(db, key)
     versions = [v for v in before if str(v.get("effective_date")) != eff.isoformat()]
     if len(versions) == len(before):
