@@ -16,6 +16,7 @@ services:
       retries: 20
     # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
     # host reboot, instead of staying down for every tenant (review RA8-2).
+    mem_limit: 2g
     restart: unless-stopped
 
   migrate:  # one-off: creates roles, database, schema and the default tenant
@@ -103,6 +104,7 @@ services:
     networks: [backend]
     # Come back by itself after a crash or an out-of-memory kill (mem_limit), and after a
     # host reboot, instead of staying down for every tenant (review RA8-2).
+    mem_limit: 1g
     restart: unless-stopped
 
   # Front door: the only published port. Sets X-Forwarded-For to the real client address

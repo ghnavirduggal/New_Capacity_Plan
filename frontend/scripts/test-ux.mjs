@@ -1398,3 +1398,21 @@ test("B14-36: a single short period still has a red band, and bands start where 
   assert.deepEqual(shortfallBands([20, 20, 0], [10, 10, 10]).map((b) => b.map((p) => p.i)), [[0, 1, 1.5]]);
   assert.deepEqual(shortfallBands([20, null], [10, null])[0].map((p) => p.i), [0]);   // no crossing with a period without figures
 });
+
+test("Roster upload: the same file twice adds nobody twice, with or without a BRID", async () => {
+  const { mergeRoster } = await import("../lib/roster-merge.ts");
+  const file = [{ brid: "B1", name: "Ann" }, { brid: "", name: "Bob", role: "Agent" }, { name: "Bob", role: "Agent" }, { role: "Agent", ftpt: "FT" }];
+  const once = mergeRoster([], file);
+  assert.deepEqual([once.added, once.updated], [4, 0]);                        // two Bobs in one file are two people
+  const twice = mergeRoster(once.rows, file);
+  assert.deepEqual([twice.added, twice.updated, twice.rows.length], [0, 4, 4]);
+  const changed = mergeRoster(once.rows, [{ brid: "B1 ", name: "", site: "Leeds" }, { brid: "B9", name: "Bob" }]);
+  assert.deepEqual([changed.added, changed.updated], [1, 1]);                  // another BRID is another person
+  assert.deepEqual(changed.rows[0], { brid: "B1 ", name: "Ann", site: "Leeds" });
+});
+
+test("Uploads: MessageUs volume is Chat, and a holiday file asks before it replaces the list", () => {
+  const up = readFileSync(join(FRONT, "app/settings/DataUploads.tsx"), "utf8");
+  assert.match(up, /MessageUs: "chat"/);
+  assert.match(up, /const replaces = \(!supportsMode \|\| mode === "replace"\)/);
+});

@@ -264,7 +264,8 @@ def _baseline(meta: dict, model: PlanModel, req_cov: float, levers: Levers, toda
     cfg: CostConfig = inputs.cost
     if levers.hiring:
         h = _solve_hiring_plan(inputs, {"buffer_pct": (req_cov - 1.0) * 100.0})
-        solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "residual": h["residual"],
+        solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "added_paid": h["out"].get("added_paid"),
+                  "residual": h["residual"],
                   "classes": h["classes"], "too_soon": h["too_soon"]}
     else:
         solved = {"added": [0.0] * len(hc["weeks"]), "classes": []}

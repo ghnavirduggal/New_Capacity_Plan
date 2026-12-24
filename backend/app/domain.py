@@ -326,11 +326,14 @@ def _bo_bucket(activity: Any) -> str:
     t = str(activity or "").strip().lower()
     for key, bucket in (
         ("divert", "diverted"), ("down", "downtime"), ("staff complement", "staff_complement"), ("flex", "flextime"),
-        ("lend", "lend_staff"), ("borrow", "borrowed_staff"), ("overtime", "overtime"), ("core time", "core_time"),
+        ("borrow", "borrowed_staff"), ("overtime", "overtime"), ("core time", "core_time"),
         ("time worked", "time_worked"), ("work out", "work_out"), ("workout", "work_out"),
     ):
         if key in t:
             return bucket
+    # At the start of a word: "Calendar admin" and "Blended work" are not lent staff.
+    if re.search(r"(?<![a-z])lend", t):
+        return "lend_staff"
     return "ot" if t == "ot" else "other"
 
 
@@ -368,7 +371,7 @@ def shrinkage_from_raw(kind: str, rows: list[dict]) -> dict[str, list[dict]]:
                 daily[key]["ino"] += hours
         else:
             secs = to_float(pick(row, "durationseconds", "duration (sec)", "duration_seconds"), None)
-            hours = (secs / 3600.0) if secs is not None else (to_float(pick(row, "time", "hours"), 0.0) or 0.0)
+            hours = (secs / 3600.0) if secs is not None else _hhmm_hours(pick(row, "time", "hours"))
             bucket = _bo_bucket(pick(row, "activity"))
             raw.append({"date": d.isoformat(), "brid": str(pick(row, "agentid(brid)", "staffreferenceid", "brid") or ""),
                         "activity": str(pick(row, "activity") or ""), "bucket": bucket, "hours": round(hours, 4),

@@ -34,7 +34,7 @@ const ITEMS: Array<{ key: ItemKey; label: string; help: string; needsHier: boole
   { key: "shift", label: "Shift schedule (optional)", help: "Who works which hours on which day (one row per agent, one column per date: 09:00-17:30, Leave). Shows scheduled vs required agents in the interval view, and maps leavers to business areas for attrition.", needsHier: false },
   { key: "headcount", label: "Headcount hierarchy", help: "Organisation file (BRID, business area, LOB, site…). Drives the business area / LOB / site pickers everywhere.", needsHier: false }
 ];
-const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", Chat: "chat", Outbound: "ob" };
+const CH_KIND: Record<string, string> = { Voice: "voice", "Back Office": "bo", Chat: "chat", MessageUs: "chat", Outbound: "ob" };
 type DqResult = { status: string; issues: DqIssue[] };
 
 function dayIso(offsetDays: number) {
@@ -225,7 +225,8 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
     const huge = found?.details ?? [];
     const more = (found?.count ?? 0) - huge.length;
     // Saved volume is not loaded on this page, so replacing it always asks.
-    const replaces = supportsMode && mode === "replace" && (current === null || current.rows.length > 0);
+    // Holidays have no append: a holiday file always replaces the scope's list.
+    const replaces = (!supportsMode || mode === "replace") && (current === null || current.rows.length > 0);
     if (!huge.length && !replaces) {
       void save();
       return;
@@ -235,7 +236,7 @@ export default function DataUploads({ scopeMode, scope, scopePayload, onHeadcoun
       title: huge.length ? "Check these volumes" : `Replace all ${meta.label.replace(" (optional)", "").toLowerCase()} data?`,
       body: [
         huge.length ? "These rows have a very large volume, which can be a mistyped figure. Save them anyway, or cancel and check the file." : "",
-        replaces ? `You are about to replace the entire existing ${what} of ${meta.needsHier ? scopeLabel : "the whole organisation"}. Everything saved there that is not in this file is deleted.` : ""
+        replaces ? `You are about to replace the entire existing ${what} of ${meta.needsHier || item === "holidays" ? scopeLabel : "the whole organisation"}. Everything saved there that is not in this file is deleted.` : ""
       ].filter(Boolean).join(" "),
       lines: more > 0 ? [...huge, `and ${more} more`] : huge,
       confirmLabel: huge.length ? "Save anyway" : "Replace all"
