@@ -304,3 +304,45 @@ def test_interval_view_includes_a_daily_chat_queue():
     assert chat_hours == pytest.approx((day_b - day_v) * 8, rel=0.01)
     fc = _row(compute(both, "interval", interval_date=MON.isoformat()), "fw", "Forecast")
     assert fc["08:00"] == pytest.approx(60 + 1200 / 20)
+
+
+def _interval_day(channel, settings=None, **ts):
+    s = {"shrinkage_pct": 0.3, "chat_shrinkage_pct": 0.3, "interval_minutes": 30, "open_hours_per_day": 10, **(settings or {})}
+    return compute(PlanInputs(plan=_plan(channel), settings_for=lambda d: s, timeseries=ts), "interval", interval_date=MON.isoformat())
+
+
+def _shown(res):
+    return sum(v or 0 for k, v in _row(res, "fw", "Forecast").items() if k != "metric")
+
+
+def test_interval_view_shows_rows_that_start_off_the_hour():
+    """Hourly rows from 08:30 matched no column of the hourly grid: the view was blank."""
+    iv = _interval_day("Voice", voice_forecast=_ivl(8 * 60 + 30, 100, 60, 18 * 60))
+    fc = _row(iv, "fw", "Forecast")
+    assert len(iv["meta"]["periods"]) == 48 and _shown(iv) == pytest.approx(1000)
+    assert fc["08:30"] == fc["09:00"] == pytest.approx(50) and not fc["08:00"]
+    assert _row(iv, "upper", "FTE Required (#)")["08:30"] > 0
+
+
+def test_interval_view_uses_a_grid_every_channel_fits():
+    # Voice every 10 minutes and Chat every 15: Chat's 08:15 and 08:45 rows were dropped.
+    iv = _interval_day("Voice, Chat", voice_forecast=_ivl(8 * 60, 20, 10), chat_forecast=_ivl(8 * 60, 30, 15))
+    assert _shown(iv) == pytest.approx(12 * 20 + 8 * 30)
+    # Hourly Voice and Chat as a day total at the 30-minute setting: half the chats were missing.
+    chat = [{"date": MON.isoformat(), "volume": 1200, "aht_sec": 600, "_grain": "day"}]
+    iv = _interval_day("Voice, Chat", voice_forecast=_ivl(8 * 60, 120, 60, 18 * 60), chat_forecast=chat)
+    assert _shown(iv) == pytest.approx(2400)
+
+
+def test_one_stray_row_does_not_split_the_interval_grid():
+    rows = _ivl(8 * 60, 100, 30, 18 * 60)
+    iv = _interval_day("Voice", voice_forecast=[*rows, {**rows[0], "interval": "12:15", "volume": 1}])
+    assert len(iv["meta"]["periods"]) == 48
+
+
+def test_fte_demand_rows_at_an_unsupported_spacing_are_reported():
+    rows = [{"date": MON.isoformat(), "interval": f"{h:02d}:{m:02d}", "productive_fte": 10, "_grain": "interval",
+             "_given": "productive"} for h in range(8, 16) for m in (0, 20, 40)]
+    res = compute(PlanInputs(plan={**_plan("Voice"), "plan_type": "FTE Demand Based"}, demand_rows=rows,
+                             settings_for=lambda d: {"shrinkage_pct": 0.3, "interval_minutes": 30}), "day")
+    assert any("every 20 minutes" in w for w in res["meta"]["warnings"])

@@ -419,7 +419,10 @@ def test_schedule_counts_overnight_and_partial_shifts():
 @pytest.mark.parametrize("entry,span", [
     ("09:00-17:00", (540, 1020)), ("22:00-06:00", (1320, 1800)),
     ("9:00 AM-5:00 PM", (540, 1020)), ("10:00 PM - 6:00 AM", (1320, 1800)),     # were read as 20 hours, and 10:00 to 06:00
-    ("1:00-5:00 PM", None),                 # 1 AM or 1 PM is not said: not counted, never a 16-hour shift
+    # The start does not say AM or PM: the half that starts before the end, within 12 hours.
+    ("1:00-5:00 PM", (780, 1020)), ("9:00-5:00 PM", (540, 1020)), ("12:00-5:00 PM", (720, 1020)),
+    ("5:00-5:00 PM", (300, 1020)), ("1:00-5:00 AM", (60, 300)),
+    ("10:00-6:00 AM", None),                # neither half starts before 6 AM the same day: not counted
 ])
 def test_shift_times_in_12_hour_form(entry, span):
     assert engine._shift_minutes({"entry": entry}) == span

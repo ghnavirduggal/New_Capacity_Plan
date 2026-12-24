@@ -99,3 +99,12 @@ def test_billable_training_hours_add_up_at_month_grain():
                 "upper": [{"metric": "Training", "2030-01-01": hours}], "tables": {}}
     both = combine_plan_results([res(A0, 100.0), res(B0, 40.0)])
     assert _upper(both, "Training")["2030-01-01"] == pytest.approx(140.0)
+
+
+def test_month_tl_ratio_is_the_average_of_its_days():
+    """The month showed the 1st's ratio, even when the 1st was before the plan's own first day."""
+    def ratio(cut):
+        res = compute(PlanInputs(plan=_plan_record(A0), settings_for=lambda d: {"tl_agent_ratio": 10 if d < cut else 20}), "month")
+        return next(r for r in res["tables"]["ratio"] if r["metric"] == "Planned TL/Agent Ratio")["2030-01-01"]
+    assert ratio(A0) == pytest.approx(20)
+    assert ratio(dt.date(2030, 1, 21)) == pytest.approx((10 * 14 + 20 * 11) / 25)      # 7-20 January, then 21-31

@@ -166,3 +166,75 @@ def test_holidays_scope_case(client):
         "rows": [{"date": iso(w1 + dt.timedelta(days=2)), "name": "Test day"}]})
     assert h.status_code == 200, h.text
     assert required() == pytest.approx(base * 5 / 4, abs=0.1)     # a closed day: the week's work in 4 days
+
+
+# ------------------------------------------------------- file-by-file review, December 2026
+
+def _agents(n, **dates):
+    return [{"brid": f"N{i}", "role": "Agent", "ftpt_status": "FT", **dates} for i in range(n)]
+
+
+def _values(res, metric, table="upper"):
+    return [v for k, v in _row(res, metric, table).items() if k != "metric"]
+
+
+@pytest.mark.parametrize("bands", [None, [{"from_months": 0, "to_months": None, "rate_pct": 0, "basis": "weekly"}]])
+def test_training_ends_at_the_production_start_without_a_training_end(today_2030, bands):
+    """The agents stayed In Training for ever, in both supply loops (flat rate and tenure bands)."""
+    ros = _agents(10, training_start="2029-11-08", production_start="2029-12-18")
+    res = compute(_inp(_plan("2030-01-07", 2), {"tenure_attrition_bands": bands}, roster=ros))
+    assert _values(res, "Projected Supply HC") == [10, 10]
+    assert not any(_values(res, "In Training (#)", "train"))
+
+
+def test_tenure_joiner_with_only_a_production_start_erodes_from_it(today_2030):
+    bands = [{"from_months": 0, "to_months": None, "rate_pct": 10, "basis": "weekly"}]
+    ros = _agents(100, hire_date="2030-01-07", production_start="2030-01-21")
+    res = compute(_inp(_plan("2030-01-07", 4), {"tenure_attrition_bands": bands}, roster=ros))
+    assert _values(res, "Projected Supply HC") == pytest.approx([0, 0, 100, 90])       # was 81, 72.9
+
+
+def test_no_planned_leavers_before_anyone_is_in_production(today_2030):
+    """A class reaching production in week 3 showed leavers that week, though nobody had left."""
+    cls = {"class_reference": "C1", "grads_needed": 100, "emp_type": "full-time", "status": "confirmed",
+           "training_start": "2030-01-07", "training_weeks": 2, "nesting_weeks": 0}
+    p = _plan("2030-01-07", 4)
+    res = compute(_inp(p, {"planned_attrition_annual_pct": 52}, classes=[cls]))
+    assert _values(res, "Projected Supply HC") == pytest.approx([0, 0, 100, 99])
+    assert _values(res, "Planned Attrition HC (#)", "attr") == pytest.approx([0, 0, 0, 1])
+    # A typed figure that nobody can meet is 0 and says so (RC11-5); it read 5.26.
+    res = compute(_inp(p, classes=[cls], overrides={"attr": {"Planned Attrition HC (#)": {"2030-01-21": 5}}}))
+    assert _values(res, "Projected Supply HC")[2:] == [100, 100]
+    assert not any(_values(res, "Planned Attrition HC (#)", "attr"))
+    assert any("5 leavers typed, but only 0.0 people" in w for w in res["meta"]["warnings"])
+
+
+def _by_date(cut, before, after):
+    return lambda d: before if d < dt.date.fromisoformat(cut) else after
+
+
+@pytest.mark.parametrize("cut", ["2030-01-07", "2030-01-21"])     # from the plan's first day; mid-month
+def test_month_handling_capacity_is_the_sum_of_its_days(today_2030, cut):
+    """The month used the 1st's shrinkage throughout: January read 62,016 when it changed to 50 %."""
+    s = {"shrinkage_pct": 0.2, "daily_volume_sizing": "linear", "occupancy_cap_voice": 0.85}
+    vol = [{"date": iso(dt.date(2030, 1, 7) + dt.timedelta(days=i)), "volume": 2000, "aht_sec": 300, "_grain": "day"}
+           for i in range(28) if i % 7 < 5]
+    inp = PlanInputs(plan=_plan("2030-01-07", 4, "Voice", "Volume Based"), timeseries={"voice_forecast": vol},
+                     settings_for=_by_date(cut, s, {**s, "shrinkage_pct": 0.5}), roster=_agents(50))
+    total = {g: sum(v or 0 for v in _values(compute(inp, g), "Projected Handling Capacity (#)")) for g in ("day", "week", "month")}
+    # 50 agents x 40 h x 0.85 x 12 calls an hour = 20,400 a week before shrinkage.
+    want = 20400 * (4 * 0.5 if cut == "2030-01-07" else 2 * 0.8 + 2 * 0.5)
+    assert total == {g: pytest.approx(want, abs=1) for g in total}
+
+
+def test_month_fte_demand_net_of_deflection_matches_the_total(today_2030):
+    """Gross and Net used the 1st's shrinkage, the total each day's: Total 128.42, Net 100."""
+    bot = {"id": "1", "name": "Bot", "channel": "Voice", "start_date": "2029-01-01", "target_pct": 20, "ramp_weeks": 0,
+           "status": "active"}
+    inp = PlanInputs(plan=_plan("2030-01-07", 4, "Voice"), deflection=[bot],
+                     settings_for=_by_date("2030-01-21", {"shrinkage_pct": 0.2}, {"shrinkage_pct": 0.5}),
+                     demand_rows=[{"month": "2030-01-01", "productive_fte": 100, "_given": "productive"}])
+    res = compute(inp, "month")
+    jan = {m: _row(res, m, "fw")["2030-01-01"] for m in ("Total FTE Demand (#)", "Gross FTE Demand (#)", "Net FTE Demand (#)")}
+    assert jan["Total FTE Demand (#)"] == jan["Net FTE Demand (#)"] == pytest.approx(jan["Gross FTE Demand (#)"] * 0.8, abs=0.01)
+    assert jan["Net FTE Demand (#)"] > 110

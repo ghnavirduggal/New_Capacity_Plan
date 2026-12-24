@@ -279,3 +279,16 @@ def test_multi_channel_interval_view_keeps_each_channels_queue():
                 erlang_mod.service_level(int(c_n) + 1, c_traffic, 400, 20), c_n)
     assert s_up["Projected Service Level"] == pytest.approx((50 * v_sl + 20 * c_sl) / 70 * 100, abs=0.006)
     assert s_up["Projected Abandon % — Voice"] == pytest.approx(v_ab * 100, abs=0.006)
+
+
+def test_interval_view_of_daily_volume_uses_erlang_a():
+    """A day total laid over the open day used Erlang C and had no abandon rows; the same volume
+    uploaded by interval used Erlang A."""
+    s = {**BASE, **A_VOICE}
+    by_interval = {"voice_forecast": [{"date": iso(MON), "interval": f"{h:02d}:00", "volume": 48, "aht_sec": 300} for h in range(8, 16)]}
+    sched = [{"date": iso(MON), "entry": "08:00-16:00", "brid": f"E{i}"} for i in range(5)]
+    day, ivl = (compute(PlanInputs(plan=plan(), settings_for=lambda d: s, timeseries=ts, schedule=sched), "interval",
+                        interval_date=iso(MON)) for ts in (DAILY, by_interval))
+    assert names(day) == names(ivl)
+    for metric in (SL_ROWS[0], *AB_ROWS):
+        assert row(day, metric)["09:00"] == row(ivl, metric)["09:00"] > 0

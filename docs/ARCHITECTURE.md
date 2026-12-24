@@ -384,7 +384,7 @@ keeps workload ÷ occupancy for long-range capacity, RB5-7), so the requirement 
 Rows: Projected Service Level, Projected ASA (s), Projected SL Gap vs Target (pts). Outbound linear and multi-channel
 plans have no inbound SL (blank). Back Office keeps its % within TAT. **Projected Handling Capacity** uses the
 requirement's own work content and utilisation per channel (voice AHT / occupancy cap; chat AHT ÷ concurrency / chat
-utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation), so a plan staffed exactly to a
+utilisation; outbound connect-rate-weighted seconds per attempt / outbound utilisation) with each working day's Settings and shrinkage, so a plan staffed exactly to a
 workload ÷ occupancy requirement shows capacity = forecast (with queue-model sizing, small queues show spare capacity). The Home Service Level / Handling Capacity cards, roll-ups and
 `/api/planning/calc/consolidated` read these rows.
 

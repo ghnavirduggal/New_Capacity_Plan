@@ -35,6 +35,7 @@ import datetime as dt
 import functools
 import json
 import math
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -1358,7 +1359,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                         if which == "forecast" and d_ in span_days:
                             # The same queue in each interval of the open day (RC10-7).
                             dq_ = dem.day_queues.setdefault((d_, canon_channel(channel)), {
-                                "contacts": 0.0, "agents": 0.0, "traffic": 0.0, "fte": 0.0, "minutes": ivl_min,
+                                "contacts": 0.0, "gross": 0.0, "agents": 0.0, "traffic": 0.0, "fte": 0.0, "minutes": ivl_min,
                                 # Whole slots plus the part of the last one (RB12-12: 7.5 open hours
                                 # at 60-min intervals were laid into round(7.5) = 8 slots: +6.7 %).
                                 "slots": max(math.ceil(open_h * 60.0 / ivl_min - 1e-9), 1),
@@ -1370,6 +1371,7 @@ def _volume_demand(ctx: Ctx, dem: Demand) -> None:
                                 "patience": qa[0] if qa is not None else None,
                                 "ab_req": res.prob_abandon if qa is not None else None})
                             dq_["contacts"] += per_ivl
+                            dq_["gross"] += per_ivl / (1.0 - ctx.deflection(d_, channel)) if deflected else per_ivl
                             dq_["agents"] += res.agents
                             dq_["traffic"] += res.traffic
                             dq_["fte"] += res.agents / (1 - ctx.shrink(d_, channel))
@@ -1750,8 +1752,9 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
     grains: set[str] = set()
     for channel_name, group in by_channel.items():
         _g, prow = _rows_by_grain(group)
-        spacing = interval_spacing(prow)
-        _note_spacing(ctx, dem, channel_name, spacing)
+        odd: dict[dt.date, int] = {}
+        spacing = interval_spacing(prow, odd)
+        _note_spacing(ctx, dem, channel_name, spacing, odd)
         grains.update(p[3] for p in prow)
         parsed.extend((d, ivl, row, g, spacing) for d, ivl, row, g in prow)
     dem.grain_in = next((g for g in GRAIN_ORDER if g in grains), dem.grain_in)
@@ -1832,12 +1835,12 @@ def _fte_demand(ctx: Ctx, dem: Demand) -> None:
         if ctx.defl_active:
             # Gross total FTE demand as hours (what-if dials included) and the part removed.
             gm = (lambda _d: 1.0) if grain == "interval" else mult  # noqa: E731
-            net = spread(ctx, start, g, total * factor, workdays)
-            for day, h in spread(ctx, start, g, gross_total * factor, workdays).items():
+            gross_days = total_days if grain != "interval" else {start: gross_total * factor}
+            for day, h in gross_days.items():
                 if day in span_days:
                     gross = h * gm(day)
                     dem.add(dem.defl_gross, day, gross)
-                    dem.add(dem.defl_cut, day, gross - net[day] * m(day))
+                    dem.add(dem.defl_cut, day, gross - total_days[day] * m(day))
     _apply_fte_delta(ctx, dem)
     # Budget requirement from the budget dataset (headcount) is handled in supply/bva.
 
@@ -2264,7 +2267,7 @@ def _roster_flat(ctx: "Ctx", sup: "Supply", roster: list[dict], class_by_ref: di
             if is_sme:
                 b_sme.vals[i] += wsum
                 b_sme.seen[i] = 1
-            if tr_a <= i < tr_b and not i >= ne_a:
+            if tr_a <= i < tr_b and i < ne_a and i < pr_a:
                 b_train.vals[i] += wsum * 1.0
                 b_train.seen[i] = 1
                 continue
@@ -2314,8 +2317,8 @@ def build_supply(ctx: Ctx) -> Supply:
     capped: list[tuple[dt.date, float, float]] = []
     sup = _build_supply(ctx, rates)
     for w in sorted(typed):
-        before = sup.production.get(w - dt.timedelta(days=1))
-        if before is None:   # the plan's first day: undo this Monday's attrition
+        before = sup.production.get(w - dt.timedelta(days=1), 0.0)
+        if w == ctx.span.days[0]:   # the plan's first day: undo this Monday's attrition
             r0 = sup.planned_attr_pct.get(w, 0.0) / 100.0
             before = sup.production.get(w, 0.0) / (1 - r0) if r0 < 1 else 0.0
         rates[w] = min(typed[w] / before * 100.0, 100.0) if before > 1e-9 else 0.0
@@ -2420,8 +2423,7 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
             if tenure:
                 hire = to_date(pick(row, "hire_date", "date_of_joining", "doj", "joining_date")) or tr_s or ne_s or prod_s
                 surv, leave = cohort(hire)
-                if prod_s and (tr_s or ne_s):
-                    from_prod = prod_s
+                from_prod = prod_s
             else:
                 # Flat: an agent who joins during the plan (production start inside it) erodes
                 # from that production start, like a class (review RB-7), not from the plan start.
@@ -2458,7 +2460,8 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                     k = surv(d) if tenure else 1.0
                     if leave:
                         leave(d, weight)
-                if tr_s and d >= tr_s and (tr_e is None or d <= tr_e) and not (ne_s and d >= ne_s):
+                if tr_s and d >= tr_s and (tr_e is None or d <= tr_e) and not (ne_s and d >= ne_s) \
+                        and not (prod_s and d >= prod_s):
                     add(sup.training, d, weight * k)
                     continue
                 if ne_s and d >= ne_s and (ne_e is None or d <= ne_e) and not (prod_s and d >= prod_s):
@@ -2590,8 +2593,8 @@ def _build_supply(ctx: Ctx, typed_rates: dict[dt.date, float]) -> Supply:
                 sup.planned_leavers[d] = sup.planned_leavers.get(d, 0.0) + \
                     carry_add[prev] * max(1.0 - survival_between(survival.parts[prev], survival.parts[d]), 0.0)
             continue
-        if prev in sup.production:
-            before = sup.production[prev]
+        if d != days[0]:
+            before = sup.production.get(prev, 0.0)
         else:
             before = sup.production_natural.get(d, 0.0) / (1 - rate) if rate < 1 else 0.0
         sup.planned_leavers[d] = before * rate
@@ -3077,9 +3080,9 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
 
     # ---- ratios / seats / budget vs actual ------------------------------------------------
     tl = _mean(sup.tl_count, ctx, ids, grain)
-    base_ratio = {p: float(to_float(ctx.settings(_pdate(p)).get("tl_agent_ratio"), 15.0) or 15.0) for p in ids}
-    planned_ratio = {**base_ratio, **_level_with_overrides(ctx, ids, grain, lambda _d, p: base_ratio[p],
-                                                           ("ratio", "Planned TL/Agent Ratio"))}
+    planned_ratio = _level_with_overrides(
+        ctx, ids, grain, lambda d, _p: float(to_float(ctx.settings(d).get("tl_agent_ratio"), 15.0) or 15.0),
+        ("ratio", "Planned TL/Agent Ratio"))
     actual_ratio = {p: (planned_hc[p] / tl[p]) if tl[p] else None for p in ids}
     ratio_rows = _grid(TABLE_SPEC["ratio"], {
         "Planned TL/Agent Ratio": planned_ratio,
@@ -3361,13 +3364,12 @@ def _handling_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: lis
     kind = channel_kind(channel)
     aht = _wavg(dem.fw_avg.get("Forecast AHT/SUT", {}), ids, grain)
     connect = _wavg(dem.fw_avg.get("Connect Rate %", {}), ids, grain)
-    for p in ids:
-        d0 = _pdate(p)
-        s = ctx.settings(d0)
-        a = aht.get(p)
-        if not a:
-            continue
-        avail_hours = supply[p] * ctx.avail_hours(p, grain) * (1 - ctx.shrink(d0, channel))
+    wd = ctx.workdays(channel)
+    hours = {p: ctx.avail_hours(p, grain) for p in ids}
+
+    def handled(d: dt.date, p: str) -> float:
+        """Contacts the period's supply handles at day ``d``'s Settings and shrinkage."""
+        s, a = ctx.settings(d), aht[p]
         if kind == "chat":
             util = frac(s.get("util_chat"), 0.85)
             work = a / float(to_float(s.get("chat_concurrency"), 1.5) or 1.5)
@@ -3378,7 +3380,14 @@ def _handling_capacity(ctx: Ctx, dem: Demand, supply: dict[str, float], ids: lis
         else:
             util = frac(s.get("occupancy_cap_voice"), 0.85)
             work = a
-        cap[p] = avail_hours * max(util, 0.05) * 3600.0 / max(work, 1e-9)
+        return supply[p] * hours[p] * (1 - ctx.shrink(d, channel)) * max(util, 0.05) * 3600.0 / max(work, 1e-9)
+
+    days_in = ctx.days_in(grain)
+    for p in ids:
+        if not aht.get(p):
+            continue
+        ds = [d for d in days_in[p] if ctx.is_workday(d, wd)] or days_in[p]
+        cap[p] = sum(handled(d, p) for d in ds) / len(ds)
     return cap
 
 
@@ -3635,7 +3644,7 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
             f = min(max(exact - k, 0.0), 1.0) if k == n - 1 else 1.0
             key = f"{tm // 60:02d}:{tm % 60:02d}"
             slot = slots.setdefault(key, {"_queues": {}})
-            slot.setdefault("_queues", {})[ch] = {"volume": q["contacts"] * f, "gross": q["contacts"] * f,
+            slot.setdefault("_queues", {})[ch] = {"volume": q["contacts"] * f, "gross": q["gross"] * f,
                                                   "contacts": q["contacts"] * f,
                                                   "agents": q["agents"] * f, "traffic": q["traffic"] * f, "aht": q["aht"],
                                                   "aht_shown": q.get("aht_shown", q["aht"]),
@@ -3646,9 +3655,15 @@ def _add_day_queues(ctx: Ctx, dem: Demand, day: dt.date) -> dict[str, dict]:
                                                   "fte": q["fte"] * f,
                                                   "patience": q.get("patience"), "ab_req": q.get("ab_req")}
             slot["Forecast"] = slot.get("Forecast", 0.0) + q["contacts"] * f
+            if ctx.defl_active:
+                slot["Gross Forecast Volume"] = slot.get("Gross Forecast Volume", 0.0) + q["gross"] * f
+                slot["Deflected Volume (#)"] = slot.get("Deflected Volume (#)", 0.0) + (q["gross"] - q["contacts"]) * f
             slot["Agents Required (#)"] = slot.get("Agents Required (#)", 0.0) + q["agents"] * f
             slot["FTE Required (#)"] = slot.get("FTE Required (#)", 0.0) + q["fte"] * f
             slot["_traffic"] = slot.get("_traffic", 0.0) + q["traffic"] * f
+            if q.get("patience") is not None:
+                slot.setdefault("_patience", q["patience"])
+                slot.setdefault(ABANDON_REQ_ROW, q["ab_req"] * 100)
             slot.setdefault("Occupancy", q["occupancy"] * 100)
             slot.setdefault("SL at Required Staffing", q["sl_req"] * 100)
             slot.setdefault("_aht", q["aht"])
@@ -3725,10 +3740,27 @@ def _spread_coarse_queues(slots: dict[str, dict], grid: int) -> dict[str, dict]:
     return out
 
 
+def _interval_grid(ctx: Ctx, dem: Demand, day: dt.date) -> int:
+    """Minutes per column of the interval view: the finest grid every channel's rows fall on
+    (hourly rows from 08:30 need half hours; Voice every 10 and Chat every 15 minutes need 5).
+    Each channel counts with its most common start, so one stray row does not split the grid
+    (RB9-3)."""
+    base = interval_length(ctx, day, dem.ivl_minutes)
+    starts: dict[str, Counter] = {}
+    for key, v in dem.interval.get(day, {}).items():
+        for ch, q in [*(v.get("_queues") or {}).items(), *(v.get("_levels") or {}).items()]:
+            n = int(q["minutes"])
+            starts.setdefault(ch, Counter())[(n, hhmm_minutes(key) % n)] += 1
+    parts = [m for c in starts.values() for m in c.most_common(1)[0][0]]
+    parts += [int(q["minutes"]) for (d, _ch), q in dem.day_queues.items() if d == day]
+    grid = math.gcd(base, *parts)
+    return grid if grid >= 5 else base
+
+
 def _interval_view(ctx: Ctx, dem: Demand, sup: Supply, interval_date: str | None, gross_dem: Demand | None = None) -> dict:
     day = to_date(interval_date) or ctx.span.days[0]
     s = ctx.settings(day)
-    ivl_min = interval_length(ctx, day, dem.ivl_minutes)
+    ivl_min = _interval_grid(ctx, dem, day)
     ids = [f"{(m // 60):02d}:{(m % 60):02d}" for m in range(0, 24 * 60, ivl_min)]
     slots = _weighted_slot_aht(_spread_coarse_queues(_add_day_queues(ctx, dem, day), ivl_min))
     # Scheduled agents per interval from the shift roster, if one is loaded.
@@ -3897,13 +3929,19 @@ def _scheduled_agents(ctx: Ctx, day: dt.date, ids: list[str], ivl_min: int) -> d
 def _shift_minutes(row: dict) -> tuple[int, int] | None:
     """(start, end) minutes from the shift date's midnight; end > 24h for overnight shifts."""
     entry = str(pick(row, "entry", "shift") or "").strip()
-    if "-" not in entry or to_hhmm(entry) is None:     # "1:00-5:00 PM" does not say which half 1:00 is
+    if "-" not in entry:
         return None
     a, b = entry.split("-", 1)
     a, b = to_hhmm(a), to_hhmm(b)
     if not a or not b:
         return None
     start, end = hhmm_minutes(a), hhmm_minutes(b)
+    if to_hhmm(entry) is None:
+        # "9:00-5:00 PM" does not say which half 9:00 is: the one that puts the start before the
+        # end by 12 hours at most (09:00; "1:00-5:00 PM" starts at 13:00), else not counted.
+        start = next((m for m in (start % 720, start % 720 + 720) if 0 < end - m <= 720), None)
+        if start is None:
+            return None
     if end <= start:
         end += 24 * 60
     return start, end

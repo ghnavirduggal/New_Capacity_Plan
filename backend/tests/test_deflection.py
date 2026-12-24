@@ -352,3 +352,14 @@ def test_dates_are_bounded(field, value):
            field: value}
     _, errors = dfl.validate(raw)
     assert any("between 2000-01-01 and 2100-12-31" in e for e in errors), errors
+
+
+def test_interval_view_of_daily_volume_shows_the_deflected_contacts():
+    """FTE Saved was filled but Deflected Volume was blank when the volume came as a day total."""
+    s = {**SETTINGS, "daily_volume_sizing": "erlang", "interval_minutes": 30, "open_hours_per_day": 10}
+    bot = {**BOT, "start_date": "2029-01-01", "ramp_weeks": 0, "target_pct": 20, "shift_channel": None, "shift_pct": 0}
+    ts = {"voice_forecast": [{"date": iso(START), "volume": 2000, "aht_sec": 300, "_grain": "day"}]}
+    res = compute(PlanInputs(plan=plan(weeks=1), settings_for=lambda d: s, timeseries=ts, deflection=[bot]), "interval",
+                  interval_date=iso(START))
+    assert row(res, "fw", "Forecast")["09:00"] == pytest.approx(80)
+    assert row(res, "fw", "Deflected Volume (#)")["09:00"] == pytest.approx(20)
