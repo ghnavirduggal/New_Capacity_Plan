@@ -48,7 +48,7 @@ follows the same rule. The forecast rows of past weeks stay. A period with no co
 **Plans without volume** use the plan's productive hours with the actual shrinkage.
 
 **Home.** The Staffing Gap of a completed week is the actual one. Its reasons compare the actual volume, AHT,
-shrinkage and attrition of two weeks; a figure without actuals in both weeks is compared as planned and says so.
+shrinkage and attrition of the last two completed weeks (the week in progress only when there are fewer); a figure without actuals in both weeks is compared as planned and says so.
 
 **Dataset series.** Forecast: the plan. Actual: completed weeks only. Auto: completed weeks on actuals, the rest as
 planned.

@@ -117,6 +117,18 @@ export function metricSeries(rows: MetricRow[], names: string[], columns: string
   return row ? cols.map((c) => toNumber(row[c])).filter((v): v is number => v !== null) : [];
 }
 
+/** As metricSeries, each week from the first of ``names`` with a value there: completed weeks on
+ * actuals, then the week in progress as planned. */
+export function mixedSeries(rows: MetricRow[], names: string[], columns: string[], maxPoints = 12): number[] {
+  return columns.slice(-maxPoints).map((c) => toNumber(metricValue(rows, names, c))).filter((v): v is number => v !== null);
+}
+
+/** The last two completed weeks (before ``thisWeek``, a Monday), or null with fewer than two. */
+export function reasonWeeks(columns: string[], thisWeek: string): { current: string; previous: string } | null {
+  const done = columns.filter((c) => c < thisWeek).sort();
+  return done.length > 1 ? { current: done[done.length - 1], previous: done[done.length - 2] } : null;
+}
+
 /** True when a plan's rows have at least one number to show (a new plan has none yet). */
 export function hasPlanData(rows: MetricRow[]): boolean {
   return rows.some((row) =>

@@ -1217,7 +1217,7 @@ test("spec 0006: long lists are shown 100 at a time and exported whole", () => {
 });
 
 test("spec 0006: a completed week's gap is explained by its actuals", async () => {
-  const { gapDrivers, plannedUsed } = await import("../lib/home-kpi.ts");
+  const { gapDrivers, mixedSeries, plannedUsed, reasonWeeks } = await import("../lib/home-kpi.ts");
   const [w1, w2] = ["2030-01-07", "2030-01-14"];
   const row = (metric, a, b) => ({ metric, [w1]: a, [w2]: b });
   const upper = [row("FTE Required @ Forecast Volume", 100, 100), row("FTE Required @ Actual Volume", 40, 50), row("Projected Supply HC", 100, 100)];
@@ -1235,6 +1235,10 @@ test("spec 0006: a completed week's gap is explained by its actuals", async () =
   assert.deepEqual(run("2030-01-21", { fw: [row("Forecast", 4000, 4400), row("Actual Volume", 0, 9000)], shr: [], attr: [] }),
     [["Volume", -5, "4000 → 4400 contacts, planned used"]]);
   assert.deepEqual(plannedUsed({ fw, shr }, w2), ["AHT"]);
+  // Home explains the last completed week, not the one in progress; its trend is actual, then planned.
+  assert.deepEqual(reasonWeeks([w1, w2, "2030-01-21"], "2030-01-21"), { current: w2, previous: w1 });
+  assert.equal(reasonWeeks([w1, w2], w2), null);
+  assert.deepEqual(mixedSeries([row("A", -3, null), row("B", 1, 2)], ["A", "B"], [w1, w2]), [-3, 2]);
   assert.deepEqual(plannedUsed({ fw: [row("Forecast", 4, 4), row("Actual Volume", 0, 0)], shr: [] }, w2), ["volume", "shrinkage"]);
   assert.deepEqual(plannedUsed({ fw: [], shr }, w2), []);        // no volume in this plan type
 });

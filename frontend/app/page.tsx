@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ATTRITION_ROWS, SHRINKAGE_ROWS, fmtShort, gapDrivers, hasPlanData, hasWorkload, kpiStatus, metricDelta, metricSeries, metricValue, plannedUsed,
+  ATTRITION_ROWS, SHRINKAGE_ROWS, fmtShort, gapDrivers, hasPlanData, hasWorkload, kpiStatus, mixedSeries, metricDelta, metricSeries, metricValue, plannedUsed, reasonWeeks,
   pickKpiColumns
 } from "../lib/home-kpi";
 import Link from "next/link";
@@ -433,8 +433,6 @@ export default function HomePage() {
 
           // A completed week is judged on what really happened; that row is blank for the others.
           const staffingRows = ["FTE Over/Under vs Actual", "FTE Over/Under vs MTP", "FTE Over/Under (#)", "FTE Over/Under vs Budgeted"];
-          const staffingValue = metricValue(upper, staffingRows, lastActualCol);
-          const staffingDelta = metricDelta(upper, staffingRows, lastActualCol, prevActualCol);
           /** One card: value, change, trend from the same metric rows; ``status`` grades the value unless given. */
           const card = (title: string, tone: string, rows: Array<Record<string, any>>, names: string[], suffix: string,
             status?: string, deltaSuffix?: string): KpiCard => {
@@ -459,7 +457,7 @@ export default function HomePage() {
           const staffingCard = card("Staffing Gap", "blue", upper, staffingRows, "FTE");
           const used = lastActualCol && lastActualCol < localMondayIso() ? plannedUsed({ fw, shr }, lastActualCol) : [];
           setKpis([
-            { ...staffingCard, meta: used.length ? `${kpiMeta} · planned ${used.join(", ")} used` : kpiMeta },
+            { ...staffingCard, trend: mixedSeries(upper, staffingRows, actualColumns), meta: used.length ? `${kpiMeta} · planned ${used.join(", ")} used` : kpiMeta },
             card("Hiring", "mint", nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], "starts"),
             card("Shrinkage", "indigo", shr, SHRINKAGE_ROWS, "%", vsPlanned("Shrinkage", shr, SHRINKAGE_ROWS), "%"),
             card("Attrition", "peach", attr, ATTRITION_ROWS, "%", vsPlanned("Attrition", attr, ATTRITION_ROWS), "%"),
@@ -568,9 +566,13 @@ export default function HomePage() {
           }
           setOpsItems(ops);
 
-          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, lastActualCol, prevActualCol, localIsoDate(), localMondayIso());
-          // The column's own date: it can be this week, a past week or a week ahead.
-          const when = lastActualCol ? ` in the week of ${lastActualCol}` : "";
+          // Reasons are worked out on actuals: the last completed week against the one before it.
+          const reason = reasonWeeks(actualColumns, localMondayIso()) ?? { current: lastActualCol, previous: prevActualCol };
+          const reasonValue = metricValue(upper, staffingRows, reason.current);
+          const reasonDelta = metricDelta(upper, staffingRows, reason.current, reason.previous);
+          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, reason.current, reason.previous, localIsoDate(), localMondayIso());
+          // The column's own date: the last completed week when there are two to compare.
+          const when = reason.current ? ` in the week of ${reason.current}` : "";
           const adverse = ranked.filter((d) => d.fte < 0);
           const totalAdverse = adverse.reduce((s, d) => s + d.fte, 0);
 
@@ -579,16 +581,16 @@ export default function HomePage() {
               .slice(0, 3)
               .map((d) => `${d.title} ${formatDelta(d.fte, "FTE")} (${d.detail})`)
               .join(", ");
-            const dir = staffingDelta !== null && staffingDelta >= 0 ? "held despite" : "pressured by";
+            const dir = reasonDelta !== null && reasonDelta >= 0 ? "held despite" : "pressured by";
             setInsightSummary(`Staffing gap ${dir} ~${fmtShort(Math.abs(totalAdverse))} FTE of adverse pressure${when}. Top drivers: ${lead}.`);
           } else if (ranked.length) {
             const best = ranked[0];
             setInsightSummary(`No adverse staffing-gap drivers${when}. Largest favourable mover: ${best.title} ${formatDelta(best.fte, "FTE")} (${best.detail}).`);
-          } else if (staffingDelta !== null && staffingDelta < 0) {
+          } else if (reasonDelta !== null && reasonDelta < 0) {
             setInsightSummary(`Staffing gap worsened${when}, but driver data is unavailable for this scope.`);
-          } else if (staffingValue !== null && staffingValue < 0) {
+          } else if (reasonValue !== null && reasonValue < 0) {
             // A steady gap is still a gap (RC11-2): say it is short, not "stable".
-            setInsightSummary(`Staffing gap unchanged at ${formatDelta(staffingValue, "FTE")} (short). No material drivers detected${when}.`);
+            setInsightSummary(`Staffing gap unchanged at ${formatDelta(reasonValue, "FTE")} (short). No material drivers detected${when}.`);
           } else {
             setInsightSummary(`Staffing gap is stable. No material drivers detected${when}.`);
           }
