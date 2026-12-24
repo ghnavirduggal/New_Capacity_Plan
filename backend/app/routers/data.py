@@ -23,11 +23,12 @@ from .. import domain, dq
 from ..access import access, access_for, canonical_columns, planner_areas, visible_rows
 from ..api_route import GuardedRoute
 from ..calc.hours import open_days
+from ..calc import desks
 from ..calc import roles as role_rules
 from ..calc.engine import (GENERAL_SETTING_RULES, QUEUE_SETTING_KEYS, shrinkage_rows_for, validate_general_settings,
                            validate_queue_settings)
 from ..calc.cache import heavy_read
-from ..calc.loader import (attrition_rows_for, holiday_closed, make_settings_resolver, plan_settings_keys,
+from ..calc.loader import (attrition_rows_for, holiday_closed, make_settings_resolver, plan_settings_keys, schedule_rows_for,
                            resolver_from_versions, settings_provenance, settings_scope_keys, settings_versions)
 from ..calc.supply_model import (
     DEFAULT_TENURE_BANDS,
@@ -447,6 +448,21 @@ def tenure_suggestions(ba: str | None = None, sba: str | None = None, channel: s
     return {"bands": rows, "leavers": len(leavers), "active": len(active), "weeks_of_history": round(weeks, 1), "note": note,
             "pre_production_weeks": round(pre_production_weeks, 1), "left_before_production": skipped["leavers"],
             "still_in_training_or_nesting": skipped["active"]}
+
+
+@router.get("/api/forecast/settings/desk-suggestion")
+def desk_suggestion(ba: str = Query(..., min_length=1), sba: str = Query(..., min_length=1), channel: str = Query(..., min_length=1),
+                    site: str = "", home_pct: float = Query(0, ge=0, le=95), spare_pct: float = Query(5, ge=0, le=100),
+                    db: Db = Depends(get_db, scope="function")) -> dict:
+    """People per desk of a team, worked out from its shift schedule (spec 0012). Counts only, no
+    names; nothing is saved: the planner decides."""
+    team = {"business_area": ba, "sub_business_area": sba, "channel": channel, "site": site}
+    with heavy_read():          # fair across tenants; no pooled connection held while it decodes (RA12-6)
+        stored = ds_get(db, "roster_long", "global")  # guard: scope-filtered
+        acc = access_for(db)
+        db.release()
+        rows, _ = visible_rows(schedule_rows_for(team, stored), acc, ROSTER_BA_FIELDS, mask=False)
+        return desks.suggest(rows, home_pct, spare_pct)
 
 
 @router.get("/api/forecast/holidays")

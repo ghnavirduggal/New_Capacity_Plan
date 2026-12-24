@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { addDaysIso, hubDefaultRange, isoDateLabel, localDayOf, localIsoDate, localMondayIso, mondayOfIso, planDays, weekNameOf, weekShift } from "../lib/dates.ts";
+import { deskWorking } from "../lib/desks.ts";
 import { applyCsv, inputsForCsv } from "../lib/bulk-edit.ts";
 
 test("one option per plan day, Monday to Sunday", () => {
@@ -73,4 +74,13 @@ test("the inputs CSV heads a week with its first day and reads it back", () => {
     const res = applyCsv(rows, `Metric,${head}\nOvertime Hours (#),50,60\n`, () => true, -1);
     assert.deepEqual([res.rows[0]["2030-01-07"], res.rows[0]["2030-01-14"]], ["50", "60"], head);
   }
+});
+
+test("the working behind a people per desk suggestion", () => {
+  const site = { site: "Leeds", most_on_shift: 5, from: "2030-01-07T14:00", to: "2030-01-07T16:00", desks: 5 };
+  const base = { people: 6, sites: [site], desks: 5, suggested: 1.2, unread: 0, from: "2030-01-07", to: "2030-01-07" };
+  assert.deepEqual(deskWorking(base), [
+    "Leeds: busiest on Mon Jan 07 2030, 14:00 to 16:00, with 5 people on shift. After home working and spare desks: 5 desks.",
+    "6 people in the schedule from 2030-01-07 to 2030-01-07 ÷ 5 desks = 1.2 per desk, rounded down. The schedule should include trainees and team leaders."]);
+  assert.match(deskWorking({ ...base, people: 1, suggested: 1, unread: 1 }).join(" "), /1 person .*never below 1.*1 entry could not be read as a shift and is not/);
 });

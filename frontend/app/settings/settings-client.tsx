@@ -3,6 +3,7 @@
 import DataUploads from "./DataUploads";
 import CostSettings from "./CostSettings";
 import DeflectionSettings from "./DeflectionSettings";
+import DeskSuggestion from "./DeskSuggestion";
 import DimensionSettings from "./DimensionSettings";
 import OpeningHours from "./OpeningHours";
 import WeekStart from "./WeekStart";
@@ -1314,6 +1315,8 @@ export default function SettingsClient() {
             />
           </div>
           {numField("peoplePerDesk", "People per desk", { step: 0.1, min: 1, max: 10, hint: "above 1 when shifts share desks; Seats Required = people ÷ this" })}
+          <DeskSuggestion scope={scopePayload} readOnly={Boolean(me) && !canSaveScope}
+            onUse={(ratio) => setSettings((prev) => ({ ...prev, peoplePerDesk: ratio }))} />
           <OpeningHours
             value={settings.openingHours}
             onChange={(next) => setSettings({ ...settings, openingHours: next })}
