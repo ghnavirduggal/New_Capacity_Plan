@@ -29,7 +29,7 @@ D = dt.date
 MAR, APR = D(2027, 3, 1), D(2027, 4, 1)
 W1, W2, W3, W4, W5, W6 = (D(2027, 3, 1) + dt.timedelta(weeks=i) for i in range(6))
 GOOD_FRIDAY = D(2027, 3, 26)
-CAL = Calendar(weeks=[W1, W2, W3, W4, W5, W6], workdays=5, closed={GOOD_FRIDAY})
+CAL = Calendar(weeks=[W1, W2, W3, W4, W5, W6], workdays=frozenset(range(5)), closed={GOOD_FRIDAY})
 
 
 def test_every_editable_metric_is_classified_once():
@@ -139,7 +139,7 @@ def test_a_month_that_cannot_be_exact_does_not_spoil_the_others_of_the_save():
     # (not edited), so it can never read back exactly; March can. Typed in one save, March read
     # back 971.83 and April moved from 440 to 468.17.
     weeks = [D(2026, 12, 28) + dt.timedelta(weeks=i) for i in range(18)]
-    cal = Calendar(weeks=weeks, workdays=5, closed=set())
+    cal = Calendar(weeks=weeks, workdays=frozenset(range(5)), closed=set())
     cur = {w: 100.0 for w in weeks}
     dec = D(2026, 12, 1)
 

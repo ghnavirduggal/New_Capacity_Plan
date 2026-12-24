@@ -246,17 +246,18 @@ class CostSeries:
     """Daily and period figures the engine hands over (see engine.compute)."""
     days: list[dt.date]
     period_of: Callable[[dt.date], str]
+    week_of: Callable[[dt.date], dt.date]   # the first day of a day's week
     ids: list[str]
     ft_hours: float
-    workdays: int                           # the operation's working days per week, from Monday
+    workdays: frozenset[int]                # the weekdays the operation works
     production: dict[dt.date, float]
     trainees: dict[dt.date, float]          # FTE in training or nesting
     hires: dict[dt.date, float]             # people starting training
     ot_hours: dict[dt.date, float]
     budget_fte: dict[str, float]
     actual_fte: dict[str, float | None]
-    gap_week: dict[dt.date, float]   # max(required - supply, 0) per week (keyed by Monday)
-    saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week (keyed by Monday)
+    gap_week: dict[dt.date, float]   # max(required - supply, 0) per week (keyed by its first day)
+    saved_week: dict[dt.date, float] | None = None  # FTE saved by deflection per week, likewise
     today: dt.date | None = None            # actual cost counts days up to and including today
 
 
@@ -279,7 +280,7 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         rt = rate_day[d]
         if rt.weekly is None:
             continue
-        daily = rt.weekly / cs.workdays if d.weekday() < cs.workdays else 0.0
+        daily = rt.weekly / len(cs.workdays) if d.weekday() in cs.workdays else 0.0
         priced[p] = True
         rate_sum[p] += daily
         if cs.today is None or d <= cs.today:
@@ -287,9 +288,9 @@ def plan_cost(cfg: CostConfig, cs: CostSeries) -> dict:
         supply_c[p] += cs.production.get(d, 0.0) * daily
         ot_c[p] += cs.ot_hours.get(d, 0.0) * (rt.overtime_hourly or 0.0)
         hire_c[p] += cs.trainees.get(d, 0.0) * daily + cs.hires.get(d, 0.0) * rt.per_hire
-        gap_c[p] += cs.gap_week.get(monday(d), 0.0) * daily
+        gap_c[p] += cs.gap_week.get(cs.week_of(d), 0.0) * daily
         if cs.saved_week is not None:
-            saved_c[p] += cs.saved_week.get(monday(d), 0.0) * daily
+            saved_c[p] += cs.saved_week.get(cs.week_of(d), 0.0) * daily
     def only(vals: dict[str, float | None]) -> dict[str, float | None]:
         return {p: (vals.get(p) if priced[p] else None) for p in ids}
 

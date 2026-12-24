@@ -39,10 +39,25 @@ export function mondayOfIso(value: string): string {
   return formatIsoDate(d);
 }
 
-/** Every day from the Monday of ``startWeek`` to the Sunday of the week of ``endWeek``. */
-export function planDays(startWeek?: string | null, endWeek?: string | null): string[] {
-  const start = parseIsoDate(startWeek ? mondayOfIso(startWeek) : null);
-  const endMon = parseIsoDate(endWeek ? mondayOfIso(endWeek) : null);
+/**
+ * Days from a week's name to its first day (spec 0011). Every week is stored under a Monday; a
+ * business area whose week starts on another day holds the seven days sharing the most with that
+ * Monday's week: Sunday -1, Saturday -2, Friday -3, Tuesday 1, Wednesday 2, Thursday 3.
+ */
+export function weekShift(weekStart?: number | null): number {
+  const day = Number(weekStart) || 0;
+  return day <= 3 ? day : day - 7;
+}
+
+/** The name (Monday) of the area's week holding a day. */
+export function weekNameOf(day: string, shift = 0): string {
+  return mondayOfIso(addDaysIso(day, -shift));
+}
+
+/** Every day from the first day of ``startWeek`` to the last day of ``endWeek`` (week names). */
+export function planDays(startWeek?: string | null, endWeek?: string | null, shift = 0): string[] {
+  const start = parseIsoDate(startWeek ? addDaysIso(mondayOfIso(startWeek), shift) : null);
+  const endMon = parseIsoDate(endWeek ? addDaysIso(mondayOfIso(endWeek), shift) : null);
   if (!start || !endMon || endMon < start) return [];
   const out: string[] = [];
   const cursor = new Date(start);

@@ -8,12 +8,12 @@ from typing import Any
 
 from ..db import Db
 from ..store import ds_get, load_table
-from ..scope import location_of, row_in_scope, rows_by_scope, scope_norm, stored_by_scope
+from ..scope import location_of, name_key, row_in_scope, rows_by_scope, scope_norm, stored_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
 from .engine import INPUT_METRICS, PlanInputs
-from .util import channel_kind, channel_label_variants, plain_copy, plan_channels, settings_in_force, to_date, to_float
+from .util import canon_channel, channel_kind, channel_label_variants, plain_copy, plan_channels, settings_in_force, to_date, to_float
 
 # ---------------------------------------------------------------------------
 # Settings (scope + effective-dated)
@@ -42,13 +42,24 @@ def settings_versions(db: Db, keys: list[str]) -> dict[str, list[dict]]:
             for k, rows in zip(keys, rows_by_scope(db, "settings", keys))}
 
 
+def _own_setting(name: str, kind: str) -> bool:
+    """A setting only this channel reads: bo_..., util_bo, chat_..., queue_model_voice."""
+    return name.startswith(f"{kind}_") or name.endswith(f"_{kind}") or (kind == "voice" and name == "shrinkage_pct")
+
+
 def resolver_from_versions(keys: list[str], versions: dict[str, list[dict]]):
-    """Return f(date) -> merged settings effective on that date."""
+    """Return f(date) -> merged settings effective on that date. The first team key is the plan's
+    first channel; a later key of another channel (plan_settings_keys) gives only that channel's
+    own settings, e.g. Back Office utilisation and shrinkage."""
+    channel = {k: name_key(k.split("|")[2]) for k in keys if k.count("|") >= 2}
+    first = next(iter(channel.values()), "")
 
     def resolve(d: dt.date) -> dict:
         merged: dict[str, Any] = {}
         for k in keys:
-            merged.update(settings_in_force(versions.get(k, []), d, k == "global"))
+            got = settings_in_force(versions.get(k, []), d, k == "global")
+            other = channel.get(k, first) != first
+            merged.update({n: v for n, v in got.items() if _own_setting(n, channel_kind(canon_channel(channel[k])))} if other else got)
         return merged
 
     return resolve
@@ -250,10 +261,16 @@ _MEMO_FIELDS = ("id", "updated_at", "status", "plan_type", "business_area", "sub
 
 
 def plan_settings_keys(plan: dict) -> list[str]:
-    """Settings scope keys of a plan, least to most specific (a plan with several channels
-    uses its first one's settings)."""
-    return settings_scope_keys(plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", ""),
-                               (plan.get("channel") or "").split(",")[0].strip(), plan.get("site", ""))
+    """Settings scope keys of a plan, least to most specific. A plan with several channels uses
+    its first one's settings, then each other channel's own (resolver_from_versions)."""
+    where = plan.get("location", ""), plan.get("business_area", ""), plan.get("sub_business_area", "")
+    first = (plan.get("channel") or "").split(",")[0].strip()
+    keys = settings_scope_keys(*where, first, plan.get("site", ""))
+    for ch in plan_channels(plan.get("channel")):
+        if canon_channel(first) == ch:
+            continue
+        keys += [k for k in settings_scope_keys(*where, ch, plan.get("site", "")) if k not in keys]
+    return keys
 
 
 def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
@@ -285,7 +302,8 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
                 budget.extend({**r, "_channel": ch} for r in rows)
                 break
     attrition = attrition_rows_for(db, plan)
-    holidays, open_holidays = holiday_sets(rows_by_scope(db, "holidays", keys))   # matched like settings (RB6-6)
+    own = [k for k in keys if k.count("|") < 2 or k.split("|")[2] == (plan.get("channel") or "").split(",")[0].strip()]
+    holidays, open_holidays = holiday_sets(rows_by_scope(db, "holidays", own))   # matched like settings (RB6-6)
     emp = load_table(db, pid, "emp")
     classes = load_table(db, pid, "nh_classes")
     if isinstance(classes, list) and classes:

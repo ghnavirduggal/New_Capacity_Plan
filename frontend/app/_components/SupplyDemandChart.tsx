@@ -24,6 +24,7 @@ export type SupplyDemandSeries = {
 };
 
 type Props = {
+  /** Weeks by their first day. */
   periods: string[];
   series: SupplyDemandSeries;
   dateMode?: "day" | "week" | "month";

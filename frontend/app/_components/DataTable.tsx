@@ -3,6 +3,7 @@
 import Sparkline from "./Sparkline";
 import { Fragment, useMemo, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { isTextCell } from "../../lib/cell-text";
+import { addDaysIso } from "../../lib/dates";
 import { colIndex, useColumnWindow, windowStyle } from "../../lib/use-column-window";
 
 type DataTableProps = {
@@ -14,6 +15,8 @@ type DataTableProps = {
   wrapperRef?: Ref<HTMLDivElement>;
   /** Add a small trend line after the first column, drawn from the row's date columns. */
   rowTrend?: boolean;
+  /** Weekly columns: days from a column's name (a Monday) to the week's first day, shown in its header. */
+  weekShift?: number;
   /** A note on one cell: marked with * and shown as its tooltip. */
   cellNote?: (row: Record<string, any>, col: string) => string | null;
 };
@@ -93,8 +96,8 @@ function columnDays(columns: string[]): number {
   return days.length > 1 && days.every((d, i) => i === 0 || (d - days[i - 1]) % 604_800_000 === 0) ? 7 : 1;
 }
 
-function headerLabel(col: string, dateMode: "auto" | "day" | "month", periodDays: number) {
-  const trimmed = col.trim();
+function headerLabel(col: string, dateMode: "auto" | "day" | "month", periodDays: number, weekShift: number) {
+  const trimmed = addDaysIso(col.trim(), weekShift);
   if (trimmed.toLowerCase() === "metric") return "Metric";
   if (DATE_COL.test(trimmed)) {
     const dt = new Date(`${trimmed}T00:00:00`);
@@ -107,7 +110,7 @@ function headerLabel(col: string, dateMode: "auto" | "day" | "month", periodDays
         const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
         return `${formatMonthLabel(dt)} ${dt < monthStart ? "Actual" : dt.getTime() === monthStart.getTime() ? "Current" : "Plan"}`;
       }
-      // The column id is the day (day grain) or the week's Monday (week grain).
+      // The column id is the day (day grain) or the week's first day (week grain).
       const next = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + periodDays);
       return `${trimmed} ${next <= today ? "Actual" : dt <= today ? "Current" : "Plan"}`;
     }
@@ -123,6 +126,7 @@ export default function DataTable({
   dateMode = "auto",
   wrapperRef,
   rowTrend,
+  weekShift = 0,
   cellNote
 }: DataTableProps) {
   const rows = data ?? [];
@@ -155,7 +159,7 @@ export default function DataTable({
           <tr>
             {drawn.map((col, i) => (
               <Fragment key={col}>
-                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, dateMode, periodDays)}</th>
+                <th data-col={col} aria-colindex={colIndex(win, i)}>{headerLabel(col, dateMode, periodDays, weekShift)}</th>
                 {win.active && i === 0 ? <th aria-hidden="true" className="col-spacer" style={{ width: win.padLeft, minWidth: win.padLeft }} /> : null}
               </Fragment>
             ))}

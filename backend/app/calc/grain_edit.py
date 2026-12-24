@@ -30,7 +30,7 @@ import datetime as dt
 from dataclasses import dataclass
 from typing import Iterable
 
-from .util import month_start
+from .util import month_start, week_name
 
 LEVEL = "level"
 COUNT = "count"
@@ -79,18 +79,19 @@ class Calendar:
     """The plan's days and which of them are worked (a weekday within the working days
     per week that is not a closed holiday)."""
     weeks: list[dt.date]
-    workdays: int
+    workdays: frozenset[int]
     closed: set[dt.date]
+    shift: int = 0                          # Span.shift: ``weeks`` are the weeks' names (Mondays)
 
     @property
     def days(self) -> list[dt.date]:
-        return [w + dt.timedelta(days=i) for w in self.weeks for i in range(7)]
+        return [d for w in self.weeks for d in self.week_days(w)]
 
     def is_work(self, d: dt.date) -> bool:
-        return d.weekday() < self.workdays and d not in self.closed
+        return d.weekday() in self.workdays and d not in self.closed
 
     def week_days(self, w: dt.date) -> list[dt.date]:
-        return [w + dt.timedelta(days=i) for i in range(7)]
+        return [w + dt.timedelta(days=self.shift + i) for i in range(7)]
 
     def months(self) -> list[dt.date]:
         out: list[dt.date] = []
@@ -105,8 +106,8 @@ def _r(v: float) -> float:
     return round(v + 0.0, DIGITS)
 
 
-# Counts booked on a week's Monday by the engine (leavers): a week belongs wholly to the
-# month of its Monday, at Month grain as in the supply calculation (review RB5-1).
+# Counts booked on a week's first day by the engine (leavers): a week belongs wholly to the
+# month of that day, at Month grain as in the supply calculation (review RB5-1).
 BOOK_ON_MONDAY = {("attr", "Planned Attrition HC (#)"), ("attr", "Planned Attrition %")}
 
 
@@ -140,7 +141,7 @@ def month_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float],
     for w in cal.weeks:
         for d in cal.week_days(w):
             if cal.is_work(d):
-                key = (w, month_start(w) if book_on_monday else month_start(d))
+                key = (w, month_start(cal.week_days(w)[0]) if book_on_monday else month_start(d))
                 wd[key] = wd.get(key, 0) + 1
     out: dict[dt.date, float] = {}
     if kind == COUNT:
@@ -210,7 +211,7 @@ def days_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float], current
     if skipped is not None and kind != COUNT:
         days = set(cal.days)
         bad = [d for d in edits if d in days and not cal.is_work(d)
-               and any(cal.is_work(x) for x in cal.week_days(d - dt.timedelta(days=d.weekday())))]
+               and any(cal.is_work(x) for x in cal.week_days(week_name(d, cal.shift)))]
         skipped.extend(sorted(bad))
         edits = {d: v for d, v in edits.items() if d not in bad}
     plan_days = set(cal.days)
@@ -218,7 +219,7 @@ def days_to_weeks(kind: str, cal: Calendar, edits: dict[dt.date, float], current
     for d in edits:
         if d not in plan_days:
             raise GrainEditError(f"{d.isoformat()} is not a day of this plan")
-        by_week.setdefault(d - dt.timedelta(days=d.weekday()), []).append(d)
+        by_week.setdefault(week_name(d, cal.shift), []).append(d)
     out: dict[dt.date, float] = {}
     for w, days in by_week.items():
         cur_w = current_week.get(w)

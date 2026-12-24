@@ -11,7 +11,7 @@ import Sparkline from "./_components/Sparkline";
 import PersonName from "./_components/PersonName";
 import { apiGet, apiPost } from "../lib/api";
 import { initialsAvatar } from "../lib/avatar";
-import { localIsoDate, localMondayIso } from "../lib/dates";
+import { addDaysIso, localIsoDate, weekNameOf, weekShift } from "../lib/dates";
 import { currentUser as loadCurrentUser } from "../lib/me";
 
 type PlanRecord = {
@@ -25,6 +25,7 @@ type PlanRecord = {
   site?: string;
   start_week?: string;
   end_week?: string;
+  week_start?: number;
   owner?: string;
   created_by?: string;
   created_by_id?: string;
@@ -145,7 +146,8 @@ function timeAgo(value?: string) {
   return said(days, "day");
 }
 
-function formatRange(start?: string, end?: string) {
+function formatRange(plan: PlanRecord) {
+  const [start, end] = [plan.start_week, plan.end_week].map((w) => w && addDaysIso(w, weekShift(plan.week_start)));
   if (!start && !end) return "-";
   const safeStart = start ? start.slice(0, 10) : "-";
   const safeEnd = end ? end.slice(0, 10) : "-";
@@ -445,10 +447,12 @@ export default function HomePage() {
       const fw = tables.fw ?? [];
 
           const actualColumnsAll = extractDateColumns([...fw, ...upper, ...shr, ...attr, ...nh]);
-          const actualColumns = actualColumnsAll.filter((col) => (!dateFrom || col >= dateFrom) && (!dateTo || col <= dateTo));
+          const shift = weekShift(primary.week_start);
+          const thisWeek = weekNameOf(localIsoDate(), shift);
+          const actualColumns = actualColumnsAll.filter((col) => (!dateFrom || addDaysIso(col, shift) >= dateFrom) && (!dateTo || addDaysIso(col, shift) <= dateTo));
           // One rule for the cards' columns (RC9-1): no fallback to another column, no "Actual"
           // label on a week still ahead.
-          const picked = pickKpiColumns(actualColumns, new Date(), actualColumnsAll);
+          const picked = pickKpiColumns(actualColumns, new Date(), actualColumnsAll, shift);
           const lastActualCol = picked.current;
           const prevActualCol = picked.previous;
           const kpiMeta = lastActualCol ? picked.label : dateFrom || dateTo ? "No data in selected range" : "Plan detail";
@@ -477,7 +481,7 @@ export default function HomePage() {
             kpiStatus(title, metricValue(rows, [actual], lastActualCol), metricValue(rows, [planned], lastActualCol));
 
           const staffingCard = card("Staffing Gap", "blue", upper, staffingRows, "FTE");
-          const used = lastActualCol && lastActualCol < localMondayIso() ? plannedByWeek[lastActualCol] ?? plannedUsed({ fw, shr }, lastActualCol) : [];
+          const used = lastActualCol && lastActualCol < thisWeek ? plannedByWeek[lastActualCol] ?? plannedUsed({ fw, shr }, lastActualCol) : [];
           setKpis([
             { ...staffingCard, trend: mixedSeries(upper, staffingRows, actualColumns), meta: used.length ? `${kpiMeta} · planned ${used.join(", ")} used` : kpiMeta },
             card("Hiring", "mint", nh, ["Planned New Hire HC (#)", "Actual New Hire HC (#)"], "starts"),
@@ -579,12 +583,12 @@ export default function HomePage() {
           setOpsItems(ops);
 
           // Reasons are worked out on actuals: the last completed week against the one before it.
-          const reason = reasonWeeks(actualColumns, localMondayIso()) ?? { current: lastActualCol, previous: prevActualCol };
+          const reason = reasonWeeks(actualColumns, thisWeek) ?? { current: lastActualCol, previous: prevActualCol };
           const reasonValue = metricValue(upper, staffingRows, reason.current);
           const reasonDelta = metricDelta(upper, staffingRows, reason.current, reason.previous);
-          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, reason.current, reason.previous, localIsoDate(), localMondayIso(), plannedByWeek);
+          const ranked = gapDrivers({ upper, fw, shr, attr, nh }, reason.current, reason.previous, localIsoDate(), thisWeek, plannedByWeek);
           // The column's own date: the last completed week when there are two to compare.
-          const when = reason.current ? ` in the week of ${reason.current}` : "";
+          const when = reason.current ? ` in the week of ${addDaysIso(reason.current, shift)}` : "";
           const adverse = ranked.filter((d) => d.fte < 0);
           const totalAdverse = adverse.reduce((s, d) => s + d.fte, 0);
 
@@ -688,10 +692,7 @@ export default function HomePage() {
   }, [selectedSba, sbaOptions]);
 
   const heroMeta = primaryPlan
-    ? `${primaryPlan.plan_name || primaryPlan.business_area || "Capacity Plan"} · ${formatRange(
-        primaryPlan.start_week,
-        primaryPlan.end_week
-      )}`
+    ? `${primaryPlan.plan_name || primaryPlan.business_area || "Capacity Plan"} · ${formatRange(primaryPlan)}`
     : "No active plan selected";
 
   return (
@@ -937,7 +938,7 @@ export default function HomePage() {
                             </div>
                           </td>
                           <td>{timeAgo(plan.updated_at)}</td>
-                          <td>{formatRange(plan.start_week, plan.end_week)}</td>
+                          <td>{formatRange(plan)}</td>
                           <td>{plan.plan_type || "Forecast"}</td>
                           <td>{plan.owner || plan.created_by || "-"}</td>
                           <td>

@@ -15,6 +15,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
 import { downloadCsv } from "../../lib/csv";
+import { addDaysIso, weekShift } from "../../lib/dates";
 import { useMe } from "../../lib/me";
 
 type HeadcountOptions = {
@@ -39,6 +40,7 @@ type PlanRecord = {
   dimensions?: Record<string, string>;
   start_week?: string;
   end_week?: string;
+  week_start?: number;
   owner?: string;
   updated_by?: string;
   updated_at?: string;
@@ -70,6 +72,8 @@ const shortDate = (iso?: string) => {
   const d = iso ? new Date(`${iso.slice(0, 10)}T00:00:00`) : null;
   return d && !Number.isNaN(d.getTime()) ? `${d.getDate()} ${MONTHS[d.getMonth()]} ${String(d.getFullYear()).slice(-2)}` : "—";
 };
+/** A plan week by the day it starts on in the plan's business area. */
+const firstDay = (plan: { week_start?: number }, week?: string) => week && addDaysIso(week, weekShift(plan.week_start));
 function timeline(start?: string, end?: string) {
   const s = start ? new Date(`${start.slice(0, 10)}T00:00:00`).getTime() : NaN;
   const e = end ? new Date(`${end.slice(0, 10)}T00:00:00`).getTime() + 7 * DAY_MS : NaN;
@@ -436,7 +440,7 @@ export default function PlanningClient() {
   const exportList = () => {
     const rows = visiblePlans.map((p) => ({
       "ID": p.id, "Plan": p.plan_name, "Sub business area": p.sub_business_area, "Channel": p.channel, "Site": p.site,
-      "Location": p.location, "Type": p.plan_type, "Start": p.start_week, "End": p.end_week,
+      "Location": p.location, "Type": p.plan_type, "Start": firstDay(p, p.start_week), "End": firstDay(p, p.end_week),
       "Approval": (APPROVAL_LABEL[sumOf(p).approval ?? "draft"] ?? [sumOf(p).approval])[0],
       "Next 4 wks FTE gap": sumOf(p).gap, "Owner": p.owner, "Updated by": p.updated_by, "Updated at": p.updated_at
     }));
@@ -663,9 +667,9 @@ export default function PlanningClient() {
           {String(plan.segment || "").trim() ? <span className="wsx-tag" title="Segment">{plan.segment}</span> : null}
           {dims.map(({ d, v }) => <span key={d.key} className="wsx-tag" title={d.label}>{v}</span>)}
         </div>
-        <div className="wsx-tl" title={`${shortDate(plan.start_week)} – ${shortDate(plan.end_week)}`}>
+        <div className="wsx-tl" title={`${shortDate(firstDay(plan, plan.start_week))} – ${shortDate(firstDay(plan, plan.end_week))}`}>
           <div className="wsx-bar"><i style={{ width: `${tl.pct}%` }} /></div>
-          <div className="wsx-tl-lab"><span>{shortDate(plan.start_week)}</span><span>{tl.label}</span><span>{shortDate(plan.end_week)}</span></div>
+          <div className="wsx-tl-lab"><span>{shortDate(firstDay(plan, plan.start_week))}</span><span>{tl.label}</span><span>{shortDate(firstDay(plan, plan.end_week))}</span></div>
         </div>
         <div className="wsx-foot">
           <span className="wsx-av" style={{ background: avatarColor(owner) }} title={owner ? `Owner: ${owner}` : undefined} aria-hidden="true">
@@ -924,7 +928,7 @@ export default function PlanningClient() {
                               <td>{stateChip(p.status, [al, at]).map(([label, chipTone]) => (
                                 <span key={label} className={`wsx-tag ${chipTone}`}>{label}</span>
                               ))}</td>
-                              <td>{shortDate(p.start_week)} – {shortDate(p.end_week)} <small className="forecast-muted">({timeline(p.start_week, p.end_week).label})</small></td>
+                              <td>{shortDate(firstDay(p, p.start_week))} – {shortDate(firstDay(p, p.end_week))} <small className="forecast-muted">({timeline(p.start_week, p.end_week).label})</small></td>
                               <td className={`num ${typeof sm.gap === "number" ? (sm.gap < 0 ? "neg" : "pos") : ""}`}>
                                 {typeof sm.gap === "number" ? fmtGap(sm.gap) : "—"}
                               </td>

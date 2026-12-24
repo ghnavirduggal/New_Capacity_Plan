@@ -24,11 +24,12 @@ from ..scope import name_key, scope_norm
 from ..calc import deflection as dfl
 from ..calc import engine
 from ..calc.cache import cached_compute as compute
+from ..calc.hours import open_days
 from ..calc.loader import load_inputs, make_settings_resolver, settings_scope_keys
-from ..calc.util import monday, plan_channels, to_date, to_float
+from ..calc.util import plan_channels, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
 from ..security import ROLE_PLANNER, require_role
-from ..store import check_dataset_write, ds_put, get_plan, text
+from ..store import check_dataset_write, ds_put, get_plan, text, week_shifts
 from .cost import can_see_costs
 
 router = APIRouter(route_class=GuardedRoute)
@@ -161,16 +162,17 @@ def preview(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"
     errors = [e for e in errors if not e.startswith(("Name", "Business area"))]
     if errors:
         raise HTTPException(422, "; ".join(errors)[:800])
-    start = monday(to_date(init["start_date"]))
+    shift = week_shifts(db)(init["business_area"])
+    start = week_name(to_date(init["start_date"]), shift) + dt.timedelta(days=shift)
     weeks = int(min(max(to_float(payload.get("weeks"), 0) or (init["ramp_weeks"] + 6), 4), 156))
     vol = max(to_float(payload.get("volume"), 0.0) or 0.0, 0.0)
     keys = settings_scope_keys("", init["business_area"], init["sub_business_area"], init["channel"], init["site"])
-    wd = engine.workdays_of(make_settings_resolver(db, keys)(start), init["channel"])
+    wd = open_days(make_settings_resolver(db, keys)(start), init["channel"])
     pts = []
     for i in range(-1, weeks):   # from the week before the start
         # Weekly average of the daily rate over the operation's working days, as a week is spread.
         d0 = start + dt.timedelta(weeks=i)
-        avg = sum(dfl.rate_on(init, d0 + dt.timedelta(days=k)) for k in range(wd)) / wd
+        avg = sum(dfl.rate_on(init, d) for k in range(7) if (d := d0 + dt.timedelta(days=k)).weekday() in wd) / len(wd)
         pt = {"week": d0.isoformat(), "pct": round(avg * 100, 3)}
         if vol:
             pt["deflected"] = round(vol * avg, 2)
@@ -197,7 +199,8 @@ def plan_deflection(plan_id: int, db: Db = Depends(get_db, scope="function")) ->
     show_cost = can_see_costs(db, plan["business_area"])
     inputs = load_inputs(db, plan, with_cost=show_cost)
     today = engine.TODAY()
-    this_week, horizon = monday(today), monday(today) + dt.timedelta(weeks=52)
+    this_week = week_name(today, week_shift(plan))
+    horizon = this_week + dt.timedelta(weeks=52)
     channels = plan_channels(plan.get("channel"))
     applies = [i for i in inputs.deflection if i.get("channel") in channels or i.get("shift_channel") in channels]
     out: dict[str, Any] = {"active": bool(applies), "cost_visible": show_cost, "from": this_week.isoformat(),

@@ -21,6 +21,7 @@ import random
 import re
 import statistics
 import uuid
+from dataclasses import replace
 from collections import defaultdict
 from typing import Any, Callable
 
@@ -36,12 +37,13 @@ from ..calc.cache import Busy, TooMany, analysis_lane, cached_compute as compute
 from ..calc.periods import forward_start, shortfall_stats
 from ..calc import roles as role_rules
 from ..calc.engine import INPUT_METRICS
+from ..calc.hours import open_days
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
-from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, to_date, to_float
+from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, plan_channels, to_date, to_float, given_week, week_name, week_shift
 from ..downloads import content_disposition
 from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
@@ -71,6 +73,7 @@ from ..store import (
     save_table,
     text,
     user_names,
+    week_shifts,
 )
 
 router = APIRouter(route_class=GuardedRoute)
@@ -118,7 +121,7 @@ def get_plans(plan_id: int | None = None, ba: str | None = None, sba: str | None
     return {"plans": list_plans(db, ba, sba, channel, location, site, status)}
 
 
-def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
+def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4, shift: int = 0) -> dict:
     """Average FTE Over/Under and FTE Required over the next few weeks, from a saved
     week-grain summary grid (no recompute)."""
     rows = upper if isinstance(upper, list) else []
@@ -130,7 +133,7 @@ def _gap_next_weeks(upper: Any, today: dt.date, weeks: int = 4) -> dict:
                 return {k: float(v) for k, v in r.items() if k != "metric" and isinstance(v, (int, float))}
         return {}
     gap, req = series(CARD_OVER_METRICS), series(CARD_REQ_METRICS)
-    start = monday(today).isoformat()
+    start = week_name(today, shift).isoformat()
     keys = sorted(k for k in gap if k >= start)[:weeks] or sorted(gap)[-weeks:]
     if not keys:
         return {"gap": None, "required": None, "weeks": 0, "worst": None, "weeks_short": 0, "short": False}  # guard: forward (no weeks)
@@ -223,7 +226,7 @@ def workspace_summary(status: str | None = "current", db: Db = Depends(get_db, s
     for p in plans:
         pid = int(p["id"])
         appr = saved.get((pid, "approval")) or {}
-        g = _gap_next_weeks(saved.get((pid, "upper")), today)
+        g = _gap_next_weeks(saved.get((pid, "upper")), today, shift=week_shift(p))
         st = str(appr.get("status") or "draft") if isinstance(appr, dict) else "draft"
         meta = saved.get((pid, "snapshot_meta"))
         meta = meta if isinstance(meta, dict) else {}
@@ -395,7 +398,8 @@ def save_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="functio
     if data.get("end_week") not in (None, "") and not end:
         raise HTTPException(422, "end_week is not a valid date: write it as yyyy-mm-dd")
     end = end or start + dt.timedelta(weeks=51)  # default: a 52-week plan
-    start, end = monday(start), monday(end)
+    shift = week_shifts(db)(ba)
+    start, end = given_week(start, shift), given_week(end, shift)
     if end < start:
         raise HTTPException(422, "end_week must be on or after start_week")
     _check_span(start, end)
@@ -637,6 +641,13 @@ def _scope_dimension_map(db: Db) -> dict[str, dict]:
     return {k: v for k, v in out.items() if v}
 
 
+def _dimension_value(plan: dict, dim: str, tags: dict[str, dict]) -> str | None:
+    """The plan's own tag, else its scope's (Settings › Scope tags): with the site, then without."""
+    team = f"{plan.get('business_area', '')}|{plan.get('sub_business_area', '')}"
+    scopes = [f"{team}|{ch}{site}" for site in (f"|{plan.get('site') or ''}", "") for ch in plan_channels(plan.get("channel"))]
+    return next((v for t in (plan.get("dimensions") or {}, *(tags.get(scope_norm(s), {}) for s in scopes)) if (v := t.get(dim))), None)
+
+
 @router.get("/api/planning/scope/dimensions")
 def get_scope_dimensions(scope_key: str | None = None, db: Db = Depends(get_db, scope="function")) -> dict:
     allmap = _scope_dimension_map(db)
@@ -727,14 +738,14 @@ def get_table(plan_id: int, name: str, db: Db = Depends(get_db, scope="function"
 def _plan_calendar(db: Db, plan: dict) -> tuple[grain_edit.Calendar, Any]:
     inputs = load_inputs(db, plan)
     ctx = engine.Ctx(inputs, None)
-    return grain_edit.Calendar(weeks=list(ctx.span.weeks), workdays=ctx.workdays(), closed=set(ctx.closed)), inputs
+    return grain_edit.Calendar(weeks=ctx.span.names, workdays=ctx.workdays(), closed=set(ctx.closed), shift=ctx.shift), inputs
 
 
 def _check_week_rows(plan: dict, rows: list[dict]) -> None:
     """A whole-grid save (``rows``) is only accepted at week grain: every date column
     must be one of the plan's weeks (RC-5: a month or day snapshot posted under the
     weekly name used to become week overrides)."""
-    weeks = {w.isoformat() for w in engine.Span.of(plan).weeks}
+    weeks = {w.isoformat() for w in engine.Span.of(plan).names}
     for row in rows:
         for col in row:
             if col == "metric" or str(col).startswith("__"):
@@ -807,7 +818,7 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                     for d in cal.days:
                         v = to_float(row_dd.get(d.isoformat()))
                         if v:
-                            k = (d - dt.timedelta(days=d.weekday()), d.replace(day=1))
+                            k = (week_name(d, cal.shift), d.replace(day=1))
                             in_month[k] = in_month.get(k, 0.0) + v
                 res = grain_edit.month_to_weeks(kind, cal, vals, cur_w,
                                                 book_on_monday=(base, metric) in grain_edit.BOOK_ON_MONDAY,
@@ -825,7 +836,7 @@ def _grain_cells(db: Db, plan: dict, base: str, grain: str, raw: Any,
                 # A week shared by two months takes a working-day-weighted mix, so the month
                 # not typed can move a little too (review RB6-5): report it.
                 typed_months = {k.replace(day=1) for k in vals}
-                touched = {(w + dt.timedelta(days=i)).replace(day=1) for w in res for i in range(7)} - typed_months
+                touched = {d.replace(day=1) for w in res for d in cal.week_days(w)} - typed_months
                 for m in sorted(touched):
                     also_changed.append({"metric": metric, "month": m.isoformat()[:7]})
         if not out and skipped:
@@ -1248,7 +1259,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
     """plan_dataflow for a plan whose inputs are already loaded (the alert bell loads them
     once for both this and the calculation; it used to load them twice per plan)."""
     from ..calc.engine import shrinkage_rows_for
-    from ..calc.util import days_in_month, month_start, plan_channels
+    from ..calc.util import days_in_month, month_start
 
     keys = plan_settings_keys(plan)
     settings_scopes = []
@@ -1266,7 +1277,7 @@ def dataflow_for(db: Db, plan: dict, inp: Any) -> dict:
         d = to_date(r.get("date"))
         if d and r.get("_grain") == "month":
             return month_start(d) + dt.timedelta(days=days_in_month(d) - 1)
-        return d + dt.timedelta(days=6) if d and r.get("_grain") == "week" else d
+        return d + dt.timedelta(days=6 + week_shift(plan)) if d and r.get("_grain") == "week" else d
 
     covered = max(filter(None, map(last_day, inp.demand_rows)), default=None)
     shr = shrinkage_rows_for(plan, plan_channels(plan.get("channel")), inp.shrinkage_weekly)
@@ -1532,7 +1543,7 @@ def _risk_band(payload: dict, db: Db) -> dict:
     base_all = _series(base_upper, REQ_METRICS)
     # Current and future weeks only (review RB5-10): the demand what-if applies from this
     # week on, and past weeks can no longer be staffed (as Monte Carlo and close-the-gap).
-    this_w = monday(engine.TODAY()).isoformat()
+    this_w = week_name(engine.TODAY(), week_shift(plan)).isoformat()
     live = [w for w in base_all if w >= this_w]
     if not live:
         # The demand dial applies from this week on, so every percentile of a plan wholly in
@@ -1772,7 +1783,7 @@ def plan_coverage(inputs: Any, cv: float, draws: int, seed: int) -> dict:
     sup = _series(res["upper"], ("Projected Supply HC",))
     if not req or not any(req.values()):
         return {"status": "no_data", "reason": "No requirement in this plan yet."}
-    this_w = monday(engine.TODAY())
+    this_w = week_name(engine.TODAY(), week_shift(inputs.plan))
     live = [w for w in req if dt.date.fromisoformat(w) >= this_w]
     curve = requirement_curve(inputs, req, cv, live) if live else None
     if curve:
@@ -1832,7 +1843,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         raise HTTPException(422, "params must be an object")
     p = p or {}
     today = engine.TODAY()
-    today_w = monday(today)
+    shift = week_shift(inputs.plan)          # the solves count in week names; the engine in days
+    today_w = week_name(today, shift)
     s_now = {**engine.DEFAULT_SETTINGS, **(inputs.settings_for(today_w) or {})}
     # Training/nesting weeks: the planner's figures, else 4 and Settings nesting (0 included,
     # RB12-8: a saved 0 used to become 2).
@@ -1893,18 +1905,21 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     def survives(start: dt.date, prod: dt.date, week: dt.date) -> float:
         """Share of a class's graduates (production ``prod``) still there in ``week``."""
         if attr_source == "tenure":
-            curve = model.survival(start)
-            return engine.survival_between(curve.parts.get(prod, (1.0, 0)), curve.parts.get(week, (1.0, 0)))
+            curve = model.survival(ctx.named(start))
+            return engine.survival_between(curve.parts.get(ctx.named(prod), (1.0, 0)), curve.parts.get(ctx.named(week), (1.0, 0)))
         i, j = bisect.bisect_right(wk_dates, week) - 1, bisect.bisect_right(wk_dates, prod) - 1
         if i <= j or i < 0:
             return 1.0
         return engine.survival_between(cum[j] if j >= 0 else None, cum[i])
 
-    limits = HiringLimits.of(s_now)
+    limits = replace(HiringLimits.of(s_now), shift=shift)
+
+    def days_of(week: dt.date) -> list[dt.date]:
+        return [ctx.named(week) + dt.timedelta(days=i) for i in range(7)]
 
     def worked(week: dt.date) -> list[dt.date]:
         """The days of a week the engine averages supply over."""
-        return ctx.level_days([week + dt.timedelta(days=i) for i in range(7)])
+        return ctx.level_days(days_of(week))
 
     def nest(start: dt.date, week: dt.date) -> float:
         """Share of week ``week`` a starter of the class gives while nesting, as the engine
@@ -1914,7 +1929,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             return 0.0
         ne_s = limits.start_date(start) + dt.timedelta(weeks=tw)
         prod_s = ne_s + dt.timedelta(weeks=nw)
-        if week + dt.timedelta(days=6) < ne_s or week >= prod_s:
+        if days_of(week)[-1] < ne_s or days_of(week)[0] >= prod_s:
             return 0.0
         tp_train = _tp(start)[0]     # the training pass rate does not depend on nesting
         ds = worked(week)
@@ -1936,7 +1951,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         """Share of week ``week`` a graduate is in production (paid as an agent): from the class's
         production day, with no SDA ramp-up loss (people are paid in full while ramping)."""
         prod_s = limits.start_date(start) + dt.timedelta(weeks=lead)
-        ds = ctx.pay_days([week + dt.timedelta(days=i) for i in range(7)])
+        ds = ctx.pay_days(days_of(week))
         return sum(1 for d in ds if d >= prod_s) / len(ds)
 
     def paid(start: dt.date, prod: dt.date, week: dt.date) -> float:
@@ -1958,8 +1973,8 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         if not cd or size <= 0:
             continue
         tr_s, tr_e = cd[0], cd[1]
-        tws, t = [], monday(tr_s)
-        while t <= monday(tr_e) and len(tws) < 104:
+        tws, t = [], week_name(tr_s, shift)
+        while t <= week_name(tr_e, shift) and len(tws) < 104:
             tws.append(t)
             t += dt.timedelta(weeks=1)
         if tr_e < tr_s + dt.timedelta(days=1) and to_float(c.get("training_weeks")) in (None, 0):
@@ -1972,15 +1987,15 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         tp = throughput(start)
         out_c: dict[str, float] = {}
         if attr_source == "tenure":
-            curve = model.survival(start)
-            base = curve.parts.get(prod, (1.0, 0))
+            curve = model.survival(ctx.named(start))
+            base = curve.parts.get(ctx.named(prod), (1.0, 0))
         f, ramped = 1.0, False
         first = prod - dt.timedelta(weeks=nw + 1)   # nesting weeks count too (RB7-3)
         for wj in wk_dates:
             if wj < first:
                 continue
             if attr_source == "tenure":
-                surv = engine.survival_between(base, curve.parts.get(wj, (1.0, 0)))
+                surv = engine.survival_between(base, curve.parts.get(ctx.named(wj), (1.0, 0)))
             else:
                 if prod < wj:
                     f *= 1 - attr_by_week[wj.isoformat()]
@@ -2001,7 +2016,7 @@ def _hiring_context(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
             "settings_now": s_now,
             # Hours one FTE can work each week (paid hours less closed holidays): overtime and
             # agency are bought in worked hours (review RB5-9).
-            "avail": {w: ctx.avail_hours(w, "week") for w in weeks}}
+            "avail": {w: ctx.avail_hours(ctx.named(wj).isoformat(), "week") for w, wj in zip(weeks, wk_dates)}}
 
 
 def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
@@ -2017,7 +2032,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
     keep, ramp_weeks, existing, wk_dates = hc["keep"], hc["ramp_weeks"], hc["existing"], hc["wk_dates"]
     # Weeks already over can no longer be staffed: they are not a hiring need, a "too soon"
     # warning or an unclosed gap (RB8-7, #75). The arrays stay aligned for the chart.
-    first_open = forward_start("week", today).isoformat()
+    first_open = today_w.isoformat()
     shortfall = [max(req[w] * (1 + buffer) - sup.get(w, 0.0), 0.0) if str(w)[:10] >= first_open else 0.0
                  for w in weeks]
     out = solve_hiring(weeks, shortfall, today_w, tw, nw, limits, keep, existing, ramp_weeks=ramp_weeks, today=today,
@@ -2030,7 +2045,7 @@ def _solve_hiring_plan(inputs: Any, p: Any, no_buffer: bool = False) -> dict:
         c["expected_graduates"] = round(c["grads_needed"] * tp_train * tp_nest, 2)
         c["trainee_fte_weeks"] = round(c["grads_needed"] * tw + c["grads_needed"] * tp_train * nw, 4)
     avg_attr = (sum(attr_by_week.values()) / len(weeks) * 100) if attr_by_week else \
-        sum(model.rate(w, today_w) for w in wk_dates) / len(wk_dates)
+        sum(model.rate(model.ctx.named(w), model.ctx.named(today_w)) for w in wk_dates) / len(wk_dates)
     return {"weeks": weeks, "req": req, "sup": sup, "shortfall": shortfall, "classes": classes,
             "residual": residual, "too_soon": too_soon, "out": out, "limits": limits, "lead": lead,
             "tw": tw, "nw": nw, "attr_source": attr_source, "avg_attr": avg_attr, "ot_hours": ot_hours,
@@ -2057,7 +2072,7 @@ def close_the_gap(payload: dict = Body(...), db: Db = Depends(get_db, scope="fun
     solved = {"shortfall": h["shortfall"], "added": h["out"]["added"], "added_paid": h["out"].get("added_paid"),
               "residual": h["residual"],
               "classes": h["classes"], "too_soon": h["too_soon"]}
-    out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today, solved,
+    out = close_gap(inputs.cost, h["weeks"], h["req"], h["sup"], float(plan["ft_weekly_hours"] or 40.0), today - dt.timedelta(days=week_shift(plan)), solved,
                     h["tw"], h["nw"], h["ot_hours"], avail_hours=h.get("avail"))
     return {**out, "training_weeks": h["tw"], "nesting_weeks": h["nw"], "attrition_source": h["attr_source"]}
 
@@ -2419,14 +2434,16 @@ def frozen_result(db: Db, plan: dict, grain: str, interval_date: Any = None) -> 
     if not upper:
         return None
     days: dict[str, list[str]] = {}
+    shift = week_shift(plan)
     for d in engine.Span.of(plan).days:
-        days.setdefault(engine.period_of(d, grain), [d.isoformat(), ""])[1] = d.isoformat()
+        p = week_name(d, shift).isoformat() if grain == "week" else engine.period_of(d, grain)
+        days.setdefault(p, [d.isoformat(), ""])[1] = d.isoformat()
     tables = {k: load_table(db, int(plan["id"]), f"{k}{suffix}") for k in GRID_KEYS}
     day = to_date(interval_date) or engine.Span.of(plan).days[0]
     return {"upper": upper, "tables": {k: v if isinstance(v, list) else [] for k, v in tables.items()},
             "meta": {"plan_type": plan["plan_type"], "period_days": days, "periods": list(days),
-                     "workdays": engine.workdays_of(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
-                                                    engine.plan_channels(plan.get("channel"))[0]),
+                     "workdays": sorted(open_days(make_settings_resolver(db, plan_settings_keys(plan))(engine.Span.of(plan).days[0]),
+                                                    engine.plan_channels(plan.get("channel"))[0])),
                      **({"interval_date": day.isoformat()} if grain == "interval" else {})}}
 
 
@@ -2509,19 +2526,20 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
                             "aht": fw.get("Actual AHT/SUT", {}).get(period),
                             "planned_used": res["meta"].get("planned_used", {}).get(period, [])},
                         "covered": (res["meta"].get("period_days") or {}).get(period),
-                        "workdays": res["meta"].get("workdays", 5),
+                        "workdays": res["meta"].get("workdays", WEEKDAYS),
                         **({"fte_saved": saved.get(period, 0.0)} if saved else {})})
     if weight_levels and grain not in ("week", "day", "interval"):
         _weight_levels(out)
     return out
 
 
+WEEKDAYS = [0, 1, 2, 3, 4]      # a result without its own working days
 _LEVEL_FIELDS = ("required_fte", "supply_fte", "productive_fte", "fte_saved")
 
 
 def _day_weights(rows: list[dict]) -> list[float]:
     """Each row's part of the days any of the rows covers (rows of one period)."""
-    return _span_weights([r["covered"] for r in rows], [r.get("workdays", 5) for r in rows])
+    return _span_weights([r["covered"] for r in rows], [r.get("workdays", WEEKDAYS) for r in rows])
 
 
 def _weight_levels(rows: list[dict]) -> None:
@@ -2563,7 +2581,7 @@ def group_levels(rows: list[dict], key: Callable[[dict], Any]) -> list[dict]:
     return out
 
 
-def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
+def _span_weights(spans: list[list[str]], workdays: list[list[int]]) -> list[float]:
     """The part of the days any span covers that each span covers itself, counted on that plan's
     OWN working days, as its level is an average over those (specs 0008 and 0009): a 5-day and a
     6-day team that both cover the whole month both count in full. Every day counts where the
@@ -2575,7 +2593,7 @@ def _span_weights(spans: list[list[str]], workdays: list[int]) -> list[float]:
     union = set().union(*each)
     out = []
     for days, wd in zip(each, workdays):
-        work = {d for d in union if d.weekday() < wd} or union
+        work = {d for d in union if d.weekday() in wd} or union
         out.append(len(days & work) / len(work))
     return out
 
@@ -2688,7 +2706,7 @@ def level_over_union(vals: list[tuple[int, float]], metas: list[dict], period: s
     spans = [metas[i]["period_days"].get(period) for i, _v in vals]
     if not all(spans):
         return sum(v for _, v in vals)
-    weights = _span_weights(spans, [metas[i].get("workdays", 5) for i, _v in vals])
+    weights = _span_weights(spans, [metas[i].get("workdays", WEEKDAYS) for i, _v in vals])
     return sum(v * w for (_, v), w in zip(vals, weights))
 
 
@@ -2857,12 +2875,13 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
         return {"status": "ready", "data": {"tables": {}, "upper": [], "grain": grain, "plans": 0,
                                             "alternatives_excluded": alternatives, "excluded": []}}
     show_cost = can_see_costs_for(db, plans)
+    week_start = plans[0]["week_start"]
     plans, (results,), excluded = compute_plans(db, plans, grain, with_cost=show_cost)
     combined = combine_plan_results(results)
     if show_cost:
         combined["cost"] = rollup_cost(results, plans)
     return {"status": "ready", "data": {**combined, "grain": grain, "plans": len(plans), "alternatives_excluded": alternatives,
-                                        "excluded": excluded}}
+                                        "excluded": excluded, "week_start": week_start}}
 
 
 def _scope_balance(rows: list[dict], n_periods: int | None = None) -> list[dict]:
@@ -3048,10 +3067,11 @@ def scope_balance_by_dimension(payload: dict = Body(...), db: Db = Depends(get_d
         raise HTTPException(422, "A 'dimension' key is required")
     plans = _plans_for(db, payload)
     by_id = {p["id"]: p for p in plans}
+    tags = _scope_dimension_map(db)
     groups: dict[str, dict] = {}
     # Current and future weeks only (RB7-10): a shortfall that is over is no longer a gap.
     for b in _scope_balance(portfolio(db, plans, "week", forward_start("week"))):
-        val = (by_id.get(b["plan_id"], {}).get("dimensions") or {}).get(dim) or "(unassigned)"
+        val = _dimension_value(by_id.get(b["plan_id"], {}), dim, tags) or "(unassigned)"
         g = groups.setdefault(val, {"value": val, "scope_count": 0, "required_fte": 0.0, "supply_fte": 0.0, "gap_fte": 0.0,
                                     "shortfall_fte": 0.0, "surplus_fte": 0.0})
         # shortfall / surplus are each scope's weekly figures averaged (review RB-13), so a group's
@@ -3152,6 +3172,13 @@ def export_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope="funct
     wb = Workbook()
     ws = wb.active
     ws.title = "Summary"
+    shift = week_shift(plan)
+    if shift:                                  # columns headed by each week's first day
+        def first_days(rows: list[dict]) -> list[dict]:
+            return [{(d + dt.timedelta(days=shift)).isoformat() if (d := to_date(k)) else k: v for k, v in r.items()} for r in rows]
+        res = {**res, "upper": first_days(res["upper"]), "tables": {k: first_days(v) for k, v in res["tables"].items()}}
+        if res.get("cost"):
+            res["cost"] = {**res["cost"], "rows": first_days(res["cost"].get("rows") or [])}
     sheets = [("Summary", res["upper"])] + [(k.upper(), v) for k, v in res["tables"].items()]
     cost = res.get("cost") if show_cost else None
     if cost and cost.get("configured"):

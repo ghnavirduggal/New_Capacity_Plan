@@ -237,6 +237,25 @@ def monday(d: dt.date) -> dt.date:
     return d - dt.timedelta(days=d.weekday())
 
 
+def week_shift(plan: dict) -> int:
+    """Days from a week's name, always a Monday, to its first day (spec 0011): 0 for a business
+    area whose week starts on Monday, -1 for Sunday, +2 for Wednesday (Wednesday to Tuesday). The
+    seven days are those of its own weeks that share the most days with the Monday week."""
+    k = int(plan.get("week_start") or 0) % 7
+    return k if k <= 3 else k - 7
+
+
+def week_name(d: dt.date, shift: int = 0) -> dt.date:
+    """The Monday naming the week that holds the day ``d``."""
+    return monday(d - dt.timedelta(days=shift))
+
+
+def given_week(d: dt.date, shift: int) -> dt.date:
+    """The week a date typed or uploaded for a week means: a Monday is a week's name (what the app
+    stores and lists), any other day is a day of that week."""
+    return d if d.weekday() == 0 else week_name(d, shift)
+
+
 def settings_in_force(versions: list[dict], d: dt.date, is_global: bool) -> dict[str, Any]:
     """The set (not blank) values of one scope's version in force on ``d`` (``versions`` sorted
     by effective date). The organisation baseline has nothing to fall back to, so its first

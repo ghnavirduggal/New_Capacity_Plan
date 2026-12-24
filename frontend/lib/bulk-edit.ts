@@ -5,6 +5,8 @@
  * Save, checks and grain rules as typing a cell).
  */
 
+import { addDaysIso, weekNameOf } from "./dates.ts";
+
 export type Row = Record<string, unknown>;
 /** May this cell be typed? (input row, period column, not locked) */
 export type CellCheck = (metric: string, period: string) => boolean;
@@ -258,13 +260,13 @@ export function applyPaste(rows: Row[], metric: string, period: string, block: s
   return { rows: next, changed, skipped, notUnderstood, percentRefused };
 }
 
-/** The input rows for a CSV download (Metric, then one column per period), for downloadCsv. */
-export function inputsForCsv(rows: Row[], inputMetrics: Set<string>): { rows: Row[]; columns: string[] } {
+/** The input rows for a CSV download (Metric, then one column per period, a week under its first day), for downloadCsv. */
+export function inputsForCsv(rows: Row[], inputMetrics: Set<string>, shift = 0): { rows: Row[]; columns: string[] } {
   const periods = periodsOf(rows);
   return {
-    columns: ["Metric", ...periods],
+    columns: ["Metric", ...periods.map((p) => addDaysIso(p, shift))],
     rows: rows.filter((r) => inputMetrics.has(String(r?.metric ?? "")))
-      .map((r) => ({ Metric: r.metric, ...Object.fromEntries(periods.map((p) => [p, r[p] ?? ""])) }))
+      .map((r) => ({ Metric: r.metric, ...Object.fromEntries(periods.map((p) => [addDaysIso(p, shift), r[p] ?? ""])) }))
   };
 }
 
@@ -364,20 +366,20 @@ function readingsIn(header: string, order: DateOrder | null): string[] {
   return order === "md" && r.length === 2 ? [r[1], r[0]] : r;
 }
 
-/** The grid period a header stands for: the same day, or the week (Monday) or month it falls in. */
-function periodFor(header: string, periods: Set<string>, order: DateOrder | null = null): string | null {
+/** The grid period a header stands for: the same day, or the week or month it falls in. ``shift``: lib/dates weekShift. */
+function periodFor(header: string, periods: Set<string>, order: DateOrder | null = null, shift = 0): string | null {
   if (periods.has(header)) return header;
   const readings = readingsIn(header, order);
   // With the file's date order known, only its reading counts (RB9-6: "01/11/2027" from US Excel
   // is 11 Jan, though 1 Nov is a grid Monday too). Otherwise a reading that is exactly a grid
   // period wins (our own download, re-saved in any locale), else the day-first reading.
-  const exact = order ? (periods.has(readings[0]) ? readings[0] : undefined) : readings.find((r) => periods.has(r));
+  const named = (r?: string) => (r ? [r, addDaysIso(r, -shift)].find((p) => periods.has(p)) : undefined);
+  const exact = order ? named(readings[0]) : readings.map(named).find(Boolean);
   if (exact) return exact;
   const d = readings[0];
   if (!d) return null;
-  const dt = new Date(`${d}T00:00:00Z`);
-  const monday = new Date(dt.getTime() - ((dt.getUTCDay() + 6) % 7) * 86400000).toISOString().slice(0, 10);
-  if (periods.has(monday)) return monday;
+  const week = weekNameOf(d, shift);
+  if (periods.has(week)) return week;
   const first = `${d.slice(0, 7)}-01`;
   return periods.has(first) ? first : null;
 }
@@ -389,7 +391,7 @@ function periodFor(header: string, periods: Set<string>, order: DateOrder | null
  * "ambiguous" when both orders fit and give different periods: the file is refused with a hint
  * rather than read one way and silently swapped.
  */
-export function detectDateOrder(headers: string[], periods: Set<string>): DateOrder | "ambiguous" | null {
+export function detectDateOrder(headers: string[], periods: Set<string>, shift = 0): DateOrder | "ambiguous" | null {
   const nums = headers.map((h) => NUMERIC_DATE.exec(String(h).trim())).filter((m): m is RegExpExecArray => !!m);
   if (!nums.length) return null;
   const dm = nums.some((m) => +m[1] > 12) || nums.some((m) => m[0].includes("."));
@@ -401,7 +403,7 @@ export function detectDateOrder(headers: string[], periods: Set<string>): DateOr
   // date outside the grid must not make both orders "unfit" (review on #107).
   const dated = headers.filter((h) => NUMERIC_DATE.test(String(h).trim()));
   const fit = (o: DateOrder) => {
-    const keys = dated.map((h) => periodFor(h, periods, o)).filter((k): k is string => k !== null);
+    const keys = dated.map((h) => periodFor(h, periods, o, shift)).filter((k): k is string => k !== null);
     if (!keys.length) return -1;
     if (!keys.every((k, i) => i === 0 || k >= keys[i - 1])) return -1;
     // A header an order cannot place on the grid counts against it (review on #107).
@@ -419,16 +421,16 @@ export function detectDateOrder(headers: string[], periods: Set<string>): DateOr
  * period. Blank cells leave the grid as it is; rows or periods the grid does not have are
  * reported, not guessed.
  */
-export function applyCsv(rows: Row[], text: string, canEdit: CellCheck): CsvResult {
+export function applyCsv(rows: Row[], text: string, canEdit: CellCheck, shift = 0): CsvResult {
   const table = parseCsv(text);
   const empty = { rows, changed: 0, skipped: 0, unknownMetrics: [], unknownPeriods: [], notDates: [] };
   if (table.length < 2) return empty;
   const header = table[0].map((h) => h.trim());
   const periods = new Set(periodsOf(rows));
   const cols = header.slice(1);
-  const order = detectDateOrder(cols.filter(Boolean), periods);
+  const order = detectDateOrder(cols.filter(Boolean), periods, shift);
   if (order === "ambiguous") return { ...empty, ambiguousDates: true };
-  const mapped = cols.map((h) => (h ? periodFor(h, periods, order) : null));
+  const mapped = cols.map((h) => (h ? periodFor(h, periods, order, shift) : null));
   const locale = detectNumberLocale(table.slice(1).flatMap((line) => line.slice(1)),
     { delimiter: sniffDelimiter(text), headers: cols });
   // Two columns that fall in the same grid period (e.g. daily headers in a week grid) would

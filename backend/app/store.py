@@ -6,10 +6,11 @@ import datetime as dt
 import hashlib
 import math
 import re
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from fastapi import HTTPException
 
+from .calc.util import week_shift
 from .db import Db, jsonb
 from .scope import name_key, name_set, scope_norm, sql_name
 
@@ -279,9 +280,28 @@ def user_names(db: Db, ids: Iterable[Any]) -> dict[str, str]:
     return {k: v["name"] for k, v in people(db, ids).items()}
 
 
+def week_starts(db: Db) -> dict[str, list[dict]]:
+    """The week start of each business area that set one (spec 0011): [{day: 0 (Monday) to 6, at}],
+    oldest first, by the area's name_key."""
+    return {name_key(r["scope_key"]): r["rows"] for r in db.all("SELECT scope_key, rows FROM app.datasets WHERE kind = 'week_start'")}
+
+
+def week_shifts(db: Db) -> Callable[[Any], int]:
+    """``shift(business area)``: calc.util.week_shift for its weeks today."""
+    starts = week_starts(db)
+    return lambda ba: week_shift({"week_start": (starts.get(name_key(ba)) or [{"day": 0}])[-1]["day"]})
+
+
 def plans_out(db: Db, rows: list[dict]) -> list[dict]:
     names = user_names(db, [r.get("created_by") for r in rows] + [r.get("updated_by") for r in rows])
-    return [_plan_out(r, names) for r in rows]
+    starts = week_starts(db) if rows else {}
+    out = []
+    for r in rows:
+        given = starts.get(name_key(r.get("business_area")), [])
+        if r.get("status") == "history":       # locked: its saved weeks are those of its day
+            given = [s for s in given if dt.datetime.fromisoformat(s["at"]) <= r["updated_at"]]
+        out.append({**_plan_out(r, names), "week_start": given[-1]["day"] if given else 0})
+    return out
 
 
 def get_plan(db: Db, plan_id: Any) -> dict:

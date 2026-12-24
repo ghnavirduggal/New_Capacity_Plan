@@ -164,7 +164,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     hc = _hiring_context(inputs, None, no_buffer=True)
     if not hc["weeks"]:
         return None, {**meta, "excluded": "No requirement in this plan yet."}
-    this_w = monday(today)
+    this_w = max(monday(today), hc["today_w"])
     weeks = [w for w in hc["weeks"] if dt.date.fromisoformat(w) >= this_w]
     if not weeks:
         return None, {**meta, "excluded": "The plan has no weeks from this week on."}

@@ -3,19 +3,23 @@
 import DataUploads from "./DataUploads";
 import CostSettings from "./CostSettings";
 import DeflectionSettings from "./DeflectionSettings";
+import DeskSuggestion from "./DeskSuggestion";
 import DimensionSettings from "./DimensionSettings";
+import OpeningHours from "./OpeningHours";
+import WeekStart from "./WeekStart";
 import SupplyModelSettings, { pickSupply, supplyPayload, type SupplyValues } from "./SupplyModelSettings";
 import NotificationPrefs from "./NotificationPrefs";
 
 import { useEffect, useMemo, useState, useRef, type ReactNode } from "react";
 import { boundsFor, rangeProblem, type Bounds, type SettingRule } from "../../lib/settings-range";
+import { openingProblem, type OpeningTable } from "../../lib/opening-hours";
 import { pct2, settingChanged, settingsSaveBody, settingsScope, stillReset, toPctInput } from "../../lib/settings-payload";
 import { useGlobalLoader } from "../_components/GlobalLoader";
 import MultiSelect from "../_components/MultiSelect";
 import NumberBox from "../_components/NumberBox";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
-import { localMondayIso } from "../../lib/dates";
+import { addDaysIso, isoDateLabel, localIsoDate, weekNameOf, weekShift } from "../../lib/dates";
 import { TENANT_ADMIN_NOTE, useMe } from "../../lib/me";
 import { formatRoleMapping, parseRoleMapping } from "../../lib/roster-rules";
 
@@ -99,6 +103,8 @@ type SettingsState = {
   tlAgentRatio: number;
   workdaysPerWeek: number;
   openHoursPerDay: number;
+  openingHours: OpeningTable | null;
+  peoplePerDesk: number;
   defaultAhtSec: number;
   throughputNestPct: number;
   crossSkillEfficiencyPct: number;
@@ -169,6 +175,8 @@ const DEFAULT_SETTINGS: SettingsState = {
   tlAgentRatio: 15,
   workdaysPerWeek: 5,
   openHoursPerDay: 10,
+  openingHours: null,
+  peoplePerDesk: 1,
   defaultAhtSec: 300,
   throughputNestPct: 100,
   crossSkillEfficiencyPct: 85,
@@ -262,6 +270,7 @@ const FIELD_SETTING: Record<string, string> = {
   obAttemptSec: "ob_attempt_sec",
   obConnectRatePct: "ob_connect_rate",
   obHoursPerDay: "ob_hours_per_day",
+  peoplePerDesk: "people_per_desk",
   obShrinkPct: "ob_shrinkage_pct",
   occupancyCapVoicePct: "occupancy_cap_voice",
   shrinkagePct: "shrinkage_pct",
@@ -314,6 +323,21 @@ export default function SettingsClient() {
   const canSaveScope = scopeMode === "hier" ? canPlanIn(scope.businessArea) : isTenantAdmin;
 
   const scopePayload = useMemo(() => settingsScope(scopeMode, scope), [scopeMode, scope]);
+
+  // The day each business area's week starts on (null until read); areas not listed start on Monday.
+  const [weekStarts, setWeekStarts] = useState<Record<string, number> | null>(null);
+  const loadWeekStarts = async () => {
+    const res = await apiGet<{ week_starts?: Record<string, number> }>("/api/forecast/week-start");
+    setWeekStarts(Object.fromEntries(Object.entries(res.week_starts ?? {}).map(([ba, day]) => [ba.trim().toLowerCase(), day])));
+  };
+  useEffect(() => {
+    loadWeekStarts().catch(() => notify("error", "Could not load the week starts. Refresh to try again."));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const weekArea = scopeMode === "hier" ? scope.businessArea.trim() : "";
+  const weekDay = weekStarts && (weekStarts[weekArea.toLowerCase()] ?? 0);
+  // This week, by its stored name (a Monday), from the user's own calendar.
+  const thisWeek = () => weekNameOf(localIsoDate(), weekShift(weekDay));
 
   useEffect(() => {
     setSettings((prev) => {
@@ -507,6 +531,8 @@ export default function SettingsClient() {
       tlAgentRatio: Number(data.tl_agent_ratio ?? DEFAULT_SETTINGS.tlAgentRatio),
       workdaysPerWeek: Number(data.workdays_per_week ?? DEFAULT_SETTINGS.workdaysPerWeek),
       openHoursPerDay: Number(data.open_hours_per_day ?? DEFAULT_SETTINGS.openHoursPerDay),
+      openingHours: data.opening_hours && typeof data.opening_hours === "object" ? data.opening_hours : null,
+      peoplePerDesk: Number(data.people_per_desk ?? DEFAULT_SETTINGS.peoplePerDesk),
       defaultAhtSec: Number(data.default_aht_sec ?? DEFAULT_SETTINGS.defaultAhtSec),
       throughputNestPct: Number(data.throughput_nest_pct ?? DEFAULT_SETTINGS.throughputNestPct),
       crossSkillEfficiencyPct: toPctInput(
@@ -576,6 +602,8 @@ export default function SettingsClient() {
       tl_agent_ratio: settings.tlAgentRatio,
       workdays_per_week: settings.workdaysPerWeek,
       open_hours_per_day: settings.openHoursPerDay,
+      opening_hours: settings.openingHours,
+      people_per_desk: settings.peoplePerDesk,
       default_aht_sec: settings.defaultAhtSec,
       throughput_nest_pct: settings.throughputNestPct,
       cross_skill_efficiency_pct: settings.crossSkillEfficiencyPct / 100,
@@ -637,6 +665,11 @@ export default function SettingsClient() {
       }
     }
     // A role-mapping line that cannot be read is never dropped or saved as "no mapping" (review on #122).
+    const hoursProblem = isNew("opening_hours") ? openingProblem(settings.openingHours) : "";
+    if (hoursProblem) {
+      notify("error", hoursProblem);
+      return;
+    }
     if (roleErrors.length) {
       notify("error", `Not saved: Role mapping ${roleErrors.slice(0, 3).join(", ")} cannot be read. Write "role = agent", "role = SME", "role = team leader" or "role = support".`);
       return;
@@ -661,8 +694,7 @@ export default function SettingsClient() {
       return;
     }
 
-    // Monday of the user's current week, from the local calendar (the server snaps to Monday too).
-    const effectiveDate = localMondayIso();
+    const effectiveDate = thisWeek();
     const run = settingsRun.current;   // moves on when the scope changes while saving
     setLoading(true);
     try {
@@ -969,8 +1001,10 @@ export default function SettingsClient() {
           </div>
         ) : null}
 
+        {weekArea ? <WeekStart businessArea={weekArea} day={weekDay} canSave={canPlanIn(weekArea)} onSaved={loadWeekStarts} /> : null}
+
         <div className="forecast-muted" style={{ marginTop: 12 }}>
-          {scopeNote} Settings changes apply from Monday {localMondayIso()}, the start of this week.
+          {scopeNote} Settings changes apply from {isoDateLabel(addDaysIso(thisWeek(), weekShift(weekDay)))}, the start of this week.
         </div>
       </section>
 
@@ -1280,6 +1314,16 @@ export default function SettingsClient() {
               onValue={(n) => setSettings({ ...settings, defaultAhtSec: n })}
             />
           </div>
+          {numField("peoplePerDesk", "People per desk", { step: 0.1, min: 1, max: 10, hint: "above 1 when shifts share desks; Seats Required = people ÷ this" })}
+          <DeskSuggestion scope={scopePayload} readOnly={Boolean(me) && !canSaveScope}
+            onUse={(ratio) => setSettings((prev) => ({ ...prev, peoplePerDesk: ratio }))} />
+          <OpeningHours
+            value={settings.openingHours}
+            onChange={(next) => setSettings({ ...settings, openingHours: next })}
+            days={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+            hours={paramChannel === "Back Office" ? settings.boHoursPerDay : paramChannel === "Outbound" ? settings.obHoursPerDay : settings.openHoursPerDay}
+            marker={sourceMarker("opening_hours")}
+          />
         </div>
 
         <SupplyModelSettings
@@ -1287,6 +1331,7 @@ export default function SettingsClient() {
           onChange={setSupply}
           scopePayload={scopePayload}
           workdaysPerWeek={paramChannel === "Back Office" ? settings.boWorkdaysPerWeek : settings.workdaysPerWeek}
+          openingHours={settings.openingHours}
           readOnly={Boolean(me) && !canSaveScope}
           marker={sourceMarker}
         />

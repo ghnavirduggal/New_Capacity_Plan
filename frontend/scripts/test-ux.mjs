@@ -651,7 +651,7 @@ test("RC11-10: a running plan with a future date range is a forecast week, not '
   assert.ok(/forecast/.test(r.label) && !/not started/.test(r.label));
   const notYet = pickKpiColumns(["2027-01-04"], today, ["2027-01-04", "2027-01-11"]);
   assert.ok(/not started/.test(notYet.label));
-  assert.match(readFileSync(join(FRONT, "app/page.tsx"), "utf8"), /pickKpiColumns\(actualColumns, new Date\(\), actualColumnsAll\)/);
+  assert.match(readFileSync(join(FRONT, "app/page.tsx"), "utf8"), /pickKpiColumns\(actualColumns, new Date\(\), actualColumnsAll, shift\)/);
 });
 
 test("RC11-4: a missing plan shows one panel; the same toast is not shown twice", () => {
@@ -742,7 +742,7 @@ test("A plan the caller cannot change is read-only (RC11-3)", () => {
 
 test("review on #125: baselines follow write rights; what-if stays personal; a roster question never hangs", () => {
   const src = readFileSync(join(FRONT, "app/plan/plan-detail-client.tsx"), "utf8");
-  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} isHistory=\{isHistory\} canWrite=\{canWrite\} \/>/);
+  assert.match(src, /<BaselinesDriftPanel planId=\{planId\} weekShift=\{planShift\} isHistory=\{isHistory\} canWrite=\{canWrite\} \/>/);
   for (const h of ["handleApplyWhatIf = async () => {", "handleClearWhatIf = async () => {", "handleApplyScenario = async (scenario: SavedScenario) => {"]) {
     const body = src.slice(src.indexOf(h), src.indexOf(h) + 400);
     assert.match(body, /if \(!planId \|\| isRollup \|\| isHistory\)/, h);
@@ -1508,4 +1508,15 @@ test("the menu shows CAP-CONNECT unless an organisation is set, and Barclays' pi
   }
   assert.deepEqual(brandOf("Acme Services"), { name: "Acme Services", initials: "AS", logo: "", icon: "/assets/cap-connect.svg" });
   assert.deepEqual(brandOf("Acme", "/assets/acme.svg"), { name: "Acme", initials: "A", logo: "/assets/acme.svg", icon: "/assets/acme.svg" });
+});
+
+test("opening hours by weekday: hours, the starting table and what stops a save (spec 0010)", async () => {
+  const { hoursOpen, openingProblem, startingHours, weekHours } = await import("../lib/opening-hours.ts");
+  assert.deepEqual([hoursOpen(["08:00", "22:00"]), hoursOpen(["18:00", "02:00"]), hoursOpen(["00:00", "00:00"]), hoursOpen(["", "22:00"])], [14, 8, 24, null]);
+  assert.deepEqual(startingHours(2, 9.5), { mon: ["08:00", "17:30"], tue: ["08:00", "17:30"] });
+  assert.equal(weekHours(startingHours(7, 24)), 168);
+  assert.equal(weekHours({ ...startingHours(5, 14), sat: ["08:00", "17:00"] }), 79);
+  assert.equal(openingProblem(null), "");
+  assert.match(openingProblem({}), /at least one open day/);
+  assert.match(openingProblem({ mon: ["08:00", ""] }), /opening and a closing time/);
 });

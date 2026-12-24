@@ -29,7 +29,7 @@ from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
-from ..calc.util import demand_runs_out, monday, to_date, to_float
+from ..calc.util import demand_runs_out, monday, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
 from .insights import _filtered_plans, _list
@@ -72,7 +72,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     from .planning import dataflow_for
 
     today = dt.date.today()
-    lo, hi = monday(today), monday(today) + dt.timedelta(weeks=HORIZON_WEEKS - 1)
+    hi = monday(today) + dt.timedelta(weeks=HORIZON_WEEKS - 1)
     cache: dict = {}
     alerts: list[dict] = []
     plans = _filtered_plans(db, f)
@@ -104,10 +104,13 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         except Exception:  # noqa: BLE001 - a broken plan must not hide the other alerts
             continue
         req, sup = _row(res["upper"], *REQ), _row(res["upper"], "Projected Supply HC")
-        weeks = [w for w in sorted(req) if lo.isoformat() <= w <= hi.isoformat()]
-        worst = max(((req[w] - sup.get(w, 0.0), w) for w in weeks), default=(0.0, ""))
+        shift = dt.timedelta(days=week_shift(p))
+        first = week_name(today, shift.days)
+        weeks = [w for w in sorted(req) if first.isoformat() <= w <= hi.isoformat()]
+        # The first of equally short weeks: that is when the shortage starts.
+        worst = max(((req[w] - sup.get(w, 0.0), w) for w in weeks), key=lambda x: round(x[0], 9), default=(0.0, ""))
         if worst[0] > t["alert_shortfall_fte"]:
-            alerts.append(_alert("shortfall", "red", p, f"{p['plan_name']}: short by {worst[0]:.1f} FTE in week of {worst[1]}"
+            alerts.append(_alert("shortfall", "red", p, f"{p['plan_name']}: short by {worst[0]:.1f} FTE in week of {dt.date.fromisoformat(worst[1]) + shift}"
                                  f" (threshold {t['alert_shortfall_fte']:g})", round(worst[0]), value=round(worst[0], 2),
                                  threshold=t["alert_shortfall_fte"], week=worst[1]))
         budget = _row(res["tables"].get("bva", []), "Budgeted FTE (#)")
@@ -119,7 +122,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
             pct, wk = max(pcts, key=lambda x: abs(x[0]))
             if abs(pct) > t["alert_budget_variance_pct"]:
                 side = "above" if pct > 0 else "below"
-                alerts.append(_alert("budget_variance", "amber", p, f"{p['plan_name']}: projected supply {abs(pct):.0f}% {side} budget in week of {wk}"
+                alerts.append(_alert("budget_variance", "amber", p, f"{p['plan_name']}: projected supply {abs(pct):.0f}% {side} budget in week of {dt.date.fromisoformat(wk) + shift}"
                                      f" (threshold {t['alert_budget_variance_pct']:g}%)", round(pct / 5) * 5, value=round(pct, 1),
                                      threshold=t["alert_budget_variance_pct"], week=wk))
     hire = cadence(db, f)

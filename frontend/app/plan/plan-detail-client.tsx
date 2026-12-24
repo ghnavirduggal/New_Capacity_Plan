@@ -27,7 +27,7 @@ import { useGlobalLoader } from "../_components/GlobalLoader";
 import { useToast } from "../_components/ToastProvider";
 import { API_WRITE_EVENT, apiGet, apiPost, apiPostRaw } from "../../lib/api";
 import { currentUser as fetchCurrentUser } from "../../lib/me";
-import { addDaysIso, isoDateLabel, localDayOf, localIsoDate, planDays } from "../../lib/dates";
+import { addDaysIso, isoDateLabel, localDayOf, localIsoDate, planDays, weekNameOf, weekShift } from "../../lib/dates";
 import { dialTexts } from "../../lib/whatif-dials";
 import PersonName from "../_components/PersonName";
 import { parseFile } from "../../lib/parse";
@@ -48,6 +48,8 @@ type PlanRecord = {
   plan_type?: string;
   start_week?: string;
   end_week?: string;
+  /** The day the business area's week starts on: 0 (Monday) to 6. */
+  week_start?: number;
   status?: string;
   owner?: string;
   created_by?: string;
@@ -107,11 +109,9 @@ function costLink(plan: PlanRecord | null, level: string, ba?: string | null): s
     set("sba", plan.sub_business_area);
     set("ch", plan.channel);
     set("site", plan.site);
-    set("start_date", plan.start_week);
-    if (plan.end_week) {
-      const end = new Date(`${plan.end_week.slice(0, 10)}T00:00:00Z`);
-      set("end_date", new Date(end.getTime() + 6 * 86400000).toISOString().slice(0, 10));   // the last week's Sunday
-    }
+    const shift = weekShift(plan.week_start);
+    if (plan.start_week) set("start_date", addDaysIso(plan.start_week, shift));
+    if (plan.end_week) set("end_date", addDaysIso(plan.end_week, shift + 6));   // the last week's last day
   }
   return `/ops?${q.toString()}`;
 }
@@ -697,18 +697,9 @@ function getYesterdayDate() {
   return d;
 }
 
-function startOfWeekMonday(value: Date) {
-  const d = new Date(value);
-  const day = d.getDay(); // 0=Sun..6=Sat
-  const offset = (day + 6) % 7;
-  d.setDate(d.getDate() - offset);
-  d.setHours(0, 0, 0, 0);
-  return d;
-}
-
-function targetDateForGrain(grain: string) {
+function targetDateForGrain(grain: string, shift: number) {
   const yesterday = getYesterdayDate();
-  if (grain === "week") return startOfWeekMonday(yesterday);
+  if (grain === "week") return toDate(weekNameOf(localIsoDate(yesterday), shift)) ?? yesterday;
   if (grain === "month") return new Date(yesterday.getFullYear(), yesterday.getMonth(), 1);
   return yesterday;
 }
@@ -803,7 +794,8 @@ function filterRowsByDateRange(
   rows: Array<Record<string, any>>,
   from?: string,
   to?: string,
-  grain?: string
+  grain?: string,
+  shift = 0
 ): Array<Record<string, any>> {
   if (!from || !to) return rows;
   const fromDate = toDate(from);
@@ -821,6 +813,7 @@ function filterRowsByDateRange(
         next[key] = row[key];
         return;
       }
+      if (grain === "week") keyDate.setDate(keyDate.getDate() + shift);
       // A week or month counts when any day of it is in the range.
       const last = new Date(keyDate);
       if (grain === "month") last.setMonth(last.getMonth() + 1, 0);
@@ -885,9 +878,9 @@ function normalizeRosterUploadRows(rows: Array<Record<string, any>>) {
   return mapped.filter((row) => Object.values(row || {}).some((value) => hasAnyValue(value)));
 }
 
-function buildIntervalOptions(startWeek?: string, endWeek?: string) {
-  // One option per plan day, Monday of the first week to Sunday of the last, in every time zone.
-  return planDays(startWeek, endWeek).map((value) => ({ value, label: isoDateLabel(value) }));
+function buildIntervalOptions(startWeek: string | undefined, endWeek: string | undefined, shift: number) {
+  // One option per plan day, first day of the first week to last day of the last, in every time zone.
+  return planDays(startWeek, endWeek, shift).map((value) => ({ value, label: isoDateLabel(value) }));
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -1312,17 +1305,21 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   // edits only); isHistory = "is it a frozen History plan?" (also gates what-ifs, approvals and
   // drift, which the server refuses there). Exports and analysis are never gated.
   const editLocked = isHistory || !canWrite;
+  // Weeks are stored under a Monday; the page shows each one's first day (spec 0011).
+  const planShift = weekShift(planMeta?.week_start);
+  const gridShift = grain === "week" ? planShift : 0;
+  const weekDay = (week?: string) => (week ? addDaysIso(week, planShift) : "");
   const lockedReason = isHistory ? "Plan is locked (history)."
     : `You can view this plan. Changes need a planner in ${planMeta?.business_area || "its business area"}.`;
   const activeConfig = useMemo(() => TABLES.find((t) => t.key === activeTab) ?? TABLES[0], [activeTab]);
   const activeRows = tables[activeConfig.key] ?? [];
   const filteredRows = useMemo(
-    () => filterRowsByDateRange(activeRows, viewFrom, viewTo, grain),
-    [activeRows, viewFrom, viewTo]
+    () => filterRowsByDateRange(activeRows, viewFrom, viewTo, grain, planShift),
+    [activeRows, viewFrom, viewTo, grain, planShift]
   );
   const filteredUpperRows = useMemo(
-    () => filterRowsByDateRange(upperRows, viewFrom, viewTo, grain),
-    [upperRows, viewFrom, viewTo]
+    () => filterRowsByDateRange(upperRows, viewFrom, viewTo, grain, planShift),
+    [upperRows, viewFrom, viewTo, grain, planShift]
   );
   // Summary card view: "table" (with per-row trend lines) or "chart". Remembered per browser.
   const [summaryView, setSummaryView] = useState<"table" | "chart">("table");
@@ -1397,8 +1394,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     ? { [breadcrumbBa]: `/plan/ba/${encodeURIComponent(breadcrumbBa)}` }
     : undefined;
   const intervalOptions = useMemo(
-    () => buildIntervalOptions(planMeta?.start_week, planMeta?.end_week),
-    [planMeta?.start_week, planMeta?.end_week]
+    () => buildIntervalOptions(planMeta?.start_week, planMeta?.end_week, planShift),
+    [planMeta?.start_week, planMeta?.end_week, planShift]
   );
   const classRefOptions = useMemo(() => {
     const scopeLabel = [
@@ -1669,11 +1666,12 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     if (!rollupBa) return;
     try {
       const res = await apiPost<{
-        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[]; alternatives_excluded?: number };
+        data?: { tables?: Record<string, Array<Record<string, any>>>; upper?: Array<Record<string, any>>; cost?: RollupCost; excluded?: LeftOut[]; alternatives_excluded?: number; week_start?: number };
       }>("/api/planning/rollup", { business_area: rollupBa, grain: "week" });
       // Merge rather than replace so the rebalance-preview table (xskill)
       // written into the same map isn't clobbered.
       setTables((prev) => ({ ...prev, ...(res.data?.tables ?? {}) }));
+      setPlanMeta((prev) => (prev ? { ...prev, week_start: res.data?.week_start } : prev));
       setUpperRows(res.data?.upper ?? []);
       setPlannedUsed((res.data as any)?.planned_used ?? {});
       setRollupCost(res.data?.cost ?? null);
@@ -2148,7 +2146,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     const base = [planId, grain, intervalDate, activeTab, viewFrom, viewTo].join("|");
     const sig = (keys: string[]) => `${base}|${keys.length}|${keys[0] ?? ""}|${keys[keys.length - 1] ?? ""}`;
     const done = autoScrolledRef.current;
-    const targetDate = targetDateForGrain(grain);
+    const targetDate = targetDateForGrain(grain, planShift);
     // Interval view: both grids open on the same first slot with demand (RC10-8), not on 00:00.
     const ivl = grain === "interval";
     const busy = ivl ? firstBusySlot(filteredUpperRows) ?? firstBusySlot(filteredRows) : null;
@@ -3576,7 +3574,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const renderNewHire = () => {
     const nhRows = tables.nh ?? [];
     const recentClasses = nhClasses.slice(0, 10);
-    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo, grain);
+    const nhDisplayRows = filterRowsByDateRange(nhRows, viewFrom, viewTo, grain, planShift);
 
     return (
       <div className="plan-nh">
@@ -3602,7 +3600,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           </div>
           <div className="plan-nh-card">
             <h4>Weekly New Hire Plan/Actual</h4>
-            <DataTable data={nhDisplayRows} emptyLabel="No new hire data available." />
+            <DataTable data={nhDisplayRows} weekShift={gridShift} emptyLabel="No new hire data available." />
           </div>
         </div>
       </div>
@@ -3889,7 +3887,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               ) : null}
               {summaryView === "chart" && summaryChart && grain !== "interval" ? (
                 <SupplyDemandChart
-                  periods={summaryChart.periods}
+                  periods={gridShift ? summaryChart.periods.map((p) => addDaysIso(p, gridShift)) : summaryChart.periods}
                   series={summaryChart.series}
                   extras={summaryChart.extras}
                   dateMode={grain === "month" ? "month" : grain === "day" ? "day" : "week"}
@@ -3900,6 +3898,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   emptyLabel="No upper summary yet."
                   dateMode={grain === "month" ? "month" : "day"}
                   wrapperRef={upperTableRef}
+                  weekShift={gridShift}
                   rowTrend={grain !== "interval"}
                   cellNote={(row, col) => (ACTUAL_ROWS.includes(String(row.metric)) && row[col] != null && plannedUsed[col]?.length
                     ? `Planned ${plannedUsed[col].join(", ")} used: no actual was uploaded` : null)}
@@ -3936,7 +3935,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                 ) : null}
               </p>
             ) : null}
-            {gapOpen && planId ? <CloseGapModal planId={planId} onClose={() => setGapOpen(false)} /> : null}
+            {gapOpen && planId ? <CloseGapModal planId={planId} weekShift={planShift} onClose={() => setGapOpen(false)} /> : null}
           </>
         ) : null}
 
@@ -4013,13 +4012,14 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
             </div>
           ) : activeConfig.key === "drift" && planId && !isRollup ? (
-            <BaselinesDriftPanel planId={planId} isHistory={isHistory} canWrite={canWrite} />
+            <BaselinesDriftPanel planId={planId} weekShift={planShift} isHistory={isHistory} canWrite={canWrite} />
           ) : activeConfig.key === "history" && planId && !isRollup ? (
             <HistoryPanel planId={planId} />
           ) : isRollup ? (
             <div className="plan-rollup">
               <DataTable
                 data={filteredRows}
+                weekShift={gridShift}
                 emptyLabel="No roll-up data available yet."
                 dateMode={grain === "month" ? "month" : "day"}
                 wrapperRef={lowerTableRef}
@@ -4048,6 +4048,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               inputMetrics={EDITABLE_METRICS[activeConfig.key] ?? new Set<string>()}
               canEdit={canTypeCell}
               grain={grain}
+              weekShift={gridShift}
               tableLabel={activeConfig.label}
               fileStem={`plan_${planId ?? ""}_${activeConfig.key}`}
               onApply={(rows, msg) => { handleFilteredChange(rows); notify("success", msg); }}
@@ -4060,6 +4061,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               cellLockReason={grain === "day" && dayLocks ? (row, col) =>
                 dayLocks.days.has(col) && dayLocks.rates[activeConfig.key]?.has(String(row?.metric ?? ""))
                   ? "Not a working day: rates are set for working days only" : null : undefined}
+              weekShift={gridShift}
               onChange={handleFilteredChange}
               onPasteBlock={(metric, col, text) => {
                 const res = applyPaste(filteredRows, metric, col, parsePaste(text), canTypeCell);
@@ -4079,6 +4081,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               data={filteredRows}
               emptyLabel="No data available."
               dateMode={grain === "month" ? "month" : "day"}
+              weekShift={gridShift}
               wrapperRef={lowerTableRef}
             />
           )}
@@ -4103,11 +4106,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               </div>
               <div>
                 <span>Start Week</span>
-                <strong>{formatDate(planMeta?.start_week)}</strong>
+                <strong>{formatDate(weekDay(planMeta?.start_week))}</strong>
               </div>
               <div>
                 <span>End Week</span>
-                <strong>{formatDate(planMeta?.end_week)}</strong>
+                <strong>{formatDate(weekDay(planMeta?.end_week))}</strong>
               </div>
               <div>
                 <span>Created By</span>
@@ -4551,11 +4554,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     {hiringPlan.too_soon_weeks?.length ? (
                       <span className="plan-hiring-warn" role="note">
                         ⚠ {hiringPlan.too_soon_weeks.length} short week{hiringPlan.too_soon_weeks.length === 1 ? "" : "s"} (
-                        {hiringPlan.too_soon_weeks[0]}
-                        {hiringPlan.too_soon_weeks.length > 1 ? ` to ${hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1]}` : ""}) fall
-                        before a class starting at the earliest allowed start ({hiringPlan.earliest_start_week}, after any
+                        {weekDay(hiringPlan.too_soon_weeks[0])}
+                        {hiringPlan.too_soon_weeks.length > 1 ? ` to ${weekDay(hiringPlan.too_soon_weeks[hiringPlan.too_soon_weeks.length - 1])}` : ""}) fall
+                        before a class starting at the earliest allowed start ({weekDay(hiringPlan.earliest_start_week)}, after any
                         recruiting lead time) could reach production ({hiringPlan.lead_weeks ?? 0} weeks of training + nesting,
-                        so {hiringPlan.earliest_production_week} at the earliest). Cover those with overtime, borrowing or
+                        so {weekDay(hiringPlan.earliest_production_week)} at the earliest). Cover those with overtime, borrowing or
                         other levers.
                       </span>
                     ) : null}
@@ -4593,8 +4596,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <tbody>
                           {hiringPlan.classes.map((c, idx) => (
                             <tr key={`${c.start_week}-${c.production_week}-${idx}`}>
-                              <td>{c.start_date || c.start_week}</td>
-                              <td>{c.production_week}</td>
+                              <td>{c.start_date || weekDay(c.start_week)}</td>
+                              <td>{weekDay(c.production_week)}</td>
                               <td className="num">{c.grads_needed}</td>
                               <td className="num">{c.expected_graduates ?? c.grads_needed}</td>
                               <td>{[c.uncoverable_in_time ? "late (best effort)" : "", ...(c.notes ?? [])].filter(Boolean).join("; ")}</td>
@@ -4689,7 +4692,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     <div className="plan-mc-weeks">
                       <table className="plan-mc-weeks__table">
                         <caption className="plan-scenarios-hint">
-                          Chance each week is covered{mcResult.peak_week ? ` (peak week ${mcResult.peak_week})` : ""}
+                          Chance each week is covered{mcResult.peak_week ? ` (peak week ${weekDay(mcResult.peak_week)})` : ""}
                         </caption>
                         <thead>
                           <tr>

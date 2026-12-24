@@ -3,6 +3,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import Modal from "../_components/Modal";
 import { apiPost } from "../../lib/api";
+import { addDaysIso } from "../../lib/dates";
 import { fmtMoney } from "../../lib/money";
 
 /**
@@ -57,7 +58,8 @@ export function filledWeeks(weeks: string[]) {
     : `${weeks.length} weeks between ${fmtWeek(weeks[0])} and ${fmtWeek(weeks[weeks.length - 1])}`;
 }
 
-export function CloseGapModal({ planId, onClose }: { planId: number; onClose: () => void }) {
+export function CloseGapModal({ planId, weekShift, onClose }: { planId: number; weekShift: number; onClose: () => void }) {
+  const fmt = (week?: string) => fmtWeek(week && addDaysIso(week, weekShift));      // a week by its first day
   // Filled from the first answer: 4 training weeks and the plan's Settings nesting weeks
   // (0 included; RB12-8: the dialog always sent 2).
   // null until the first answer: a rerun then omits them, so the server uses the plan's own
@@ -100,7 +102,7 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
     ["FTE-weeks not covered", (o) => (o.available ? o.fte_weeks_uncovered.toLocaleString() : "—")],
     ["Cost per FTE-week", (o) => (o.available ? fmtMoney(o.cost_per_fte_week, cur) : "—")],
     ["Weeks not fully covered in time", (o) => (o.available ? (
-      o.weeks_not_covered_count ? <span title={o.weeks_not_covered.map(fmtWeek).join(", ")}>{o.weeks_not_covered_count} (from {fmtWeek(o.weeks_not_covered[0])})</span> : "0"
+      o.weeks_not_covered_count ? <span title={o.weeks_not_covered.map(fmt).join(", ")}>{o.weeks_not_covered_count} (from {fmt(o.weeks_not_covered[0])})</span> : "0"
     ) : "—")],
     ["How", (o) => <OptionDetail o={o} currency={cur} />]
   ];
@@ -140,12 +142,12 @@ export function CloseGapModal({ planId, onClose }: { planId: number; onClose: ()
           {res?.status === "ok" ? (
             <>
               <p style={{ margin: "0 0 8px" }} role="status">
-                Shortfall from the week of {fmtWeek(res.from_week)}: <strong>{res.gap_fte_weeks?.toLocaleString()} FTE-weeks</strong> across{" "}
+                Shortfall from the week of {fmt(res.from_week)}: <strong>{res.gap_fte_weeks?.toLocaleString()} FTE-weeks</strong> across{" "}
                 <strong>{res.weeks_short}</strong> week{res.weeks_short === 1 ? "" : "s"}.
               </p>
               {res.salary_filled_weeks?.length ? (
                 <p className="forecast-muted" style={{ margin: "0 0 8px" }}>
-                  No salary cost is set for {filledWeeks(res.salary_filled_weeks)}: the nearest priced week&apos;s cost is used (Settings › Cost).
+                  No salary cost is set for {filledWeeks(res.salary_filled_weeks.map((w) => addDaysIso(w, weekShift)))}: the nearest priced week&apos;s cost is used (Settings › Cost).
                 </p>
               ) : null}
               <div className="pcmp-scroll" tabIndex={0} aria-label="Cost of closing the gap by option">

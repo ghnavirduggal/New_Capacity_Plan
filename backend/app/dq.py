@@ -44,11 +44,11 @@ import re
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
 
-from .calc.util import duration_seconds, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
+from .calc.util import detect_grain, duration_seconds, given_week, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
 from .db import Db, jsonb
 from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows, sql_name
 
@@ -470,8 +470,6 @@ def _grain(spec: Spec, rows: list[dict], date_field: str) -> str:
     g = next((r.get("_grain") for r in rows if r.get("_grain")), None)
     if g:
         return str(g)
-    from .calc.util import detect_grain
-
     return detect_grain([d for d in (to_date(r.get(date_field)) for r in rows) if d], False)
 
 
@@ -806,6 +804,30 @@ class Gate:
         return record(self.db, self.kind, self.scope_key, self.issues, len(self.raw), max(dates) if dates else None, self.bas)
 
 
+def name_weeks(rows: list[dict], shift_of: Callable[[dict], int], detect: bool = False) -> None:
+    """Weekly rows dated by their business area's own week: the date becomes the week's name, its
+    Monday, which everything stores (spec 0011). In place; nothing changes for a Monday week.
+    ``detect``: an FTE demand file, where a date column holding only first days of weeks is weekly
+    (calc.util.detect_grain)."""
+    if detect:
+        dates = [(to_date(pick(r, "date")), shift_of(r)) for r in rows if isinstance(r, dict)]
+        detect = (all(d for d, _s in dates) and not any(pick(r, "interval", "time", "interval_start", "grain", "_grain", "week") for r in rows)
+                  and detect_grain([d - dt.timedelta(days=s) for d, s in dates], False) == "week")
+    for r in rows:
+        shift = shift_of(r) if isinstance(r, dict) else 0
+        if not shift:
+            continue
+        weekly = detect or str(pick(r, "grain", "_grain") or "").strip().lower() == "week"
+        if not weekly and pick(r, "date", "day") is not None and pick(r, "week") is None:
+            continue                      # dated by day
+        for k in ("week", "start_week", "week_start", "date"):
+            d = to_date(pick(r, k)) if k != "date" or weekly else None
+            if d:
+                col = next(c for c in r if pick({c: r[c]}, k) is not None)
+                r[col] = given_week(d, shift).isoformat()
+                break
+
+
 def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[dict]:
     """Read an uploaded file's numbers and dates the one way every check and save reads them
     (in place), and return the blocking or warning issues that come from it. Run FIRST on the
@@ -820,6 +842,13 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
       file written in both orders is refused. A shift schedule's date headers are read too."""
     two_way = ([] if spec.personal and not spec.values else localize_numbers(raw, quote=not spec.personal))
     dates = localize_dates(raw, date_order(db), headers=spec.date_headers)
+    if db is not None:
+        from .store import week_shifts
+
+        shifts = week_shifts(db)
+        name_weeks(raw, (lambda r: shifts(ba_of(r, spec.ba_fields)[0])) if is_org_wide_key(scope_key) and spec.ba_fields
+                   else (lambda _r: shifts(scope_key.split("|")[0])),
+                   detect=spec is SPECS["fte_demand"])
     issues: list[dict] = []
     if dates.get("same_day"):
         issues.append(_issue("date_order", "error", f"Two columns are the same day ({dates['same_day']}), both with values: "

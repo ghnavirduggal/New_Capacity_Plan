@@ -205,7 +205,7 @@ def test_flat_leave_allowance_becomes_weekly_shrinkage():
     assert row(res, "shr", "Other Shrinkage %")[iso(MON)] == pytest.approx(30)
     assert row(res, "shr", "Planned Shrinkage %")[iso(MON)] == pytest.approx(40)
     assert row(res, "upper", "FTE Required (#)")[iso(MON)] == pytest.approx(10 / 0.6, abs=0.01)
-    ly = leave_year(s, MON, 5, HOL)
+    ly = leave_year(s, MON, frozenset(range(5)), HOL)
     assert ly.placed == pytest.approx(26) and ly.unplaced == pytest.approx(0)
 
 
@@ -228,7 +228,7 @@ def test_blackout_peak_and_monthly_phasing():
 
 def test_daily_cap_and_unplaceable_allowance_warn():
     # A 5% daily cap allows 0.05 × 260 = 13 days; 13 of the 26 cannot be placed.
-    ly = leave_year({"leave_allowance_days": 26, "leave_max_daily_pct": 5}, MON, 5, HOL)
+    ly = leave_year({"leave_allowance_days": 26, "leave_max_daily_pct": 5}, MON, frozenset(range(5)), HOL)
     assert ly.placed == pytest.approx(13) and ly.unplaced == pytest.approx(13)
     assert "13.0 of 26" in ly.warnings[0]
     # Blackout over the whole year: nothing can be placed, and the plan says so.

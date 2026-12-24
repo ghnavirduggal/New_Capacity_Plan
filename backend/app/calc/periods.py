@@ -13,7 +13,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Iterable
 
-from .util import monday, month_start
+from .util import monday, month_start, week_name
 
 
 def forward_start(grain: str = "week", today: dt.date | None = None, requested: dt.date | None = None) -> dt.date:
@@ -46,9 +46,9 @@ def portfolio_shortfall(rows: Iterable[dict], key: str = "date", req: str = "req
     return out
 
 
-def flow_in_range(day_values: dict[str, float], lo: dt.date, hi: dt.date, grain: str) -> dict[str, float]:
+def flow_in_range(day_values: dict[str, float], lo: dt.date, hi: dt.date, grain: str, shift: int = 0) -> dict[str, float]:
     """A FLOW (cost, calls) over a date range: the days inside [lo, hi] only, summed into
-    display buckets (D day, W Monday, M first of month, Q "2027-Q1", Y "2027"). The total is the
+    display buckets (D day, W Monday (``shift``: the plan's week_shift), M first of month, Q "2027-Q1", Y "2027"). The total is the
     same at every grain (RD9-1: the Cost tab counted whole edge weeks/months, 140 -> 210/350).
     Levels (FTE) use the overlap-and-average rule instead; never this."""
     out: dict[str, float] = {}
@@ -57,7 +57,7 @@ def flow_in_range(day_values: dict[str, float], lo: dt.date, hi: dt.date, grain:
         if not lo <= d <= hi:
             continue
         g = (grain or "D").upper()
-        key = (monday(d).isoformat() if g == "W" else month_start(d).isoformat() if g == "M"
+        key = (week_name(d, shift).isoformat() if g == "W" else month_start(d).isoformat() if g == "M"
                else f"{d.year}-Q{(d.month - 1) // 3 + 1}" if g == "Q" else str(d.year) if g == "Y" else d.isoformat())
         out[key] = out.get(key, 0.0) + float(v or 0.0)
     return out
