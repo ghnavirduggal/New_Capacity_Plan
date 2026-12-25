@@ -123,6 +123,7 @@ def clean_up(pool) -> None:
     """Delete records past the time they are kept (periods in migration 031)."""
     try:
         with pool.connection() as conn:
+            conn.execute("SET LOCAL statement_timeout = '10min'")   # many rows at once; nobody waits for it (spec 0014)
             log.info("old records deleted %s", conn.execute("SELECT * FROM app.worker_delete_old_records()").fetchone())
     except Exception as exc:  # noqa: BLE001 - the other jobs go on; tried again in an hour
         log.warning("clean-up failed: %s", type(exc).__name__)
@@ -134,7 +135,8 @@ def main() -> None:
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = settings_from_env()
-    pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days)
+    pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days,
+                       settings.db_query_seconds)
     pool.wait()
     stop = {"now": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(now=True))

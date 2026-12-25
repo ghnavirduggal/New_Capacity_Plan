@@ -40,13 +40,15 @@ from .security import ROLE_VIEWER, Principal, require_role
 log = logging.getLogger("capacity.db")
 
 
-def create_pool(dsn: str, max_size: int, notify_max_idle_days: int = 30) -> ConnectionPool:
+def create_pool(dsn: str, max_size: int, notify_max_idle_days: int = 30, query_seconds: int = 30) -> ConnectionPool:
     days = str(min(max(int(notify_max_idle_days), 1), 3650))
 
     def configure(conn: Connection) -> None:
         # Session setting read by app.notify_idle_days() (migration 011): who may
         # still receive notifications. Set by the deployment, never by a request.
         conn.execute("SELECT set_config('app.notify_max_idle_days', %s, false)", (days,))
+        # One statement may run this long, waiting for a lock included (spec 0014; 0 = no limit).
+        conn.execute("SELECT set_config('statement_timeout', %s, false)", (f"{int(query_seconds)}s",))
         conn.commit()
 
     pool = ConnectionPool(
@@ -97,6 +99,7 @@ class Db:
         self.tenant_id = tenant_id
         self.source = source            # how data arrives: upload (a person), push (API key) or pull (feed)
         self.dq_last: dict | None = None  # result of the last data-quality check in this transaction
+        self.saved_part = False           # commit_and_release kept something: an error no longer undoes it all
         self.settings: Any = None         # app Settings (links in notifications), when known
 
     @classmethod
@@ -165,6 +168,7 @@ class Db:
         self._memory.clear()
         if self._pool is None or self._cm is None:
             return
+        self.saved_part = self.saved_part or self._dirty
         cm, self._cm, self._conn = self._cm, None, None
         cm.__exit__(None, None, None)
         self._dirty = False
@@ -227,6 +231,7 @@ def get_db(
         raise HTTPException(503, "Database is not configured")
     with session(pool, principal) as db:
         db.settings = request.app.state.settings
+        request.state.db = db             # for the time-limit answer (spec 0014)
         yield db
 
 
