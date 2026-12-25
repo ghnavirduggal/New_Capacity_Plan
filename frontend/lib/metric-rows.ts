@@ -5,16 +5,16 @@
  * Billable plans read "Headcount Required With Shrinkage (#)" (decision: what their over/under
  * is worked out against, as in roll-ups, alerts and drift).
  */
-export const REQUIREMENT_ROWS = [
+const REQUIREMENT_ROWS = [
   "FTE Required @ Forecast Volume",
   "FTE Required (#)",
   "Headcount Required With Shrinkage (#)",
   "Billable FTE Required (#)",
 ] as const;
-export const SUPPLY_ROWS = ["Projected Supply HC"] as const;
-export const OVER_UNDER_ROWS = ["FTE Over/Under vs MTP", "FTE Over/Under (#)"] as const;
+const SUPPLY_ROWS = ["Projected Supply HC"] as const;
+const OVER_UNDER_ROWS = ["FTE Over/Under vs MTP", "FTE Over/Under (#)"] as const;
 
-export type CompareCard = { title: string; metric: string };
+type CompareCard = { title: string; metric: string };
 
 /** The headline cards for a plan comparison: requirement, supply and over/under, each from the
  * first row of its list that either plan has. */

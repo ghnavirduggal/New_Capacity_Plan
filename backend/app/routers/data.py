@@ -133,14 +133,6 @@ def get_settings(scope_type: str = "global", location: str | None = None, ba: st
     # What this scope sets itself, and where every other value comes from (RC6-1), so the
     # form saves only what is changed here and shows inherited values as inherited.
     own, source = settings_provenance(keys, versions, d)
-    if ba and sba and channel:
-        budget = ds_get(db, "budget", scope_key(ba, sba, channel, site))
-        if budget:
-            last = budget[-1]
-            if canon_channel(channel) == "Back Office":
-                settings["last_budget_sut_sec"] = last.get("budget_sut_sec")
-            else:
-                settings["last_budget_aht_sec"] = last.get("budget_aht_sec")
     return {"status": "ok", "settings": settings, "own": own, "source": source,
             "scope_key": keys[-1]}
 

@@ -29,7 +29,7 @@ from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
 from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
-from ..calc.util import demand_runs_out, monday, to_date, to_float, week_name, week_shift
+from ..calc.util import demand_runs_out, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
 from .insights import _filtered_plans, _list
@@ -72,7 +72,6 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     from .planning import dataflow_for
 
     today = dt.date.today()
-    hi = monday(today) + dt.timedelta(weeks=HORIZON_WEEKS - 1)
     cache: dict = {}
     alerts: list[dict] = []
     plans = _filtered_plans(db, f)
@@ -106,6 +105,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
         req, sup = _row(res["upper"], *REQ), _row(res["upper"], "Projected Supply HC")
         shift = dt.timedelta(days=week_shift(p))
         first = week_name(today, shift.days)
+        hi = first + dt.timedelta(weeks=HORIZON_WEEKS - 1)
         weeks = [w for w in sorted(req) if first.isoformat() <= w <= hi.isoformat()]
         # The first of equally short weeks: that is when the shortage starts.
         worst = max(((req[w] - sup.get(w, 0.0), w) for w in weeks), key=lambda x: round(x[0], 9), default=(0.0, ""))
@@ -180,7 +180,7 @@ def data_quality_alerts(db: Db, f: dict) -> list[dict]:
         verb = "last load was rejected" if d["status"] == "blocked" else f"{d['warnings']} warning{'s' if d['warnings'] != 1 else ''}"
         out.append({"id": f"data_quality:{d['kind']}:{d['scope_key']}"[:200], "sig": str(d["checked_at"]), "kind": "data_quality",
                     "level": "red" if d["status"] == "blocked" else "amber", "plan_id": None, "plan_name": f"{d['label']} · {where}",
-                    "business_area": ba, "text": f"{d['label']} ({where}): {verb}. {first}"[:400], "dataset_kind": d["kind"],
+                    "business_area": ba, "text": f"{d['label']} ({where}): {verb}. {first}"[:400],
                     "scope_key": d["scope_key"]})
     return out
 
@@ -217,7 +217,7 @@ def split_snoozed(db: Db, alerts: list[dict]) -> tuple[list[dict], list[dict]]:
 def list_alerts(payload: dict = Body(default={}), db: Db = Depends(get_db, scope="function")) -> dict:
     f = payload.get("filters") if isinstance(payload.get("filters"), dict) else {}
     active, snoozed = split_snoozed(db, compute_alerts(db, f))
-    return {"alerts": active, "snoozed": snoozed, "org_defaults": thresholds_for(db, None)}
+    return {"alerts": active, "snoozed": snoozed}
 
 
 @router.post("/api/alerts/summary")

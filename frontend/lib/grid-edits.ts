@@ -4,8 +4,8 @@
  * unsaved work.
  */
 
-export type GridRow = Record<string, unknown>;
-export type CellEdit = { metric: string; period: string; value: string };
+type GridRow = Record<string, unknown>;
+type CellEdit = { metric: string; period: string; value: string };
 /** table key -> "metric\u0000period" -> edit */
 export type PendingEdits = Record<string, Record<string, CellEdit>>;
 

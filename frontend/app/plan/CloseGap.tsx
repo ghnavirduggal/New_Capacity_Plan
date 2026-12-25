@@ -192,7 +192,7 @@ function OptionDetail({ o, currency }: { o: GapOption; currency: string }) {
       <span className="forecast-muted">
         {d.new_hires ?? 0} new hire{d.new_hires === 1 ? "" : "s"}
         {d.expected_graduates != null && d.expected_graduates !== d.new_hires ? ` (${d.expected_graduates} expected to reach production)` : ""} in {(d.classes ?? []).length} class{(d.classes ?? []).length === 1 ? "" : "es"}
-        {(d.classes ?? []).length ? ` (first starts ${fmtWeek(d.classes[0].start_week)})` : ""}: hiring {fmtMoney(d.one_off_hiring_cost, currency)},
+        {(d.classes ?? []).length ? ` (first starts ${fmtWeek(d.classes[0].start_date || d.classes[0].start_week)})` : ""}: hiring {fmtMoney(d.one_off_hiring_cost, currency)},
         training + nesting pay {fmtMoney(d.training_and_nesting_salary, currency)}, pay in production {fmtMoney(d.salary_in_production, currency)}.
       </span>
     );

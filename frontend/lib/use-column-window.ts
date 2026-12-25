@@ -12,7 +12,7 @@ export const WINDOW_THRESHOLD = 200;
 export const WINDOW_COL_WIDTH = 92;   // px per period column while windowing
 const OVERSCAN = 6;
 
-export type ColumnWindow = {
+type ColumnWindow = {
   active: boolean;
   start: number;        // first windowed column drawn (index among the windowed columns)
   end: number;          // one past the last drawn

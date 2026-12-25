@@ -7,7 +7,7 @@
  */
 
 /** Settings that only make sense together: changing one sends the whole group. */
-export const SETTING_GROUPS: string[][] = [
+const SETTING_GROUPS: string[][] = [
   ["nesting_weeks", "nesting_productivity_pct", "nesting_aht_uplift_pct"],
   ["sda_weeks", "sda_productivity_pct", "sda_aht_uplift_pct"],
   ["queue_model_voice", "patience_sec_voice", "max_abandon_rate_voice"],

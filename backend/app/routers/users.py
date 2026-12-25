@@ -163,7 +163,7 @@ def get_viewer_columns(db: Db = Depends(get_db, scope="function")) -> dict:
     """Roster / headcount columns shown to viewers and recruiters: the built-in allow-list
     (fields the calculation uses) plus the extra columns a tenant administrator added.
     Every other column is hidden from them."""
-    cols = clean_extra_columns(ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns"))[0]
+    cols = clean_extra_columns(ds_get_obj(db, VIEWER_COLUMNS_KIND).get("columns"))[0]
     return {"columns": cols, "built_in": BUILT_IN_VISIBLE, "can_edit": is_tenant_admin(db),
             "words": sorted(VIEWER_COLUMN_WORDS)}
 

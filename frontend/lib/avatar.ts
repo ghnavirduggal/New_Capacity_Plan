@@ -9,10 +9,10 @@ export function initialsAvatar(name?: string): string {
   const clean = String(name || "User").trim() || "User";
   const initials = clean
     .split(/\s+/)
-    .map((part) => part[0]?.toUpperCase() || "")
-    .join("")
+    .map((part) => (part.match(/[\p{L}\p{N}]/u)?.[0] ?? "").toLocaleUpperCase())
+    .filter(Boolean)
     .slice(0, 2)
-    .replace(/[^A-Z0-9]/g, "") || "U";
+    .join("") || "U";
   let hash = 0;
   for (const ch of clean) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   const bg = PALETTE[hash % PALETTE.length];

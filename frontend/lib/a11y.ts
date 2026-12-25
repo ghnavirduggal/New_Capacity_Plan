@@ -41,7 +41,7 @@ function captionFor(el: Element): string {
   return "";
 }
 
-export function fillAccessibleNames(root: ParentNode = document) {
+function fillAccessibleNames(root: ParentNode = document) {
   root.querySelectorAll(FIELD).forEach((el) => {
     if (hasName(el)) return;
     const text = captionFor(el);

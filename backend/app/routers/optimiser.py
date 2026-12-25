@@ -502,7 +502,8 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
             "coverage_pct": round(q["coverage"] * 100, 1), "levers": vars(levers),
             "allow_cross_site_lending": q["cross_site"], "loan_cost_per_fte_week": q["loan_cost"],
             "currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "comparison": comparison,
-            "excluded": loaded["excluded"], "from_week": min(m.weeks[0] for m in models), "read_only": True,
+            "excluded": loaded["excluded"], "from_week": min(m.weeks[0] for m in models),
+            "week_start": metas[models[0].plan_id]["_inputs"].plan.get("week_start") or 0, "read_only": True,
             # No agency rate on any plan: the page leaves agency out instead of showing zeros.
             "agency_offered": offered}
 

@@ -15,6 +15,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import urllib.parse
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -64,12 +65,11 @@ def catalogue(request: Request, db: Db = Depends(get_db, scope="function")) -> d
     s = request.app.state.settings
     return {
         "kinds": [{"key": k.key, "label": k.label, "scope": k.scope, "help": k.help} for k in ingest.KINDS.values()],
-        "formats": list(FORMATS), "auth_types": list(AUTH_TYPES),
+        "formats": list(FORMATS),
         "events": [{"key": k, "label": v} for k, v in notify.EVENTS.items()], "timezones": list(notify.TIMEZONES),
         "secrets_configured": vault_from(s).available,
         "email_configured": bool(s.smtp_host and s.smtp_from),
         "teams_allowed_hosts": s.teams_allowed_hosts,
-        "dq_defaults": dq.DEFAULTS,
     }
 
 
@@ -137,11 +137,11 @@ def create_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
 @router.post("/api/integrations/keys/revoke")
 def revoke_key(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     _require_tenant_admin(db)
-    kid = text(payload.get("id"), 40)
     try:
-        n = db.run("UPDATE app.api_keys SET revoked_at = now() WHERE id = %s::uuid AND revoked_at IS NULL", (kid,))
-    except Exception:
+        kid = str(uuid.UUID(text(payload.get("id"), 40)))
+    except ValueError:
         raise HTTPException(422, "id is not a valid key id") from None
+    n = db.run("UPDATE app.api_keys SET revoked_at = now() WHERE id = %s::uuid AND revoked_at IS NULL", (kid,))
     if not n:
         raise HTTPException(404, "Key not found or already revoked")
     db.activity("revoked API key", "integration", payload={"key": kid, "scope": "admin"})
@@ -372,7 +372,6 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     if url is not None and not isinstance(url, str):
         raise HTTPException(422, "url must be text")
     url = (url or "").strip()
-    old_query = _stored_query(settings, db, existing)
     if existing and not url:
         url = _redact_url(existing["url"])  # unchanged: placeholders are filled in below
     try:
@@ -384,8 +383,10 @@ def save_feed(request: Request, payload: dict = Body(...), db: Db = Depends(get_
     # server they were entered for: when the origin changes they are dropped and must be
     # entered again, so they cannot be replayed to another host (round-3 review RA-2).
     origin_changed = bool(existing) and _origin(existing["url"]) != _origin(url)
-    if origin_changed:
-        old_query = ""
+    # The stored values are read only when the form asks for them back: without the key they were
+    # encrypted with, new ones can still be entered.
+    kept = not origin_changed and any(seg.partition("=")[2] in _PLACEHOLDERS for seg in u.query.split("&") if "=" in seg)
+    old_query = _stored_query(settings, db, existing) if kept else ""
     try:
         query = _merge_query(u.query, old_query)
     except HTTPException:

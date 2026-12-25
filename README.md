@@ -195,6 +195,7 @@ notifications). Calculated numbers do not change.
 | `APP_BASE_URL` | API + worker | e.g. `https://capacity.example.com`, for links in messages |
 | `SMTP_HOST`, `SMTP_PORT` (587), `SMTP_FROM` | worker | e-mail relay; e-mail is skipped while these are unset |
 | `SMTP_USERNAME`, `SMTP_PASSWORD` | worker | optional relay login (needs `SMTP_TLS=starttls` or `ssl` outside development) |
+| `SMTP_TIMEOUT` (15) | worker | seconds to wait for the mail server |
 | `SMTP_TLS` | worker | `starttls` (default), `ssl`, or `none` (an unauthenticated local relay only: with credentials it is refused at start-up outside development) |
 | `TEAMS_ALLOWED_HOSTS` | API + worker | host suffixes a Teams webhook may use (default `webhook.office.com, logic.azure.com, api.powerplatform.com, environment.api.powerplatform.com`) |
 | `WORKER_POLL_SECONDS` (30), `NOTIFY_ALERTS_EVERY_MINUTES` (360) | worker | how often to look for work / re-check alerts |

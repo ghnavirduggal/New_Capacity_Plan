@@ -85,12 +85,12 @@ def name_text(value: Any, field: str = "name", max_len: int = 200) -> str:
     return line(value, max_len)
 
 
-def list_param(payload: dict, key: str, item_types: tuple = (str,), default: Any = None) -> list:
-    """payload[key] as a list (missing/null -> default or []); 422 unless it is a list whose
+def list_param(payload: dict, key: str, item_types: tuple = (str,)) -> list:
+    """payload[key] as a list (missing/null -> []); 422 unless it is a list whose
     items are all of item_types (bools are never accepted as numbers)."""
     v = payload.get(key)
     if v is None:
-        return list(default or [])
+        return []
     if not isinstance(v, list):
         raise HTTPException(422, f"{key} must be a list")
     for x in v:
@@ -157,8 +157,8 @@ def ds_get(db: Db, kind: str, scope: str = "global") -> list[dict]:
     return rows if isinstance(rows, list) else []
 
 
-def ds_get_obj(db: Db, kind: str, scope: str = "global") -> dict:
-    row = _ds_row(db, kind, scope)
+def ds_get_obj(db: Db, kind: str) -> dict:
+    row = _ds_row(db, kind, "global")
     rows = row["rows"] if row else {}
     return rows if isinstance(rows, dict) else {}
 

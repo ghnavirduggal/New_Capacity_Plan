@@ -9,7 +9,7 @@ import re
 from datetime import date, datetime, timedelta
 
 from .calc.intervals import dominant_gap
-from .calc.util import detect_date_order
+from .calc.util import AmbiguousNumber, csv_delimiter, detect_date_order, detect_number_locale, parse_user_number
 from .erlang import MAX_WALK, required_agents
 from .schemas import (
     check_one_time_form,
@@ -252,11 +252,25 @@ def parse_forecast_csv(content: str, default_order: str = "dmy") -> list[Interva
     ``default_order`` (the organisation's upload date order), as in every other upload.
     """
     # newline="": csv reads \r, \n and \r\n line ends itself. restval: a short row has blank cells.
-    reader = csv.DictReader(io.StringIO(content.lstrip("\ufeff"), newline=""), restval="")
+    content = content.lstrip("\ufeff")
+    reader = csv.DictReader(io.StringIO(content, newline=""), restval="", delimiter=csv_delimiter(content.replace("\r", "\n")))
     try:
         return _parse_rows(reader, default_order)
     except csv.Error as exc:
         raise ForecastParseError(f"Line {reader.reader.line_num}: could not read the CSV ({exc})") from None
+
+
+def _number(value: str, locale: str | None) -> float:
+    """A decimal comma is read where the file writes its numbers that way ("12,5"), as in the volume uploads."""
+    if locale != "comma":
+        return float(value)
+    try:
+        got = parse_user_number(value, locale)
+    except AmbiguousNumber as exc:
+        raise ForecastParseError(str(exc)) from None
+    if got is None:
+        raise ForecastParseError("a value is blank")
+    return got
 
 
 def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInput]:
@@ -281,6 +295,9 @@ def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInpu
     order = detect_date_order(days) or default_order
     if order == "conflict":
         raise ForecastParseError("some dates are day first and others month first; write them all one way")
+    locale = detect_number_locale(row.get(c) for _n, row in lines for c in (calls_col, aht_col) if c)
+    if locale == "mixed":
+        raise ForecastParseError("some numbers have a decimal comma and others a decimal point; write them all one way")
     out: list[IntervalInput] = []
     for line_no, row in lines:
         row.pop(None, None)                     # cells past the last header
@@ -294,9 +311,9 @@ def _parse_rows(reader: csv.DictReader, default_order: str) -> list[IntervalInpu
                 if not day or not time:         # a date alone would read as midnight
                     raise ForecastParseError("the date or time is blank")
                 stamp = _parse_datetime(f"{day} {time}", order)
-            calls = float(row[calls_col])
+            calls = _number(row[calls_col], locale)
             aht_raw = (row.get(aht_col) or "").strip() if aht_col else ""
-            aht = float(aht_raw) if aht_raw else None
+            aht = _number(aht_raw, locale) if aht_raw else None
             out.append(IntervalInput(start=stamp, calls=calls, aht_seconds=aht))
         except ForecastParseError as exc:
             raise ForecastParseError(f"Line {line_no}: {exc}") from exc

@@ -246,8 +246,10 @@ export default function HomePage() {
         if (!channels.includes(selectedChannel)) return false;
       }
       if (fromDate || toDate) {
-        const start = plan.start_week ? new Date(`${plan.start_week}T00:00:00`) : null;
-        const end = plan.end_week ? new Date(`${plan.end_week}T00:00:00`) : null;
+        // The first day of the plan's first week and the last day of its last one.
+        const shift = weekShift(plan.week_start);
+        const start = plan.start_week ? new Date(`${addDaysIso(plan.start_week, shift)}T00:00:00`) : null;
+        const end = plan.end_week ? new Date(`${addDaysIso(plan.end_week, shift + 6)}T00:00:00`) : null;
         if (fromDate && end && end < fromDate) return false;
         if (toDate && start && start > toDate) return false;
       }

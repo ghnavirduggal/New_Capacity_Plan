@@ -26,7 +26,7 @@ export function viewRangeProblem(from: string, to: string): string {
   return from > to ? "From must be on or before To." : "";
 }
 
-export type LoadedList = { name: string; rows: Array<Record<string, any>>; version?: string; piiHidden?: boolean };
+type LoadedList = { name: string; rows: Array<Record<string, any>>; version?: string; piiHidden?: boolean };
 
 /** Splits the answers of the plan's lists (roster, uploads, notes) into those that loaded and
  *  those that did not. A list that failed to load is not an empty one: showing it as empty with

@@ -4,7 +4,7 @@
  * ones still has a width. `i` is a position on the period axis (2.5 = halfway from the third
  * period to the fourth).
  */
-export type BandPoint = { i: number; req: number; sup: number };
+type BandPoint = { i: number; req: number; sup: number };
 
 export function shortfallBands(req: Array<number | null>, sup: Array<number | null>): BandPoint[][] {
   const at = (i: number): BandPoint => ({ i, req: req[i] ?? 0, sup: sup[i] ?? 0 });

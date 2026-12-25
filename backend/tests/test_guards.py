@@ -222,7 +222,7 @@ def test_json_is_parsed_only_by_the_intake_guard():
 
 def test_shortfall_headlines_count_from_the_current_period():
     """Every number that says how short a plan is, or where to act, starts at the current period."""
-    pat = re.compile(r"""["'](weeks_short|periods_short|peak_hiring_need|peak_shortfall|worst_gap|top_shortfalls|further_hiring_need)["']\s*:""")
+    pat = re.compile(r"""["'](weeks_short|periods_short|peak_hiring_need|peak_shortfall|further_hiring_need)["']\s*:""")
     helpers = re.compile(r"shortfall_stats\(|forward_keys\(|forward_start\(|_short_stats\(|_need_ahead\(")
     bad = []
     for path in sorted(APP.rglob("*.py")):

@@ -124,7 +124,10 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     planned_due = sum(r["planned"] for r in due)
     joined_due = sum(r["joined"] or 0 for r in due)
     total = lambda k: sum((r[k] or 0) for r in rows)  # noqa: E731
-    weeks = sorted(w for w in weekly if monday(start).isoformat() <= w <= end.isoformat())
+    # Every week a business area has days of inside the range, by its name (spec 0011).
+    shifts = {0, *(week_shift(p) for p in plans)}
+    lo, hi = (pick(week_name(d, s) for s in shifts).isoformat() for pick, d in ((min, start), (max, end)))
+    weeks = sorted(w for w in weekly if lo <= w <= hi)
     return {
         "window": {"start": start.isoformat(), "end": end.isoformat()},
         "alerts": alerts,

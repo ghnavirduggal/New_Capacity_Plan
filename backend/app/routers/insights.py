@@ -13,7 +13,7 @@ from ..calc.util import monday, to_date
 from ..db import Db, get_db
 from ..scope import name_key, name_set
 from ..store import list_plans
-from ..calc.periods import forward_start, portfolio_shortfall, shortfall_stats
+from ..calc.periods import forward_start
 from .planning import group_levels, lending_groups, lending_rules, portfolio, workforce_preview
 
 router = APIRouter(route_class=GuardedRoute)
@@ -138,17 +138,6 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
     avg_req = sum(per[p]["req"] for p in eng_periods) / n if eng_periods else 0.0
     avg_sup = sum(per[p]["sup"] for p in eng_periods) / n if eng_periods else 0.0
     avg = lambda d, suffix="": sum(d.get(p + suffix, 0.0) for p in eng_periods) / n  # noqa: E731
-    # Ops convention: gap = required - supply (positive = shortfall).
-    gaps = [(p, per[p]["req"] - per[p]["sup"]) for p in eng_periods]
-    peak_r = max(eng_periods, key=lambda p: per[p]["req"], default=None)
-    peak_s = max(eng_periods, key=lambda p: per[p]["sup"], default=None)
-    best = min(gaps, key=lambda g: g[1], default=None)
-    # Where to act counts from the current period on (RB8-9, #75): a shortfall that is over
-    # cannot be fixed, so it is not the "worst shortfall" or a top shortfall.
-    # Each plan's own shortfall, added up (RB9-5): a surplus in one team (or one business area,
-    # channel or site in a wide filter) cannot staff another team's shortfall.
-    ahead_short = shortfall_stats(portfolio_shortfall(rows), ENGINE_GRAIN[grain])
-    worst = ahead_short["worst"][0] if ahead_short["worst"] and not ahead_short["whole_span"] else None
     ba_labels = sorted(dims["ba"])
     # Calls and items are flows: count only the days inside the range, at every grain
     # (RD9-1's rule; whole edge weeks/months used to be counted at W/M/Q/Y).
@@ -162,9 +151,6 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
             items += r["volume"] or 0.0
         else:
             calls += r["volume"] or 0.0
-    vol_by_period: dict[str, float] = defaultdict(float)
-    for r in rows:
-        vol_by_period[r["date"]] += r["volume"] or 0.0
     # Lending is forward-looking and follows the optimiser's rule, as Preview Rebalance does
     # (RB7-5): current and future periods only, lending only within each team's group.
     first_open = forward_start(ENGINE_GRAIN[grain]).isoformat()
@@ -179,16 +165,7 @@ def ops_summary(db: Db, f: dict, rows: list[dict] | None = None) -> dict:
             "coverage_pct": round(avg_sup / avg_req * 100, 1) if avg_req else None,
             "total_calls": round(calls, 0),
             "total_items": round(items, 0),
-            "peak_required": {"date": peak_r, "value": round(per[peak_r]["req"], 2)} if peak_r else {},
-            "peak_supply": {"date": peak_s, "value": round(per[peak_s]["sup"], 2)} if peak_s else {},
-            "worst_gap": {"date": worst[0], "value": round(worst[1], 2)} if worst else {},
-            "best_gap": {"date": best[0], "value": round(best[1], 2)} if best else {},
-            "top_shortfalls": [] if ahead_short["whole_span"] else [
-                {"date": p, "required_fte": round(per[p]["req"], 2), "supply_fte": round(per[p]["sup"], 2),
-                 "gap_fte": round(g, 2)} for p, g in ahead_short["worst"][:5]],
-            "shortfalls_from": None if ahead_short["whole_span"] else ahead_short["from"],
             "grain": grain,
-            "top_volume_days": [{"date": p, "volume": round(v, 0)} for p, v in sorted(vol_by_period.items(), key=lambda kv: -kv[1])[:5] if v],
         },
         "line": {"x": xs, "series": [
             {"name": "Required FTE", "points": [{"x": x, "y": round(v, 2)} for x, v in zip(xs, req_s)]},

@@ -8,8 +8,8 @@
 import { useEffect, useState } from "react";
 import { apiGet } from "./api";
 
-export type Membership = { business_area: string; role: string };
-export type Me = { roles: Membership[]; is_admin: boolean };
+type Membership = { business_area: string; role: string };
+type Me = { roles: Membership[]; is_admin: boolean };
 
 const RANK: Record<string, number> = {
   "capacity.viewer": 1,
@@ -52,7 +52,7 @@ function loadMe(): Promise<Me> {
 }
 
 /** Highest role rank the person holds for a business area ("*" memberships count everywhere). */
-export function rankIn(me: Me | null, ba: string): number {
+function rankIn(me: Me | null, ba: string): number {
   if (!me) return 0;
   const b = String(ba || "").trim().toLowerCase();
   return Math.max(

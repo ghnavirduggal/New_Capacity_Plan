@@ -268,6 +268,10 @@ def _history(db: Db, plan: dict, types: set[str] | None = None, user: str | None
                         "actor_renamed": who["renamed"], "actor_idp_name": who["idp_name"], **e})
         if len(entries) > limit:
             break
+    # Everyone who changed this plan can be picked, not only the people of the entries shown.
+    for r in db.all("SELECT DISTINCT u.id::text AS actor_key, u.display_name, u.idp_name, u.email FROM app.activity a"
+                    " JOIN app.users u ON u.id = a.actor_id WHERE a.plan_id = %s AND a.action NOT LIKE '%%what-if%%'", (pid,)):
+        users.setdefault(r["actor_key"], person(r["display_name"], r["idp_name"], r["email"], pii)["name"])
     # Older entries exist (or were not read): the page says the list is cut.
     more = len(entries) > limit or own >= HISTORY_READ
     entries = entries[:limit]

@@ -18,7 +18,7 @@ export type HubFilters = {
 type Options = { business_areas: string[]; sub_business_areas: string[]; channels: string[]; locations: string[]; sites: string[]; plan_types?: string[] };
 const GRAINS: Array<[string, string]> = [["D", "Day"], ["W", "Week"], ["M", "Month"], ["Q", "Quarter"], ["Y", "Year"]];
 
-export const FILTER_LABELS: Record<string, string> = {
+const FILTER_LABELS: Record<string, string> = {
   ba: "Business Area", sba: "Sub Business Area", ch: "LOB", loc: "Location", site: "Site", plan_type: "Plan type"
 };
 

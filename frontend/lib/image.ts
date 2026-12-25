@@ -9,7 +9,7 @@ const MAX_BYTES = 240 * 1024;
 
 export async function resizePhoto(file: File): Promise<string> {
   if (!/^image\/(png|jpeg|webp|gif|bmp)$/i.test(file.type)) {
-    throw new Error("Please choose a PNG, JPEG or WebP image.");
+    throw new Error("Please choose a PNG, JPEG, WebP, GIF or BMP image.");
   }
   if (file.size > 25 * 1024 * 1024) {
     throw new Error("That image is too large (max 25 MB).");

@@ -14,7 +14,7 @@ export function ftptClass(value: unknown): "ft" | "pt" | null {
 }
 
 /** Role mapping (Settings): one "Role name = class" per line. */
-export const ROLE_CLASSES = ["agent", "sme", "team_leader", "support"] as const;
+const ROLE_CLASSES = ["agent", "sme", "team_leader", "support"] as const;
 const CLASS_WORDS: Record<string, (typeof ROLE_CLASSES)[number]> = {
   agent: "agent", sme: "sme", "team leader": "team_leader", team_leader: "team_leader", tl: "team_leader",
   support: "support",

@@ -1246,10 +1246,10 @@ export default function SettingsClient() {
               Planned attrition (annualised %)<span className="forecast-muted"> · blank = your uploaded history, 0 = no leavers</span>
               {sourceMarker("planned_attrition_annual_pct")}
             </label>
-            <input id="set-attrition" className="input" type="number" step={0.5} min={0} placeholder="history"
-              value={settings.plannedAttritionAnnualPct ?? ""}
-              onChange={(event) => setSettings({ ...settings,
-                plannedAttritionAnnualPct: event.target.value === "" ? null : Number(event.target.value) })} />
+            <NumberBox id="set-attrition" className="input" step={0.5} min={0} placeholder="history"
+              value={settings.plannedAttritionAnnualPct}
+              onValue={(n) => setSettings({ ...settings, plannedAttritionAnnualPct: n })}
+              onBlank={() => setSettings({ ...settings, plannedAttritionAnnualPct: null })} />
           </div>
           <div>
             <div className="label">Agents per team leader{sourceMarker("tl_agent_ratio")}</div>

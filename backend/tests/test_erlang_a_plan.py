@@ -255,7 +255,7 @@ def test_multi_channel_interval_view_keeps_each_channels_queue():
     # Occupancy: answered workload over all agents.
     va, ca = v_up["Agents Required (#)"], c_up["Agents Required (#)"]
     assert b_fw["Occupancy"] == pytest.approx((v_fw["Occupancy"] * va + c_fw["Occupancy"] * ca) / (va + ca), abs=0.01)
-    assert res["meta"]["queue_metrics"] == "per_channel"
+    assert res["meta"]["queue_note"].startswith("Several channels")
     # Single-channel plans are unchanged (no per-channel rows).
     assert "Abandon % at Required" in v_up and not any("—" in k for k in v_up)
     # With a schedule: 30 on shift x 0.7 = 21 productive agents, shared by required agents;

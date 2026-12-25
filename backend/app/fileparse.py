@@ -17,6 +17,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .api_route import decode_json
+from .calc.util import csv_delimiter
 from .store import MAX_ROWS, as_rows
 
 FORMATS = ("csv", "json", "xlsx")
@@ -210,10 +211,7 @@ def parse_table(data: bytes, fmt: str) -> list[dict]:
             raise HTTPException(422, "CSV must be UTF-8") from None
         if "\n" not in text:
             text = text.replace("\r", "\n")      # a CR-only file (Excel's "CSV (Macintosh)")
-        # Comma, tab or semicolon (continental Excel's CSV, RC9-8): whichever the header line has most of.
-        head = text[:4096].split("\n", 1)[0]
-        delim = max(("\t", ";", ","), key=lambda d: (head.count(d), d == ","))
-        reader = csv.DictReader(io.StringIO(text), delimiter=delim)
+        reader = csv.DictReader(io.StringIO(text), delimiter=csv_delimiter(text))
         try:
             width = len(reader.fieldnames or [])
             if width > MAX_COLUMNS:

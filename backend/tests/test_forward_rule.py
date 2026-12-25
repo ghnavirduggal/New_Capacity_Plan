@@ -135,13 +135,11 @@ def test_hiring_solver_ignores_weeks_already_over(client, past_only):
     assert r["summary"]["first_uncoverable_week"] is None
 
 
-def test_ops_worst_shortfall_is_ahead(client, past_only):
-    """RB8-9: "Worst shortfall: <a past week> ... a targeted fix there" for a shortfall that is over."""
+def test_ops_waterfall_adds_up(client, past_only):
+    """Supply + Shortfall - Surplus = Required, also when every week is over."""
     d = client.post("/api/ops/hub", headers=DAVE, json={"tab": "capacity", "filters": {
         "ba": ["Fwd8"], "start_date": START.isoformat(), "end_date": (START + dt.timedelta(weeks=7)).isoformat(),
         "grain": "W"}}).json()["data"]
-    ins = d["insights"]
-    assert ins["top_shortfalls"] == [] and ins["worst_gap"] == {}
     wf = d["waterfall"]["values"]
     assert wf[0] + wf[1] + wf[2] == pytest.approx(wf[3], abs=0.02)      # Supply + Shortfall - Surplus = Required
 

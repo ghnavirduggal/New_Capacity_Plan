@@ -32,7 +32,6 @@ import { dialTexts } from "../../lib/whatif-dials";
 import PersonName from "../_components/PersonName";
 import { parseFile } from "../../lib/parse";
 import { DAY_EDIT_HINT, GRAIN_EDIT_HINT, addEdits, changedCells, countEdits, saveBodies, unreadableEdits, type PendingEdits } from "../../lib/grid-edits";
-import { retryWhenBusy } from "../../lib/busy-retry";
 import { mergeRoster } from "../../lib/roster-merge";
 import { dialFraction, numOrNull, rowNumericAvg, splitLoadedLists, viewRangeProblem } from "../../lib/plan-detail";
 import { toPctInput } from "../../lib/settings-payload";
@@ -496,27 +495,21 @@ type HiringPlan = {
   reason?: string;
   training_weeks?: number;
   nesting_weeks?: number;
-  weeks?: string[];
   classes?: HiringClass[];
   summary?: {
     total_grads?: number;
     total_expected_graduates?: number;
-    num_classes?: number;
     weeks_short_before?: number;
     weeks_short_after?: number;
     peak_shortfall_before?: number;
     peak_shortfall_after?: number;
-    first_uncoverable_week?: string | null;
-    weeks_too_soon?: number;
   };
   too_soon_weeks?: string[];
   lead_weeks?: number;
   earliest_production_week?: string;
   earliest_start_week?: string;
   attrition_source?: string;
-  attrition_weekly_pct?: number;
   unclosed?: HiringUnclosed[];
-  limits?: Record<string, any>;
 };
 
 type ScenarioColumn = {
@@ -998,7 +991,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
     [planMeta?.created_by, planMeta?.updated_by, planMeta?.owner]
   );
   // Current user, used to stamp new notes with the actual author.
-  const [currentUser, setCurrentUser] = useState<{ key?: string; name?: string; email?: string; brid?: string } | null>(null);
+  const [currentUser, setCurrentUser] = useState<{ key?: string; name?: string; email?: string } | null>(null);
   useEffect(() => {
     let active = true;
     fetchCurrentUser()
@@ -1065,6 +1058,8 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
   const [supplyMeta, setSupplyMeta] = useState<{ tenure: boolean; warnings: string[]; topics: string[] }>({ tenure: false, warnings: [], topics: [] });
   // Past periods whose "vs Actual" figure falls back on planned volume, AHT or shrinkage.
   const [plannedUsed, setPlannedUsed] = useState<Record<string, string[]>>({});
+  // What the interval view's service level combines on a plan with several queues (meta.queue_note).
+  const [queueNote, setQueueNote] = useState("");
   // Erlang A settings in force (meta.queue_model; absent while every channel is on Erlang C).
   const [queueModel, setQueueModel] = useState<QueueModelNote[]>([]);
   /** Day grain (RC5-11): days that are not worked and the rate rows that cannot be typed on them. */
@@ -1567,8 +1562,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
 
     const run = async (): Promise<void> => {
       try {
-        // Busy right after a restart (other calculations running): wait and try again (RC7-4).
-        const res = await retryWhenBusy(() => apiPost<PlanComputeResponse>("/api/planning/plan/detail/compute", payload));
+        const res = await apiPost<PlanComputeResponse>("/api/planning/plan/detail/compute", payload);
         // This plan's numbers never go under a roll-up's name (B11-3).
         if (runId !== computeRunRef.current || viewLevelRef.current !== "plan") return;
         const resGrain = String(res.data?.grain || "").toLowerCase();
@@ -1596,6 +1590,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
           const m = (res.data as any)?.meta ?? {};
           setSupplyMeta({ tenure: Boolean(m.tenure_attrition), warnings: Array.isArray(m.warnings) ? m.warnings.map(String) : [],
                           topics: Array.isArray(m.warning_topics) ? m.warning_topics.map(String) : [] });
+          setQueueNote(String(m.queue_note ?? ""));
           setQueueModel(Array.isArray(m.queue_model) ? (m.queue_model as QueueModelNote[]) : []);
           if (String(res.data?.grain || "") === "day" && Array.isArray(m.non_working_days)) {
             const rates: Record<string, Set<string>> = {};
@@ -2586,7 +2581,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
         ...(typeof hiringPlan.nesting_weeks === "number" ? { nesting_weeks: hiringPlan.nesting_weeks }
           : hiringParams.nestingWeeks === null ? {} : { nesting_weeks: Number(hiringParams.nestingWeeks) || 0 })
       });
-      await refreshAll();
+      await Promise.all([refreshAll(), loadNewHireClasses()]);
       setMessage(`Applied ${hiringPlan.classes.length} recommended new-hire classes.`);
     } catch (error: any) {
       notify("error", error?.message || "Could not apply hiring plan.");
@@ -3876,10 +3871,11 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   </div>
                 ) : null}
               </div>
+              {queueNote && grain === "interval" && viewLevel === "plan" ? <p className="plan-grain-hint" role="note">{queueNote}</p> : null}
               {queueModel.length && viewLevel === "plan" ? (
                 <p className="plan-grain-hint" role="note">
                   <strong>Erlang A is on</strong> ({queueModel.map((q, i) => (
-                    <span key={`${q.channel}-${q.from_week}`}>{i ? "; " : ""}{q.channel} from {formatDate(q.from_week)}: mean patience {q.patience_sec} s
+                    <span key={`${q.channel}-${q.from_week}`}>{i ? "; " : ""}{q.channel} from {weekDay(q.from_week)}: mean patience {q.patience_sec} s
                       {q.max_abandon_pct != null ? `, max abandon ${q.max_abandon_pct}%` : ""}</span>
                   ))}). Required agents and Projected Service Level allow for customers hanging up; see Projected Abandon % and
                   Abandon % at Required. Change it under Settings › Channel parameters.
@@ -3897,6 +3893,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                   data={filteredUpperRows}
                   emptyLabel="No upper summary yet."
                   dateMode={grain === "month" ? "month" : "day"}
+                  weekly={grain === "week"}
                   wrapperRef={upperTableRef}
                   weekShift={gridShift}
                   rowTrend={grain !== "interval"}
@@ -4020,6 +4017,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               <DataTable
                 data={filteredRows}
                 weekShift={gridShift}
+                weekly={grain === "week"}
                 emptyLabel="No roll-up data available yet."
                 dateMode={grain === "month" ? "month" : "day"}
                 wrapperRef={lowerTableRef}
@@ -4082,6 +4080,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
               emptyLabel="No data available."
               dateMode={grain === "month" ? "month" : "day"}
               weekShift={gridShift}
+              weekly={grain === "week"}
               wrapperRef={lowerTableRef}
             />
           )}
@@ -4706,7 +4705,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                         <tbody>
                           {mcResult.coverage_by_week.map((w) => (
                             <tr key={w.week} className={w.coverage_prob < 0.75 ? "plan-mc-weeks__risk" : undefined}>
-                              <td>{w.week}</td>
+                              <td>{weekDay(w.week)}</td>
                               <td>{w.required}</td>
                               <td>{w.required_p90}</td>
                               <td>{w.supply}</td>
@@ -5406,6 +5405,7 @@ export default function PlanDetailClient({ planId, rollupBa }: PlanDetailClientP
                     currentName={planMeta?.plan_name || `Plan ${planId}`}
                     compareName={compareName || "Selected plan"}
                     grain={compareGrain}
+                    weekShift={planShift}
                     onGrainChange={(g) => void changeCompareGrain(g)}
                     intervalDate={compareIntervalDate}
                     intervalOptions={intervalOptions}

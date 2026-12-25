@@ -520,6 +520,12 @@ def duration_seconds(v: Any) -> float | None:
     return to_float(v)
 
 
+def csv_delimiter(text: str) -> str:
+    """Comma, tab or semicolon (continental Excel's CSV, RC9-8): whichever the header line has most of."""
+    head = text[:4096].split("\n", 1)[0]
+    return max(("\t", ";", ","), key=lambda d: (head.count(d), d == ","))
+
+
 def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:
     """Read a whole uploaded file's numbers in its own locale (RC9-8, RB9-7's rule on the server):
     when the file shows a decimal comma ("12,5", "1.250,5"), its number-like text cells are
@@ -531,6 +537,11 @@ def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:
              if numberish(v)]
     locale = detect_number_locale(v for _i, _r, _k, v in cells)
     ambiguous: list[str] = []
+    if locale == "mixed":         # nothing is converted: name one cell of each kind
+        for kind in ("comma", "point"):
+            i, _r, k, v = next(c for c in cells if detect_number_locale([c[3]]) == kind)
+            ambiguous.append(f"{str(k)[:40]} '{v.strip()[:20]}'" if quote else f"{str(k)[:40]} (row {i})")
+        return [f"{ambiguous[0]} has a decimal comma and {ambiguous[1]} a decimal point"]
     for i, r, k, v in cells:
         try:
             f = parse_user_number(v, locale)
