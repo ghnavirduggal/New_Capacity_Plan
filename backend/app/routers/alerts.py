@@ -28,7 +28,7 @@ from psycopg.types.json import Jsonb
 from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import cached_compute as compute
-from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys
+from ..calc.loader import load_inputs, make_settings_resolver, plan_settings_keys, read_ahead
 from ..calc.util import demand_runs_out, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
 from ..calc.cache import Busy, TooMany
@@ -76,6 +76,7 @@ def compute_alerts(db: Db, f: dict) -> list[dict]:
     alerts: list[dict] = []
     plans = _filtered_plans(db, f)
     by_id = {p["id"]: p for p in plans}
+    read_ahead(db, plans)
     for p in plans:
         t = thresholds_for(db, p, cache)
         inp = load_inputs(db, p)

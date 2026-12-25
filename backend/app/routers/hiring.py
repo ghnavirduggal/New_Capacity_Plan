@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from .. import dq
 from ..api_route import GuardedRoute
-from ..calc.loader import hiring_actuals_for, plan_class_nesting
+from ..calc.loader import hiring_actuals_for, plan_class_nesting, plan_tables, read_ahead
 from ..calc.periods import forward_start
 from ..calc.util import class_dropped, monday, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db
@@ -80,8 +80,9 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     rows: list[dict] = []
     weekly: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
     nest_cache: dict = {}
+    read_ahead(db, plans)
     for p in plans:
-        classes = load_table(db, p["id"], "nh_classes")
+        classes = plan_tables(db, p["id"]).get("nh_classes")
         # Dates from Settings follow today's Settings, as in the plan (#145).
         classes = current_classes(classes if isinstance(classes, list) else [], lambda p=p: plan_class_nesting(db, p, nest_cache))
         for c in classes:

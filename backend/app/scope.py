@@ -46,6 +46,44 @@ def scope_norm(key: Any) -> str:
     return "|".join(name_key(p) for p in str(key or "").split("|"))
 
 
+# Uploads and Settings that every plan reads. Their rows are kept for the rest of a request that
+# only reads; a plan's own volumes are read once and not kept.
+SHARED_KINDS = frozenset({"settings", "holidays", "deflection_initiatives", "shrinkage_weekly", "attrition_weekly", "roster_long"})
+
+
+def request_memory(db: Any) -> dict | None:
+    """``Db.memory()``: what this request has read, or None when nothing may be remembered."""
+    remembered = getattr(db, "memory", None)
+    return remembered() if callable(remembered) else None
+
+
+def scope_index(db: Any, kind: str) -> dict[str, list[str]]:
+    """The stored scope keys of a kind (no rows), by scope_norm, newest first."""
+    memory = request_memory(db)
+    if memory is not None and ("scopes", kind) in memory:
+        return memory["scopes", kind]
+    out: dict[str, list[str]] = {}
+    for row in db.all("SELECT scope_key FROM app.datasets WHERE kind = %s ORDER BY updated_at DESC, scope_key", (kind,)):
+        out.setdefault(scope_norm(row["scope_key"]), []).append(row["scope_key"])
+    if memory is not None:
+        memory["scopes", kind] = out
+    return out
+
+
+def datasets_by_key(db: Any, kind: str, keys: Iterable[str]) -> dict[str, Any]:
+    """The rows stored under each of these exact keys (keys with nothing stored are left out)."""
+    from .calc.util import plain_copy
+
+    memory = request_memory(db) if kind in SHARED_KINDS else None
+    held: dict[str, Any] = {} if memory is None else memory.setdefault(("rows", kind), {})
+    keys = list(dict.fromkeys(keys))
+    missing = [k for k in keys if k not in held]
+    if missing:
+        held.update({r["scope_key"]: r["rows"] for r in db.all(
+            "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, missing))})
+    return {k: held[k] if memory is None else plain_copy(held[k]) for k in keys if k in held}
+
+
 def stored_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     """The stored rows for each scope key (same order as ``keys``), or None where there are
     none: the exact key first, else the newest key that matches under scope_norm. A dataset
@@ -55,30 +93,11 @@ def stored_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:
     and then the datasets of the matching keys, so a plan never pays for other scopes'
     uploads (review RC11-7)."""
     keys = [k[:600] for k in keys]
-    usable = lambda v: isinstance(v, list) and bool(v)  # noqa: E731
-    found: dict[str, Any] = {r["scope_key"]: r["rows"] for r in db.all(
-        "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, keys))}
-    out: list[Any] = [found.get(k) if usable(found.get(k)) else None for k in keys]
-    missing = [i for i, v in enumerate(out) if v is None]
-    if missing:
-        wanted: dict[str, list[int]] = {}
-        for i in missing:
-            wanted.setdefault(scope_norm(keys[i]), []).append(i)
-        matches: dict[str, list[str]] = {}            # norm -> matching keys, newest first
-        for row in db.all("SELECT scope_key FROM app.datasets WHERE kind = %s ORDER BY updated_at DESC, scope_key",
-                          (kind,)):
-            n = scope_norm(row["scope_key"])
-            if n in wanted:
-                matches.setdefault(n, []).append(row["scope_key"])
-        every = sorted({k for ks in matches.values() for k in ks})
-        if every:
-            rows = {r["scope_key"]: r["rows"] for r in db.all(
-                "SELECT scope_key, rows FROM app.datasets WHERE kind = %s AND scope_key = ANY(%s)", (kind, every))}
-            for n, idx in wanted.items():
-                best = next((rows.get(k) for k in matches.get(n, []) if usable(rows.get(k))), None)
-                for i in idx:
-                    out[i] = best
-    return out
+    stored = scope_index(db, kind)
+    # Per key, the stored keys to try in order: the exact one, then the matches, newest first.
+    tries = [sorted(stored.get(scope_norm(key), []), key=lambda k, key=key: k != key) for key in keys]
+    rows = datasets_by_key(db, kind, [k for t in tries for k in t])
+    return [next((rows[k] for k in t if isinstance(rows.get(k), list) and rows[k]), None) for t in tries]
 
 
 def rows_by_scope(db: Any, kind: str, keys: list[str]) -> list[Any]:

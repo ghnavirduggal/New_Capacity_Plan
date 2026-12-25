@@ -40,7 +40,7 @@ from ..calc.engine import INPUT_METRICS
 from ..calc.hours import open_days
 from ..calc.cost import COST_ROWS, close_gap, to_reporting
 from ..calc.lending import lending_group
-from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
+from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys, read_ahead
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
 from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, parse_user_number, pick, plan_channels, to_date, to_float, given_week, week_name, week_shift
@@ -2474,6 +2474,7 @@ def compute_plans(db: Db, plans: list[dict], *grains: str, with_cost: bool = Fal
     used: list[dict] = []
     results: list[list[dict]] = [[] for _ in grains]
     excluded: list[dict] = []
+    read_ahead(db, plans)
     for p in plans:
         if p.get("status") == "history":
             frozen = [frozen_result(db, p, g) for g in grains]
@@ -2507,6 +2508,7 @@ def portfolio(db: Db, plans: list[dict], grain: str = "week", start: dt.date | N
     plan's own level (rebalancing moves FTE between plans). Plans that cannot be calculated are
     left out, and listed in ``excluded`` when given (B21-10)."""
     out = []
+    read_ahead(db, plans)
     for p in plans:
         try:
             res = compute(load_inputs(db, p), grain)

@@ -12,7 +12,7 @@ from fastapi import HTTPException
 
 from .calc.util import week_shift
 from .db import Db, jsonb
-from .scope import name_key, name_set, scope_norm, sql_name
+from .scope import datasets_by_key, name_key, name_set, scope_index, scope_norm, sql_name
 
 # ---------------------------------------------------------------------------
 # JSON hygiene
@@ -151,15 +151,21 @@ def _ds_row(db: Db, kind: str, scope: str, cols: str = "rows") -> dict | None:
     return row
 
 
+def _ds_rows(db: Db, kind: str, scope: str) -> Any:
+    """What is stored for a scope: under its exact key, else the newest matching one (even when empty)."""
+    key = scope[:600]
+    keys = scope_index(db, _kind(kind)).get(scope_norm(key), [])
+    key = key if key in keys else next(iter(keys), None)
+    return datasets_by_key(db, kind, [key]).get(key) if key is not None else None
+
+
 def ds_get(db: Db, kind: str, scope: str = "global") -> list[dict]:
-    row = _ds_row(db, kind, scope)
-    rows = row["rows"] if row else []
+    rows = _ds_rows(db, kind, scope)
     return rows if isinstance(rows, list) else []
 
 
 def ds_get_obj(db: Db, kind: str) -> dict:
-    row = _ds_row(db, kind, "global")
-    rows = row["rows"] if row else {}
+    rows = _ds_rows(db, kind, "global")
     return rows if isinstance(rows, dict) else {}
 
 

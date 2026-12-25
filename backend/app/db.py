@@ -91,6 +91,7 @@ class Db:
         self._pool = pool                 # set when the connection may be given back (see release)
         self._cm = cm                     # the pool's context manager that owns _conn
         self._dirty = False               # wrote, locked or called a function that may write
+        self._memory: dict[Any, Any] = {}
         self.principal = principal
         self.user_id = user_id
         self.tenant_id = tenant_id
@@ -138,6 +139,16 @@ class Db:
             (action[:500], entity_type[:60], plan_id, Jsonb(payload or {})),
         )
 
+    def memory(self) -> dict[Any, Any] | None:
+        """Data already read by this request, for pages that read the same Settings and uploads
+        for every plan. None once the request has written or locked anything: from then on every
+        read goes to the database, so a save never sees figures from before it. Whoever stores
+        something here hands out copies."""
+        if self._dirty:
+            self._memory.clear()
+            return None
+        return self._memory
+
     def release(self) -> bool:
         """Commit a read-only transaction and give the connection back to the pool; the
         next query takes one again. Returns False (and keeps it) once anything was written."""
@@ -151,6 +162,7 @@ class Db:
         """Commit what was written so far and give the connection back; the next query opens a
         new transaction. For batches of independent units, so one unit's row locks are not held
         while the next is calculated (RA10-6: a Workspace refresh of 20 plans)."""
+        self._memory.clear()
         if self._pool is None or self._cm is None:
             return
         cm, self._cm, self._conn = self._cm, None, None

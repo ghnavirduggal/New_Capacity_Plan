@@ -615,6 +615,10 @@ API (`backend`):
 | `CALC_CACHE_MB` (256), `CALC_CONCURRENCY` (2), `CALC_WAIT_SECONDS` (10), `CALC_PER_CALLER` (2), `CALC_QUEUE` (4 × concurrency) | calculation cache size in MB; calculations run at once; how long a request waits for a slot before a 503 "busy, retry"; calculations one person or API key may have running or waiting (429 beyond); requests that may wait for a slot (503 at once beyond). A freed slot goes to the tenant, then caller, with the fewest running, then the tenant served least recently |
 | `FORWARDED_ALLOW_IPS` (uvicorn) | the web tier's address; only its `X-Forwarded-For` is trusted |
 
+Pages over many plans (alert bell, Operational Dashboard, roll-ups, Hiring Cadence, optimiser) read Settings, holidays and
+other shared uploads once per request (`Db.memory()`), and every plan's grid tables in one statement (`read_ahead`). The memory
+belongs to one request and one user, and is dropped as soon as the request writes or locks anything.
+
 Feeds & notifications (API and worker): `CAPACITY_SECRETS_KEY`, `CAPACITY_SECRETS_KEY_OLD`, `APP_BASE_URL`,
 `SMTP_*`, `TEAMS_ALLOWED_HOSTS`, `WORKER_POLL_SECONDS`, `NOTIFY_ALERTS_EVERY_MINUTES`, `NOTIFY_MAX_IDLE_DAYS`, `FEEDS_MAX_BYTES`,
 `FEEDS_TIMEOUT_SECONDS`, `FEEDS_TOTAL_SECONDS`, `FEEDS_WORKERS` (see README). Feed pulls, scheduled or "Run now", run only in the worker, on their own threads, at most one per tenant (`app.worker_claim_feeds`, migration 022), each bounded by `FEEDS_TOTAL_SECONDS`; no API request waits on another server. The worker (`python -m app.worker`) needs `DATABASE_URL`, and the feed and
