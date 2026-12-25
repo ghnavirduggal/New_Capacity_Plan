@@ -23,9 +23,10 @@ The same for every role and API key. Only whoever runs the deployment can change
 
 1. **One statement may run 30 seconds.** Waiting for a lock another save holds counts. The limit is per statement: a page
    that runs many short queries is not affected, and calculation time outside the database does not count.
-2. **At the limit the database stops the statement** and the whole request is undone. The connection is free again.
+2. **At the limit the database stops the statement** and the request is undone. The connection is free again. Work a request saves in separate
+   steps stays: the Workspace refresh keeps the plan cards it finished.
 3. **The person sees** "The database took too long, so this was stopped. Please try again. If it keeps happening, tell your
-   administrator.", with "Nothing was saved." when they were saving. The answer is a 504, which the browser does not
+   administrator.", with "Nothing was saved." when they were saving and that is certain. The answer is a 504, which the browser does not
    repeat by itself.
 4. **The log** has one warning line with the request ID and address, never the query or its values.
 5. **The worker** has the same limit, except its hourly clean-up of old records, which may take 10 minutes. Installing and
@@ -43,7 +44,7 @@ after A. B's save waits 30 seconds, is stopped, and B is told that nothing was s
 | E12 | Big input | file size caps are unchanged; the largest upload must save well within the limit | checked by hand, see the pull request |
 | E13 | Expensive work | a slow query gives its connection back at the limit | `test_a_slow_read_is_stopped_and_the_connection_works_again` |
 | E13b | Work before sign-in | unchanged | — |
-| E14 | A save stopped half way | everything in the request is undone | `test_a_slow_save_leaves_nothing_behind` |
+| E14 | A save stopped half way | everything since the last finished step is undone, and the message does not say "nothing" when a step was kept | `test_a_slow_save_leaves_nothing_behind`, `test_finished_steps_stay_and_the_message_does_not_deny_it` |
 | E15 | Personal data | the log line has no query text or values | `test_a_slow_read_is_stopped_and_the_connection_works_again` |
 | E16–E17 | Exports, access over time | n/a | — |
 | E18 | Words match behaviour | "Nothing was saved." only where something could have been | first two tests |

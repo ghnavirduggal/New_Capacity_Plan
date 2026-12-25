@@ -137,7 +137,8 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         # browser repeats those by itself, and a slow query would run several times over.
         log.warning("database statement stopped at the time limit rid=%s method=%s path=%s",
                     _rid(request), request.method, log_path(request.scope))
-        saved = "" if request.method == "GET" else " Nothing was saved."
+        db = getattr(request.state, "db", None)      # none: a push or upload that saves in several steps
+        saved = "" if request.method == "GET" or db is None or db.saved_part else " Nothing was saved."
         return JSONResponse({"detail": f"The database took too long, so this was stopped.{saved} Please try again. "
                                        "If it keeps happening, tell your administrator."}, status_code=504)
 

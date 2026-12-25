@@ -43,6 +43,14 @@ def env(admin_dsn):
         db.all("SELECT pg_sleep(20)")
         return {}
 
+    @app.post("/api/steps")
+    def steps(db: Db = Depends(get_db, scope="function")) -> dict:
+        db.activity("first step")
+        db.commit_and_release()
+        db.activity("second step")
+        db.all("SELECT pg_sleep(20)")
+        return {}
+
     @app.get("/api/waits")
     def waits(db: Db = Depends(get_db, scope="function")) -> dict:
         db.all("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
@@ -73,6 +81,15 @@ def test_a_slow_save_leaves_nothing_behind(env):
     assert "Nothing was saved." in stopped(env.c.post("/api/slow", headers=ADMIN, json={}), time.monotonic())
     with psycopg.connect(env.dsns["su"]) as conn:
         assert conn.execute("SELECT count(*) FROM app.activity WHERE action = 'half a save'").fetchone()[0] == 0
+
+
+def test_finished_steps_stay_and_the_message_does_not_deny_it(env):
+    """A Workspace refresh commits plan by plan (review on #159)."""
+    detail = stopped(env.c.post("/api/steps", headers=ADMIN, json={}), time.monotonic())
+    assert "took too long" in detail and "saved" not in detail
+    with psycopg.connect(env.dsns["su"]) as conn:
+        kept = conn.execute("SELECT action FROM app.activity WHERE action LIKE '% step'").fetchall()
+    assert kept == [("first step",)]
 
 
 def test_waiting_for_a_lock_counts(env):

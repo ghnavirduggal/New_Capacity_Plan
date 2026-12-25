@@ -99,6 +99,7 @@ class Db:
         self.tenant_id = tenant_id
         self.source = source            # how data arrives: upload (a person), push (API key) or pull (feed)
         self.dq_last: dict | None = None  # result of the last data-quality check in this transaction
+        self.saved_part = False           # commit_and_release kept something: an error no longer undoes it all
         self.settings: Any = None         # app Settings (links in notifications), when known
 
     @classmethod
@@ -167,6 +168,7 @@ class Db:
         self._memory.clear()
         if self._pool is None or self._cm is None:
             return
+        self.saved_part = self.saved_part or self._dirty
         cm, self._cm, self._conn = self._cm, None, None
         cm.__exit__(None, None, None)
         self._dirty = False
@@ -229,6 +231,7 @@ def get_db(
         raise HTTPException(503, "Database is not configured")
     with session(pool, principal) as db:
         db.settings = request.app.state.settings
+        request.state.db = db             # for the time-limit answer (spec 0014)
         yield db
 
 
