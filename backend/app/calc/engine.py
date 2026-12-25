@@ -194,7 +194,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "nesting_productivity_pct": [],
     "throughput_train_pct": 100,
     "throughput_nest_pct": 100,
-    "planned_attrition_annual_pct": 0.0,  # annualised %, used when no plan override / history
+    "planned_attrition_annual_pct": None,  # annualised %; blank = the uploaded history, 0 = no leavers
     "people_per_desk": 1.0,         # shifts may share desks (Seats Required)
     "tl_agent_ratio": 15.0,         # agents per team leader
     "open_hours_per_day": 10.0,     # voice operating hours (service-level estimate)
@@ -2294,7 +2294,7 @@ class AttritionModel:
 
     def _base_flat(self, w: dt.date) -> float:
         annual = to_float(self.ctx.settings(w).get("planned_attrition_annual_pct"))
-        return (annual / 52.0) if annual else (self.hist_default or 0.0)
+        return annual / 52.0 if annual is not None else (self.hist_default or 0.0)
 
     def typed(self, w: dt.date) -> bool:
         """The planner typed this week's attrition (a % or a number of leavers)."""

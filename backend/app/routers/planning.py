@@ -879,11 +879,13 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
     return out
 
 
-def _apply_overrides(db: Db, pid: int, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
+def _apply_overrides(db: Db, plan: dict, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
     """Store week overrides; returns the cells that changed for the change history. A
     value equal to the calculated one is not stored unless the week already had an
-    override (so Save does not freeze defaults)."""
-    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    override (so Save does not freeze defaults). Compared with today's figures: a stored grid
+    older than a settings change made a typed value look like the calculated one."""
+    pid = int(plan["id"])
+    computed = {r.get("metric"): r for r in current_snapshot(db, plan, base) if isinstance(r, dict)}
     current = load_table(db, pid, f"input_{base}")
     ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
     changes: list[dict] = []
@@ -934,7 +936,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             cells = _row_cells(db, pid, base, rows)
         _lock_plan(db, pid)
         before = load_table(db, pid, f"input_{base}")
-        changes = _apply_overrides(db, pid, base, cells)
+        changes = _apply_overrides(db, plan, base, cells)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
             _reopen_if_signed_off(db, pid, f"{base} grid values")
         if changes:

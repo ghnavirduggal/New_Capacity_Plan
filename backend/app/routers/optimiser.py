@@ -38,7 +38,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import load_inputs
 from ..calc.supply_model import MAX_CLASS_SIZE
 from ..calc.optimiser import ClassOption, Levers, PlanModel, Pool, TooLarge, as_dict, optimise
-from ..calc.util import monday, to_date, to_float
+from ..calc.util import monday, to_date, to_float, week_name, week_shift
 from ..db import Db, get_db, session
 from ..history import row_changes
 from ..security import ROLE_PLANNER, ROLE_VIEWER, Principal, require_role
@@ -164,7 +164,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     hc = _hiring_context(inputs, None, no_buffer=True)
     if not hc["weeks"]:
         return None, {**meta, "excluded": "No requirement in this plan yet."}
-    this_w = max(monday(today), hc["today_w"])
+    this_w = hc["today_w"]
     weeks = [w for w in hc["weeks"] if dt.date.fromisoformat(w) >= this_w]
     if not weeks:
         return None, {**meta, "excluded": "The plan has no weeks from this week on."}
@@ -219,7 +219,7 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
     options: list[ClassOption] = []
     blackout_weeks: list[str] = []
     s = earliest
-    while s + dt.timedelta(weeks=lead) <= last:
+    while limits.max_size != 0 and s + dt.timedelta(weeks=lead) <= last:
         sd = limits.start_date(s)
         if limits.blackout(sd):
             blackout_weeks.append(s.isoformat())
@@ -247,10 +247,10 @@ def _plan_model(db: Db, plan: dict, req_cov: float, policy: dict, today: dt.date
         plan_id=int(plan["id"]), name=plan["plan_name"], weeks=weeks, gap=gap, spare=spare, ft_hours=ft,
         avail_hours={w: avail.get(w) or ft for w in weeks},
         ot_cap_fte=ot_cap, ot_cost_fte=ot_cost, agency_cost_fte=ag_cost, agency_why=ag_why, ot_why=ot_why, options=options,
-        min_size=limits.min_size, max_size=limits.max_size or MAX_CLASS_SIZE, min_gap_weeks=limits.min_gap_weeks,
-        existing_starts=[monday(e.start).isoformat() for e in hc["existing"]],
-        hire_from_week=(earliest + dt.timedelta(weeks=lead)).isoformat(),
-        hire_why_late="recruiting lead time" if limits.recruit_lead_weeks else "training and nesting lead time",
+        min_size=limits.min_size, max_size=MAX_CLASS_SIZE if limits.max_size is None else limits.max_size, min_gap_weeks=limits.min_gap_weeks,
+        existing_starts=[week_name(e.start, limits.shift).isoformat() for e in hc["existing"]],
+        hire_from_week=None if limits.max_size == 0 else (earliest + dt.timedelta(weeks=lead)).isoformat(),
+        hire_why_late="maximum class size" if limits.max_size == 0 else "recruiting lead time" if limits.recruit_lead_weeks else "training and nesting lead time",
         blackout_weeks=blackout_weeks, pool=name_key(plan.get("site")) or f"plan:{plan['id']}",
         group=group, **plan_lending(plan, s_now, policy))
     meta.update({"training_weeks": tw, "nesting_weeks": nw, "limits": limits.as_dict(), "levers": as_dict(model),
@@ -286,7 +286,7 @@ def _baseline(meta: dict, model: PlanModel, req_cov: float, levers: Levers, toda
 
     local_penalty = None if penalty is None else (penalty / fx if fx else None)
     out = close_gap(CostConfig(settings_for, as_of=cfg.as_of), hc["weeks"], {w: v * req_cov for w, v in hc["req"].items()},
-                    hc["sup"], model.ft_hours, today, solved, hc["tw"], hc["nw"], hc["ot_hours"],
+                    hc["sup"], model.ft_hours, today - dt.timedelta(days=week_shift(inputs.plan)), solved, hc["tw"], hc["nw"], hc["ot_hours"],
                     unmet_penalty=local_penalty, avail_hours=hc.get("avail"))
     if out.get("status") == "no_gap":
         return {"cost": 0.0, "uncovered_fte_weeks": 0.0, "status": "no_gap"}
@@ -502,7 +502,7 @@ def _run(pool: Any, principal: Principal, q: dict, t0: float) -> dict:
             "coverage_pct": round(q["coverage"] * 100, 1), "levers": vars(levers),
             "allow_cross_site_lending": q["cross_site"], "loan_cost_per_fte_week": q["loan_cost"],
             "currency": cur, "symbol": CURRENCY_SYMBOLS.get(cur, ""), "comparison": comparison,
-            "excluded": loaded["excluded"], "from_week": monday(today).isoformat(), "read_only": True,
+            "excluded": loaded["excluded"], "from_week": min(m.weeks[0] for m in models), "read_only": True,
             # No agency rate on any plan: the page leaves agency out instead of showing zeros.
             "agency_offered": offered}
 
@@ -519,7 +519,6 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
     if not isinstance(raw, list) or not raw or len(raw) > MAX_PLANS:
         raise HTTPException(422, f"plans must be a list of 1 to {MAX_PLANS} plans")
     errors: list[str] = []
-    this_w = monday(engine.TODAY())
     out = []
     seen: set[int] = set()
     for i, item in enumerate(raw):
@@ -540,14 +539,17 @@ def _parse_apply(db: Db, payload: dict) -> tuple[str, list[dict]]:
             continue
         if plan["status"] == "history":
             raise HTTPException(409, f"Plan {plan['plan_name']} is locked (history).")
+        shift = week_shift(plan)
+        this_w = week_name(engine.TODAY(), shift)
         classes = []
         for j, c in enumerate((item.get("classes") or [])):
             if not isinstance(c, dict):
                 errors.append(f"plans[{i}].classes[{j}] must be an object")
                 continue
-            start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
+            week = to_date(c.get("start_week"))
+            start = to_date(c.get("start_date")) or (week and week + dt.timedelta(days=shift))
             n = to_float(c.get("starters"))
-            if not start or start < this_w:
+            if not start or week_name(start, shift) < this_w:
                 errors.append(f"plans[{i}].classes[{j}]: start_date must be a date from this week on")
             elif n is None or isinstance(c.get("starters"), bool) or int(n) != n or n < 1:
                 errors.append(f"{plan['plan_name']}, class starting {start.isoformat()}: starters must be a whole number "
@@ -645,7 +647,7 @@ def apply(payload: dict = Body(...), db: Db = Depends(get_db, scope="function"),
             ov = (current.get("Overtime Hours (#)") or {}) if isinstance(current, dict) else {}
             cells = {("Overtime Hours (#)", o["week"]): round((to_float(ov.get(o["week"]), 0.0) or 0.0) + o["hours"], 1)
                      for o in it["overtime"]}
-            ot_changes = _apply_overrides(db, pid, "fw", cells)
+            ot_changes = _apply_overrides(db, plan, "fw", cells)
             if ot_changes:
                 db.activity(f"edited Forecast & Workload grid ({len(ot_changes)} overtime cell"
                             f"{'s' if len(ot_changes) != 1 else ''}, business-area optimiser)", "grid", pid,

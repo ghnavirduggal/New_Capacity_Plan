@@ -373,7 +373,7 @@ class HiringLimits:
     def of(s: dict) -> "HiringLimits":
         def pos(key: str) -> float | None:
             v = to_float(s.get(key))
-            return v if v is not None and v > 0 else None
+            return v if v is not None and v >= 0 else None      # blank = no limit, 0 = none at all
 
         def posint(key: str) -> int | None:
             v = pos(key)
@@ -578,6 +578,9 @@ def solve_hiring(
                         last_why = "trainer capacity (concurrent classes)"
                         break
                 size_cap = (limits.max_size - (top["grads_needed"] if top else 0)) if limits.max_size is not None else math.inf
+                if size_cap <= 0:
+                    last_why = "maximum class size"
+                    break
                 size = int(min(need, size_cap, math.floor(room + 1e-9) if math.isfinite(room) else need))
                 notes: list[str] = []
                 if size < need:

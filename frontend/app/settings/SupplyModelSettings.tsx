@@ -386,7 +386,7 @@ export default function SupplyModelSettings({ value, onChange, scopePayload, wor
       {/* ---------------- Hiring limits ---------------- */}
       <div id="settings-hiring-limits" className="forecast-section-title" style={{ marginTop: 22 }}>Hiring limits (used by the hiring solver)</div>
       <p className="forecast-muted">
-        Set these for a site (scope with a site) or a wider scope. Blank = no limit. Trainer capacity and classroom seats count
+        Set these for a site (scope with a site) or a wider scope. Blank = no limit, 0 = no hiring. Trainer capacity and classroom seats count
         people in training at the same time, including classes already in the plan.
       </p>
       <div className="grid grid-2">

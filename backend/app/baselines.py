@@ -69,9 +69,9 @@ from .calc.cache import cached_compute as compute, settings_fingerprint
 from .calc.engine import PlanInputs, shrinkage_rows_for
 from .calc.loader import resolver_from_versions
 from .calc.supply_model import HIRING_LIMIT_KEYS, LEAVE_KEYS, TENURE_KEY, TRAINING_KEY
-from .calc.util import pick, plan_channels, to_date, to_float, to_hhmm
+from .calc.util import pick, plan_channels, to_date, to_float, to_hhmm, week_shift
 
-FREEZE_VERSION = 1
+FREEZE_VERSION = 2          # 1: a planned attrition of 0 % still meant "use the uploaded history"
 
 REQ_METRICS = ("FTE Required @ Forecast Volume", "FTE Required (#)", "Headcount Required With Shrinkage (#)")
 SUPPLY_METRIC = "Projected Supply HC"
@@ -93,7 +93,7 @@ DRIVERS: list[tuple[str, str, str]] = [
 TIME_DRIVER = ("time", "Passage of time and calculation updates", "both")
 
 PLAN_FIELDS = ("id", "plan_name", "plan_type", "business_area", "sub_business_area", "channel", "location", "site",
-               "start_week", "end_week", "ft_weekly_hours", "pt_weekly_hours", "meta", "hierarchy_json",
+               "start_week", "end_week", "week_start", "ft_weekly_hours", "pt_weekly_hours", "meta", "hierarchy_json",
                "fw_lower_options", "upper_options")
 
 # Typed grid inputs (table, metric) -> driver.
@@ -165,7 +165,7 @@ def freeze_inputs(inputs: PlanInputs) -> dict:
     plan = {k: inputs.plan.get(k) for k in PLAN_FIELDS if k in inputs.plan}
     start, end = to_date(inputs.plan.get("start_week")), to_date(inputs.plan.get("end_week"))
     lo = start - dt.timedelta(days=LOOKBACK_DAYS) if start else None
-    hi = end + dt.timedelta(days=6) if end else None
+    hi = end + dt.timedelta(days=6 + max(week_shift(inputs.plan), 0)) if end else None
     return {
         "v": FREEZE_VERSION,
         "plan": plan,
@@ -189,12 +189,22 @@ def freeze_inputs(inputs: PlanInputs) -> dict:
     }
 
 
+def _zero_attrition_is_blank(settings_for: Callable[[dt.date], dict]) -> Callable[[dt.date], dict]:
+    def resolve(d: dt.date) -> dict:
+        s = settings_for(d) or {}
+        return s if to_float(s.get("planned_attrition_annual_pct")) else {**s, "planned_attrition_annual_pct": None}
+    return resolve
+
+
 def thaw_inputs(frozen: dict) -> PlanInputs:
     keys = list(frozen.get("settings_keys") or ["global"])
     versions = frozen.get("settings_versions") or {}
+    settings_for, fingerprint = resolver_from_versions(keys, versions), settings_fingerprint(keys, versions)
+    if frozen.get("v") == 1:
+        settings_for, fingerprint = _zero_attrition_is_blank(settings_for), settings_fingerprint([*keys, "v1"], versions)
     return PlanInputs(
         plan=dict(frozen.get("plan") or {}),
-        settings_for=resolver_from_versions(keys, versions),
+        settings_for=settings_for,
         timeseries=dict(frozen.get("timeseries") or {}),
         demand_rows=list(frozen.get("demand_rows") or []),
         budget_rows=list(frozen.get("budget_rows") or []),
@@ -212,7 +222,7 @@ def thaw_inputs(frozen: dict) -> PlanInputs:
         shift_rows=dict(frozen.get("shift_rows") or {}),
         settings_keys=keys,
         settings_versions=versions,
-        settings_fp=settings_fingerprint(keys, versions),
+        settings_fp=fingerprint,
     )
 
 

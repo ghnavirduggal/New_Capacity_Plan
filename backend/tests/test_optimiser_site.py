@@ -217,6 +217,15 @@ def test_site_load_sums_every_business_area(sqldb):
         assert [(r[1].isoformat(), float(r[2])) for r in s.all(LOAD, (["york"],))][:2] == [("2030-01-07", 10.0), ("2030-01-14", 15.0)]
 
 
+def test_site_load_uses_the_weeks_of_each_business_area(sqldb):
+    # BA2's class runs Mon 14 to Sun 20 January. When BA2's week starts on Sunday, the 20th opens its
+    # next week, named the 21st; BA1's class (Monday weeks) stays where it was.
+    with Session(sqldb, "adm") as s:
+        s.conn.execute("INSERT INTO app.datasets (kind, scope_key, rows) VALUES ('week_start', 'ba2', '[{\"day\": 2}, {\"day\": 6}]')")
+        got = [(r[1].isoformat(), float(r[2]), r[3]) for r in s.all(LOAD, (["York"],))]
+    assert got == [("2030-01-07", 10.0, 1), ("2030-01-14", 15.0, 2), ("2030-01-21", 15.0, 2), ("2030-01-28", 10.0, 1)]
+
+
 @pytest.mark.parametrize("who", ["v", "hr"])
 def test_site_load_is_for_planners_only(sqldb, who):
     with Session(sqldb, who) as s, pytest.raises(errors.InsufficientPrivilege):

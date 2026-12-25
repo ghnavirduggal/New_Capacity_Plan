@@ -165,7 +165,7 @@ def hiring_actuals_for(db: Db, plan_ids: list[int]) -> list[dict]:
         return []
     return db.all(
         "SELECT plan_id, class_reference, requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes,"
-        " updated_at FROM app.hiring_actuals WHERE plan_id = ANY(%s)",
+        " updated_at FROM app.hiring_actuals WHERE plan_id = ANY(%s) ORDER BY updated_at",
         (list(plan_ids),),
     )
 
