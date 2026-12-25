@@ -19,14 +19,14 @@ from ..api_route import GuardedRoute
 from ..scope import is_org_wide_key, name_key, name_set
 from ..calc.cache import Busy, TooMany, cached_compute as compute
 from ..calc.cost import COST_ROWS, to_reporting
-from ..calc.loader import load_inputs
+from ..calc.loader import load_inputs, read_ahead
 from ..calc.periods import flow_in_range, forward_start, partial_buckets
 from ..calc.util import demand_runs_out, monday, to_date, week_shift
 from ..db import Db, get_db
 from .cost import can_see_costs
 from .hiring import cadence
 from .insights import ENGINE_GRAIN, _dates, _filtered_plans, _grain, _list, _rows, level_grain, ops_summary
-from .planning import combine_plan_results, group_levels, left_out, plan_dataflow
+from .planning import combine_plan_results, group_levels, left_out, dataflow_for
 
 router = APIRouter(route_class=GuardedRoute)
 TABS = ("capacity", "hiring", "attrition_shrinkage", "budget", "cost", "freshness")
@@ -43,6 +43,7 @@ def _in_window(period: str, lo: dt.date, hi: dt.date, grain: str) -> bool:
 def _plan_results(db: Db, plans: list[dict], grain: str, excluded: list[dict]) -> list[tuple[dict, dict]]:
     """Each plan with its result; plans that cannot be calculated are added to ``excluded``."""
     out = []
+    read_ahead(db, plans)
     for p in plans:
         try:
             out.append((p, compute(load_inputs(db, p), grain)))
@@ -170,6 +171,7 @@ def cost_tab(db: Db, f: dict) -> dict:
     currency = None
     without: list[str] = []
     excluded: list[dict] = []
+    read_ahead(db, shown)
     for p in shown:
         try:
             # Day grain: cost is a flow, summed over the days inside the range exactly (RD9-1).
@@ -218,8 +220,9 @@ def freshness_tab(db: Db, f: dict) -> dict:
     cache: dict = {}
     plans = _filtered_plans(db, f)
     rows = []
+    read_ahead(db, plans)
     for p in plans:
-        flow = plan_dataflow(p["id"], db)["sources"]
+        flow = dataflow_for(db, p, load_inputs(db, p))["sources"]
         dem, shr = flow["fte_demand"], flow["shrinkage"]
         dem_to = to_date(dem.get("covered_to"))
         shr_to = to_date(shr.get("to")) if shr.get("to") else None

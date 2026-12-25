@@ -35,7 +35,7 @@ from ..scope import name_key, same_name, scope_norm
 from ..calc import engine
 from ..calc.cost import CURRENCY_SYMBOLS, CostConfig, close_gap, nearest_priced, rates
 from ..calc.lending import lending_group
-from ..calc.loader import load_inputs
+from ..calc.loader import load_inputs, read_ahead
 from ..calc.supply_model import MAX_CLASS_SIZE
 from ..calc.optimiser import ClassOption, Levers, PlanModel, Pool, TooLarge, as_dict, optimise
 from ..calc.util import monday, to_date, to_float, week_name, week_shift
@@ -340,6 +340,7 @@ def _load(db: Db, q: dict, today: dt.date) -> dict:
     models: list[PlanModel] = []
     metas: dict[int, dict] = {}
     excluded = []
+    read_ahead(db, plans)
     for p in sorted(plans, key=lambda x: (x["plan_name"], x["id"])):
         try:
             m, meta = _plan_model(db, p, q["coverage"], q["policy"], today, q["cross_site"])

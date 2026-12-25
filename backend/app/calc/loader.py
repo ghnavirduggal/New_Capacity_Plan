@@ -7,8 +7,8 @@ import datetime as dt
 from typing import Any
 
 from ..db import Db
-from ..store import ds_get, load_table
-from ..scope import location_of, name_key, row_in_scope, rows_by_scope, scope_norm, stored_by_scope
+from ..store import ds_get
+from ..scope import location_of, name_key, request_memory, row_in_scope, rows_by_scope, scope_norm, stored_by_scope
 from . import deflection as dfl
 from .cost import CostConfig, cost_scope_keys, make_resolver
 from .cache import settings_fingerprint
@@ -151,12 +151,38 @@ def attrition_rows_for(db: Db, plan: dict) -> list[dict]:
 
 
 def overrides_for(db: Db, plan_id: int) -> dict[str, dict[str, dict[str, float]]]:
-    out: dict[str, dict[str, dict[str, float]]] = {}
-    for key in INPUT_METRICS:
-        data = load_table(db, plan_id, f"input_{key}")
-        if isinstance(data, dict):
-            out[key] = data
+    tables = plan_tables(db, plan_id)
+    return {key: tables[f"input_{key}"] for key in INPUT_METRICS if isinstance(tables.get(f"input_{key}"), dict)}
+
+
+_PLAN_TABLES = ["emp", "nh_classes", *(f"input_{key}" for key in INPUT_METRICS)]
+
+
+def _read_tables(db: Db, plan_ids: list[int]) -> dict[int, dict[str, Any]]:
+    out: dict[int, dict[str, Any]] = {pid: {} for pid in plan_ids}
+    for r in db.all("SELECT plan_id, name, rows FROM app.plan_tables WHERE plan_id = ANY(%s) AND name = ANY(%s)",
+                    (plan_ids, _PLAN_TABLES)):
+        out[r["plan_id"]][r["name"]] = r["rows"]
     return out
+
+
+def read_ahead(db: Db, plans: list[dict]) -> None:
+    """Read the grid tables of all these plans at once, for a page that calculates every one of
+    them (it read each table of each plan on its own). Nothing to do once the request has written."""
+    memory = request_memory(db)
+    if memory is None:
+        return
+    held = memory.setdefault("plan_tables", {})
+    missing = [p["id"] for p in plans if p["id"] not in held]
+    if missing:
+        held.update(_read_tables(db, missing))
+
+
+def plan_tables(db: Db, plan_id: int) -> dict[str, Any]:
+    """The roster, new-hire classes and typed grid values of a plan, by table name. Read-only:
+    the tables may be shared within the request."""
+    held = (request_memory(db) or {}).get("plan_tables", {})
+    return held[plan_id] if plan_id in held else _read_tables(db, [plan_id])[plan_id]
 
 
 def hiring_actuals_for(db: Db, plan_ids: list[int]) -> list[dict]:
@@ -187,10 +213,16 @@ def cost_config_for(db: Db, plan: dict) -> CostConfig:
     wanted = {scope_norm(k): k for k in keys}
     versions: dict[str, list[dict]] = {}
     # Two rows can name one scope in different spellings: the newest is used (read last).
-    for row in db.all("SELECT scope_key, versions FROM app.cost_settings ORDER BY updated_at, scope_key DESC"):
+    memory = request_memory(db)
+    rows = None if memory is None else memory.get("cost_settings")
+    if rows is None:
+        rows = db.all("SELECT scope_key, versions FROM app.cost_settings ORDER BY updated_at, scope_key DESC")
+        if memory is not None:
+            memory["cost_settings"] = rows
+    for row in rows:
         k = wanted.get(scope_norm(row["scope_key"]))
         if k and isinstance(row["versions"], list):
-            versions[k] = row["versions"]
+            versions[k] = plain_copy(row["versions"])
     return CostConfig(make_resolver(versions, keys), fp=settings_fingerprint(keys, versions))
 
 
@@ -230,9 +262,8 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     plans): alerts, data flow and hiring cadence then share one load per plan. Once the
     request writes, the memory is dropped and inputs are read afresh, so a save followed
     by a recalculation never sees old data. Callers get their own copy."""
-    if getattr(db, "_dirty", True):
-        if hasattr(db, "_inputs_memo"):
-            db._inputs_memo = {}
+    memory = request_memory(db)
+    if memory is None:
         return _load_inputs(db, plan, with_cost)
     # Keyed on what the load reads (the plan, its scope and dates, its last change), not on
     # the record's shape: list and single-plan reads of the same plan share one load. The
@@ -242,9 +273,7 @@ def load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     # it without costs and the calculation with them, so every compute loaded twice). Only
     # the cost configuration differs: it is added, or left out, on the shared load.
     key = tuple(str(plan.get(k) or "") for k in _MEMO_FIELDS)
-    memo = getattr(db, "_inputs_memo", None)
-    if memo is None:
-        memo = db._inputs_memo = {}
+    memo = memory.setdefault("inputs", {})
     if key not in memo:
         memo[key] = _load_inputs(db, plan, with_cost)
     cached = memo[key]
@@ -304,8 +333,8 @@ def _load_inputs(db: Db, plan: dict, with_cost: bool = False) -> PlanInputs:
     attrition = attrition_rows_for(db, plan)
     own = [k for k in keys if k.count("|") < 2 or k.split("|")[2] == (plan.get("channel") or "").split(",")[0].strip()]
     holidays, open_holidays = holiday_sets(rows_by_scope(db, "holidays", own))   # matched like settings (RB6-6)
-    emp = load_table(db, pid, "emp")
-    classes = load_table(db, pid, "nh_classes")
+    tables = plan_tables(db, pid)
+    emp, classes = tables.get("emp"), tables.get("nh_classes")
     if isinstance(classes, list) and classes:
         actuals = {str(a["class_reference"]).strip().lower(): a for a in hiring_actuals_for(db, [pid])}
         merged = []
