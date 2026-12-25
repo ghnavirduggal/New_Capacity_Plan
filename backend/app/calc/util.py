@@ -281,12 +281,18 @@ def daterange(start: dt.date, end: dt.date) -> list[dt.date]:
     return [start + dt.timedelta(days=i) for i in range((end - start).days + 1)]
 
 
+@functools.lru_cache(maxsize=4096)
+def _columns(names: tuple) -> dict[str, Any]:
+    """Compared header -> column, for one set of column names: the rows of an upload share it."""
+    return {header_key(str(k)): k for k in names}
+
+
 def pick(row: dict, *names: str) -> Any:
     """Column lookup without case, spaces or punctuation: the one header rule (scope.header_key,
     cached there: rosters repeat the same few column names thousands of times, review RC-3)."""
     if not row:
         return None
-    norm = {header_key(str(k)): k for k in row}
+    norm = _columns(tuple(row))
     for n in names:
         k = norm.get(header_key(n))
         if k is not None and row[k] not in (None, ""):
@@ -365,6 +371,7 @@ def r(value: float | None, digits: int = 2) -> float | None:
     return round(float(value), digits)
 
 _IMMUTABLE = (str, int, float, bool, type(None), dt.date, dt.datetime, dt.time)
+_PLAIN = frozenset(_IMMUTABLE)
 
 
 def plain_copy(x):
@@ -373,10 +380,11 @@ def plain_copy(x):
     (performance pass). Anything that is not a plain container or value (e.g. cost
     settings) is deep-copied as before; functions (the settings resolver) are shared."""
     t = type(x)
+    # Most values are plain numbers and text: they need no call of their own.
     if t is dict:
-        return {k: plain_copy(v) for k, v in x.items()}
+        return {k: v if type(v) in _PLAIN else plain_copy(v) for k, v in x.items()}
     if t is list:
-        return [plain_copy(v) for v in x]
+        return [v if type(v) in _PLAIN else plain_copy(v) for v in x]
     if isinstance(x, _IMMUTABLE):
         return x
     if t is set or t is frozenset:

@@ -209,3 +209,42 @@ def test_compute_budget_for_a_5000_agent_156_week_plan():
     compute(inputs, grain="week")
     took = time.perf_counter() - t
     assert took < 2.5, f"compute(week) took {took:.2f}s"
+
+
+def test_answers_kept_within_a_calculation_match_fresh_ones():
+    """``engine._once``: a kept answer equals one worked out afresh, and belongs to one calculation."""
+    import datetime as dt
+
+    from app.calc import engine
+
+    mon = TODAY - dt.timedelta(days=TODAY.weekday())
+    week = [mon + dt.timedelta(days=i) for i in range(7)]
+    plan = {"plan_type": "Volume Based", "channel": "Voice, Back Office", "start_week": mon.isoformat(), "end_week": mon.isoformat()}
+
+    def ctx(typed, **whatif):
+        return engine.Ctx(engine.PlanInputs(
+            plan=plan, settings_for=lambda _d: {"shrinkage_pct": 0.3, "bo_shrinkage_pct": 0.2, "bo_workdays_per_week": 6},
+            overrides={"fw": {"Planned Shrinkage %": typed}}), whatif)
+
+    def answers(c):
+        return [(c.shrink(d, ch), c.week(d), c.settings(d), c.workdays(ch), c.vol_mult(d), c.override("fw", "Planned Shrinkage %", mon))
+                for d in week for ch in (None, "Voice", "Back Office")]
+    one = ctx({})
+    first = answers(one)
+    assert answers(one) == first == answers(ctx({}))
+    assert one.shrink(mon, "Voice") == 0.3 and one.shrink(mon, "Back Office") == 0.2      # per channel
+    assert len(one.workdays("Voice")) == 5 and len(one.workdays("Back Office")) == 6
+    assert ctx({mon.isoformat(): 10}).shrink(mon, "Voice") == 0.1                         # another plan's typed week
+    assert ctx({}, vol_delta=10).vol_mult(mon) == 1.1 and one.vol_mult(mon) == 1.0        # another what-if
+
+
+def test_plain_copy_shares_nothing_that_can_change():
+    from app.calc.util import plain_copy
+
+    x = {"a": [1, {"b": [2, None, "t"]}], "c": {"d": 1.5}, "e": (1, [3])}
+    y = plain_copy(x)
+    assert y == x
+    y["a"][1]["b"].append(9)
+    y["c"]["d"] = 0
+    y["e"][1].append(4)
+    assert x == {"a": [1, {"b": [2, None, "t"]}], "c": {"d": 1.5}, "e": (1, [3])}

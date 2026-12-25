@@ -296,6 +296,24 @@ def _shift_of(ids: list[str], grain: str) -> int:
 # Context
 # ---------------------------------------------------------------------------
 
+def _once(fn):
+    """A Ctx answer that depends on its arguments only: worked out once per calculation. The same
+    few questions (this day's shrinkage, settings, week) are asked for every row of every table."""
+    name = f"_once_{fn.__name__}"
+
+    @functools.wraps(fn)
+    def ask(self, *args):
+        answers = self.__dict__.get(name)
+        if answers is None:
+            answers = self.__dict__[name] = {}
+        try:
+            return answers[args]
+        except KeyError:
+            answers[args] = out = fn(self, *args)
+            return out
+    return ask
+
+
 class Ctx:
     def __init__(self, inputs: PlanInputs, whatif: dict | None, deflect: bool = True):
         self.inputs = inputs
@@ -357,12 +375,15 @@ class Ctx:
         """A numeric what-if dial's value on day ``d`` (0 before the active window)."""
         return (to_float(self.whatif.get(key), 0.0) or 0.0) if self.whatif_on(d) else 0.0
 
+    @_once
     def vol_mult(self, d: dt.date) -> float:
         return max(1.0 + self.wf("vol_delta", d) / 100.0, 0.0)
 
+    @_once
     def aht_mult(self, d: dt.date) -> float:
         return max(1.0 + self.wf("aht_delta", d) / 100.0, 0.0)
 
+    @_once
     def week(self, d: dt.date) -> dt.date:
         """The first day of the business area's week that holds ``d``."""
         return self.named(week_name(d, self.shift))
@@ -375,6 +396,7 @@ class Ctx:
         """The Monday a week (its first day) is stored under."""
         return w - dt.timedelta(days=self.shift)
 
+    @_once
     def settings(self, d: dt.date) -> dict:
         wk = week_name(d, self.shift)
         if wk not in self._settings_cache:
@@ -383,10 +405,12 @@ class Ctx:
             self._settings_cache[wk] = merged
         return self._settings_cache[wk]
 
+    @_once
     def override(self, table: str, metric: str, week: dt.date) -> float | None:
         return to_float(((self.inputs.overrides.get(table) or {}).get(metric) or {}).get(self.name(week).isoformat()))
 
     # -- shrinkage --------------------------------------------------------
+    @_once
     def shrink(self, d: dt.date, channel: str | None = None) -> float:
         s = self.settings(d)
         ov = self.override("shr", "Planned Shrinkage %", self.week(d))
@@ -495,6 +519,7 @@ class Ctx:
         real = self.actual_shrink(d, channel)
         return self.shrink(d, channel) if real is None else real
 
+    @_once
     def workdays(self, channel: str | None = None) -> frozenset[int]:
         return open_days(self.settings(self.span.weeks[0]), channel or self.channels[0])
 
@@ -507,6 +532,7 @@ class Ctx:
         """A working weekday that is not a CLOSED holiday (an open holiday is worked)."""
         return d.weekday() in workdays and d not in self.closed
 
+    @_once
     def avail_hours(self, period: str, grain: str) -> float:
         """Hours one FTE is available to work in the period: paid hours less closed
         holidays (paid but unavailable, like 100% shrinkage that day). Requirement and
