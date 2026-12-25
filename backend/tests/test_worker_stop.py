@@ -14,7 +14,7 @@ def test_sigterm_during_sleep_runs_no_more_passes(monkeypatch):
     passes = []
     monkeypatch.setattr(sys, "argv", ["worker"])
     monkeypatch.setattr(worker, "settings_from_env", lambda: type("S", (), {"database_url": "", "db_pool_max": 1,
-                                                                             "notify_max_idle_days": 1, "worker_poll_seconds": 5})())
+                                                                             "notify_max_idle_days": 1, "db_query_seconds": 30, "worker_poll_seconds": 5})())
     monkeypatch.setattr(worker, "create_pool", lambda *a: type("P", (), {"wait": lambda self: None, "close": lambda self: None})())
     monkeypatch.setattr(worker, "run_once", lambda pool, settings, runner=None: passes.append(1) or {})
     monkeypatch.setattr(worker, "FeedRunner", lambda pool, settings: type("R", (), {"close": lambda self: None, "join": lambda self: None})())
@@ -34,7 +34,7 @@ def test_the_pool_stays_open_until_a_running_pull_ends(monkeypatch):
     events = []
     pool = SimpleNamespace(wait=lambda: None, close=lambda: events.append("pool closed"))
     monkeypatch.setattr(sys, "argv", ["worker"])
-    monkeypatch.setattr(worker, "settings_from_env", lambda: SimpleNamespace(database_url="", db_pool_max=1, notify_max_idle_days=1,
+    monkeypatch.setattr(worker, "settings_from_env", lambda: SimpleNamespace(database_url="", db_pool_max=1, notify_max_idle_days=1, db_query_seconds=30,
                                                                              worker_poll_seconds=5, feeds_workers=1))
     monkeypatch.setattr(worker, "create_pool", lambda *a: pool)
     monkeypatch.setattr(worker.FeedRunner.close, "__defaults__", (0.05,))     # do not wait the full 5 s

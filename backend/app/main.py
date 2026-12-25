@@ -28,6 +28,7 @@ from .security import (
     RequestContextMiddleware,
     SecurityHeadersMiddleware,
     TokenVerifier,
+    log_path,
     security_headers,
 )
 
@@ -72,7 +73,8 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
     app.state.verifier = None if settings.auth_disabled else TokenVerifier(settings)
     app.state.identity_limiter = FixedWindowLimiter(settings.rate_limit_per_user_per_minute)
     if pool is None and settings.database_url:
-        pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days)
+        pool = create_pool(settings.database_url, settings.db_pool_max, settings.notify_max_idle_days,
+                           settings.db_query_seconds)
     app.state.pool = pool
 
     # Middleware runs outermost-last-added. The body limit is innermost so the
@@ -128,6 +130,16 @@ def create_app(settings: Settings | None = None, pool=None) -> FastAPI:
         log.warning("busy rid=%s: %s", _rid(request), type(exc).__name__)
         return JSONResponse({"detail": "The service is busy. Please try again in a few seconds."},
                             status_code=503, headers={"Retry-After": "5"})
+
+    @app.exception_handler(pg.QueryCanceled)
+    async def _db_too_slow(request: Request, exc: Exception):
+        # One statement ran past DB_QUERY_SECONDS (spec 0014). Not a "busy, retry" answer: the
+        # browser repeats those by itself, and a slow query would run several times over.
+        log.warning("database statement stopped at the time limit rid=%s method=%s path=%s",
+                    _rid(request), request.method, log_path(request.scope))
+        saved = "" if request.method == "GET" else " Nothing was saved."
+        return JSONResponse({"detail": f"The database took too long, so this was stopped.{saved} Please try again. "
+                                       "If it keeps happening, tell your administrator."}, status_code=504)
 
     @app.exception_handler(TooMany)
     async def _too_many(request: Request, exc: Exception):

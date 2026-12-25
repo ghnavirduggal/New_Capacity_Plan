@@ -40,13 +40,15 @@ from .security import ROLE_VIEWER, Principal, require_role
 log = logging.getLogger("capacity.db")
 
 
-def create_pool(dsn: str, max_size: int, notify_max_idle_days: int = 30) -> ConnectionPool:
+def create_pool(dsn: str, max_size: int, notify_max_idle_days: int = 30, query_seconds: int = 30) -> ConnectionPool:
     days = str(min(max(int(notify_max_idle_days), 1), 3650))
 
     def configure(conn: Connection) -> None:
         # Session setting read by app.notify_idle_days() (migration 011): who may
         # still receive notifications. Set by the deployment, never by a request.
         conn.execute("SELECT set_config('app.notify_max_idle_days', %s, false)", (days,))
+        # One statement may run this long, waiting for a lock included (spec 0014; 0 = no limit).
+        conn.execute("SELECT set_config('statement_timeout', %s, false)", (f"{int(query_seconds)}s",))
         conn.commit()
 
     pool = ConnectionPool(

@@ -60,6 +60,7 @@ class Settings:
     # never holds every connection. INFLIGHT_PER_TENANT is clamped to DB_POOL_MAX // 2.
     inflight_per_user: int = 4
     inflight_per_tenant: int = 5
+    db_query_seconds: int = 30                # DB_QUERY_SECONDS: longest one database statement may run; 0 = no limit
     # Feeds & notifications (all off until configured; see README "Feeds & notifications").
     secrets_key: str | None = None            # CAPACITY_SECRETS_KEY: base64 32-byte key for credentials at rest
     secrets_key_old: str | None = None        # CAPACITY_SECRETS_KEY_OLD: previous key, decrypt-only (rotation)
@@ -168,7 +169,7 @@ def load_settings() -> Settings:
 
 
 def integration_settings(env: str) -> dict:
-    """Feeds / notifications settings from the environment (shared by the API and the worker)."""
+    """Feeds, notifications and database time limit from the environment (shared by the API and the worker)."""
     allow_http = _bool("FEEDS_ALLOW_HTTP")
     allow_private = _bool("FEEDS_ALLOW_PRIVATE_HOSTS")
     if (allow_http or allow_private) and env != "development":
@@ -181,6 +182,7 @@ def integration_settings(env: str) -> dict:
         raise RuntimeError("SMTP credentials need SMTP_TLS=starttls or ssl (SMTP_TLS=none is only for an "
                            "unauthenticated local relay outside development)")
     return dict(
+        db_query_seconds=min(max(int(os.environ.get("DB_QUERY_SECONDS") or 30), 0), 3600),
         secrets_key=os.environ.get("CAPACITY_SECRETS_KEY") or None,
         secrets_key_old=os.environ.get("CAPACITY_SECRETS_KEY_OLD") or None,
         app_base_url=os.environ.get("APP_BASE_URL", "").rstrip("/"),
