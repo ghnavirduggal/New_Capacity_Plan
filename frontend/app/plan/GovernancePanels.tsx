@@ -60,7 +60,7 @@ const reqTone = (v: number | null | undefined) => tone(v === null || v === undef
 /* ------------------------------------------------------------------ chart */
 
 /** Per-period change in FTE Required and Projected Supply (bars) and in Over/Under (line). */
-export function DriftChart({ rows, grain, weekShift }: { rows: DriftRow[]; grain: "week" | "month"; weekShift: number }) {
+function DriftChart({ rows, grain, weekShift }: { rows: DriftRow[]; grain: "week" | "month"; weekShift: number }) {
   const [active, setActive] = useState<number | null>(null);
   if (isFlat(rows)) {
     // Right after a baseline nothing has moved: a sentence, not an empty chart (RC-7).

@@ -265,13 +265,25 @@ def send_teams(settings, url: str, subject: str, body: str, link: str) -> None:
         raise DeliveryError(f"Teams: {exc}") from None
 
 
-def deliver_pending(pool, settings, now: dt.datetime | None = None, limit: int = 100) -> dict[str, int]:
-    now = now or dt.datetime.now(dt.timezone.utc)
+CLAIM = 10              # messages reserved at a time: they must all be sent within the reservation
+CLAIM_SECONDS = 600     # (a slow mail server or webhook takes up to 20 s each), or another worker sends them again
+MAX_PER_RUN = 100
+
+
+def _claimed(pool):
+    for _ in range(MAX_PER_RUN // CLAIM):
+        with pool.connection() as conn:
+            rows = conn.execute("SELECT * FROM app.worker_claim_outbox(%s, %s)", (CLAIM, CLAIM_SECONDS)).fetchall()
+        yield from rows
+        if len(rows) < CLAIM:
+            return
+
+
+def deliver_pending(pool, settings) -> dict[str, int]:
+    now = dt.datetime.now(dt.timezone.utc)
     counts = {"sent": 0, "retry": 0, "failed": 0, "deferred": 0, "skipped": 0}
-    with pool.connection() as conn:
-        rows = conn.execute("SELECT * FROM app.worker_claim_outbox(%s, %s)", (limit, 300)).fetchall()
     vault = vault_from(settings)
-    for m in rows:
+    for m in _claimed(pool):
         prefs = merged_prefs(m["prefs"])
         status, err, nxt = "sent", None, None
         hold = quiet_until(prefs, now)
@@ -342,8 +354,8 @@ def compose_digest(items: list[dict]) -> tuple[str, str]:
     return subject, "\n".join(lines)[:8000]
 
 
-def run_digests(pool, settings, now: dt.datetime | None = None) -> int:
-    now = now or dt.datetime.now(dt.timezone.utc)
+def run_digests(pool, settings) -> int:
+    now = dt.datetime.now(dt.timezone.utc)
     sent = 0
     with pool.connection() as conn:
         users = conn.execute("SELECT * FROM app.worker_digest_users()").fetchall()

@@ -124,7 +124,10 @@ def cadence(db: Db, f: dict) -> dict[str, Any]:
     planned_due = sum(r["planned"] for r in due)
     joined_due = sum(r["joined"] or 0 for r in due)
     total = lambda k: sum((r[k] or 0) for r in rows)  # noqa: E731
-    weeks = sorted(w for w in weekly if monday(start).isoformat() <= w <= end.isoformat())
+    # Every week a business area has days of inside the range, by its name (spec 0011).
+    shifts = {0, *(week_shift(p) for p in plans)}
+    lo, hi = (pick(week_name(d, s) for s in shifts).isoformat() for pick, d in ((min, start), (max, end)))
+    weeks = sorted(w for w in weekly if lo <= w <= hi)
     return {
         "window": {"start": start.isoformat(), "end": end.isoformat()},
         "alerts": alerts,
@@ -216,15 +219,16 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             classes_cache[plan["id"]] = {str(c.get("class_reference") or "").strip().lower(): str(c.get("class_reference") or "").strip()
                                          for c in (cls if isinstance(cls, list) else [])}
             stored = db.all("SELECT class_reference, requisitions, offers, offers_accepted, joined, early_dropouts, join_date, notes"
-                            " FROM app.hiring_actuals WHERE plan_id = %s", (plan["id"],))
-            before[plan["id"]] = {a["class_reference"]: a for a in stored}
+                            " FROM app.hiring_actuals WHERE plan_id = %s ORDER BY updated_at", (plan["id"],))
+            before[plan["id"]] = {a["class_reference"].strip().lower(): a for a in stored}
             now[plan["id"]] = {} if replace else dict(before[plan["id"]])
             if replace:
                 db.run("DELETE FROM app.hiring_actuals WHERE plan_id = %s", (plan["id"],))
         if not ref or ref.lower() not in classes_cache[plan["id"]]:
             raise HTTPException(422, f"Row {i}: class '{ref[:60]}' is not a new-hire class of plan {plan['id']}")
         ref = classes_cache[plan["id"]][ref.lower()]   # store the class's own spelling
-        saved_now = now[plan["id"]].get(ref) or {}
+        key = ref.lower()
+        saved_now = now[plan["id"]].get(key) or {}
         rec: dict[str, Any] = {k: saved_now.get(k) for k in (*ACTUAL_FIELDS, "join_date", "notes")}
         for k in ACTUAL_FIELDS:
             if k in r:
@@ -239,6 +243,9 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             raise HTTPException(422, f"Row {i}: offers accepted cannot exceed offers")
         if rec["joined"] is not None and rec["early_dropouts"] is not None and rec["early_dropouts"] > rec["joined"]:
             raise HTTPException(422, f"Row {i}: early drop-outs cannot exceed joined")
+        # Results saved under another spelling of the reference (the class was renamed nh-1 -> NH-1) move with it.
+        db.run("DELETE FROM app.hiring_actuals WHERE plan_id = %s AND lower(btrim(class_reference)) = %s AND class_reference <> %s",
+               (plan["id"], key, ref))
         db.run(
             "INSERT INTO app.hiring_actuals (plan_id, class_reference, requisitions, offers, offers_accepted, joined, early_dropouts,"
             " join_date, notes) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"
@@ -248,14 +255,14 @@ def save_actuals(payload: dict = Body(...), db: Db = Depends(get_db, scope="func
             (plan["id"], ref, rec["requisitions"], rec["offers"], rec["offers_accepted"], rec["joined"], rec["early_dropouts"],
              rec["join_date"], rec["notes"]),
         )
-        now[plan["id"]][ref] = rec
-        existing = before[plan["id"]].get(ref) or {}
+        now[plan["id"]][key] = rec
+        existing = before[plan["id"]].get(key) or {}
         db.activity(f"updated hiring results for {ref[:60]}", "hiring", plan["id"],
                     payload={**{k: rec[k] for k in ACTUAL_FIELDS},
                              "old": {k: existing.get(k) for k in ACTUAL_FIELDS} if existing else {}})
         saved += 1
     for pid, had in before.items() if replace else ():
-        for ref in had.keys() - now[pid].keys():
-            db.activity(f"deleted hiring results for {ref[:60]} (replaced by an upload)", "hiring", pid,
-                        payload={"old": {k: had[ref].get(k) for k in ACTUAL_FIELDS}})
+        for key in had.keys() - now[pid].keys():
+            db.activity(f"deleted hiring results for {had[key]['class_reference'][:60]} (replaced by an upload)", "hiring", pid,
+                        payload={"old": {k: had[key].get(k) for k in ACTUAL_FIELDS}})
     return {"status": "saved", "rows": saved, "data_quality": gate.finish([])}

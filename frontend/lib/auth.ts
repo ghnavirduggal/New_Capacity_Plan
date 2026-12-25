@@ -11,7 +11,7 @@
  */
 import { InMemoryWebStorage, User, UserManager, WebStorageStateStore } from "oidc-client-ts";
 
-export const authDisabled = process.env.NEXT_PUBLIC_AUTH_DISABLED === "true";
+const authDisabled = process.env.NEXT_PUBLIC_AUTH_DISABLED === "true";
 
 let manager: UserManager | null = null;
 let currentUser: User | null = null;

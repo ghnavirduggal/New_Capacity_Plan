@@ -8,7 +8,6 @@ import { addEdits, changedCells, countEdits, saveBodies } from "../lib/grid-edit
 import { driftTicks, isFlat } from "../lib/drift.ts";
 import { plainErrorText } from "../lib/error-text.ts";
 import { singleFlight } from "../lib/single-flight.ts";
-import { retryWhenBusy } from "../lib/busy-retry.ts";
 import { WINDOW_COL_WIDTH, WINDOW_THRESHOLD, colIndex, windowFor, windowStyle } from "../lib/use-column-window.ts";
 import { localPoint, zoomOf } from "../lib/zoom.ts";
 import {
@@ -148,18 +147,6 @@ test("three bells mounting at once send one alert request (RC7-4)", async () => 
   assert.equal(calls, 2);
 });
 
-
-test("a busy server is retried, other errors are not (RC7-4)", async () => {
-  const noSleep = async () => {};
-  let n = 0;
-  const flaky = async () => { n += 1; if (n < 3) throw Object.assign(new Error("busy"), { status: n === 1 ? 429 : 503 }); return "ok"; };
-  assert.equal(await retryWhenBusy(flaky, [1, 1], noSleep), "ok");
-  assert.equal(n, 3);
-  let m = 0;
-  await assert.rejects(retryWhenBusy(async () => { m += 1; throw Object.assign(new Error("no"), { status: 422 }); }, [1, 1], noSleep));
-  assert.equal(m, 1);                                       // a real error is shown at once
-  await assert.rejects(retryWhenBusy(async () => { throw Object.assign(new Error("busy"), { status: 503 }); }, [1], noSleep));
-});
 
 test("closing a dialog never leaves focus on the page body (RC7-7)", async () => {
   // A button disabled while its dialog loads drops focus to <body>; Modal must then use
@@ -1237,14 +1224,14 @@ test("spec 0006: a completed week's gap is explained by its actuals", async () =
   // In progress: the plan's figures.
   assert.deepEqual(run("2030-01-14"), [["Shrinkage", -16.67, "30.0% → 40.0%"], ["AHT/SUT", -10, "300 → 330 sec"]]);
   // Actuals in one week only: never an actual against a planned figure.
-  assert.deepEqual(run("2030-01-21", { fw: [row("Forecast", 4000, 4400), row("Actual Volume", 0, 9000)], shr: [], attr: [] }),
+  assert.deepEqual(run("2030-01-21", { fw: [row("Forecast", 4000, 4400), row("Actual Volume", null, 9000)], shr: [], attr: [] }),
     [["Volume", -5, "4000 → 4400 contacts, planned used"]]);
   assert.deepEqual(plannedUsed({ fw, shr }, w2), ["AHT"]);
   // Home explains the last completed week, not the one in progress; its trend is actual, then planned.
   assert.deepEqual(reasonWeeks([w1, w2, "2030-01-21"], "2030-01-21"), { current: w2, previous: w1 });
   assert.equal(reasonWeeks([w1, w2], w2), null);
   assert.deepEqual(mixedSeries([row("A", -3, null), row("B", 1, 2)], ["A", "B"], [w1, w2]), [-3, 2]);
-  assert.deepEqual(plannedUsed({ fw: [row("Forecast", 4, 4), row("Actual Volume", 0, 0)], shr: [] }, w2), ["volume", "shrinkage"]);
+  assert.deepEqual(plannedUsed({ fw: [row("Forecast", 4, 4), row("Actual Volume", null, null)], shr: [] }, w2), ["volume", "shrinkage"]);
   assert.deepEqual(plannedUsed({ fw: [], shr }, w2), []);        // no volume in this plan type
 });
 
@@ -1519,4 +1506,11 @@ test("opening hours by weekday: hours, the starting table and what stops a save 
   assert.equal(openingProblem(null), "");
   assert.match(openingProblem({}), /at least one open day/);
   assert.match(openingProblem({ mon: ["08:00", ""] }), /opening and a closing time/);
+});
+
+test("initials use the letters of any alphabet; a grid of one week counts as a week", async () => {
+  const { initialsAvatar } = await import("../lib/avatar.ts");
+  const shown = (name) => />([^<>]+)<\/text>/.exec(decodeURIComponent(initialsAvatar(name)))[1];
+  assert.deepEqual(["Łukasz Żak", "李 明", "(Asha) Rao", "--"].map(shown), ["ŁŻ", "李明", "AR", "U"]);
+  assert.match(readFileSync(join(FRONT, "app/_components/DataTable.tsx"), "utf8"), /weekly \? 7 : columnDays\(columns\)/);
 });

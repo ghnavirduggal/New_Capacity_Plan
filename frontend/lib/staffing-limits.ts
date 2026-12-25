@@ -3,8 +3,8 @@
  */
 // The calculator's limits in the units shown on screen, mirroring backend app/schemas.py
 // (RC10-3: a 422 used to reach users as "settings.sl_target: Input should be less than 1").
-export type Limit = { label: string; min: number; max: number; minOpen?: boolean; maxOpen?: boolean; unit: string; scale?: number };
-export const STAFFING_LIMITS: Record<string, Limit> = {
+type Limit = { label: string; min: number; max: number; minOpen?: boolean; maxOpen?: boolean; unit: string; scale?: number };
+const STAFFING_LIMITS: Record<string, Limit> = {
   aht_seconds: { label: "Default AHT", min: 0, max: 86400, minOpen: true, unit: "s" },
   sl_target: { label: "Service level target", min: 0, max: 100, minOpen: true, maxOpen: true, unit: "%", scale: 100 },
   sl_seconds: { label: "Answered within", min: 0, max: 3600, unit: "s" },

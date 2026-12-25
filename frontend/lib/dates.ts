@@ -11,7 +11,7 @@
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})/;
 
 /** "YYYY-MM-DD…" -> a Date at UTC midnight of that day (null when not a date). */
-export function parseIsoDate(value?: string | null): Date | null {
+function parseIsoDate(value?: string | null): Date | null {
   const m = ISO_RE.exec(String(value ?? "").trim());
   if (!m) return null;
   const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
@@ -19,7 +19,7 @@ export function parseIsoDate(value?: string | null): Date | null {
 }
 
 /** A UTC-midnight Date -> "YYYY-MM-DD". */
-export function formatIsoDate(d: Date): string {
+function formatIsoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 

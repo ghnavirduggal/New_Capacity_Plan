@@ -57,7 +57,7 @@ export function fillValues(periods: string[], rule: FillRule, rows: Row[] = [], 
   return out;
 }
 
-export type ApplyResult = {
+type ApplyResult = {
   rows: Row[]; changed: number; skipped: number;
   /** Values refused because they could be read two ways ("12,5"): an example for the message. */
   notUnderstood?: { count: number; example: string };
@@ -149,7 +149,7 @@ export function typedNumber(raw: string): number {
  * ("12,5", "1.250,5") mean "comma"; a value that can only be a decimal point ("12.5", "0.125",
  * "1,250.5") means "point". Both kinds of evidence: "mixed". None: null (UK/India default).
  */
-export type NumberLocale = "point" | "comma";
+type NumberLocale = "point" | "comma";
 export function detectNumberLocale(cells: string[], hints: { delimiter?: string; headers?: string[] } = {}): NumberLocale | "mixed" | null {
   let comma = hints.delimiter === ";" || (hints.headers ?? []).some((h) => /^\d{1,2}\.\d{1,2}\.(\d{2}|\d{4})$/.test(String(h).trim()));
   let point = false;
@@ -271,7 +271,7 @@ export function inputsForCsv(rows: Row[], inputMetrics: Set<string>, shift = 0):
 }
 
 /** The separator a CSV file uses: comma, semicolon (continental Excel) or tab, from its header line. */
-export function sniffDelimiter(text: string): string {
+function sniffDelimiter(text: string): string {
   const first = (text.replace(/^\uFEFF/, "").split(/\r?\n/).find((l) => l.trim() !== "") ?? "").replace(/"[^"]*"/g, "");
   const counts: Array<[string, number]> = [[",", 0], [";", 0], ["\t", 0]];
   for (const c of counts) c[1] = first.split(c[0]).length - 1;
@@ -308,7 +308,7 @@ export function csvRows(text: string): Record<string, string>[] {
   return rows.map((r) => Object.fromEntries(keys.map((k, i) => [k, (r[i] ?? "").trim()])));
 }
 
-export type CsvResult = ApplyResult & {
+type CsvResult = ApplyResult & {
   unknownMetrics: string[]; unknownPeriods: string[]; notDates: string[];
   /** Columns left out because an earlier column already stands for the same grid period. */
   samePeriod?: string[];

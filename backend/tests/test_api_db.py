@@ -496,7 +496,7 @@ def test_weekly_upload_rows_map_to_monday_of_their_iso_week(client):
     # Two rows in the same ISO week (a Sunday and the Monday six days before it) are refused, naming both.
     clash = [{"week": MON, "items": 5}, {"week": (mon + dt.timedelta(days=6)).isoformat(), "items": 7}]
     r = client.post("/api/uploads/timeseries", headers=ALICE, json={**body, "rows": clash})
-    assert r.status_code == 422 and "row 1" in r.json()["detail"] and "row 2" in r.json()["detail"]
+    assert r.status_code == 422 and "row 2" in r.json()["detail"] and "row 3" in r.json()["detail"]
     assert "same week" in r.json()["detail"]
     # Daily rows on any weekday are kept as days.
     daily = [{"date": (mon - dt.timedelta(days=1)).isoformat(), "items": 10}]

@@ -88,7 +88,7 @@ type SettingsState = {
   sdaLoginPct: number[];
   sdaAhtPct: number[];
   throughputTrainPct: number;
-  plannedAttritionAnnualPct: number;
+  plannedAttritionAnnualPct: number | null;     // blank: the uploaded history
   alertAchievementPct: number;
   alertShortfallFte: number;
   alertStaleDays: number;
@@ -160,7 +160,7 @@ const DEFAULT_SETTINGS: SettingsState = {
   sdaLoginPct: [],
   sdaAhtPct: [],
   throughputTrainPct: 100,
-  plannedAttritionAnnualPct: 0,
+  plannedAttritionAnnualPct: null,
   alertAchievementPct: 80,
   alertShortfallFte: 5,
   alertStaleDays: 14,
@@ -516,7 +516,7 @@ export default function SettingsClient() {
       sdaLoginPct: sdaLogin,
       sdaAhtPct: sdaAht,
       throughputTrainPct: Number(data.throughput_train_pct ?? DEFAULT_SETTINGS.throughputTrainPct),
-      plannedAttritionAnnualPct: Number(data.planned_attrition_annual_pct ?? DEFAULT_SETTINGS.plannedAttritionAnnualPct),
+      plannedAttritionAnnualPct: data.planned_attrition_annual_pct == null ? null : Number(data.planned_attrition_annual_pct),
       alertAchievementPct: Number(data.alert_achievement_pct ?? DEFAULT_SETTINGS.alertAchievementPct),
       alertShortfallFte: Number(data.alert_shortfall_fte ?? DEFAULT_SETTINGS.alertShortfallFte),
       alertStaleDays: Number(data.alert_stale_days ?? DEFAULT_SETTINGS.alertStaleDays),
@@ -1242,14 +1242,14 @@ export default function SettingsClient() {
         </div>
         <div className="grid grid-2" style={{ marginTop: 12 }}>
           <div>
-            <div className="label">Planned attrition (annualised %){sourceMarker("planned_attrition_annual_pct")}</div>
-            <NumberBox
-              className="input"
-              step={0.5}
-              min={0}
+            <label className="label" htmlFor="set-attrition">
+              Planned attrition (annualised %)<span className="forecast-muted"> · blank = your uploaded history, 0 = no leavers</span>
+              {sourceMarker("planned_attrition_annual_pct")}
+            </label>
+            <NumberBox id="set-attrition" className="input" step={0.5} min={0} placeholder="history"
               value={settings.plannedAttritionAnnualPct}
               onValue={(n) => setSettings({ ...settings, plannedAttritionAnnualPct: n })}
-            />
+              onBlank={() => setSettings({ ...settings, plannedAttritionAnnualPct: null })} />
           </div>
           <div>
             <div className="label">Agents per team leader{sourceMarker("tl_agent_ratio")}</div>

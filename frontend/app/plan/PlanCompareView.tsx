@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { addDaysIso } from "../../lib/dates";
 import { fmtMoney } from "../../lib/money";
 import { compareCards } from "../../lib/metric-rows";
 
@@ -14,7 +15,9 @@ const num = (v: any) => (typeof v === "number" && Number.isFinite(v) ? v : null)
 const fmt = (v: number | null, signed = false) =>
   v === null ? "—" : `${signed && v > 0 ? "+" : ""}${v.toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })}`;
 
-function weekLabel(k: string, grain: CompareGrain = "week") {
+/** ``shift``: lib/dates weekShift: a week is headed with its first day. */
+function weekLabel(name: string, grain: CompareGrain = "week", shift = 0) {
+  const k = grain === "week" ? addDaysIso(name, shift) : name;
   if (/^\d{2}:\d{2}$/.test(k)) return k;
   const d = new Date(`${k.length === 7 ? `${k}-01` : k}T00:00:00`);
   if (Number.isNaN(d.getTime())) return k;
@@ -22,8 +25,8 @@ function weekLabel(k: string, grain: CompareGrain = "week") {
   return grain === "month" || k.length === 7 ? month : `${d.getDate()} ${month}`;
 }
 
-function span(keys: string[], grain: CompareGrain = "week") {
-  return keys.length ? `${weekLabel(keys[0], grain)} – ${weekLabel(keys[keys.length - 1], grain)}` : "no data";
+function span(keys: string[], grain: CompareGrain = "week", shift = 0) {
+  return keys.length ? `${weekLabel(keys[0], grain, shift)} – ${weekLabel(keys[keys.length - 1], grain, shift)}` : "no data";
 }
 
 /** One aligned view of two plans' summary grids: key-metric cards, then a single
@@ -34,6 +37,7 @@ export default function PlanCompareView({
   currentName,
   compareName,
   grain = "week",
+  weekShift = 0,
   onGrainChange,
   intervalDate,
   intervalOptions = [],
@@ -47,6 +51,7 @@ export default function PlanCompareView({
   currentName: string;
   compareName: string;
   grain?: CompareGrain;
+  weekShift?: number;
   onGrainChange?: (g: CompareGrain) => void;
   intervalDate?: string;
   intervalOptions?: Array<{ value: string; label: string }>;
@@ -97,9 +102,9 @@ export default function PlanCompareView({
   return (
     <div className="pcmp">
       <div className="pcmp-names">
-        <span className="pcmp-name"><span className="compare-chip compare-chip--current">Current</span>{currentName}<small>{span(curPeriods, grain)}</small></span>
+        <span className="pcmp-name"><span className="compare-chip compare-chip--current">Current</span>{currentName}<small>{span(curPeriods, grain, weekShift)}</small></span>
         <span className="pcmp-vs">vs</span>
-        <span className="pcmp-name"><span className="compare-chip compare-chip--compare">Comparison</span>{compareName}<small>{span(cmpPeriods, grain)}</small></span>
+        <span className="pcmp-name"><span className="compare-chip compare-chip--compare">Comparison</span>{compareName}<small>{span(cmpPeriods, grain, weekShift)}</small></span>
       </div>
 
       {!overlap.length ? (
@@ -108,7 +113,7 @@ export default function PlanCompareView({
         </div>
       ) : overlap.length < union.length ? (
         <p className="forecast-muted pcmp-note">
-          Both plans cover {overlap.length} of {union.length} {grain}s ({span(overlap, grain)}). Averages and differences use those shared {grain}s.
+          Both plans cover {overlap.length} of {union.length} {grain}s ({span(overlap, grain, weekShift)}). Averages and differences use those shared {grain}s.
         </p>
       ) : null}
 
@@ -209,7 +214,7 @@ export default function PlanCompareView({
             <tr>
               <th scope="col" className="pcmp-sticky">Metric</th>
               {mode === "side" ? <th scope="col" className="pcmp-sticky2">Plan</th> : null}
-              {cols.map((p) => <th key={p} scope="col">{weekLabel(p, grain)}</th>)}
+              {cols.map((p) => <th key={p} scope="col">{weekLabel(p, grain, weekShift)}</th>)}
             </tr>
           </thead>
           <tbody>

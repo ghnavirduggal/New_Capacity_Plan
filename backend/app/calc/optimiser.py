@@ -65,6 +65,7 @@ EPS_CLASS = 0.01     # tie-break per class, so a class is not split for nothing
 TOL = 1e-6
 MAX_DONORS = 10      # lending teams considered per receiving team and week (those with most to lend)
 MAX_VARIABLES = 200_000
+MIP_REL_GAP = 1e-3      # how close to the proven best an answer must be
 MIN_SOLVE_S = 0.5    # the solver always gets at least this long, even past the deadline
 
 
@@ -166,7 +167,7 @@ class TooLarge(ValueError):
 
 
 def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unmet_penalty: float | None = None,
-             time_limit: float = 5.0, mip_rel_gap: float = 1e-3, loan_cost: float = 0.0,
+             time_limit: float = 5.0, loan_cost: float = 0.0,
              deadline: float | None = None) -> dict:
     """Solve the portfolio. ``unmet_penalty`` = cost per unmet FTE-week (None: cover
     whatever can be covered, then look for the lowest cost). ``loan_cost``
@@ -349,7 +350,6 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
     integ_a = np.array(integ)
     a = coo_matrix((vals, (rows, cidx)), shape=(len(rlo), nvar)).tocsr()
     constraints = [LinearConstraint(a, np.array(rlo), np.array(rhi))]
-    build_s = time.perf_counter() - t0
     left = time_limit if deadline is None else min(time_limit, deadline - time.perf_counter())
     budget = max(left, MIN_SOLVE_S)
     bounds = Bounds(np.array(lb), np.array(ub))
@@ -367,14 +367,14 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
         if first.x is not None:
             least = float(short.dot(first.x))
             cap = LinearConstraint(short.reshape(1, -1), -np.inf, least + 1e-9 * max(least, 1.0))
-            second = solve(c, [*constraints, cap], max(budget - (time.perf_counter() - t1), MIN_SOLVE_S), float(mip_rel_gap))
+            second = solve(c, [*constraints, cap], max(budget - (time.perf_counter() - t1), MIN_SOLVE_S), MIP_REL_GAP)
             res = second if second.x is not None else first
             # No cheapest plan found in time, or the least shortfall itself not proven: "optimal",
             # or a gap to the best possible cost, would claim more than is known.
             if second.x is None or first.status == 1:
                 res.status, res.mip_gap = 1, None
     else:
-        res = solve(c, constraints, budget, float(mip_rel_gap))
+        res = solve(c, constraints, budget, MIP_REL_GAP)
     fallback = None
     if res.x is None and integ_a.any():
         # No whole-number plan found in time: fall back to the plan without new classes
@@ -397,7 +397,7 @@ def optimise(plans: list[PlanModel], pools: dict[str, Pool], levers: Levers, unm
         note = ("Time limit reached: this is the best plan found so far"
                 + (f", at most {mip_gap * 100:.1f}% dearer than the best possible." if mip_gap is not None else "."))
     solver = {"status": status, "optimal": status == "optimal", "mip_gap": mip_gap,
-              "time_s": round(elapsed, 3), "build_s": round(build_s, 3), "time_limit_s": time_limit,
+              "time_s": round(elapsed, 3), "time_limit_s": time_limit,
               "solve_budget_s": round(budget, 2), "variables": nvar, "constraints": len(rlo),
               "integer_variables": int(integ_a.sum()), "message": str(res.message), "note": note}
     act = a.dot(xv)
@@ -673,6 +673,5 @@ def _window_keys(p: PlanModel, week: str) -> list[str]:
 def as_dict(p: PlanModel) -> dict[str, Any]:
     """Compact description of a plan's levers for the response."""
     return {"min_class_size": p.min_size, "max_class_size": p.max_size, "min_weeks_between_starts": p.min_gap_weeks,
-            "first_production_week": p.hire_from_week, "group": p.group, "locked": p.locked,
-            "max_lend_pct": round(p.max_lend * 100, 1), "cross_skill_efficiency_pct": round(p.efficiency * 100, 1),
-            "site_pool": p.pool}
+            "group": p.group, "locked": p.locked,
+            "max_lend_pct": round(p.max_lend * 100, 1), "cross_skill_efficiency_pct": round(p.efficiency * 100, 1)}

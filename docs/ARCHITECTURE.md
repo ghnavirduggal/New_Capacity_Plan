@@ -235,8 +235,8 @@ at that grain or any coarser one.
   with training and nesting throughput (the only losses before production: attrition, flat or by
   tenure, starts at the production start; `engine.class_throughput` is shared with the hiring solver);
 * days between two phases count as the ramp-up, for roster agents and classes alike (docs/specs/0004);
-* planned attrition on future weeks (plan override, then settings annual % ÷ 52, then the uploaded
-  history);
+* planned attrition on future weeks (plan override, then settings annual % ÷ 52, where 0 means no
+  leavers, then, when that is blank, the uploaded history);
 * tactical HC overrides, which re-base the projection;
 * overtime hours.
 

@@ -19,7 +19,7 @@ const STATUS: Record<string, { label: string; rag: string }> = {
 };
 const SOURCE: Record<string, string> = { upload: "Upload", push: "API key", pull: "Feed" };
 
-export function scopeLabel(key: string) {
+function scopeLabel(key: string) {
   if (key === "global") return "Organisation";
   if (key.startsWith("location|")) return `Location ${key.slice(9)}`;
   return key.split("|").filter(Boolean).join(" › ");

@@ -43,7 +43,7 @@ from ..calc.lending import lending_group
 from ..calc.loader import hiring_actuals_for, load_inputs, make_settings_resolver, plan_settings_keys
 from ..calc.supply_model import ExistingClass, HiringLimits, class_phase_defaults, solve_hiring
 from ..calc import version as engine_version
-from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, monday, parse_user_number, pick, plan_channels, to_date, to_float, given_week, week_name, week_shift
+from ..calc.util import AmbiguousNumber, canon_channel, class_dropped, localize_dates, parse_user_number, pick, plan_channels, to_date, to_float, given_week, week_name, week_shift
 from ..downloads import content_disposition
 from ..erlang import TooManyAgents
 from ..db import Db, get_db, jsonb
@@ -152,9 +152,10 @@ SHORT_TOLERANCE_FTE = 0.05   # a week shows as short from -0.1 FTE (one decimal)
 
 def _parse_ts(v: Any) -> dt.datetime | None:
     try:
-        return dt.datetime.fromisoformat(str(v)) if v else None
+        at = dt.datetime.fromisoformat(str(v)) if v else None
     except ValueError:
         return None
+    return at.replace(tzinfo=dt.timezone.utc) if at and at.tzinfo is None else at
 
 
 WORKSPACE_REFRESH_LIMIT = 20
@@ -492,7 +493,7 @@ def scope_options(plan_id: int, db: Db = Depends(get_db, scope="function")) -> d
     rows = [p for p in list_plans(db, plan["business_area"]) if p["id"] != plan_id]
 
     def same(col: str, p: dict) -> bool:
-        return text(p.get(col)).lower() == text(plan.get(col)).lower()
+        return same_name(p.get(col), plan.get(col))
 
     rows.sort(key=lambda p: (not same("sub_business_area", p), not same("channel", p), not same("site", p)))
     out = []
@@ -879,11 +880,13 @@ def _row_cells(db: Db, pid: int, base: str, rows: list[dict]) -> dict[tuple[str,
     return out
 
 
-def _apply_overrides(db: Db, pid: int, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
+def _apply_overrides(db: Db, plan: dict, base: str, cells: dict[tuple[str, str], float | None]) -> list[dict]:
     """Store week overrides; returns the cells that changed for the change history. A
     value equal to the calculated one is not stored unless the week already had an
-    override (so Save does not freeze defaults)."""
-    computed = {r.get("metric"): r for r in (load_table(db, pid, base) or []) if isinstance(r, dict)}
+    override (so Save does not freeze defaults). Compared with today's figures: a stored grid
+    older than a settings change made a typed value look like the calculated one."""
+    pid = int(plan["id"])
+    computed = {r.get("metric"): r for r in current_snapshot(db, plan, base) if isinstance(r, dict)}
     current = load_table(db, pid, f"input_{base}")
     ov: dict[str, dict[str, float]] = current if isinstance(current, dict) else {}
     changes: list[dict] = []
@@ -934,7 +937,7 @@ def post_table(payload: dict = Body(...), db: Db = Depends(get_db, scope="functi
             cells = _row_cells(db, pid, base, rows)
         _lock_plan(db, pid)
         before = load_table(db, pid, f"input_{base}")
-        changes = _apply_overrides(db, pid, base, cells)
+        changes = _apply_overrides(db, plan, base, cells)
         if (load_table(db, pid, f"input_{base}") or {}) != (before or {}):
             _reopen_if_signed_off(db, pid, f"{base} grid values")
         if changes:
@@ -1433,7 +1436,8 @@ def delete_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="f
 def apply_scenario(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")) -> dict:
     """Load a saved scenario's dials as YOUR what-if (personal view)."""
     pid = _pid(payload)
-    get_plan(db, pid)
+    if get_plan(db, pid)["status"] == "history":
+        raise HTTPException(409, "Plan is locked (history).")
     sc = next((s for s in _scenarios(db, pid) if s.get("scenario_id") == payload.get("scenario_id")), None)
     if not sc:
         raise HTTPException(404, "Scenario not found")
@@ -1464,7 +1468,7 @@ def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db, scope=
         cols.sort(key=lambda c: order.index(c["scenario_id"]) if c["scenario_id"] in order else -1)
     currency = None
     for c in cols:
-        c["summary"] = _scenario_summary(c["upper"])
+        c["summary"] = _scenario_summary(c["upper"], week_shift(plan))
         cost = c.pop("_cost", None)
         if show_cost and cost and cost.get("configured"):
             currency = cost["currency"]
@@ -1474,10 +1478,11 @@ def compare_scenarios(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     for c in cols:
         c["delta"] = {k: (round(v - first[k], 2) if isinstance(v, (int, float)) and isinstance(first.get(k), (int, float)) else None)
                       for k, v in c["summary"].items()}
-    return {"columns": cols, "cost_visible": show_cost, "currency": currency}
+    return {"columns": cols, "cost_visible": show_cost, "currency": currency,
+            "week_start": plan.get("week_start") or 0}
 
 
-def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
+def _scenario_summary(upper: list[dict], shift: int = 0) -> dict[str, float | int | None]:
     """Headline numbers of one scenario over the plan's weeks (FTE averaged; need is the peak)."""
     req = _series(upper, REQ_METRICS)
     sup = _series(upper, ("Projected Supply HC",))
@@ -1492,12 +1497,13 @@ def _scenario_summary(upper: list[dict]) -> dict[str, float | int | None]:
         "avg_supply": round(sum(sup.get(w, 0.0) for w in weeks) / len(weeks), 2),
         "avg_over_under": round(sum(gaps) / len(weeks), 2),
         # From this week on, like every other hiring need (BB8-1, #75).
-        **_need_ahead({w: req[w] - sup.get(w, 0.0) for w in weeks}), **extra,
+        **_need_ahead({w: req[w] - sup.get(w, 0.0) for w in weeks}, shift), **extra,
     }
 
 
-def _need_ahead(short: dict[str, float], grain: str = "week") -> dict:
-    st = shortfall_stats(short, grain)
+def _need_ahead(short: dict[str, float], shift: int = 0) -> dict:
+    """``shift``: calc.util.week_shift, so "this week" is the business area's own."""
+    st = shortfall_stats(short, "week", engine.TODAY() - dt.timedelta(days=shift))
     return {"peak_hiring_need": st["peak_shortfall"], "weeks_short": st["periods_short"]}
 
 
@@ -1565,11 +1571,11 @@ def _risk_band(payload: dict, db: Db) -> dict:
         upper = base_upper if mult == 1 else compute(inputs, "week", whatif={"vol_delta": (mult - 1) * 100})["upper"]
         req = _series(upper, REQ_METRICS)
         vals = [v for w, v in req.items() if w in keep]
-        out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4), "vol_delta_pct": round((mult - 1) * 100, 2),
+        out.append({"percentile": p.upper(), "demand_multiplier": round(mult, 4),
                     "avg": round(sum(vals) / len(vals), 2) if vals else None, "peak": round(max(vals), 2) if vals else None})
     bvals = list(base.values())
     return {"status": "ok", "cv": cv, "cv_source": src, "percentiles": out, "from_week": from_week, "past_plan": False,
-            "baseline_avg": round(sum(bvals) / len(bvals), 2), "baseline_peak": round(max(bvals), 2)}
+            "baseline_peak": round(max(bvals), 2)}
 
 
 def _sigma(cv: float) -> float:
@@ -1717,7 +1723,7 @@ def _curve_lines(req: dict[str, float], curve: list, weeks: list[str]) -> tuple[
 
 
 def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
-                 steps: int = 4, cv: float | None = None, week_steps: int = 5) -> list:
+                 cv: float | None = None) -> list:
     """An Erlang requirement rises in whole-agent steps; between two curve points the step can
     sit anywhere. Locate the demand level where the FIRST week runs short with a few more
     recalculations: bisection on "any week short", across all weeks (RB9-1: bisecting only the
@@ -1742,8 +1748,8 @@ def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curv
         r_lo = at(lo)
         out.append((lo, r_lo))
         if short(r_lo):                              # short even at the 0.1 % demand level
-            return _refine_weeks(at, req, sup, out, weeks, week_steps)
-    for _ in range(steps):
+            return _refine_weeks(at, req, sup, out, weeks)
+    for _ in range(4):
         mid = (lo + hi) / 2
         r = at(mid)
         out.append((mid, r))
@@ -1751,16 +1757,15 @@ def refine_curve(inputs: Any, req: dict[str, float], sup: dict[str, float], curv
             hi = mid
         else:
             lo = mid
-    return _refine_weeks(at, req, sup, out, weeks, week_steps)
+    return _refine_weeks(at, req, sup, out, weeks)
 
 
-def _refine_weeks(at: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str],
-                  steps: int) -> list:
+def _refine_weeks(at: Any, req: dict[str, float], sup: dict[str, float], curve: list, weeks: list[str]) -> list:
     """Per-week coverage (RB10-3, decision: a few extra recalculations): each week runs short
     at its own Erlang step. A few more recalculations, each in the bracket that the most weeks'
     steps still fall in, so per-week coverage is read off a narrow bracket, not a wide one."""
     out = list(curve)
-    for _ in range(steps):
+    for _ in range(5):
         ms, line = _curve_lines(req, out, weeks)
         brackets: dict[tuple[float, float], int] = {}
         for w in weeks:
@@ -1815,7 +1820,7 @@ def _hiring_plan(payload: dict, db: Db) -> dict:
     out, limits, lead, tw, nw = h["out"], h["limits"], h["lead"], h["tw"], h["nw"]
     attr_source, avg_attr = h["attr_source"], h["avg_attr"]
     return {"status": "ok", "weeks": weeks, "shortfall_before": [round(x, 2) for x in shortfall],
-            "residual_after": [round(x, 2) for x in residual], "classes": classes,
+            "classes": classes,
             "too_soon_weeks": too_soon, "lead_weeks": lead, "training_weeks": tw, "nesting_weeks": nw,
             "attrition_source": attr_source,
             "attrition_weekly_pct": round(avg_attr, 3),
@@ -2088,12 +2093,17 @@ def _next_class_ref(db: Db, classes: list[dict], pid: int) -> str:
     return f"NH-{pid}-{n:03d}"
 
 
+def _this_week(plan: dict) -> dt.date:
+    """The name of the plan's business area's current week."""
+    return week_name(engine.TODAY(), week_shift(plan))
+
+
 def _plan_class_defaults(db: Db, plan: dict) -> tuple[int, int]:
     """Training and nesting weeks for a plan's new classes when none are given: 4, and the
     plan's Settings nesting weeks (0 included, RB12-8). Shared by the hiring solver's Apply
     and the optimiser."""
     keys = plan_settings_keys(plan)
-    s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(monday(engine.TODAY())) or {})}
+    s_now = {**engine.DEFAULT_SETTINGS, **(make_settings_resolver(db, keys)(_this_week(plan)) or {})}
     return class_phase_defaults(s_now)
 
 
@@ -2114,11 +2124,14 @@ def apply_hiring_plan(payload: dict = Body(...), db: Db = Depends(get_db, scope=
     asked = list_param(payload, "classes", (dict,))
     if len(asked) + len(classes) > 1000:
         raise HTTPException(422, "A plan can hold at most 1,000 classes.")
-    for c in asked:
+    for i, c in enumerate(asked, start=1):
         start = to_date(c.get("start_date")) or to_date(c.get("start_week"))
         grads = int(to_float(c.get("grads_needed"), 0) or 0)
         if not start or grads <= 0:
-            continue
+            raise HTTPException(422, f"Class {i} has no {'start date' if not start else 'number of starters'}. Nothing was saved.")
+        if week_name(start, week_shift(plan)) < _this_week(plan):
+            raise HTTPException(422, f"Class {i} starts on {start.isoformat()}, before this week. Work the hiring plan out again. "
+                                     "Nothing was saved.")
         classes.append(auto_dates({"class_reference": _next_class_ref(db, classes, pid), "source_system_id": "hiring-solver",
                                    "emp_type": "full-time", "status": "tentative", "class_type": "ramp-up", "class_level": "new-agent",
                                    "grads_needed": grads, "billable_hc": 0, "training_weeks": tw, "nesting_weeks": nw,
@@ -2865,6 +2878,8 @@ def rollup(payload: dict = Body(...), db: Db = Depends(get_db, scope="function")
     if not ba:
         raise HTTPException(422, "business_area is required")
     grain = _norm_grain(payload.get("grain"))
+    if grain == "interval":
+        raise HTTPException(422, "A roll-up is by day, week or month")
     status = payload.get("status_filter") or "current"
     if not isinstance(status, str) or status.strip().lower() not in ("current", "history"):
         raise HTTPException(422, "status_filter must be 'current' or 'history'")
@@ -2921,11 +2936,10 @@ def _scope_of(r: dict) -> str:
 
 def lending_groups(db: Db, plans: list[dict], cross_site: bool = False) -> dict[Any, str]:
     """Each plan's lending group, by the cost optimiser's rule (RB5-2)."""
-    today_w = monday(engine.TODAY())
     out: dict[Any, str] = {}
     for p in plans:
         keys = plan_settings_keys(p)
-        s_now = make_settings_resolver(db, keys)(today_w) or {}
+        s_now = make_settings_resolver(db, keys)(_this_week(p)) or {}
         out[p["id"]] = lending_group(p, s_now, cross_site)[0]
     return out
 
@@ -2934,8 +2948,7 @@ def lending_rules(db: Db, plans: list[dict]) -> dict[Any, dict]:
     """Each plan's own lending Settings, read as the cost optimiser reads them."""
     from .optimiser import plan_lending
 
-    today_w = monday(engine.TODAY())
-    return {p["id"]: plan_lending(p, make_settings_resolver(db, plan_settings_keys(p))(today_w) or {}) for p in plans}
+    return {p["id"]: plan_lending(p, make_settings_resolver(db, plan_settings_keys(p))(_this_week(p)) or {}) for p in plans}
 
 
 def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = None,
@@ -3013,7 +3026,6 @@ def workforce_preview(rows: list[dict], policy: dict, n_periods: int | None = No
                        "estimated_surplus_fte": round(sum(surplus_w) / n, 2), "potential_hiring_saved_fte": round(saved, 2),
                        "net_hiring_fte": round(post_avg, 2), "post_rebalance_shortfall_fte": round(post_avg, 2),
                        "peak_shortfall_fte": round(max(short_w, default=0.0), 2),
-                       "peak_post_rebalance_shortfall_fte": round(max(post, default=0.0), 2),
                        "periods": n, "method": "weekly",
                        # Each team's own Settings have no single figure.
                        "cross_skill_efficiency_pct": None if rules else round(eff * 100, 1),
@@ -3108,7 +3120,7 @@ def allocate(payload: dict = Body(...), db: Db = Depends(get_db, scope="function
     for b, w in weights:
         share = w / total
         allocs.append({"scope": f"{b['ba']}|{b['sba']}|{b['ch']}|{b['site']}".rstrip("|"), "share_pct": round(share * 100, 2),
-                       "allocation": share * target, "required_fte_est": b["required_fte"], "supply_fte_est": b["supply_fte"]})
+                       "allocation": share * target})
     if integer:  # largest-remainder rounding keeps the total exact
         floors = [math.floor(a["allocation"]) for a in allocs]
         rem = int(round(target)) - sum(floors)

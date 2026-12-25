@@ -17,6 +17,8 @@ type DataTableProps = {
   rowTrend?: boolean;
   /** Weekly columns: days from a column's name (a Monday) to the week's first day, shown in its header. */
   weekShift?: number;
+  /** The date columns are weeks, also when there is only one of them. */
+  weekly?: boolean;
   /** A note on one cell: marked with * and shown as its tooltip. */
   cellNote?: (row: Record<string, any>, col: string) => string | null;
 };
@@ -127,6 +129,7 @@ export default function DataTable({
   wrapperRef,
   rowTrend,
   weekShift = 0,
+  weekly = false,
   cellNote
 }: DataTableProps) {
   const rows = data ?? [];
@@ -141,7 +144,7 @@ export default function DataTable({
     return !showAll && effectiveMax ? all.slice(0, effectiveMax) : all;
   }, [data, showAll, effectiveMax]);
   const columns = useMemo(() => buildColumns(visibleRows), [visibleRows]);
-  const periodDays = useMemo(() => columnDays(columns), [columns]);
+  const periodDays = useMemo(() => (weekly ? 7 : columnDays(columns)), [columns, weekly]);
   // Wide grids (a 3-year plan by day): only the columns in view are drawn (lib/use-column-window).
   const scrollKeys = useMemo(() => columns.slice(1), [columns]);
   const { window: win, ref: wrapRef } = useColumnWindow(scrollKeys, wrapperRef);

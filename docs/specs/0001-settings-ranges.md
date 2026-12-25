@@ -30,7 +30,7 @@ must apply the same limits.
 |---|---|---|---|---|
 | Fractions (shrinkage, service level, occupancy, utilisation, rates) | Settings form, `POST /api/forecast/settings` | fraction; the form shows % | `GENERAL_SETTING_RULES` per key: for example shrinkage 0–0.99; target SL above 0 and below 1 | 422 with "must be a fraction…". The form refuses before sending |
 | Interval minutes | same | minutes | 5, 10, 15, 30 or 60 | 422 "must be one of …" |
-| Planned attrition | same | % a year | 0–500 (leavers are replaced, so a year can exceed 100%; 500% is about 9.6% a week) | 422 |
+| Planned attrition | same | % a year | 0–500 (leavers are replaced, so a year can exceed 100%; 500% is about 9.6% a week). 0 = no leavers; blank = the uploaded attrition history | 422 |
 | Productivity and AHT curves | same | % per week | up to 52 numbers within `CURVE_RULES` | 422 |
 | Any key left empty | same | | `null` clears the key and the value is inherited again | "" is refused |
 

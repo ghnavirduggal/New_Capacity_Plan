@@ -5,7 +5,7 @@
  * that Excel/Sheets would evaluate as a formula (starting with = + - @ tab or
  * CR) is prefixed with a single quote, unless it is a plain number.
  */
-export function neutralizeCsv(value: string): string {
+function neutralizeCsv(value: string): string {
   const isNum = (t: string) => /^-?\d+(\.\d+)?(e-?\d+)?$/i.test(t.trim());
   // A reader whose list separator is ";" (continental Excel), tab or "|" and that ignores quotes
   // starts a new cell there: "Retail;=1+1" would become a live formula (RA9-6). Each piece after

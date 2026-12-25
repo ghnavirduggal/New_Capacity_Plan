@@ -76,7 +76,7 @@ function RampPreview({ points, label }: { points: Point[]; label: string }) {
         <path className="line" d={line} />
       </svg>
       <figcaption className="forecast-muted" style={{ fontSize: 12 }}>
-        Weekly average deflection (Mon–Fri). Reaches {last.pct.toLocaleString(undefined, { maximumFractionDigits: 2 })}% by w/c {last.week}
+        Average deflection of the week's working days. Reaches {last.pct.toLocaleString(undefined, { maximumFractionDigits: 2 })}% by w/c {last.week}
         {last.deflected !== undefined ? ` — of 10,000 contacts a week: ${Math.round(last.deflected).toLocaleString()} deflected` : ""}
         {last.shifted ? `, ${Math.round(last.shifted).toLocaleString()} moved to another channel` : ""}.
       </figcaption>

@@ -11,6 +11,7 @@ import { useGlobalLoader } from "../../_components/GlobalLoader";
 import { useToast } from "../../_components/ToastProvider";
 import { apiGet, apiPost } from "../../../lib/api";
 import { filledWeeks } from "../../plan/CloseGap";
+import { addDaysIso, weekShift } from "../../../lib/dates";
 import { downloadCsv } from "../../../lib/csv";
 import { fmtMoney } from "../../../lib/money";
 
@@ -39,7 +40,7 @@ type PlanOut = {
   baseline?: { cost: number | null; uncovered_fte_weeks: number | null; parts?: Record<string, { cost: number }> };
 };
 type Result = {
-  status: string; reason?: string; currency: string; coverage_pct: number; from_week: string; run_id: string;
+  status: string; reason?: string; currency: string; coverage_pct: number; from_week: string; run_id: string; week_start?: number;
   allow_cross_site_lending: boolean; loan_cost_per_fte_week: number;
   solver: { status: string; optimal: boolean; mip_gap: number | null; time_s: number; total_s?: number; note?: string | null };
   summary: {
@@ -107,6 +108,8 @@ function OptimiseView() {
   const [crossSite, setCrossSite] = useState(false);
   const [loanCostText, setLoanCostText] = useState("0");
   const [result, setResult] = useState<Result | null>(null);
+  /** A week by its first day in this business area. */
+  const week = (name: string) => fmtWeek(addDaysIso(name, weekShift(result?.week_start)));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -408,7 +411,7 @@ function OptimiseView() {
                 <div className="rollup-tile"><span>FTE-weeks lent</span><strong>{num(s.lent_fte_weeks)}</strong></div>
               </div>
               <p className="forecast-muted" style={{ fontSize: 13, margin: "10px 0 0" }}>
-                From week of {fmtWeek(result.from_week)}, coverage target {result.coverage_pct}% of the requirement.
+                From week of {week(result.from_week)}, coverage target {result.coverage_pct}% of the requirement.
                 {cmp?.saving_note ? ` ${cmp.saving_note}` : ""}
               </p>
               <div className="table-wrap" style={{ marginTop: 8 }}>
@@ -517,7 +520,7 @@ function OptimiseView() {
                         <td>{num(p.gap_fte_weeks)}</td>
                         <td>
                           {p.classes.length ? p.classes.map((c) => (
-                            <div key={c.start_week}>{fmtWeek(c.start_date)}: {c.starters}{c.classes > 1 ? ` (${c.class_sizes.join(" + ")})` : ""} → prod. {fmtWeek(c.production_week)}</div>
+                            <div key={c.start_week}>{fmtWeek(c.start_date)}: {c.starters}{c.classes > 1 ? ` (${c.class_sizes.join(" + ")})` : ""} → prod. {week(c.production_week)}</div>
                           )) : "—"}
                         </td>
                         <td>{num(p.overtime_hours, 0)}</td>
@@ -539,7 +542,7 @@ function OptimiseView() {
                       <tbody>
                         {p.weeks.map((w) => (
                           <tr key={w.week}>
-                            <td>{fmtWeek(w.week)}</td><td>{num(w.gap_fte, 2)}</td><td>{num(w.hires_fte, 2)}</td><td>{num(w.overtime_hours, 1)}</td>
+                            <td>{week(w.week)}</td><td>{num(w.gap_fte, 2)}</td><td>{num(w.hires_fte, 2)}</td><td>{num(w.overtime_hours, 1)}</td>
                             {agency ? <td>{num(w.agency_fte, 2)}</td> : null}<td>{num(w.borrowed_fte, 2)}</td><td>{num(w.lent_fte, 2)}</td>
                             <td className={w.unmet_fte > 0.01 ? "cell-neg" : ""}>{num(w.unmet_fte, 2)}</td>
                           </tr>
@@ -561,7 +564,7 @@ function OptimiseView() {
                       {result.loans.map((m) => (
                         <tr key={`${m.from}>${m.to}`}>
                           <td>{m.from}</td><td>{m.to}</td><td>{num(m.fte_weeks_lent)}</td><td>{num(m.effective_fte_weeks)}</td>
-                          <td>{num(m.peak_fte, 2)}</td><td>{m.weeks.length} ({fmtWeek(m.weeks[0]?.week)} – {fmtWeek(m.weeks[m.weeks.length - 1]?.week)})</td>
+                          <td>{num(m.peak_fte, 2)}</td><td>{m.weeks.length} ({week(m.weeks[0]?.week)} – {week(m.weeks[m.weeks.length - 1]?.week)})</td>
                         </tr>
                       ))}
                     </tbody>
@@ -580,7 +583,7 @@ function OptimiseView() {
                       {result.unmet.map((u) => (
                         <tr key={`${u.plan}-${u.from_week}`}>
                           <td>{u.plan}</td>
-                          <td>{fmtWeek(u.from_week)}{u.weeks.length > 1 ? ` – ${fmtWeek(u.to_week)}` : ""} ({u.weeks.length})</td>
+                          <td>{week(u.from_week)}{u.weeks.length > 1 ? ` – ${week(u.to_week)}` : ""} ({u.weeks.length})</td>
                           <td className="cell-neg">{num(u.fte_weeks)}</td><td>{num(u.peak_fte, 2)}</td>
                           <td>{u.binding.join("; ")}</td>
                         </tr>
@@ -596,7 +599,7 @@ function OptimiseView() {
                 <strong>Weeks without a salary cost</strong> (the nearest priced week&apos;s cost is used; Settings › Cost):
                 <ul style={{ margin: "4px 0 0 18px" }}>
                   {result.plans.filter((p) => p.salary_filled_weeks?.length).map((p) => (
-                    <li key={p.plan_id}>{p.plan_name}: {filledWeeks(p.salary_filled_weeks!)}</li>
+                    <li key={p.plan_id}>{p.plan_name}: {filledWeeks(p.salary_filled_weeks!.map((w) => addDaysIso(w, weekShift(result.week_start))))}</li>
                   ))}
                 </ul>
               </div>

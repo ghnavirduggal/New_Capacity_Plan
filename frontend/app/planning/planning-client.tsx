@@ -74,7 +74,8 @@ const shortDate = (iso?: string) => {
 };
 /** A plan week by the day it starts on in the plan's business area. */
 const firstDay = (plan: { week_start?: number }, week?: string) => week && addDaysIso(week, weekShift(plan.week_start));
-function timeline(start?: string, end?: string) {
+function timeline(plan: { week_start?: number; start_week?: string; end_week?: string }) {
+  const start = firstDay(plan, plan.start_week), end = firstDay(plan, plan.end_week);
   const s = start ? new Date(`${start.slice(0, 10)}T00:00:00`).getTime() : NaN;
   const e = end ? new Date(`${end.slice(0, 10)}T00:00:00`).getTime() + 7 * DAY_MS : NaN;
   if (Number.isNaN(s)) return { pct: 0, label: "No dates" };
@@ -116,8 +117,6 @@ const TYPE_SHORT: Record<string, string> = {
 type DimensionDef = {
   key: string;
   label: string;
-  order?: number;
-  values?: string[];
 };
 
 const ALPHABET = ["All", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"];
@@ -642,7 +641,7 @@ export default function PlanningClient() {
     const name = plan.plan_name?.trim() || "Untitled";
     const sm = sumOf(plan);
     const [apprLabel, apprTone] = APPROVAL_LABEL[sm.approval ?? "draft"] ?? [String(sm.approval), ""];
-    const tl = timeline(plan.start_week, plan.end_week);
+    const tl = timeline(plan);
     const owner = plan.owner || plan.updated_by || "";
     const dims = filterableDims
       .map((d) => ({ d, v: String((plan.dimensions || {})[d.key] || "").trim() }))
@@ -928,7 +927,7 @@ export default function PlanningClient() {
                               <td>{stateChip(p.status, [al, at]).map(([label, chipTone]) => (
                                 <span key={label} className={`wsx-tag ${chipTone}`}>{label}</span>
                               ))}</td>
-                              <td>{shortDate(firstDay(p, p.start_week))} – {shortDate(firstDay(p, p.end_week))} <small className="forecast-muted">({timeline(p.start_week, p.end_week).label})</small></td>
+                              <td>{shortDate(firstDay(p, p.start_week))} – {shortDate(firstDay(p, p.end_week))} <small className="forecast-muted">({timeline(p).label})</small></td>
                               <td className={`num ${typeof sm.gap === "number" ? (sm.gap < 0 ? "neg" : "pos") : ""}`}>
                                 {typeof sm.gap === "number" ? fmtGap(sm.gap) : "—"}
                               </td>

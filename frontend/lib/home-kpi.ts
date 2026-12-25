@@ -72,9 +72,9 @@ export function kpiStatus(name: string, value: number | null, target: number | n
   }
 }
 
-export type MetricRow = Record<string, any>;
+type MetricRow = Record<string, any>;
 
-export function toNumber(value: any): number | null {
+function toNumber(value: any): number | null {
   if (value === null || value === undefined) return null;
   if (typeof value === "number" && Number.isFinite(value)) return value;
   const text = String(value).replace(/[%+,]/g, "").trim();
@@ -104,7 +104,7 @@ export function metricValue(rows: MetricRow[], names: string[], column: string |
 }
 
 /** Both weeks' values from ONE row, or null when no row has both (RC9-1). */
-export function metricPair(rows: MetricRow[], names: string[], current: string | null, previous: string | null) {
+function metricPair(rows: MetricRow[], names: string[], current: string | null, previous: string | null) {
   if (!current || !previous) return null;
   const row = firstRow(rows, names, (r) => toNumber(r[current]) !== null && toNumber(r[previous]) !== null);
   return row ? { now: toNumber(row[current])!, before: toNumber(row[previous])! } : null;
@@ -160,8 +160,8 @@ const REQUIRED_ROWS = ["FTE Required @ Forecast Volume", "FTE Required @ Actual 
 /** The planned figures a completed week's staffing gap falls back on: no actual was uploaded. */
 export function plannedUsed(tables: { fw: MetricRow[]; shr: MetricRow[] }, column: string): string[] {
   const out: string[] = [];
-  const has = (rows: MetricRow[], name: string) => Boolean(toNumber(metricValue(rows, [name], column)));
-  if (has(tables.fw, "Forecast")) {
+  const has = (rows: MetricRow[], name: string) => toNumber(metricValue(rows, [name], column)) !== null;
+  if (toNumber(metricValue(tables.fw, ["Forecast"], column))) {      // an uploaded 0 is an actual (spec 0006)
     if (!has(tables.fw, "Actual Volume")) out.push("volume");
     else if (!has(tables.fw, "Actual AHT/SUT")) out.push("AHT");
   }
@@ -172,7 +172,7 @@ export function plannedUsed(tables: { fw: MetricRow[]; shr: MetricRow[] }, colum
 /** What the API calls a completed week whose actual volume is there for some of its days only. */
 export const SOME_DAYS = "volume on some days";
 
-export type GapDriver = { title: string; fte: number; detail: string };
+type GapDriver = { title: string; fte: number; detail: string };
 
 export const fmtShort = (n: number) => (Math.abs(n) >= 100 ? n.toFixed(0) : n.toFixed(1));
 

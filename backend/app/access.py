@@ -132,7 +132,7 @@ def tenant_visible_columns(db: Any) -> frozenset[str]:
     if cached is None:
         from .store import ds_get_obj
 
-        cols = ds_get_obj(db, VIEWER_COLUMNS_KIND, "global").get("columns")
+        cols = ds_get_obj(db, VIEWER_COLUMNS_KIND).get("columns")
         cached = frozenset(_norm(c) for c in clean_extra_columns(cols)[0])
         try:
             db._visible_columns = cached

@@ -16,7 +16,7 @@ import { localPoint } from "../../lib/zoom";
  * Pure SVG, no chart library.
  */
 
-export type SupplyDemandSeries = {
+type SupplyDemandSeries = {
   required: Array<number | null>;
   supply: Array<number | null>;
   hiringNeed?: Array<number | null>;

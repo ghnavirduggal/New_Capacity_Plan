@@ -46,7 +46,7 @@ def test_demand_with_week_and_month_columns_is_weekly():
 
 def test_two_volume_rows_in_one_month_are_refused():
     rows = [{"month": "2027-02-01", "volume": 100}, {"month": "2027-02-15", "volume": 200}]
-    _refused(lambda: domain.normalize_timeseries("voice_forecast", rows), "same month", "row 1 (2027-02-01)", "row 2 (2027-02-15)")
+    _refused(lambda: domain.normalize_timeseries("voice_forecast", rows), "same month", "row 2 (2027-02-01)", "row 3 (2027-02-15)")
     # Rows that do not overwrite each other: another month, or another interval of the month.
     assert len(domain.normalize_timeseries("voice_forecast", [rows[0], {"month": "2027-03-01", "volume": 5}])) == 2
     assert len(domain.normalize_timeseries("voice_forecast", [{**rows[0], "interval": "09:00"}, {**rows[1], "interval": "09:30"}])) == 2

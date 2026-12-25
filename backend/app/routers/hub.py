@@ -203,9 +203,9 @@ def cost_tab(db: Db, f: dict) -> dict:
     breakdown = [{**b, "total_cost": round(b["total_cost"], 2), "gap_cost": round(b["gap_cost"], 2)}
                  for b in sorted(by_ba.values(), key=lambda x: name_key(x["name"]))]
     return {"grain": grain, "currency": currency, "rows": rows, "breakdown": breakdown,
-            "partial_periods": partial_buckets(lo, hi, g),
+            "partial_periods": sorted({k for s in {week_shift(p) for p in shown} or {0} for k in partial_buckets(lo, hi, g, s)}),
             "plans": sorted(per_plan, key=lambda x: -x["total_cost"]), "plans_without_cost": without,
-            "hidden_business_areas": hidden, "plans_considered": len(plans), "excluded": excluded,
+            "hidden_business_areas": hidden, "excluded": excluded,
             "total_cost": round(sum(b["total_cost"] for b in breakdown), 2) if breakdown else None,
             "gap_cost": round(sum(b["gap_cost"] for b in breakdown), 2) if breakdown else None}
 

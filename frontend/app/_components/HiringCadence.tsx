@@ -20,7 +20,7 @@ type ClassRow = {
   /** This caller may record this class's results (recruiter or higher in its business area; RD12-2). */
   can_edit?: boolean;
 };
-export type Cadence = {
+type Cadence = {
   window: { start: string; end: string };
   alerts: { alert_achievement_pct: number };
   kpis: { planned_hires: number; further_hiring_need: number; in_pipeline: number; joined: number; achievement_pct: number | null;

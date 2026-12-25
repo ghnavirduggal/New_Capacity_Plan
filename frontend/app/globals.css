@@ -1474,9 +1474,12 @@ summary:focus-visible,
 }
 
 @media (max-width: 1100px) {
-  .home-grid,
-  .home-grid--bottom {
+  .home-grid {
     grid-template-columns: 1fr;
+  }
+
+  .home-grid--bottom {
+    flex-direction: column;
   }
 
   .home-kpi-grid {

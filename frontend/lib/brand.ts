@@ -2,7 +2,7 @@
  * NEXT_PUBLIC_ORG_NAME is the name in the menu and on new plans (CAP-CONNECT when unset);
  * NEXT_PUBLIC_ORG_LOGO is the picture shown instead of the name, a file under public/ such as
  * /assets/acme.svg. */
-export type Brand = { name: string; logo: string; icon: string; initials: string };
+type Brand = { name: string; logo: string; icon: string; initials: string };
 
 export function brandOf(orgName?: string, orgLogo?: string): Brand {
   const name = orgName?.trim() || "CAP-CONNECT";

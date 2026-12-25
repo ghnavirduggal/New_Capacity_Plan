@@ -493,11 +493,11 @@ def finish_claim(pool, f: dict) -> None:
     _claim_call(pool, "worker_finish_feed", f)
 
 
-def run_due_feeds(pool, settings, limit: int = 10) -> list[dict]:
+def run_due_feeds(pool, settings) -> list[dict]:
     """Run every feed claimed now, one after another (tests, ``worker --once``). The worker's
     loop runs them on their own threads instead (worker.FeedRunner)."""
     out = []
-    for f in claim_feeds(pool, limit):
+    for f in claim_feeds(pool, 10):
         res = run_claimed(pool, settings, f)
         if res is not None:
             out.append(res)

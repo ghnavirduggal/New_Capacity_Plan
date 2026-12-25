@@ -194,7 +194,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "nesting_productivity_pct": [],
     "throughput_train_pct": 100,
     "throughput_nest_pct": 100,
-    "planned_attrition_annual_pct": 0.0,  # annualised %, used when no plan override / history
+    "planned_attrition_annual_pct": None,  # annualised %; blank = the uploaded history, 0 = no leavers
     "people_per_desk": 1.0,         # shifts may share desks (Seats Required)
     "tl_agent_ratio": 15.0,         # agents per team leader
     "open_hours_per_day": 10.0,     # voice operating hours (service-level estimate)
@@ -2051,7 +2051,8 @@ def _apply_fte_delta(ctx: Ctx, dem: Demand) -> None:
     """What-if: add (or remove) a flat number of FTE to the demand in every period.
 
     The delta is total FTE (including shrinkage). It is added as paid hours on each
-    working day, so it shows as the same +/- FTE at day, week and month grain."""
+    working day, so it shows as the same +/- FTE at day, week and month grain; the day's
+    intervals are scaled by the same share, so they still add up to the day."""
     delta = to_float(ctx.whatif.get("fte_delta"), 0.0) or 0.0
     if not delta:
         return
@@ -2061,8 +2062,15 @@ def _apply_fte_delta(ctx: Ctx, dem: Demand) -> None:
             continue
         hours = delta * ctx.day_hours(d)
         shr = ctx.shrink(d)
-        dem.total_hours[d] = max(dem.total_hours.get(d, 0.0) + hours, 0.0)
-        dem.prod_hours[d] = max(dem.prod_hours.get(d, 0.0) + hours * (1 - shr), 0.0)
+        before = dem.total_hours.get(d, 0.0), dem.prod_hours.get(d, 0.0)
+        dem.total_hours[d] = max(before[0] + hours, 0.0)
+        dem.prod_hours[d] = max(before[1] + hours * (1 - shr), 0.0)
+        total, prod = (now / was if was > 0 else 1.0 for now, was in zip((dem.total_hours[d], dem.prod_hours[d]), before))
+        for slot in dem.interval.get(d, {}).values():
+            for levels in (slot, *(slot.get("_levels") or {}).values()):
+                for metric, share in (("Total FTE Demand (#)", total), ("FTE Required (#)", total), ("Productive FTE Demand (#)", prod)):
+                    if metric in levels:
+                        levels[metric] *= share
 
 
 def build_demand(ctx: Ctx) -> Demand:
@@ -2294,7 +2302,7 @@ class AttritionModel:
 
     def _base_flat(self, w: dt.date) -> float:
         annual = to_float(self.ctx.settings(w).get("planned_attrition_annual_pct"))
-        return (annual / 52.0) if annual else (self.hist_default or 0.0)
+        return annual / 52.0 if annual is not None else (self.hist_default or 0.0)
 
     def typed(self, w: dt.date) -> bool:
         """The planner typed this week's attrition (a % or a number of leavers)."""
@@ -3183,7 +3191,7 @@ def compute(inputs: PlanInputs, grain: str = "week", whatif: dict | None = None,
                 metric == "Training" and ptype == "Billable Hours Based"):
             fw[metric] = _sum(bucket, ids, grain)   # day-keyed flows
         else:
-            fw[metric] = _from_weekly(bucket, ids, grain)
+            fw[metric] = _from_weekly(ctx, bucket, ids, grain)
     for metric, bucket in dem.fw_avg.items():
         fw[metric] = _wavg(bucket, ids, grain)
     if "Actual Volume" in fw:       # blank where nothing was uploaded; an uploaded 0 stays 0
@@ -3541,17 +3549,23 @@ def _is_past(p: str, today: dt.date) -> bool:
     return _pdate(p) <= today
 
 
-def _from_weekly(bucket: dict[dt.date, float], ids: list[str], grain: str) -> dict[str, float]:
-    """Weekly-keyed planner inputs shown at another grain."""
+def _from_weekly(ctx: Ctx, bucket: dict[dt.date, float], ids: list[str], grain: str) -> dict[str, float]:
+    """Weekly-keyed planner inputs shown at another grain: a month is the average over its working
+    days, as a value typed for a month is spread (over all its days when none is worked)."""
     if grain == "week":
         return {w.isoformat(): v for w, v in bucket.items() if w.isoformat() in ids}
     acc: dict[str, list[float]] = {}
+    worked: dict[str, list[float]] = {}
+    workdays = ctx.workdays()
     for w, v in bucket.items():
         for i in range(7):
-            p = period_of(w + dt.timedelta(days=i), grain)
+            d = w + dt.timedelta(days=i)
+            p = period_of(d, grain)
             if p in ids:
                 acc.setdefault(p, []).append(v)
-    return {p: sum(v) / len(v) for p, v in acc.items()}
+                if ctx.is_workday(d, workdays):
+                    worked.setdefault(p, []).append(v)
+    return {p: sum(v) / len(v) for p, v in {**acc, **worked}.items()}
 
 
 def history_attrition_weekly(rows: list[dict]) -> float | None:
@@ -4171,8 +4185,7 @@ def _interval_view(ctx: Ctx, dem: Demand, interval_date: str | None, gross_dem: 
     empty = {k: _grid(TABLE_SPEC[k], {}, ids) for k in TABLE_SPEC}
     multi_meta = {}
     if multi_queue:
-        multi_meta = {"queue_metrics": "per_channel",
-                      "queue_note": ("Several channels: service level and occupancy combine the channels' own queues "
+        multi_meta = {"queue_note": ("Several channels: service level and occupancy combine the channels' own queues "
                                      "(weighted by contacts and agents); abandon rates are per channel.")}
     return {
         "grain": "interval",

@@ -10,12 +10,13 @@ import EChart from "../_components/EChart";
 import type { HubFilters } from "../_components/HubFilterBar";
 import { useToast } from "../_components/ToastProvider";
 import { apiGet, apiPost } from "../../lib/api";
+import { addDaysIso, weekShift } from "../../lib/dates";
 import { downloadCsv } from "../../lib/csv";
 import { fmtMoney } from "../../lib/money";
 import { dialTexts } from "../../lib/whatif-dials";
 
 type Row = { metric: string; [period: string]: number | string | null };
-export type Pick = (k: keyof HubFilters, v: string) => void;
+type Pick = (k: keyof HubFilters, v: string) => void;
 
 const fmt = (v: number | null | undefined, d = 1) =>
   v === null || v === undefined || !Number.isFinite(v) ? "—" : v.toLocaleString(undefined, { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -175,6 +176,7 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
   const [picked, setPicked] = useState<string[]>(["baseline"]);
   const [metric, setMetric] = useState("over_under");
   const [cols, setCols] = useState<any[] | null>(null);
+  const [shift, setShift] = useState(0);        // weeks are shown by their first day in the plan's business area
   // Only the latest request may fill the card: an answer for the plan chosen before is dropped.
   const seq = useRef(0);
   useEffect(() => {
@@ -195,8 +197,10 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
   const run = async () => {
     const id = ++seq.current;
     try {
-      const res = await apiPost<{ columns: any[] }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: picked });
-      if (id === seq.current) setCols(res.columns);
+      const res = await apiPost<{ columns: any[]; week_start?: number }>("/api/planning/plan/scenarios/compare", { plan_id: planId, scenario_ids: picked });
+      if (id !== seq.current) return;
+      setShift(weekShift(res.week_start));
+      setCols(res.columns);
     } catch (e: any) {
       if (id === seq.current) notify("error", e?.message || "Could not compare scenarios.");
     }
@@ -213,9 +217,9 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
   const option = useMemo(() => {
     if (!cols?.length) return null;
     const x = pickSeries(cols[0].upper).map(([p]) => p);
-    return lineOpt(x, cols.map((c) => { const m = new Map(pickSeries(c.upper)); return { name: c.name, data: x.map((p) => (m.get(p) as number | null) ?? null) }; }));
+    return lineOpt(x.map((p) => addDaysIso(p, shift)), cols.map((c) => { const m = new Map(pickSeries(c.upper)); return { name: c.name, data: x.map((p) => (m.get(p) as number | null) ?? null) }; }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cols, metric]);
+  }, [cols, metric, shift]);
   const opts = [{ scenario_id: "baseline", name: "Baseline (current plan)" }, ...scenarios];
   const label = SC_METRICS.find(([k]) => k === metric)?.[1] ?? "";
   return (
@@ -251,7 +255,7 @@ function ScenarioCompare({ plans }: { plans: Array<{ plan_id: number; plan_name:
       {option && cols ? (
         <>
           <EChart title={`${label} by scenario`} option={option} height={280}
-            csv={{ filename: "scenario_compare.csv", rows: cols.flatMap((c) => pickSeries(c.upper).map(([p, v]) => ({ scenario: c.name, period: p, [metric]: v }))) }} />
+            csv={{ filename: "scenario_compare.csv", rows: cols.flatMap((c) => pickSeries(c.upper).map(([p, v]) => ({ scenario: c.name, period: addDaysIso(p, shift), [metric]: v }))) }} />
           <div className="table-wrap" style={{ marginTop: 12 }}>
             <table className="table rollup-table">
               <thead><tr><th>Scenario</th>{SUMMARY_COLS.map(([, l]) => <th key={l}>{l}</th>)}<th>What-if settings</th></tr></thead>

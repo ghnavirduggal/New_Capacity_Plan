@@ -46,7 +46,7 @@ def _refuse_period_clashes(kind: str, rows_at: dict[tuple, list[str]]) -> None:
     if not clashes:
         return
     more = f"; and {len(clashes) - 5} more" if len(clashes) > 5 else ""
-    booked = "weeks run Monday to Sunday and are booked on the Monday" if kind == "week" else "months are booked on the 1st"
+    booked = "a week is booked on its Monday" if kind == "week" else "months are booked on the 1st"
     raise HTTPException(422, f"More than one row falls in the same {kind} ({booked}): {'; '.join(clashes[:5])}{more}. "
                              f"Keep one row per {kind} or add them up in the file. Nothing was saved.")
 
@@ -58,7 +58,7 @@ def normalize_timeseries(kind: str, rows: list[dict]) -> list[dict]:
     out = []
     week_rows: dict[tuple, list[str]] = defaultdict(list)
     month_rows: dict[tuple, list[str]] = defaultdict(list)
-    for n, row in enumerate(rows, start=1):
+    for n, row in numbered_rows(rows):
         d = to_date(pick(row, "date", "day", "week", "month", "start_date"))
         if d is None:
             continue
@@ -182,9 +182,12 @@ def merge_timeseries(existing: list[dict], new: list[dict]) -> list[dict]:
 
 
 def merge_rows(existing: list[dict], new: list[dict], keys: tuple[str, ...]) -> list[dict]:
-    index = {tuple(str(r.get(k, "")) for k in keys): r for r in existing}
+    def key(r: dict) -> tuple:           # names match whatever their capitals ("nh-1", "NH-1")
+        return tuple(name_key(r.get(k)) for k in keys)
+
+    index = {key(r): r for r in existing}
     for r in new:
-        index[tuple(str(r.get(k, "")) for k in keys)] = r
+        index[key(r)] = r
     return sorted(index.values(), key=lambda r: tuple(str(r.get(k, "")) for k in keys))
 
 

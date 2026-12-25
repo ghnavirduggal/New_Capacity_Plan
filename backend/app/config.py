@@ -12,11 +12,8 @@ import re
 from dataclasses import dataclass, field
 
 
-def _bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+def _bool(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 DEFAULT_TEAMS_HOSTS = ("webhook.office.com", "logic.azure.com", "api.powerplatform.com", "environment.api.powerplatform.com")
@@ -108,7 +105,7 @@ def _inflight_caps(pool_max: int) -> dict:
 
 def load_settings() -> Settings:
     env = os.environ.get("APP_ENV", "production").strip().lower()
-    auth_disabled = _bool("AUTH_DISABLED", False)
+    auth_disabled = _bool("AUTH_DISABLED")
     if auth_disabled and env != "development":
         raise RuntimeError("AUTH_DISABLED=true is only permitted when APP_ENV=development")
 
@@ -172,8 +169,8 @@ def load_settings() -> Settings:
 
 def integration_settings(env: str) -> dict:
     """Feeds / notifications settings from the environment (shared by the API and the worker)."""
-    allow_http = _bool("FEEDS_ALLOW_HTTP", False)
-    allow_private = _bool("FEEDS_ALLOW_PRIVATE_HOSTS", False)
+    allow_http = _bool("FEEDS_ALLOW_HTTP")
+    allow_private = _bool("FEEDS_ALLOW_PRIVATE_HOSTS")
     if (allow_http or allow_private) and env != "development":
         raise RuntimeError("FEEDS_ALLOW_HTTP / FEEDS_ALLOW_PRIVATE_HOSTS are only permitted when APP_ENV=development")
     tls = os.environ.get("SMTP_TLS", "starttls").strip().lower()

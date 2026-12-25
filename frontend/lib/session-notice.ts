@@ -1,5 +1,5 @@
 /** Warn this long before a sign-in ends. */
-export const WARN_BEFORE_SECONDS = 300;
+const WARN_BEFORE_SECONDS = 300;
 
 /** What to say about a sign-in with ``left`` seconds to go; null: nothing (or no end is known). */
 export function sessionNotice(left: number | null): string | null {

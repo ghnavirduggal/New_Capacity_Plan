@@ -120,7 +120,6 @@ def required_agents(
     sl_target: float,
     sl_seconds: float,
     max_occupancy: float = 1.0,
-    min_agents: int = 0,
 ) -> StaffingResult:
     """Smallest number of agents meeting the service-level target and occupancy cap.
 
@@ -135,11 +134,10 @@ def required_agents(
 
     a = traffic_intensity(calls, aht_seconds, interval_seconds)
     if a == 0:
-        n = max(0, min_agents)
-        return StaffingResult(n, 0.0, 1.0, 0.0, 0.0, 0.0)
+        return StaffingResult(0, 0.0, 1.0, 0.0, 0.0, 0.0)
 
     # Start at the smallest stable size that also respects the occupancy cap.
-    n = max(min_agents, math.floor(a) + 1, math.ceil(a / max_occupancy - 1e-9))
+    n = max(math.floor(a) + 1, math.ceil(a / max_occupancy - 1e-9))
     if n > MAX_WALK:
         return _required_large(n, a, aht_seconds, sl_target, sl_seconds)
     # Walk up one agent at a time, advancing the Erlang B recursion by one step each time
@@ -503,7 +501,6 @@ def required_agents_a(
     patience_seconds: float,
     max_abandon: float | None = None,
     max_occupancy: float = 1.0,
-    min_agents: int = 0,
     with_asa: bool = True,
 ) -> ErlangAResult:
     """Smallest number of agents meeting the service-level target, the abandon target
@@ -519,12 +516,12 @@ def required_agents_a(
     return _required_agents_a(float(calls), float(aht_seconds), float(interval_seconds), float(sl_target),
                               float(sl_seconds), float(patience_seconds),
                               None if max_abandon is None else float(max_abandon), float(max_occupancy),
-                              int(min_agents), bool(with_asa))
+                              bool(with_asa))
 
 
 @lru_cache(maxsize=65536)
 def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float, sl_target: float, sl_seconds: float,
-                       patience_seconds: float, max_abandon: float | None, max_occupancy: float, min_agents: int,
+                       patience_seconds: float, max_abandon: float | None, max_occupancy: float,
                        with_asa: bool) -> ErlangAResult:
     if not 0 < sl_target < 1:
         raise ValueError("sl_target must be between 0 and 1 (exclusive)")
@@ -539,16 +536,16 @@ def _required_agents_a(calls: float, aht_seconds: float, interval_seconds: float
 
     a = traffic_intensity(calls, aht_seconds, interval_seconds)
     if a == 0:
-        return ErlangAResult(max(0, min_agents), 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+        return ErlangAResult(0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0)
 
     def ok(n: int) -> bool:
         r = _erlang_a_cached(n, a, aht_seconds, patience_seconds, sl_seconds, False)
         return (r.service_level >= sl_target and r.occupancy <= max_occupancy + 1e-12
                 and (max_abandon is None or r.prob_abandon <= max_abandon))
 
-    floor_n = max(min_agents, 1, math.floor(a * sl_target / max_occupancy - 1e-9))
+    floor_n = max(1, math.floor(a * sl_target / max_occupancy - 1e-9))
     if a > WORKLOAD_ONLY:
-        n = max(min_agents, math.ceil(a / max_occupancy))
+        n = math.ceil(a / max_occupancy)
         return ErlangAResult(n, a, 1.0, 0.0, a / n, 0.0, 0.0)
     # First guess (it only speeds the search up; the answer is the same whatever the
     # guess): the last answer for the same targets scaled by the traffic (consecutive
