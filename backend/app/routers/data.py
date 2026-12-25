@@ -43,7 +43,7 @@ from ..calc.supply_model import (
     training_hours,
     validate_supply_settings,
 )
-from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float, given_week, week_name
+from ..calc.util import canon_channel, channel_label_variants, localize_dates, localize_numbers, monday, pick, plan_channels, to_date, to_float, two_way_numbers, given_week, week_name
 from ..db import Db, active_viewer, get_db
 from ..history import ROSTER_KEYS
 from ..security import ROLE_PLANNER, Principal, require_role
@@ -109,8 +109,7 @@ def _localized(raw: list[dict], db: Db | None = None, headers: bool = False) -> 
                                  "write them as yyyy-mm-dd.")
     two_way = localize_numbers(raw)
     if two_way:
-        raise HTTPException(422, f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
-                                 "without thousands separators, or with a decimal point.")
+        raise HTTPException(422, two_way_numbers(two_way))
     return raw
 
 

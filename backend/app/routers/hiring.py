@@ -9,7 +9,7 @@
 Definitions (also shown on the page):
   achievement % = joined / planned graduates, over classes whose training has started
   in pipeline   = offers accepted, not yet joined, for classes that have not started
-  RAG per class = joined (started) or accepted offers (not started) / planned graduates:
+  RAG per class = joined (started) or accepted offers, or joined if more (not started) / planned graduates:
                   green >= 95%, amber >= alert threshold (Settings, default 80%), red below.
 """
 
@@ -53,7 +53,8 @@ def _window(f: dict) -> tuple[dt.date, dt.date]:
 def _rag(planned: float, started: bool, joined: float | None, accepted: float | None, start: dt.date, threshold: float) -> tuple[str, float | None]:
     if planned <= 0:
         return "n/a", None
-    got = joined if started else accepted
+    # Somebody who joined before the class starts has accepted an offer, whether or not it was recorded.
+    got = joined if started else max((v for v in (accepted, joined) if v is not None), default=None)
     if got is None:
         if not started and (start - dt.date.today()).days > 28:
             return "upcoming", None

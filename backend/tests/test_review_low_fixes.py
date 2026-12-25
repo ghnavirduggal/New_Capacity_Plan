@@ -12,8 +12,9 @@ from app import domain, notify, staffing
 from app.calc import engine
 from app.calc.engine import compute
 from app.calc.periods import partial_buckets
-from app.calc.util import localize_numbers
+from app.calc.util import localize_numbers, two_way_numbers
 from app.routers import integrations, planning
+from app.routers.hiring import _rag
 from tests.test_api_db import DAVE, client  # noqa: F401
 from tests.test_baselines import inputs, plan
 from tests.test_integrations import TADMIN, env, feed_body  # noqa: F401
@@ -52,6 +53,8 @@ def test_partial_edge_weeks_follow_the_areas_week(shift, partial):
 def test_a_file_with_two_ways_of_writing_decimals_says_so():
     said = localize_numbers([{"volume": "12,5"}, {"volume": "12.5"}])
     assert len(said) == 1 and "decimal comma" in said[0] and "decimal point" in said[0]
+    assert two_way_numbers(said).startswith("This file writes decimals in two ways")
+    assert two_way_numbers(["volume '1.250'"]).startswith("1 value(s) could be read two ways")
     hidden = localize_numbers([{"pay": "12,5"}, {"pay": "12.5"}], quote=False)
     assert "12" not in hidden[0]
 
@@ -145,3 +148,10 @@ def test_a_month_averages_the_working_days_of_a_weekly_figure():
     assert engine._from_weekly(weekdays, figures, ["2027-05-01"], "month") == {"2027-05-01": 30.0}
     # A month whose only days are not worked still shows the figure.
     assert engine._from_weekly(weekdays, {dt.date(2027, 4, 26): 50.0}, ["2027-05-01"], "month") == {"2027-05-01": 50.0}
+
+
+def test_people_who_joined_early_count_towards_an_upcoming_class():
+    soon = dt.date.today() + dt.timedelta(days=3)
+    assert _rag(5, False, 2, None, soon, 80) == ("red", 40.0)
+    assert _rag(5, False, 2, 5, soon, 80) == ("green", 100.0)
+    assert _rag(5, False, None, None, soon + dt.timedelta(days=60), 80) == ("upcoming", None)
