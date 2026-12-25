@@ -48,7 +48,7 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
-from .calc.util import detect_grain, duration_seconds, given_week, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm
+from .calc.util import detect_grain, duration_seconds, given_week, localize_dates, localize_numbers, monday, pick, to_date, to_float, to_hhmm, two_way_numbers
 from .db import Db, jsonb
 from .scope import BA_FIELDS, NOT_A_BUSINESS_AREA, ba_of, header_key, is_org_wide_key, location_of, name_key, numbered_rows, sql_name
 
@@ -865,8 +865,7 @@ def prepare(db: Db | None, spec: Spec, scope_key: str, raw: list[dict]) -> list[
                              + " (Settings › Data-quality checks › Date order of uploads)."))
     if two_way:
         issues.append(_issue("number_format", "error",
-                             f"{len(two_way)} value(s) could be read two ways (e.g. {two_way[0]}): write numbers "
-                             "without thousands separators, or with a decimal point.", two_way[:50]))
+                             two_way_numbers(two_way), two_way[:50]))
     issues += _handling_times(spec, raw)
     return issues
 

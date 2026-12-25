@@ -241,7 +241,7 @@ export default function HiringCadence({ filters, onFilter }: { filters: HubFilte
         </div>
         <p className="forecast-muted" style={{ margin: "6px 0 10px" }}>
           Requirement comes from the capacity plans; HR records results per class. Recorded joiners (minus early drop-outs) replace
-          the planned graduates in the plan&apos;s supply. Status: joined (started classes) or accepted offers (upcoming) against planned —
+          the planned graduates in the plan&apos;s supply. Status: joined (started classes) or accepted offers or people already joined, whichever is more (upcoming), against planned —
           on track ≥ 95%, watch ≥ {data.alerts.alert_achievement_pct}%, at risk below.
           {data.can_edit ? (rows.some((r) => r.can_edit === false) ? " Classes of business areas you can only read show their results without edit boxes." : "")
             : " You have read-only access."}

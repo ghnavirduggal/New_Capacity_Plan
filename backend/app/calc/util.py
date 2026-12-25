@@ -526,6 +526,14 @@ def csv_delimiter(text: str) -> str:
     return max(("\t", ";", ","), key=lambda d: (head.count(d), d == ","))
 
 
+def two_way_numbers(cells: list[str]) -> str:
+    """What is wrong with the numbers ``localize_numbers`` returned, for the person uploading."""
+    if "a decimal comma and" in cells[0]:
+        return f"This file writes decimals in two ways: {cells[0]}. Write them all the same way."
+    return (f"{len(cells)} value(s) could be read two ways (e.g. {cells[0]}): write numbers without thousands "
+            "separators, or with a decimal point.")
+
+
 def localize_numbers(rows: list[dict], quote: bool = True) -> list[str]:
     """Read a whole uploaded file's numbers in its own locale (RC9-8, RB9-7's rule on the server):
     when the file shows a decimal comma ("12,5", "1.250,5"), its number-like text cells are
